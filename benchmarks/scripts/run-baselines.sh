@@ -5,6 +5,9 @@
 #   - cargo/rustc (to build the hyper and Rustify engine baselines)
 #   - pnpm and Node.js (to run the Fastify baseline; its dependency is local)
 #   - oha 1.x on PATH, or set OHA=/path/to/oha
+#   - systemd-run with a user manager and cgroup v2 when the optional CPU or
+#     memory ceilings are set (SERVER_CPU_QUOTA, SERVER_MEMORY_MAX,
+#     LOADGEN_CPU_QUOTA, LOADGEN_MEMORY_MAX)
 #
 # Raw oha JSON and logs go under benchmarks/results/raw/ (gitignored).
 # The summary table is printed to stdout and saved next to the raw data.
@@ -27,6 +30,10 @@ WORKLOADS="${WORKLOADS:-static static-close param json echo-1k echo-64k}"
 WARMUP="${WARMUP:-0s}"
 SERVER_CPUS="${SERVER_CPUS:-}"
 LOADGEN_CPUS="${LOADGEN_CPUS:-}"
+SERVER_CPU_QUOTA="${SERVER_CPU_QUOTA:-}"
+SERVER_MEMORY_MAX="${SERVER_MEMORY_MAX:-}"
+LOADGEN_CPU_QUOTA="${LOADGEN_CPU_QUOTA:-}"
+LOADGEN_MEMORY_MAX="${LOADGEN_MEMORY_MAX:-}"
 SERVER_WORKERS="${SERVER_WORKERS:-}"
 OHA_WORKERS="${OHA_WORKERS:-}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -74,6 +81,41 @@ if [[ -n "$SERVER_CPUS" || -n "$LOADGEN_CPUS" ]] && ! command -v taskset >/dev/n
     exit 1
 fi
 
+SERVER_SCOPE=()
+LOADGEN_SCOPE=()
+if [[ -n "$SERVER_CPU_QUOTA" || -n "$SERVER_MEMORY_MAX" ]]; then
+    SERVER_SCOPE=(systemd-run --user --scope --quiet)
+    if [[ -n "$SERVER_CPU_QUOTA" ]]; then
+        SERVER_SCOPE+=(-p "CPUQuota=$SERVER_CPU_QUOTA")
+    fi
+    if [[ -n "$SERVER_MEMORY_MAX" ]]; then
+        SERVER_SCOPE+=(-p "MemoryMax=$SERVER_MEMORY_MAX")
+    fi
+    SERVER_SCOPE+=(--)
+fi
+if [[ -n "$LOADGEN_CPU_QUOTA" || -n "$LOADGEN_MEMORY_MAX" ]]; then
+    LOADGEN_SCOPE=(systemd-run --user --scope --quiet)
+    if [[ -n "$LOADGEN_CPU_QUOTA" ]]; then
+        LOADGEN_SCOPE+=(-p "CPUQuota=$LOADGEN_CPU_QUOTA")
+    fi
+    if [[ -n "$LOADGEN_MEMORY_MAX" ]]; then
+        LOADGEN_SCOPE+=(-p "MemoryMax=$LOADGEN_MEMORY_MAX")
+    fi
+    LOADGEN_SCOPE+=(--)
+fi
+
+if ((${#SERVER_SCOPE[@]} + ${#LOADGEN_SCOPE[@]})); then
+    if ! command -v systemd-run >/dev/null 2>&1; then
+        echo "error: systemd-run is required when resource ceilings are set" >&2
+        exit 1
+    fi
+    if ! systemd-run --user --scope --quiet \
+        -p CPUQuota=100% -p MemoryMax=128M -- true >/dev/null 2>&1; then
+        echo "error: could not create a systemd user scope with resource ceilings" >&2
+        exit 1
+    fi
+fi
+
 RAW_DIR="$RESULTS_DIR/raw"
 LOG_DIR="$RESULTS_DIR/logs"
 PAYLOAD_DIR="$RESULTS_DIR/payloads"
@@ -104,10 +146,11 @@ start_hyper() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
     if [[ -n "$SERVER_WORKERS" ]]; then
-        TOKIO_WORKER_THREADS="$SERVER_WORKERS" "${prefix[@]}" \
+        TOKIO_WORKER_THREADS="$SERVER_WORKERS" "${SERVER_SCOPE[@]}" "${prefix[@]}" \
             "$ROOT/target/release/hyper-baseline" "$HYPER_ADDR" >"$LOG_DIR/hyper.log" 2>&1 &
     else
-        "${prefix[@]}" "$ROOT/target/release/hyper-baseline" "$HYPER_ADDR" >"$LOG_DIR/hyper.log" 2>&1 &
+        "${SERVER_SCOPE[@]}" "${prefix[@]}" \
+            "$ROOT/target/release/hyper-baseline" "$HYPER_ADDR" >"$LOG_DIR/hyper.log" 2>&1 &
     fi
     SERVER_PID=$!
     wait_for_server "http://$HYPER_ADDR/static"
@@ -116,7 +159,8 @@ start_hyper() {
 start_fastify() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
-    "${prefix[@]}" node "$ROOT/benchmarks/node/fastify_baseline.mjs" "$FASTIFY_ADDR" >"$LOG_DIR/fastify.log" 2>&1 &
+    "${SERVER_SCOPE[@]}" "${prefix[@]}" node \
+        "$ROOT/benchmarks/node/fastify_baseline.mjs" "$FASTIFY_ADDR" >"$LOG_DIR/fastify.log" 2>&1 &
     SERVER_PID=$!
     wait_for_server "http://$FASTIFY_ADDR/static"
 }
@@ -125,10 +169,11 @@ start_rustify() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
     if [[ -n "$SERVER_WORKERS" ]]; then
-        TOKIO_WORKER_THREADS="$SERVER_WORKERS" "${prefix[@]}" \
+        TOKIO_WORKER_THREADS="$SERVER_WORKERS" "${SERVER_SCOPE[@]}" "${prefix[@]}" \
             "$ROOT/target/release/rustify-engine-baseline" "$RUSTIFY_ADDR" >"$LOG_DIR/rustify.log" 2>&1 &
     else
-        "${prefix[@]}" "$ROOT/target/release/rustify-engine-baseline" "$RUSTIFY_ADDR" >"$LOG_DIR/rustify.log" 2>&1 &
+        "${SERVER_SCOPE[@]}" "${prefix[@]}" \
+            "$ROOT/target/release/rustify-engine-baseline" "$RUSTIFY_ADDR" >"$LOG_DIR/rustify.log" 2>&1 &
     fi
     SERVER_PID=$!
     wait_for_server "http://$RUSTIFY_ADDR/static"
@@ -137,7 +182,8 @@ start_rustify() {
 start_bridge() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
-    "${prefix[@]}" node "$ROOT/benchmarks/node/rustify_node_baseline.mjs" "$BRIDGE_ADDR" >"$LOG_DIR/bridge.log" 2>&1 &
+    "${SERVER_SCOPE[@]}" "${prefix[@]}" node \
+        "$ROOT/benchmarks/node/rustify_node_baseline.mjs" "$BRIDGE_ADDR" >"$LOG_DIR/bridge.log" 2>&1 &
     SERVER_PID=$!
     wait_for_server "http://$BRIDGE_ADDR/static"
 }
@@ -145,7 +191,8 @@ start_bridge() {
 start_adapter() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
-    "${prefix[@]}" node "$ROOT/benchmarks/node/rustify_adapter_baseline.mjs" "$ADAPTER_ADDR" >"$LOG_DIR/adapter.log" 2>&1 &
+    "${SERVER_SCOPE[@]}" "${prefix[@]}" node \
+        "$ROOT/benchmarks/node/rustify_adapter_baseline.mjs" "$ADAPTER_ADDR" >"$LOG_DIR/adapter.log" 2>&1 &
     SERVER_PID=$!
     wait_for_server "http://$ADAPTER_ADDR/static"
 }
@@ -174,7 +221,7 @@ run_workload() {
     local -a worker_args=()
     if [[ -n "$OHA_WORKERS" ]]; then worker_args=(--worker-threads "$OHA_WORKERS"); fi
 
-    "${prefix[@]}" "$OHA" \
+    "${LOADGEN_SCOPE[@]}" "${prefix[@]}" "$OHA" \
         "${worker_args[@]}" \
         --no-tui \
         -z "$DURATION" \
@@ -200,7 +247,7 @@ warmup_server() {
     if [[ -n "$OHA_WORKERS" ]]; then worker_args=(--worker-threads "$OHA_WORKERS"); fi
 
     echo "  $label / warmup / static / $WARMUP"
-    "${prefix[@]}" "$OHA" \
+    "${LOADGEN_SCOPE[@]}" "${prefix[@]}" "$OHA" \
         "${worker_args[@]}" \
         --no-tui \
         -z "$WARMUP" \
@@ -262,6 +309,12 @@ if has_server adapter; then
     (cd "$ROOT" && pnpm --filter rustify-node build >/dev/null)
 fi
 
+if ((${#SERVER_SCOPE[@]} + ${#LOADGEN_SCOPE[@]})); then
+    RESOURCE_SCOPE_MECHANISM="systemd user scope (cgroup v2)"
+else
+    RESOURCE_SCOPE_MECHANISM="none"
+fi
+
 {
     echo "date_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "git_head: $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo none)"
@@ -286,6 +339,11 @@ fi
     echo "warmup: $WARMUP"
     echo "server_cpus: ${SERVER_CPUS:-unpinned}"
     echo "loadgen_cpus: ${LOADGEN_CPUS:-unpinned}"
+    echo "server_cpu_quota: ${SERVER_CPU_QUOTA:-unbounded}"
+    echo "server_memory_max: ${SERVER_MEMORY_MAX:-unbounded}"
+    echo "loadgen_cpu_quota: ${LOADGEN_CPU_QUOTA:-unbounded}"
+    echo "loadgen_memory_max: ${LOADGEN_MEMORY_MAX:-unbounded}"
+    echo "resource_scope_mechanism: $RESOURCE_SCOPE_MECHANISM"
     echo "server_workers: ${SERVER_WORKERS:-runtime default}"
     echo "oha_workers: ${OHA_WORKERS:-oha default}"
     echo "schedule: interleaved by trial, direction alternates"

@@ -89,8 +89,10 @@ Workloads run in this order: `static`, `static-close` (keep-alive disabled),
 
 Useful environment overrides: `DURATION`, `CONNECTIONS`, `TRIALS`, `WARMUP`,
 `WORKLOADS` (whitespace-separated subset of the reference workloads),
-`SERVER_CPUS`, `LOADGEN_CPUS`, `SERVER_WORKERS`, `OHA_WORKERS`, `HYPER_ADDR`,
-`RUSTIFY_ADDR`, `FASTIFY_ADDR`, `SERVERS`, `RESULTS_DIR`, `REQUEST_TIMEOUT`.
+`SERVER_CPUS`, `LOADGEN_CPUS`, `SERVER_CPU_QUOTA`, `SERVER_MEMORY_MAX`,
+`LOADGEN_CPU_QUOTA`, `LOADGEN_MEMORY_MAX`, `SERVER_WORKERS`, `OHA_WORKERS`,
+`HYPER_ADDR`, `RUSTIFY_ADDR`, `FASTIFY_ADDR`, `SERVERS`, `RESULTS_DIR`,
+`REQUEST_TIMEOUT`.
 For an engine-only gate, use `SERVERS="hyper rustify"`. For the M5 Node
 adapter gate, use `SERVERS="adapter fastify"` and `WORKLOADS=json`; the
 `bridge` server measures the rejected raw handoff without the public
@@ -124,6 +126,25 @@ SERVER_CPUS=2 LOADGEN_CPUS=8-11 WORKLOADS=json TRIALS=5 DURATION=5s WARMUP=5s \
   OHA=/path/to/oha SERVERS="adapter fastify" \
   benchmarks/scripts/run-baselines.sh
 ```
+
+To add explicit CPU and memory ceilings, set systemd resource-control values.
+Each server and each `oha` invocation then runs in its own transient systemd
+user scope (cgroup v2):
+
+```sh
+SERVER_CPU_QUOTA=100% SERVER_MEMORY_MAX=512M \
+LOADGEN_CPU_QUOTA=400% LOADGEN_MEMORY_MAX=1G \
+SERVER_CPUS=2 LOADGEN_CPUS=8-11 WORKLOADS=json TRIALS=7 DURATION=5s WARMUP=5s \
+OHA=/path/to/oha SERVERS="adapter fastify" \
+benchmarks/scripts/run-baselines.sh
+```
+
+`CPUQuota` follows systemd's percentage syntax and `MemoryMax` uses systemd
+size syntax. Requires a running systemd user manager, `systemd-run`, and
+cgroup v2. Affinity remains a separate control (`SERVER_CPUS` and
+`LOADGEN_CPUS`); the ceilings cap CPU bandwidth and memory but do not reserve
+CPUs from other host processes. The recorded M5 resource-capped recheck is in
+[the resource-capped report](results/2026-12-26-m5-node-adapter-resource-capped.md).
 
 Set `RUSTIFY_NODE_ASYNC_HANDLERS=0` to measure the synchronous handler path.
 When using the raw `bridge` server, set `RUSTIFY_NODE_ASYNC_HANDOFF=1` to
@@ -171,3 +192,4 @@ The performance gates and fallback rules are defined in
 - [2026-12-25 M1 engine gate](results/2026-12-25-m1-engine-gate.md)
 - [2026-12-25 M4 Rust v1 gate](results/2026-12-25-m4-rust-v1-gate.md)
 - [2026-12-25 M5 Node adapter gate](results/2026-12-25-m5-node-adapter-gate.md)
+- [2026-12-26 M5 Node adapter, resource-capped recheck](results/2026-12-26-m5-node-adapter-resource-capped.md)

@@ -40,11 +40,15 @@ architecture.
 The Node-native fallback was then implemented and optimized after an initial
 GC/tail regression. Its final five-trial pinned reference run passed the gate:
 82,607 req/s and 1.509 ms p99 for the adapter versus 69,950 req/s and
-1.749 ms p99 for Fastify. Run-to-run host variance remained large, and
-earlier Node-native confirmations were within a few percent of Fastify on
-either side. The [gate report](../../benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
-records the full history and treats the last run as the recorded gate result,
-not a dedicated-host performance certification.
+1.749 ms p99 for Fastify. A subsequent seven-trial run with explicit per-process
+CPU/memory ceilings found parity instead of a clear win: 71,832 vs 70,149
+req/s, with a paired median ratio of 100.3% and a range of 84.6%-112.0%. The
+18% margin in the earlier run was host-load variance. Run-to-run host
+variance remained large throughout. The
+[gate report](../../benchmarks/results/2026-12-25-m5-node-adapter-gate.md) and
+[resource-capped recheck](../../benchmarks/results/2026-12-26-m5-node-adapter-resource-capped.md)
+record the full history; neither is a dedicated-host performance
+certification.
 
 ## Decision
 

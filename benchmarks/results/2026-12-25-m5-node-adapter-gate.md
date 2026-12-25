@@ -10,7 +10,11 @@
   with 1.749 ms p99). The N-API bridge did not meet the gate; the fallback
   policy was invoked. This is a within-run result on a shared development
   host, not a dedicated-host performance certification; earlier runs and
-  their variance are recorded below.
+  their variance are recorded below. A follow-up seven-trial run with explicit
+  CPU/memory ceilings found **parity** rather than an 18% advantage: 71,832
+  vs 70,149 req/s, paired median ratio 100.3% (range 84.6%-112.0%). See the
+  [resource-capped recheck](2026-12-26-m5-node-adapter-resource-capped.md);
+  the 18% margin above is host-run variance.
 
 ## Final gate result
 
@@ -166,12 +170,16 @@ the optimization path rather than to claim a general speed advantage.
   `benchmarks/results/raw/2026-12-25-m5-json-node-native-writehead`.
 - See [ADR 0010](../../docs/adr/0010-node-adapter-node-native-fallback.md) for
   the fallback decision, what changed, and what was preserved.
+- See the
+  [resource-capped recheck](2026-12-26-m5-node-adapter-resource-capped.md)
+  for the seven-trial bounds and paired-trial analysis.
 
 ## Decision
 
 Ship the Node-native adapter behind the same `rustify-node` TypeScript API.
 Do not ship the N-API bridge or its prebuilt native platform packages. The
-reference JSON gate is met in the final recorded five-trial run; the shared
-host means this remains a host-specific result rather than a dedicated-host
-performance claim. Re-run the pinned protocol on a quiet dedicated host before
-publishing any absolute throughput or latency claim.
+reference JSON gate is met at parity under the resource-capped recheck; the
+shared host and wide paired variance mean this remains a host-specific result
+rather than a dedicated-host performance claim. Re-run the pinned protocol on
+a quiet dedicated host before publishing any absolute throughput or latency
+claim.

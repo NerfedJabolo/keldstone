@@ -14,7 +14,8 @@
   shapes, timeouts, saturation, and disconnect cancellation. CI runs them on
   Node 22 and 24.
 - Benchmark harness support for selecting reference workloads with
-  `WORKLOADS` and an isolated build helper for the experimental N-API bridge.
+  `WORKLOADS`, optional per-process CPU/memory ceilings via systemd cgroups,
+  and an isolated build helper for the experimental N-API bridge.
 
 ### Changed
 
@@ -33,9 +34,12 @@
   consumer check.
 - The final five-trial pinned reference JSON gate recorded 82,607 req/s and
   1.509 ms p99 for the adapter against Fastify's 69,950 req/s and 1.749 ms
-  p99. The shared development host produced large run-to-run variance; the
+  p99. A subsequent seven-trial resource-capped recheck found parity:
+  71,832 vs 70,149 req/s, paired median ratio 100.3% (range 84.6%-112.0%).
+  The shared development host produced large run-to-run variance; the
   [M5 gate report](benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
-  records the bridge misses, fallback iterations, and that limitation.
+  and [resource-capped recheck](benchmarks/results/2026-12-26-m5-node-adapter-resource-capped.md)
+  record the bridge misses, fallback iterations, and that limitation.
 
 ### Known limitations
 

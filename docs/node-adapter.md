@@ -231,12 +231,19 @@ target-path optimizations, are recorded in the
 [M5 gate report](../benchmarks/results/2026-12-25-m5-node-adapter-gate.md).
 The final five-trial pinned run recorded 82,607 req/s and 1.509 ms p99 for the
 adapter against 69,950 req/s and 1.749 ms p99 for Fastify on the reference
-JSON workload. The development host was shared and the report records
-substantial run-to-run variance; this is a gate result, not a dedicated-host
-performance claim. The reference run uses the pinned protocol:
+JSON workload. A follow-up seven-trial run under explicit per-process
+CPU/memory ceilings found parity: 71,832 vs 70,149 req/s, p99 1.701 vs
+1.743 ms, and a paired median throughput ratio of 100.3%. The earlier 18%
+margin was host variance. See the
+[resource-capped recheck](../benchmarks/results/2026-12-26-m5-node-adapter-resource-capped.md).
+The development host was shared and both reports record substantial run-to-run
+variance; this is not a dedicated-host performance claim. The more controlled
+protocol is:
 
 ```sh
-SERVER_CPUS=2 LOADGEN_CPUS=8-11 WORKLOADS=json TRIALS=5 DURATION=5s WARMUP=5s \
+SERVER_CPU_QUOTA=100% SERVER_MEMORY_MAX=512M \
+LOADGEN_CPU_QUOTA=400% LOADGEN_MEMORY_MAX=1G \
+SERVER_CPUS=2 LOADGEN_CPUS=8-11 WORKLOADS=json TRIALS=7 DURATION=5s WARMUP=5s \
   OHA=/path/to/oha SERVERS="adapter fastify" \
   benchmarks/scripts/run-baselines.sh
 ```

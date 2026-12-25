@@ -20,10 +20,14 @@ Fastify parity gate after the bridge spike and the one bounded redesign, so
 the approved fallback was invoked and the shipped adapter is pure TypeScript
 on Node's built-in HTTP server. The final five-trial pinned reference JSON run
 recorded 82,607 req/s and 1.509 ms p99 for the adapter versus 69,950 req/s and
-1.749 ms p99 for Fastify. The development host was shared and run-to-run
-variance was large; the [M5 gate report](benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
-records the bridge attempts, all fallback iterations, and the host caveat. No
-dedicated-host performance claim is published.
+1.749 ms p99 for Fastify, but a follow-up seven-trial run with explicit
+CPU/memory ceilings found parity: 71,832 vs 70,149 req/s and a paired median
+ratio of 100.3% (range 84.6%-112.0%). The 18% margin in the five-trial run is
+host variance. The development host was shared and run-to-run variance was
+large; the [M5 gate report](benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
+and [resource-capped recheck](benchmarks/results/2026-12-26-m5-node-adapter-resource-capped.md)
+record the bridge attempts, fallback iterations, ceilings, and host caveat.
+No dedicated-host performance claim is published.
 
 ## Direction
 
@@ -64,6 +68,7 @@ dedicated-host performance claim is published.
 - [M1 engine gate report](benchmarks/results/2026-12-25-m1-engine-gate.md)
 - [M4 Rust v1 gate report](benchmarks/results/2026-12-25-m4-rust-v1-gate.md)
 - [M5 Node adapter gate report](benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
+- [M5 Node adapter resource-capped recheck](benchmarks/results/2026-12-26-m5-node-adapter-resource-capped.md)
 - [Changelog](CHANGELOG.md)
 
 ## Workspace
