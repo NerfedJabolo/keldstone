@@ -62,9 +62,10 @@ pub use middleware::{CompressionConfig, CorsConfig, RequestId, RequestIdConfig, 
 pub use raw::{RawCtx, RawHandler, RawRequest};
 pub use response::{Created, IntoResponse, Json, NoContent};
 pub use rustify_core::{
-    FromInput, Input, InputBody, InputContract, InputError, InputField, JsonSchemaDocument,
-    PathParams, PatternError, ProblemDetails, QueryParams, RawInput, ResponseContract,
-    RouteConflict, Scalar, ValidationErrors, ValidationIssue,
+    FromInput, Input, InputBody, InputBound, InputContract, InputError, InputField,
+    JsonSchemaDocument, LengthConstraint, NumericConstraint, PathParams, PatternError,
+    ProblemDetails, QueryParams, RawInput, ResponseContract, RouteConflict, Scalar,
+    ValidationErrors, ValidationIssue,
 };
 pub use rustify_derive::Input;
 pub use rustify_http::{
