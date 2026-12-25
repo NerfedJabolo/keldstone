@@ -1,0 +1,32 @@
+{
+  "name": "rustify-node",
+  "version": "0.1.0",
+  "description": "Node.js adapter for Rustify",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "pnpm run build && tsc -p tsconfig.typecheck.json && node --test tests/adapter.test.mjs",
+    "prepack": "pnpm run build"
+  },
+  "dependencies": {
+    "@standard-schema/spec": "^1.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.1.2",
+    "zod": "^4.6.7"
+  }
+}

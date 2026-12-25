@@ -1,6 +1,6 @@
 # ADR 0005: Node adapter boundary and bridge model
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0010 for the shipped Node adapter
 - Date: 2026-12-25
 
 ## Context
@@ -59,3 +59,12 @@ runtime while Rust keeps the sockets and protocol path.
 - A Node-native fallback adapter, if ever selected, must preserve the public
   TypeScript API even though its foundation changes.
 
+## Amendment (ADR 0010, 2026-12-25)
+
+The shipped Node adapter uses the Node-native HTTP fallback accepted in
+ADR 0010 after the N-API bridge missed the performance gate. The bridge
+requirements above (Rust-owned sockets, N-API handoff, and prebuilt native
+platform packages) describe the bridge spike, not the shipped adapter. The
+public route, validation, response, and error contract is preserved; the
+adapter now runs on `node:http` and is pure JavaScript. The Rust framework and
+its in-house engine are unchanged.

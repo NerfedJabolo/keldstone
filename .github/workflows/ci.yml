@@ -69,3 +69,24 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Generated client against Rust example server
         run: pnpm --filter rustify-client test:e2e
+
+  node-adapter:
+    name: Node adapter
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Node adapter tests
+        run: pnpm --filter rustify-node test

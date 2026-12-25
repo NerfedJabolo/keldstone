@@ -6,6 +6,7 @@ members = [
     "crates/rustify-core",
     "crates/rustify-derive",
     "crates/rustify-http",
+    "crates/rustify-node",
 ]
 exclude = ["fuzz"]
 

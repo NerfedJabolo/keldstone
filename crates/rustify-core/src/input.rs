@@ -325,6 +325,13 @@ impl QueryParams {
     pub fn push(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.entries.push((name.into(), value.into()));
     }
+
+    /// Iterate over decoded name/value pairs in received order.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+    }
 }
 
 /// Borrowed request data available to contract decoding.

@@ -1,0 +1,267 @@
+# Node.js adapter (M5)
+
+The Node.js adapter lets TypeScript-only applications use Rustify's route,
+validation, and response model. The shipped adapter runs on Node's built-in
+HTTP server (`node:http`). It is pure TypeScript/JavaScript, requires no native
+addon, and does not use the Rust engine. Rust applications continue to use the
+Rust framework and its in-house engine; the two route systems are separate.
+
+The original M5 plan used an N-API bridge. The bridge missed the Fastify parity
+gate after the bridge spike and the bounded redesign, so ADR 0004's fallback
+policy switched the shipped adapter to a Node-native HTTP foundation. The
+rejected bridge remains as an experimental benchmark artifact; see
+[ADR 0010](adr/0010-node-adapter-node-native-fallback.md) and the
+[M5 gate report](../benchmarks/results/2026-12-25-m5-node-adapter-gate.md).
+
+## Quick start
+
+```ts
+import { createServer, json } from "rustify-node";
+
+const server = createServer();
+
+server.get("/users/{id}", (ctx) =>
+  json({ id: ctx.params.id }),
+);
+
+const info = await server.listen({ host: "127.0.0.1", port: 0 });
+console.log(info.address);
+
+await server.close();
+```
+
+Routes use Rustify's pattern syntax: `{name}` captures one path segment and
+`{*name}` is a trailing catch-all. Express-style `:name` parameters are not
+recognized. Register routes before `listen()`; registration after the server
+starts throws because the route table is frozen.
+
+The package is `rustify-node` (version 0.1.0), an ESM package requiring
+Node.js 20 or later. It is pure TypeScript and has no prebuilt native binary.
+Build and test it with:
+
+```sh
+pnpm install
+pnpm --filter rustify-node test
+```
+
+CI runs the adapter tests on Node 22 and 24. The Rust workspace still contains
+the experimental bridge crate used to record the rejected spike, but the
+adapter package does not load or depend on it.
+
+## Server API
+
+`createServer(options?)` returns a server with:
+
+- `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, and
+  `route(method, path, target)`;
+- `listen({ host?, port? })`: defaults to `127.0.0.1:3000`, returns
+  `{ address, host, port }`, and rejects if the server already started;
+- `close()`: stops accepting connections and waits for active requests to
+  finish;
+- `listening`: whether the server is currently accepting connections.
+
+Methods registered with the helpers are uppercase; `route` normalizes its
+method token to uppercase. `GET` implies automatic `HEAD` and `OPTIONS`
+matching, including `Allow` behavior and `OPTIONS *`. The TypeScript router
+mirrors the Rust router's static-priority, parameter, backtracking, and
+method-resolution rules; the M5 adapter tests cover those rules. HTTP parsing,
+header limits, and connection handling are provided by Node's HTTP server.
+
+Server options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `requestTimeoutMs` | 30,000 | Deadline for a matched request; the server answers 504 and aborts `ctx.signal`. |
+| `maxInFlight` | 1,024 | Maximum matched requests being handled concurrently; excess requests receive 503. |
+| `onError` | none | Receives unexpected handler/validation failures. Responses stay sanitized. |
+
+Request bodies are buffered up to 16 MiB; a larger request receives 413
+Problem Details. The limit applies to both `Content-Length` and chunked
+bodies.
+
+## Handlers and context
+
+A handler is a function `(ctx) => result`, or an object with `params`,
+`query`, `body`, and `handler`. The context contains:
+
+- `method`, `path`;
+- `params`: decoded path values in route-pattern order;
+- `query`: decoded query values; repeated keys become arrays;
+- `body`: parsed JSON for `application/json` and `+json` content types,
+  otherwise a `Buffer`; an empty body is `undefined`;
+- `headers`: lower-case request headers built from Node's raw header pairs;
+  repeated fields become arrays;
+- `signal`: an `AbortSignal` created lazily when first accessed.
+
+Path and query decoding uses the same percent-decoding and form-query rules as
+the Rust framework, implemented in TypeScript. Handler code receives
+already-decoded strings. JSON body parsing also happens in TypeScript;
+malformed JSON produces a 400 Problem Details response with pointer `#/body`
+and code `invalid_json`.
+
+`headers` and `signal` are materialized lazily. A handler that does not read
+them does not pay for building them.
+
+### Standard Schema validation
+
+Any Standard Schema v1 validator (for example Zod) can be supplied for
+`params`, `query`, and `body`:
+
+```ts
+import { z } from "zod";
+import { createServer, json } from "rustify-node";
+
+const server = createServer();
+server.get("/users/{id}", {
+  params: z.object({ id: z.coerce.number().int() }),
+  query: z.object({ verbose: z.coerce.boolean().optional() }),
+  handler: (ctx) => json({
+    id: ctx.params.id,
+    verbose: ctx.query.verbose,
+  }),
+});
+```
+
+`ctx.params`, `ctx.query`, and `ctx.body` infer the validator output types.
+With only the function shorthand they are raw types: `Record<string, string>`,
+`Record<string, string | string[]>`, and `unknown`.
+
+Validation runs in TypeScript; the Node adapter never interprets Standard
+Schema. All configured validators run and their issues are combined. Issues use
+the same Problem Details shape as Rust:
+
+```json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "errors": [
+    {
+      "pointer": "#/query/limit",
+      "code": "invalid",
+      "message": "Too small"
+    }
+  ]
+}
+```
+
+The adapter maps validator issue paths into `#/params`, `#/query`, or
+`#/body`; validator-specific issue codes are not preserved, so every issue uses
+the stable code `invalid`. Validator output replaces the raw context values.
+Schema validation may be synchronous or asynchronous. Body validators receive
+the parsed JSON value (or the raw Buffer for non-JSON bodies).
+
+## Responses and errors
+
+A handler may return:
+
+- `undefined`: `204 No Content`;
+- a string: UTF-8 `text/plain`;
+- a `Buffer` or `Uint8Array`: `application/octet-stream`;
+- any other JSON-serializable value: `application/json`;
+- a helper result from `json`, `text`, `raw`, `empty`, `redirect`, or
+  `problem`.
+
+The helpers accept a status and headers where applicable:
+
+```ts
+import { empty, json, problem, raw, redirect, text } from "rustify-node";
+
+json({ ok: true }, { status: 201, headers: { "x-custom": "yes" } });
+text("hello");
+raw(Buffer.from("bytes"));
+empty();
+redirect("/new-location", 301);
+problem(409, "Conflict", "already exists");
+```
+
+Response statuses must be integers from 200 to 599. Header names and values
+are validated before they reach the Node transport. Transport-owned headers
+(`Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Date`,
+`Trailer`, and `Upgrade`) are supplied by Node rather than the handler. A
+handler can throw `HttpError(status, title, detail?)` to produce a Problem
+Details response. Other thrown values produce a sanitized 500 Problem Details
+response and are passed to `onError` when configured.
+
+The adapter produces the shared Problem Details shape for:
+
+- `404 Not Found` for an unmatched path;
+- `405 Method Not Allowed` and `Allow` for a known path with another method;
+- `413 Payload Too Large` when the buffered body exceeds 16 MiB;
+- `503 Service Unavailable` when the in-flight bound is saturated;
+- `504 Gateway Timeout` when the request deadline expires.
+
+## Timeouts, cancellation, and backpressure
+
+A matched request receives a deadline from `requestTimeoutMs`. When it expires,
+the adapter aborts the lazily created `AbortSignal` and answers 504 unless a
+response has already been sent. Handlers should observe `ctx.signal` for long
+asynchronous work to stop promptly. A synchronous handler blocks Node's main
+thread and therefore cannot observe cancellation until it returns.
+
+When a handler first accesses `ctx.signal`, the adapter installs listeners for
+client abort and response close. A client disconnect then marks the request
+aborted and aborts that signal. Peer FIN after a complete request is not
+treated as an abort because it may be a half-close while the client still
+waits for the response ([ADR 0006](adr/0006-peer-disconnect.md)); reset and
+abort detection is provided by Node's HTTP connection handling. If the handler
+never accesses `ctx.signal`, there is no handler-visible cancellation event.
+This fallback is stronger than the rejected bridge for resets and aborted
+requests, but it is still not a general-purpose cancellation runtime.
+
+`maxInFlight` bounds matched requests being handled concurrently. A request
+that arrives while the bound is full receives 503 Problem Details. The adapter
+does not queue JavaScript handlers behind a native queue; Node's event loop
+and socket layer provide the surrounding scheduling.
+
+## Performance gate
+
+The gate compares the public adapter's reference JSON workload with the
+recorded Fastify 5 baseline on the same reference bytes, host, and harness.
+The M5 gate followed the ADR 0004 fallback path:
+
+- the raw N-API bridge and the first TypeScript wrapper missed the gate;
+- the bounded bridge redesign (direct Promise return instead of the
+  `complete` call) also missed;
+- the adapter was moved to the Node-native foundation accepted in
+  [ADR 0010](adr/0010-node-adapter-node-native-fallback.md).
+
+The final measurements, including the bridge attempts and the Node-native
+target-path optimizations, are recorded in the
+[M5 gate report](../benchmarks/results/2026-12-25-m5-node-adapter-gate.md).
+The final five-trial pinned run recorded 82,607 req/s and 1.509 ms p99 for the
+adapter against 69,950 req/s and 1.749 ms p99 for Fastify on the reference
+JSON workload. The development host was shared and the report records
+substantial run-to-run variance; this is a gate result, not a dedicated-host
+performance claim. The reference run uses the pinned protocol:
+
+```sh
+SERVER_CPUS=2 LOADGEN_CPUS=8-11 WORKLOADS=json TRIALS=5 DURATION=5s WARMUP=5s \
+  OHA=/path/to/oha SERVERS="adapter fastify" \
+  benchmarks/scripts/run-baselines.sh
+```
+
+Set `RUSTIFY_NODE_ASYNC_HANDLERS=0` to measure the synchronous handler path.
+The experimental `bridge` server uses `RUSTIFY_NODE_ASYNC_HANDOFF=1` to return
+Promises; it is not shipped with the adapter.
+
+## Packaging
+
+`rustify-node` is an ESM package for Node.js 20 or later. Its npm payload is
+the compiled `dist` directory. There is no native binary, no N-API dependency,
+and no platform-package matrix to publish. This replaces the bridge plan's
+prebuilt-binary requirement; see ADR 0010.
+
+## Current limitations
+
+- Request and response bodies are buffered; streaming responses are deferred.
+- The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
+  limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
+  do not carry over to this adapter.
+- TLS and HTTP/2 are not part of M5.
+- Routes are not generated into TypeScript clients; generated clients cover
+  Rust-defined routes first.
+- Validator-specific issue codes and formats are not reinterpreted; all
+  validation issues use the code `invalid`, with messages and pointers kept.
+- The experimental N-API bridge in `crates/rustify-node` is not a supported
+  shipping surface.

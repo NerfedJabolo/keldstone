@@ -15,7 +15,15 @@ configuration.
   the raw `Service` seam, with the same fixture routes and no framework router
   or typed context.
 - `benchmarks/node/fastify_baseline.mjs`: an idiomatic Fastify 5 server. This
-  is the baseline for the future Node adapter.
+  is the baseline for the Node adapter gate.
+- `benchmarks/node/rustify_node_baseline.mjs`: the experimental raw N-API
+  bridge with prebuilt response objects, retained from the M5 bridge spike.
+  It is not part of the shipped adapter. Build the addon with
+  `node benchmarks/node/build-bridge-addon.mjs`.
+- `benchmarks/node/rustify_adapter_baseline.mjs`: the public `rustify-node`
+  TypeScript adapter on its Node-native HTTP fallback. Handlers are
+  asynchronous by default to match the Fastify baseline;
+  `RUSTIFY_NODE_ASYNC_HANDLERS=0` measures the synchronous handler path.
 
 All three expose:
 
@@ -32,6 +40,11 @@ The Rustify engine baseline uses default `ServerConfig` limits, timeouts, and
 one task per connection over the in-house parser/writer; it performs the same
 hand-written route matching and copies echoed bodies because raw responses are
 owned.
+The raw bridge exposes the route bytes through the Rust engine and a Node
+main-thread dispatch. The shipped TypeScript adapter exposes the same route
+bytes on Node's built-in HTTP server. Both use Rustify's `{id}` route syntax;
+Fastify uses its `:id` syntax internally.
+
 Fastify uses its default HTTP/1.1 server, a `*` content-type parser for raw
 echo bodies, and a 16 MiB body limit. Differences in framework defaults are
 part of what the baselines represent; the configuration is recorded so the
@@ -56,7 +69,8 @@ The script:
 
 1. Builds the hyper and Rustify engine baselines in release mode.
 2. Installs the Fastify baseline from the frozen pnpm lockfile when Fastify is
-   selected.
+   selected, builds the experimental N-API addon only when the `bridge` server
+   is selected, and builds the TypeScript adapter when `adapter` is selected.
 3. Runs trials with servers interleaved: only one server is resident at a time,
    but the order rotates every trial so time-varying background load does not
    always favor the same server.
@@ -74,9 +88,13 @@ Workloads run in this order: `static`, `static-close` (keep-alive disabled),
 `hyper rustify fastify`.
 
 Useful environment overrides: `DURATION`, `CONNECTIONS`, `TRIALS`, `WARMUP`,
+`WORKLOADS` (whitespace-separated subset of the reference workloads),
 `SERVER_CPUS`, `LOADGEN_CPUS`, `SERVER_WORKERS`, `OHA_WORKERS`, `HYPER_ADDR`,
 `RUSTIFY_ADDR`, `FASTIFY_ADDR`, `SERVERS`, `RESULTS_DIR`, `REQUEST_TIMEOUT`.
-For an engine-only gate, use `SERVERS="hyper rustify"`.
+For an engine-only gate, use `SERVERS="hyper rustify"`. For the M5 Node
+adapter gate, use `SERVERS="adapter fastify"` and `WORKLOADS=json`; the
+`bridge` server measures the rejected raw handoff without the public
+TypeScript wrapper.
 
 `SERVER_CPUS` and `LOADGEN_CPUS` use `taskset -c` CPU-list syntax. Worker
 overrides set `TOKIO_WORKER_THREADS` for the Rust servers and
@@ -91,6 +109,25 @@ OHA=/path/to/oha SERVERS="hyper rustify" TRIALS=3 DURATION=5s WARMUP=5s \
 The host used for the recorded development measurements had no privileged CPU
 isolation or frequency controls, so pinned/warmed runs are still not a
 substitute for a dedicated host.
+
+Run the Node adapter gate with:
+
+```sh
+OHA=/path/to/oha SERVERS="adapter fastify" TRIALS=3 DURATION=5s WARMUP=5s \
+  benchmarks/scripts/run-baselines.sh
+```
+
+The recorded M5 reference run used the pinned protocol:
+
+```sh
+SERVER_CPUS=2 LOADGEN_CPUS=8-11 WORKLOADS=json TRIALS=5 DURATION=5s WARMUP=5s \
+  OHA=/path/to/oha SERVERS="adapter fastify" \
+  benchmarks/scripts/run-baselines.sh
+```
+
+Set `RUSTIFY_NODE_ASYNC_HANDLERS=0` to measure the synchronous handler path.
+When using the raw `bridge` server, set `RUSTIFY_NODE_ASYNC_HANDOFF=1` to
+return Promises instead of synchronous responses.
 
 ## Differential checks
 
@@ -133,3 +170,4 @@ The performance gates and fallback rules are defined in
 - [2026-12-25 M0 baselines](results/2026-12-25-m0-baselines.md)
 - [2026-12-25 M1 engine gate](results/2026-12-25-m1-engine-gate.md)
 - [2026-12-25 M4 Rust v1 gate](results/2026-12-25-m4-rust-v1-gate.md)
+- [2026-12-25 M5 Node adapter gate](results/2026-12-25-m5-node-adapter-gate.md)

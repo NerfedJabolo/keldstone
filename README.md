@@ -6,27 +6,40 @@ an optional TypeScript path: generated typed clients, followed by a Node.js
 adapter for TypeScript-only servers.
 
 The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
-the M3 generated TypeScript client, and the M4 Rust v1 hardening are
-implemented. The Rust crates and `rustify-client` package are at **1.0.0**.
+the M3 generated TypeScript client, the M4 Rust v1 hardening, and the M5 Node
+adapter are implemented. The Rust crates and `rustify-client` package are at
+**1.0.0**; `rustify-node` is **0.1.0**.
 The in-house engine was retained after the bounded optimization pass: pinned
 CPU-cost probes did not establish a reliable performance miss, but the
 dedicated-host throughput/p99 parity gate could not be certified on this shared
 development host. No performance-parity claim is published; see the
-[M4 gate report](benchmarks/results/2026-12-25-m4-rust-v1-gate.md). The M5 Node
-adapter is next.
+[M4 gate report](benchmarks/results/2026-12-25-m4-rust-v1-gate.md).
+
+The Node adapter originally targeted an N-API bridge. The bridge missed the
+Fastify parity gate after the bridge spike and the one bounded redesign, so
+the approved fallback was invoked and the shipped adapter is pure TypeScript
+on Node's built-in HTTP server. The final five-trial pinned reference JSON run
+recorded 82,607 req/s and 1.509 ms p99 for the adapter versus 69,950 req/s and
+1.749 ms p99 for Fastify. The development host was shared and run-to-run
+variance was large; the [M5 gate report](benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
+records the bridge attempts, all fallback iterations, and the host caveat. No
+dedicated-host performance claim is published.
 
 ## Direction
 
-- **Rust first.** The server, router, contracts, validation, and protocol
-  engine live in Rust. The Node adapter is optional and lives outside the
-  core's dependency graph.
+- **Rust first.** For Rust applications, the server, router, contracts,
+  validation, and protocol engine live in Rust. The optional Node adapter is
+  a separate Node-native TypeScript surface outside the core's dependency
+  graph.
 - **Performance is a requirement, not a slogan.** Framework overhead is
   measured against recorded baselines. Allocation budgets and load benchmarks
   are part of the delivery gates.
 - **Implementations are replaceable.** The in-house engine, zero-copy paths,
-  and Node bridge are bets. If a bet does not pay off after a bounded
-  optimization pass, the fallback policy replaces the bottleneck with a
-  proven foundation instead of extending effort indefinitely.
+  and the original N-API Node bridge were bets. The bridge missed its parity
+  gate and was replaced by a Node-native fallback; the in-house engine was
+  retained after its bounded optimization pass. The fallback policy replaces a
+  bottleneck with a proven foundation instead of extending effort
+  indefinitely.
 - **HTTP/1.1 cleartext first.** HTTP/2 and TLS come after the Rust and
   TypeScript milestones. First-release deployments are expected behind a
   TLS-terminating proxy.
@@ -41,12 +54,16 @@ adapter is next.
 - [ADR 0006: Peer disconnect, half-close, and handler cancellation](docs/adr/0006-peer-disconnect.md)
 - [ADR 0007: Schema metadata lowering and the TypeScript client](docs/adr/0007-schema-metadata-and-client.md)
 - [ADR 0008: Rust v1 constraints, built-ins, and gate disposition](docs/adr/0008-rust-v1-hardening.md)
+- [ADR 0009: Node adapter handoff and validation boundary](docs/adr/0009-node-adapter-handoff.md) (superseded by ADR 0010)
+- [ADR 0010: Node adapter Node-native HTTP fallback](docs/adr/0010-node-adapter-node-native-fallback.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [Rust framework guide](docs/framework.md)
 - [Typed TypeScript client guide](docs/client.md)
+- [Node.js adapter guide](docs/node-adapter.md)
 - [Benchmarks](benchmarks/README.md)
 - [M1 engine gate report](benchmarks/results/2026-12-25-m1-engine-gate.md)
 - [M4 Rust v1 gate report](benchmarks/results/2026-12-25-m4-rust-v1-gate.md)
+- [M5 Node adapter gate report](benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
 - [Changelog](CHANGELOG.md)
 
 ## Workspace
@@ -57,7 +74,9 @@ adapter is next.
 | `crates/rustify-core` | Router, typed input contracts, validation, and Problem Details |
 | `crates/rustify` | Public facade: context, guards/layers, handlers, and server lifecycle |
 | `crates/rustify-derive` | Input contract decode and schema metadata derive |
+| `crates/rustify-node` | Experimental N-API bridge from the M5 Node adapter spike |
 | `packages/client` | `rustify-client` fetch runtime and `rustify-client-gen` TypeScript generator |
+| `packages/node` | `rustify-node` Node-native TypeScript adapter and Standard Schema validation |
 | `benchmarks` | Baseline servers and benchmark tooling |
 | `fuzz` | Coverage-guided targets for request heads, chunked bodies, queries, and routes |
 | `docs` | ADRs, protocol scope, and recorded results |
@@ -76,6 +95,7 @@ cargo check -p rustify-http --features fuzz
 pnpm install
 pnpm --filter rustify-client test
 pnpm --filter rustify-client test:e2e
+pnpm --filter rustify-node test
 ```
 
 Coverage-guided fuzzing uses the standalone `fuzz/` crate; see

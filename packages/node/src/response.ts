@@ -1,0 +1,342 @@
+import { Buffer } from "node:buffer";
+
+declare const responseBrand: unique symbol;
+
+/** One response header field. */
+export interface HeaderEntry {
+  name: string;
+  value: string;
+}
+
+/** A response header value accepted by the route response helpers. */
+export type HeaderValue = string | number | readonly (string | number)[];
+
+/** Response headers accepted by the route response helpers. */
+export type ResponseHeaders = Record<string, HeaderValue>;
+
+/** Options for a route response helper. */
+export interface ResponseOptions {
+  status?: number;
+  headers?: ResponseHeaders;
+}
+
+/** One validation issue in a Problem Details `errors` array. */
+export interface ValidationIssue {
+  pointer: string;
+  code: string;
+  message: string;
+}
+
+/** An opaque response descriptor returned by the response helpers. */
+export interface RouteResponse {
+  readonly [responseBrand]: true;
+}
+
+interface InternalResponse {
+  status: number;
+  headers: HeaderEntry[];
+  body?: Buffer;
+  writeHeaders: Record<string, string | string[]>;
+}
+
+/** Headers owned by the HTTP transport rather than route handlers. */
+export const RESERVED_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
+  "connection",
+  "content-length",
+  "date",
+  "keep-alive",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+const responses = new WeakSet<object>();
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
+
+/**
+ * Whether a value is a response descriptor created by a helper. Only objects
+ * returned by this module are recognized; plain objects are JSON values.
+ */
+export function isRouteResponse(value: unknown): value is RouteResponse {
+  return typeof value === "object" && value !== null && responses.has(value);
+}
+
+function validateStatus(status: number): void {
+  if (!Number.isInteger(status) || status < 200 || status > 599) {
+    throw new RangeError(
+      `response status must be an integer from 200 to 599, got ${status}`,
+    );
+  }
+}
+
+function validateHeaderName(name: string): void {
+  if (!HEADER_NAME.test(name)) {
+    throw new TypeError(`invalid response header name ${JSON.stringify(name)}`);
+  }
+}
+
+function validateHeaderValue(value: string): void {
+  if (!HEADER_VALUE.test(value)) {
+    throw new TypeError(
+      "response header values must contain only visible ASCII, spaces, or tabs",
+    );
+  }
+}
+
+function normalizeHeaders(headers: ResponseHeaders | undefined): HeaderEntry[] {
+  const entries: HeaderEntry[] = [];
+  if (headers === undefined) {
+    return entries;
+  }
+  for (const [name, raw] of Object.entries(headers)) {
+    validateHeaderName(name);
+    const values = Array.isArray(raw) ? raw : [raw];
+    for (const candidate of values) {
+      const value = String(candidate);
+      validateHeaderValue(value);
+      entries.push({ name, value });
+    }
+  }
+  return entries;
+}
+
+function makeResponse(
+  status: number,
+  headers: HeaderEntry[],
+  body: Buffer | undefined,
+  defaults: Readonly<Record<string, string>> = {},
+): RouteResponse {
+  validateStatus(status);
+  for (const [name, value] of Object.entries(defaults)) {
+    if (
+      !headers.some(
+        (entry) => entry.name.toLowerCase() === name.toLowerCase(),
+      )
+    ) {
+      headers.push({ name, value });
+    }
+  }
+  const groups = new Map<string, string[]>();
+  for (const header of headers) {
+    const name = header.name.toLowerCase();
+    if (RESERVED_RESPONSE_HEADERS.has(name)) {
+      continue;
+    }
+    const existing = groups.get(name);
+    if (existing === undefined) {
+      groups.set(name, [header.value]);
+    } else {
+      existing.push(header.value);
+    }
+  }
+  const writeHeaders = Object.create(null) as Record<
+    string,
+    string | string[]
+  >;
+  for (const [name, values] of groups) {
+    writeHeaders[name] = values.length === 1 ? values[0] : values;
+  }
+  if (status !== 204 && status !== 205 && status !== 304) {
+    writeHeaders["content-length"] = String(body?.length ?? 0);
+  }
+  const response: InternalResponse = { status, headers, writeHeaders };
+  if (body !== undefined) {
+    response.body = body;
+  }
+  responses.add(response);
+  return response as unknown as RouteResponse;
+}
+
+/** Return a JSON response. The default status is 200. */
+export function json(value: unknown, options: ResponseOptions = {}): RouteResponse {
+  const serialized = JSON.stringify(value);
+  if (serialized === undefined) {
+    throw new TypeError("JSON response value is not serializable");
+  }
+  return makeResponse(
+    options.status ?? 200,
+    normalizeHeaders(options.headers),
+    Buffer.from(serialized, "utf8"),
+    { "content-type": "application/json" },
+  );
+}
+
+/** Return a UTF-8 text response. The default status is 200. */
+export function text(value: string, options: ResponseOptions = {}): RouteResponse {
+  return makeResponse(
+    options.status ?? 200,
+    normalizeHeaders(options.headers),
+    Buffer.from(value, "utf8"),
+    { "content-type": "text/plain; charset=utf-8" },
+  );
+}
+
+/** Return a binary response. The default status is 200. */
+export function raw(
+  value: Uint8Array,
+  options: ResponseOptions = {},
+): RouteResponse {
+  const body = Buffer.isBuffer(value) ? value : Buffer.from(value);
+  return makeResponse(
+    options.status ?? 200,
+    normalizeHeaders(options.headers),
+    body,
+    { "content-type": "application/octet-stream" },
+  );
+}
+
+/** Return a bodyless response. The default status is 204. */
+export function empty(status = 204, headers?: ResponseHeaders): RouteResponse {
+  return makeResponse(status, normalizeHeaders(headers), undefined);
+}
+
+/** Return a redirect response. The default status is 302. */
+export function redirect(
+  location: string,
+  status = 302,
+  headers?: ResponseHeaders,
+): RouteResponse {
+  if (status < 300 || status > 399) {
+    throw new RangeError(`redirect status must be from 300 to 399, got ${status}`);
+  }
+  validateHeaderValue(location);
+  const entries = normalizeHeaders(headers).filter(
+    (entry) => entry.name.toLowerCase() !== "location",
+  );
+  entries.unshift({ name: "location", value: location });
+  return makeResponse(status, entries, undefined);
+}
+
+function problemResponse(
+  status: number,
+  title: string,
+  detail: string | undefined,
+  errors: readonly ValidationIssue[] | undefined,
+  extraHeaders?: ResponseHeaders,
+): RouteResponse {
+  if (!Number.isInteger(status) || status < 400 || status > 599) {
+    throw new RangeError(
+      `problem status must be an integer from 400 to 599, got ${status}`,
+    );
+  }
+  const body: Record<string, unknown> = {
+    type: "about:blank",
+    title,
+    status,
+  };
+  if (detail !== undefined) {
+    body.detail = detail;
+  }
+  if (errors !== undefined) {
+    body.errors = errors;
+  }
+  return makeResponse(
+    status,
+    normalizeHeaders(extraHeaders),
+    Buffer.from(JSON.stringify(body), "utf8"),
+    { "content-type": "application/problem+json" },
+  );
+}
+
+/** Return an RFC 9457 Problem Details response. */
+export function problem(
+  status: number,
+  title: string,
+  detail?: string,
+): RouteResponse {
+  return problemResponse(status, title, detail, undefined);
+}
+
+/** Internal: build a Problem Details response with additional headers. */
+export function problemWithHeaders(
+  status: number,
+  title: string,
+  detail: string | undefined,
+  headers: ResponseHeaders,
+): RouteResponse {
+  return problemResponse(status, title, detail, undefined, headers);
+}
+
+/** Build the shared validation Problem Details shape for input failures. */
+export function validationProblem(
+  issues: readonly ValidationIssue[],
+): RouteResponse {
+  return problemResponse(400, "Bad Request", undefined, issues);
+}
+
+/** The fields of a helper-built response, for the HTTP transport. */
+export interface ResponseParts {
+  readonly status: number;
+  readonly headers: readonly HeaderEntry[];
+  readonly body?: Buffer;
+  readonly writeHeaders: Record<string, string | string[]>;
+}
+
+/** Internal: read the response descriptor fields without exposing them publicly. */
+export function responseParts(response: RouteResponse): ResponseParts {
+  return response as unknown as ResponseParts;
+}
+
+/**
+ * An error a handler can throw to return a controlled Problem Details
+ * response without constructing a helper value.
+ */
+export class HttpError extends Error {
+  readonly status: number;
+  readonly title: string;
+  readonly detail?: string;
+
+  constructor(status: number, title: string, detail?: string) {
+    super(title);
+    if (!Number.isInteger(status) || status < 400 || status > 599) {
+      throw new RangeError(
+        `HttpError status must be an integer from 400 to 599, got ${status}`,
+      );
+    }
+    this.name = "HttpError";
+    this.status = status;
+    this.title = title;
+    this.detail = detail;
+  }
+}
+
+/** Convert a handler's ordinary return value to a response descriptor. */
+export function toRouteResponse(value: unknown): RouteResponse {
+  if (isRouteResponse(value)) {
+    return value;
+  }
+  if (value === undefined) {
+    return empty();
+  }
+  if (typeof value === "string") {
+    return text(value);
+  }
+  if (Buffer.isBuffer(value)) {
+    return raw(value);
+  }
+  if (value instanceof Uint8Array) {
+    return raw(value);
+  }
+  return json(value);
+}
+
+/**
+ * Convert a thrown handler error to a response. Unknown errors are sanitized
+ * to a generic 500 Problem Details response.
+ */
+export function errorResponse(error: unknown): RouteResponse {
+  if (error instanceof HttpError) {
+    return problem(error.status, error.title, error.detail);
+  }
+  return problem(500, "Internal Server Error");
+}
+
+/** Whether an unknown value looks like a handler promise. */
+export function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}

@@ -20,7 +20,10 @@ REQUEST_TIMEOUT="${REQUEST_TIMEOUT:-30s}"
 HYPER_ADDR="${HYPER_ADDR:-127.0.0.1:3001}"
 FASTIFY_ADDR="${FASTIFY_ADDR:-127.0.0.1:3002}"
 RUSTIFY_ADDR="${RUSTIFY_ADDR:-127.0.0.1:3003}"
+ADAPTER_ADDR="${ADAPTER_ADDR:-127.0.0.1:3004}"
+BRIDGE_ADDR="${BRIDGE_ADDR:-127.0.0.1:3005}"
 SERVERS="${SERVERS:-hyper rustify fastify}"
+WORKLOADS="${WORKLOADS:-static static-close param json echo-1k echo-64k}"
 WARMUP="${WARMUP:-0s}"
 SERVER_CPUS="${SERVER_CPUS:-}"
 LOADGEN_CPUS="${LOADGEN_CPUS:-}"
@@ -38,9 +41,19 @@ has_server() {
 
 for server in $SERVERS; do
     case "$server" in
-        hyper | rustify | fastify) ;;
+        hyper | rustify | fastify | bridge | adapter) ;;
         *)
             echo "error: unknown server '$server' in SERVERS" >&2
+            exit 1
+            ;;
+    esac
+done
+
+for workload in $WORKLOADS; do
+    case "$workload" in
+        static | static-close | param | json | echo-1k | echo-64k) ;;
+        *)
+            echo "error: unknown workload '$workload' in WORKLOADS" >&2
             exit 1
             ;;
     esac
@@ -121,6 +134,22 @@ start_rustify() {
     wait_for_server "http://$RUSTIFY_ADDR/static"
 }
 
+start_bridge() {
+    local -a prefix=()
+    if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
+    "${prefix[@]}" node "$ROOT/benchmarks/node/rustify_node_baseline.mjs" "$BRIDGE_ADDR" >"$LOG_DIR/bridge.log" 2>&1 &
+    SERVER_PID=$!
+    wait_for_server "http://$BRIDGE_ADDR/static"
+}
+
+start_adapter() {
+    local -a prefix=()
+    if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
+    "${prefix[@]}" node "$ROOT/benchmarks/node/rustify_adapter_baseline.mjs" "$ADAPTER_ADDR" >"$LOG_DIR/adapter.log" 2>&1 &
+    SERVER_PID=$!
+    wait_for_server "http://$ADAPTER_ADDR/static"
+}
+
 stop_server() {
     if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
         kill "$SERVER_PID" 2>/dev/null || true
@@ -185,14 +214,30 @@ measure_trial() {
     local base_url="$2"
     local trial="$3"
 
-    run_workload "$label" "$trial" "static" "$base_url/static"
-    run_workload "$label" "$trial" "static-close" "$base_url/static" --disable-keepalive
-    run_workload "$label" "$trial" "param" "$base_url/users/42"
-    run_workload "$label" "$trial" "json" "$base_url/json"
-    run_workload "$label" "$trial" "echo-1k" "$base_url/echo" \
-        -m POST -T application/octet-stream -D "$PAYLOAD_DIR/echo-1k.bin"
-    run_workload "$label" "$trial" "echo-64k" "$base_url/echo" \
-        -m POST -T application/octet-stream -D "$PAYLOAD_DIR/echo-64k.bin"
+    for workload in $WORKLOADS; do
+        case "$workload" in
+            static)
+                run_workload "$label" "$trial" "static" "$base_url/static"
+                ;;
+            static-close)
+                run_workload "$label" "$trial" "static-close" "$base_url/static" --disable-keepalive
+                ;;
+            param)
+                run_workload "$label" "$trial" "param" "$base_url/users/42"
+                ;;
+            json)
+                run_workload "$label" "$trial" "json" "$base_url/json"
+                ;;
+            echo-1k)
+                run_workload "$label" "$trial" "echo-1k" "$base_url/echo" \
+                    -m POST -T application/octet-stream -D "$PAYLOAD_DIR/echo-1k.bin"
+                ;;
+            echo-64k)
+                run_workload "$label" "$trial" "echo-64k" "$base_url/echo" \
+                    -m POST -T application/octet-stream -D "$PAYLOAD_DIR/echo-64k.bin"
+                ;;
+        esac
+    done
 }
 
 head -c 1024 /dev/zero | tr '\0' 'a' >"$PAYLOAD_DIR/echo-1k.bin"
@@ -202,9 +247,19 @@ echo "Building benchmark servers..."
 cargo build --manifest-path "$ROOT/Cargo.toml" --release -p rustify-benchmarks \
     --bin hyper-baseline --bin rustify-engine-baseline >/dev/null
 
-if has_server fastify; then
-    echo "Installing Fastify baseline dependencies..."
+if has_server fastify || has_server bridge || has_server adapter; then
+    echo "Installing JavaScript dependencies..."
     (cd "$ROOT" && pnpm install --frozen-lockfile --reporter=silent)
+fi
+
+if has_server bridge; then
+    echo "Building experimental Rustify N-API bridge..."
+    (cd "$ROOT" && node benchmarks/node/build-bridge-addon.mjs >/dev/null)
+fi
+
+if has_server adapter; then
+    echo "Building Rustify Node adapter..."
+    (cd "$ROOT" && pnpm --filter rustify-node build >/dev/null)
 fi
 
 {
@@ -221,8 +276,13 @@ fi
     echo "oha: $("$OHA" --version)"
     echo "hyper: 1.13.1"
     echo "rustify: engine baseline from the current workspace"
+    echo "bridge: experimental raw N-API bridge baseline (prebuilt responses)"
+    echo "adapter: Node-native TypeScript adapter public API baseline"
+    echo "node_handlers: ${RUSTIFY_NODE_ASYNC_HANDLERS:-async}"
+    echo "node_bridge_handoff: ${RUSTIFY_NODE_ASYNC_HANDOFF:-sync}"
     echo "fastify: $(node -p "require('$ROOT/benchmarks/node/node_modules/fastify/package.json').version" 2>/dev/null || echo unknown)"
     echo "servers: $SERVERS"
+    echo "workloads: $WORKLOADS"
     echo "warmup: $WARMUP"
     echo "server_cpus: ${SERVER_CPUS:-unpinned}"
     echo "loadgen_cpus: ${LOADGEN_CPUS:-unpinned}"
@@ -263,6 +323,16 @@ for trial in $(seq 1 "$TRIALS"); do
                 start_fastify
                 warmup_server fastify "http://$FASTIFY_ADDR"
                 measure_trial fastify "http://$FASTIFY_ADDR" "$trial"
+                ;;
+            bridge)
+                start_bridge
+                warmup_server bridge "http://$BRIDGE_ADDR"
+                measure_trial bridge "http://$BRIDGE_ADDR" "$trial"
+                ;;
+            adapter)
+                start_adapter
+                warmup_server adapter "http://$ADAPTER_ADDR"
+                measure_trial adapter "http://$ADAPTER_ADDR" "$trial"
                 ;;
         esac
         stop_server

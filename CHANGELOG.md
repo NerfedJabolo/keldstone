@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased — M5 Node adapter
+
+### Added
+
+- `rustify-node` 0.1.0: TypeScript-only server API with `createServer`, route
+  helpers, Standard Schema validation for params/query/body, typed contexts,
+  response helpers, `HttpError`, Problem Details output, request deadlines,
+  bounded in-flight handling, and client-disconnect signal cancellation.
+- A TypeScript router that mirrors Rustify's static-priority, parameter,
+  catch-all, backtracking, automatic HEAD, and automatic OPTIONS rules.
+- Node-native adapter tests covering routing, validation, response/error
+  shapes, timeouts, saturation, and disconnect cancellation. CI runs them on
+  Node 22 and 24.
+- Benchmark harness support for selecting reference workloads with
+  `WORKLOADS` and an isolated build helper for the experimental N-API bridge.
+
+### Changed
+
+- The N-API bridge missed the Fastify reference JSON gate after the bridge
+  spike and the one bounded redesign. The shipped adapter now uses the
+  Node-native HTTP fallback accepted in ADR 0010, behind the same TypeScript
+  API. The package no longer loads a native addon and has no prebuilt platform
+  binary requirement.
+- Requests and responses remain buffered; request bodies are limited to
+  16 MiB. HTTP parsing, header limits, and connection behavior are Node's
+  rather than the in-house Rust engine's. The Rust framework is unchanged.
+
+### Verification
+
+- `pnpm --filter rustify-node test` passes all adapter tests and the type
+  consumer check.
+- The final five-trial pinned reference JSON gate recorded 82,607 req/s and
+  1.509 ms p99 for the adapter against Fastify's 69,950 req/s and 1.749 ms
+  p99. The shared development host produced large run-to-run variance; the
+  [M5 gate report](benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
+  records the bridge misses, fallback iterations, and that limitation.
+
+### Known limitations
+
+- The adapter is buffered and single-process; streaming, TLS, and HTTP/2 are
+  not part of M5.
+- The experimental `crates/rustify-node` bridge is not a supported shipping
+  surface.
+
 ## 1.0.0 — 2026-12-25
 
 Rust v1 hardening milestone. The Rust crates and `rustify-client` are version

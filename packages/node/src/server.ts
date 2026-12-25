@@ -1,0 +1,1181 @@
+import { Buffer, isUtf8 } from "node:buffer";
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
+
+import type { StandardSchemaV1 } from "@standard-schema/spec";
+
+import {
+  empty,
+  errorResponse,
+  HttpError,
+  isPromiseLike,
+  problem,
+  problemWithHeaders,
+  responseParts,
+  toRouteResponse,
+  validationProblem,
+} from "./response.js";
+import type { RouteResponse } from "./response.js";
+import {
+  expandAllowedMethods,
+  parsePattern,
+  Router,
+  RouteConflictError,
+  RoutePatternError,
+} from "./router.js";
+import type { ParsedPattern } from "./router.js";
+import {
+  addValue,
+  decodePathParams,
+  parseQuery,
+  parseTarget,
+} from "./target.js";
+import type {
+  Handler,
+  HandlerResult,
+  IncomingHeaders,
+  RouteContext,
+  RouteOptions,
+} from "./types.js";
+import {
+  isStandardSchema,
+  validateRouteInputs,
+  type SchemaSet,
+} from "./validation.js";
+
+/** Per-server options. */
+export interface ServerOptions {
+  /** Request budget in milliseconds. Defaults to 30,000. */
+  requestTimeoutMs?: number;
+  /** Maximum requests queued or running in Node. Defaults to 1024. */
+  maxInFlight?: number;
+  /** Called for unexpected handler and validation failures. */
+  onError?: (error: unknown) => void;
+}
+
+/** Options for `Server.listen()`. */
+export interface ListenOptions {
+  host?: string;
+  port?: number;
+}
+
+/** The bound address returned by `Server.listen()`. */
+export interface ListenResult {
+  address: string;
+  host: string;
+  port: number;
+}
+
+type InternalHandler = (
+  context: RouteContext<unknown, unknown, unknown>,
+) => HandlerResult;
+
+interface InternalRoute extends SchemaSet {
+  method: string;
+  path: string;
+  paramNames: string[];
+  handler: InternalHandler;
+  hasSchemas: boolean;
+}
+
+interface RequestState {
+  aborted: boolean;
+  controller?: AbortController;
+  finished: boolean;
+  method: string;
+  response: ServerResponse;
+  deadline: number;
+}
+
+interface ParsedBody {
+  value?: unknown;
+  error?: RouteResponse;
+}
+
+const METHOD_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const EMPTY_HEADERS: IncomingHeaders = Object.freeze({});
+const BODY_LIMIT_BYTES = 16 * 1024 * 1024;
+
+/**
+ * A TypeScript-only Rustify server. Routes are registered before `listen()`;
+ * the route table is frozen once the HTTP server starts.
+ */
+export class Server {
+  readonly #requestTimeoutMs: number;
+  readonly #maxInFlight: number;
+  readonly #onError: ((error: unknown) => void) | undefined;
+  readonly #routes: InternalRoute[] = [];
+  #listening = false;
+  #frozen = false;
+  #httpServer: HttpServer | undefined;
+  #router: Router<number> | undefined;
+  #allowedMethods: string[] = [];
+  #inFlight = 0;
+  #active = new Set<RequestState>();
+  #timeoutSweep: NodeJS.Timeout | undefined;
+  #closing: Promise<void> | undefined;
+
+  constructor(options: ServerOptions = {}) {
+    if (typeof options !== "object" || options === null) {
+      throw new TypeError("server options must be an object");
+    }
+    this.#requestTimeoutMs = normalizeTimeout(options.requestTimeoutMs);
+    this.#maxInFlight = normalizeLimit(options.maxInFlight);
+    if (options.onError !== undefined && typeof options.onError !== "function") {
+      throw new TypeError("onError must be a function");
+    }
+    this.#onError = options.onError;
+  }
+
+  /** Whether the server is currently accepting connections. */
+  get listening(): boolean {
+    return this.#listening;
+  }
+
+  /** Register a GET route. */
+  get<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    return this.#register("GET", path, target);
+  }
+
+  /** Register a POST route. */
+  post<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    return this.#register("POST", path, target);
+  }
+
+  /** Register a PUT route. */
+  put<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    return this.#register("PUT", path, target);
+  }
+
+  /** Register a PATCH route. */
+  patch<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    return this.#register("PATCH", path, target);
+  }
+
+  /** Register a DELETE route. */
+  delete<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    return this.#register("DELETE", path, target);
+  }
+
+  /** Register a HEAD route. */
+  head<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    return this.#register("HEAD", path, target);
+  }
+
+  /** Register an OPTIONS route. */
+  options<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    return this.#register("OPTIONS", path, target);
+  }
+
+  /** Register a route for an arbitrary HTTP method. */
+  route<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    method: string,
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
+      throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
+    }
+    return this.#register(method.toUpperCase(), path, target);
+  }
+
+  /**
+   * Bind the HTTP listener and start serving. The route table is frozen after
+   * this succeeds.
+   */
+  async listen(options: ListenOptions = {}): Promise<ListenResult> {
+    if (typeof options !== "object" || options === null) {
+      throw new TypeError("listen options must be an object");
+    }
+    if (this.#frozen || this.#listening) {
+      throw new Error("the server has already been started");
+    }
+    const host = options.host ?? "127.0.0.1";
+    const port = options.port ?? 3000;
+    if (typeof host !== "string" || host.length === 0) {
+      throw new TypeError("host must be a nonempty string");
+    }
+    if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+      throw new RangeError("port must be an integer from 0 to 65535");
+    }
+
+    const router = new Router<number>();
+    const compiledParams: string[][] = [];
+    for (const [index, route] of this.#routes.entries()) {
+      let pattern: ParsedPattern;
+      try {
+        pattern = parsePattern(route.path);
+      } catch (error) {
+        if (error instanceof RoutePatternError) {
+          throw new Error(
+            `invalid route pattern ${JSON.stringify(route.path)}: ${error.message}`,
+          );
+        }
+        throw error;
+      }
+      try {
+        router.insert(route.method, pattern, index);
+      } catch (error) {
+        if (error instanceof RouteConflictError) {
+          throw new Error(
+            `route conflict at ${JSON.stringify(route.method)} ${route.path}: ${error.message}`,
+          );
+        }
+        throw error;
+      }
+      compiledParams.push(pattern.params);
+    }
+
+    const server = createHttpServer((request, response) => {
+      this.#handleRequest(request, response);
+    });
+    this.#httpServer = server;
+    this.#router = router;
+    this.#allowedMethods = expandAllowedMethods(
+      this.#routes.map((route) => route.method),
+    );
+    this.#routes.forEach((route, index) => {
+      route.paramNames = compiledParams[index];
+    });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (error: Error) => {
+          server.off("listening", onListening);
+          reject(error);
+        };
+        const onListening = () => {
+          server.off("error", onError);
+          resolve();
+        };
+        server.once("error", onError);
+        server.once("listening", onListening);
+        server.listen(port, host);
+      });
+    } catch (error) {
+      this.#httpServer = undefined;
+      this.#router = undefined;
+      this.#allowedMethods = [];
+      try {
+        server.close();
+      } catch {
+        // The listener never started.
+      }
+      throw error;
+    }
+
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      this.#httpServer = undefined;
+      this.#router = undefined;
+      this.#allowedMethods = [];
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      throw new Error("the server did not bind a TCP address");
+    }
+    const sweepInterval = Math.max(
+      1,
+      Math.min(25, Math.floor(this.#requestTimeoutMs / 4)),
+    );
+    this.#timeoutSweep = setInterval(() => {
+      this.#expireRequests();
+    }, sweepInterval);
+    this.#timeoutSweep.unref();
+    this.#listening = true;
+    this.#frozen = true;
+    const formattedHost = address.address.includes(":")
+      ? `[${address.address}]`
+      : address.address;
+    return {
+      address: `${formattedHost}:${address.port}`,
+      host: address.address,
+      port: address.port,
+    };
+  }
+
+  /**
+   * Stop accepting connections and wait for active requests to finish.
+   */
+  async close(): Promise<void> {
+    if (this.#closing !== undefined) {
+      return this.#closing;
+    }
+    const server = this.#httpServer;
+    if (!this.#listening || server === undefined) {
+      return;
+    }
+    this.#listening = false;
+    this.#httpServer = undefined;
+    this.#closing = (async () => {
+      try {
+        const closed = new Promise<void>((resolve, reject) => {
+          server.close((error) => {
+            if (error !== undefined) {
+              reject(error);
+            } else {
+              resolve();
+            }
+          });
+        });
+        server.closeIdleConnections();
+        await closed;
+      } finally {
+        server.closeIdleConnections();
+        if (this.#timeoutSweep !== undefined) {
+          clearInterval(this.#timeoutSweep);
+          this.#timeoutSweep = undefined;
+        }
+        this.#closing = undefined;
+      }
+    })();
+    return this.#closing;
+  }
+
+  #register(method: string, path: string, target: unknown): this {
+    if (this.#frozen) {
+      throw new Error("the route table is frozen after listen()");
+    }
+    if (typeof path !== "string") {
+      throw new TypeError("route path must be a string");
+    }
+    if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
+      throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
+    }
+
+    let handler: InternalHandler;
+    let paramsSchema: StandardSchemaV1 | undefined;
+    let querySchema: StandardSchemaV1 | undefined;
+    let bodySchema: StandardSchemaV1 | undefined;
+
+    if (typeof target === "function") {
+      handler = target as InternalHandler;
+    } else if (
+      typeof target === "object" &&
+      target !== null &&
+      typeof (target as { handler?: unknown }).handler === "function"
+    ) {
+      const options = target as {
+        handler: InternalHandler;
+        params?: unknown;
+        query?: unknown;
+        body?: unknown;
+      };
+      paramsSchema = schemaOrUndefined(options.params, "params", method, path);
+      querySchema = schemaOrUndefined(options.query, "query", method, path);
+      bodySchema = schemaOrUndefined(options.body, "body", method, path);
+      handler = options.handler;
+    } else {
+      throw new TypeError(
+        `route ${method} ${path} needs a handler function or { handler }`,
+      );
+    }
+
+    this.#routes.push({
+      method,
+      path,
+      paramNames: [],
+      handler,
+      params: paramsSchema,
+      query: querySchema,
+      body: bodySchema,
+      hasSchemas:
+        paramsSchema !== undefined ||
+        querySchema !== undefined ||
+        bodySchema !== undefined,
+    });
+    return this;
+  }
+
+  #handleRequest(request: IncomingMessage, response: ServerResponse): void {
+    try {
+      this.#routeRequest(request, response);
+    } catch (error) {
+      request.on("error", () => {});
+      request.resume();
+      this.#writeResponse(
+        response,
+        request.method ?? "GET",
+        this.#handleError(error),
+      );
+    }
+  }
+
+  #routeRequest(request: IncomingMessage, response: ServerResponse): void {
+    const method = request.method ?? "GET";
+    const rawUrl = request.url ?? "";
+    const target = parseTarget(rawUrl);
+    if (target === undefined) {
+      this.#discardBody(request);
+      this.#writeResponse(response, method, problem(400, "Bad Request"));
+      return;
+    }
+    if (target.asterisk) {
+      this.#discardBody(request);
+      if (method === "OPTIONS") {
+        this.#writeResponse(
+          response,
+          method,
+          empty(204, { allow: this.#allowedMethods.join(", ") }),
+        );
+      } else {
+        this.#writeResponse(
+          response,
+          method,
+          validationProblem([
+            {
+              pointer: "#/path",
+              code: "invalid_target",
+              message: "asterisk-form is only valid for OPTIONS",
+            },
+          ]),
+        );
+      }
+      return;
+    }
+
+    const router = this.#router;
+    if (router === undefined) {
+      this.#discardBody(request);
+      this.#writeResponse(
+        response,
+        method,
+        problem(500, "Internal Server Error"),
+      );
+      return;
+    }
+    const match = router.match(method, target.path);
+    if (match.kind === "not-found") {
+      this.#discardBody(request);
+      this.#writeResponse(response, method, problem(404, "Not Found"));
+      return;
+    }
+    if (match.kind === "method-not-allowed") {
+      this.#discardBody(request);
+      this.#writeResponse(
+        response,
+        method,
+        problemWithHeaders(
+          405,
+          "Method Not Allowed",
+          undefined,
+          { Allow: match.allowed.join(", ") },
+        ),
+      );
+      return;
+    }
+    if (match.kind === "options") {
+      this.#discardBody(request);
+      this.#writeResponse(
+        response,
+        method,
+        empty(204, { Allow: match.allowed.join(", ") }),
+      );
+      return;
+    }
+
+    const route = this.#routes[match.endpoint];
+    if (route === undefined) {
+      this.#discardBody(request);
+      this.#writeResponse(
+        response,
+        method,
+        problem(500, "Internal Server Error"),
+      );
+      return;
+    }
+    if (this.#inFlight >= this.#maxInFlight) {
+      this.#discardBody(request);
+      this.#writeResponse(
+        response,
+        method,
+        problem(
+          503,
+          "Service Unavailable",
+          "the Node handler queue is saturated",
+        ),
+      );
+      return;
+    }
+
+    if (!route.hasSchemas && !requestHasBody(request)) {
+      this.#startBodylessRequest(
+        request,
+        response,
+        method,
+        target.path,
+        target.query,
+        route,
+        match.captures,
+      );
+    } else {
+      this.#startRequest(
+        request,
+        response,
+        method,
+        target.path,
+        target.query,
+        route,
+        match.captures,
+      );
+    }
+  }
+
+  #startBodylessRequest(
+    request: IncomingMessage,
+    response: ServerResponse,
+    method: string,
+    path: string,
+    rawQuery: string | undefined,
+    route: InternalRoute,
+    captures: readonly string[],
+  ): void {
+    this.#inFlight += 1;
+    const state: RequestState = {
+      aborted: false,
+      finished: false,
+      method,
+      response,
+      deadline: performance.now() + this.#requestTimeoutMs,
+    };
+
+    let params: unknown;
+    let paramsReady = true;
+    if (route.paramNames.length === 0) {
+      paramsReady = false;
+    } else {
+      const paramsResult = decodePathParams(route.paramNames, captures);
+      if (paramsResult.issue !== undefined) {
+        this.#finish(state, validationProblem([paramsResult.issue]));
+        return;
+      }
+      params = paramsResult.params;
+    }
+    let query: unknown;
+    let queryReady = true;
+    if (rawQuery === undefined || rawQuery.length === 0) {
+      queryReady = false;
+    } else {
+      const queryResult = parseQuery(rawQuery);
+      if (queryResult.issue !== undefined) {
+        this.#finish(state, validationProblem([queryResult.issue]));
+        return;
+      }
+      query = queryResult.query;
+    }
+
+    const context = new RequestContext(
+      state,
+      method,
+      path,
+      params,
+      paramsReady,
+      query,
+      queryReady,
+      undefined,
+      request,
+    );
+    let result: HandlerResult;
+    try {
+      result = route.handler(context);
+    } catch (error) {
+      this.#finish(state, this.#handleError(error));
+      return;
+    }
+    if (!isPromiseLike(result)) {
+      try {
+        this.#finish(state, toRouteResponse(result));
+      } catch (error) {
+        this.#finish(state, this.#handleError(error));
+      }
+      return;
+    }
+
+    this.#active.add(state);
+    void Promise.resolve(result).then(
+      (resolved) => {
+        if (state.finished) {
+          return;
+        }
+        if (request.aborted || request.destroyed || response.destroyed) {
+          state.aborted = true;
+          state.controller?.abort();
+          this.#cancel(state);
+          return;
+        }
+        try {
+          this.#finish(state, toRouteResponse(resolved));
+        } catch (error) {
+          this.#finish(state, this.#handleError(error));
+        }
+      },
+      (error: unknown) => {
+        if (state.finished) {
+          return;
+        }
+        if (request.aborted || request.destroyed || response.destroyed) {
+          state.aborted = true;
+          state.controller?.abort();
+          this.#cancel(state);
+        } else {
+          this.#finish(state, this.#handleError(error));
+        }
+      },
+    );
+  }
+
+  #startRequest(
+    request: IncomingMessage,
+    response: ServerResponse,
+    method: string,
+    path: string,
+    rawQuery: string | undefined,
+    route: InternalRoute,
+    captures: readonly string[],
+  ): void {
+    this.#inFlight += 1;
+    const state: RequestState = {
+      aborted: false,
+      finished: false,
+      method,
+      response,
+      deadline: performance.now() + this.#requestTimeoutMs,
+    };
+    this.#active.add(state);
+
+    void this.#processFound(request, route, path, rawQuery, captures, state).then(
+      (result) => {
+        if (result !== undefined) {
+          this.#finish(state, result);
+        }
+      },
+      (error: unknown) => {
+        if (!state.finished) {
+          if (request.aborted || request.destroyed || response.destroyed) {
+            state.aborted = true;
+            state.controller?.abort();
+            this.#cancel(state);
+          } else {
+            this.#finish(state, this.#handleError(error));
+          }
+        }
+      },
+    );
+  }
+
+  #finish(state: RequestState, result: RouteResponse): void {
+    if (state.finished) {
+      return;
+    }
+    state.finished = true;
+    this.#active.delete(state);
+    this.#inFlight -= 1;
+    this.#writeResponse(state.response, state.method, result);
+  }
+
+  #cancel(state: RequestState): void {
+    if (state.finished) {
+      return;
+    }
+    state.finished = true;
+    this.#active.delete(state);
+    this.#inFlight -= 1;
+  }
+
+  #expireRequests(): void {
+    if (this.#active.size === 0) {
+      return;
+    }
+    const now = performance.now();
+    for (const state of this.#active) {
+      if (state.deadline <= now) {
+        state.aborted = true;
+        state.controller?.abort();
+        this.#finish(
+          state,
+          problem(
+            504,
+            "Gateway Timeout",
+            "the application handler exceeded its execution budget",
+          ),
+        );
+      }
+    }
+  }
+
+  async #processFound(
+    request: IncomingMessage,
+    route: InternalRoute,
+    path: string,
+    rawQuery: string | undefined,
+    captures: readonly string[],
+    state: RequestState,
+  ): Promise<RouteResponse | undefined> {
+    if (state.finished) {
+      return undefined;
+    }
+    let params: unknown;
+    if (route.paramNames.length === 0) {
+      params = {};
+    } else {
+      const paramsResult = decodePathParams(route.paramNames, captures);
+      if (paramsResult.issue !== undefined) {
+        this.#discardBody(request);
+        return validationProblem([paramsResult.issue]);
+      }
+      params = paramsResult.params;
+    }
+    let query: unknown;
+    if (rawQuery === undefined || rawQuery.length === 0) {
+      query = {};
+    } else {
+      const queryResult = parseQuery(rawQuery);
+      if (queryResult.issue !== undefined) {
+        this.#discardBody(request);
+        return validationProblem([queryResult.issue]);
+      }
+      query = queryResult.query;
+    }
+
+    let bodyBuffer: Buffer | undefined;
+    if (requestHasBody(request)) {
+      try {
+        bodyBuffer = await readRequestBody(request, BODY_LIMIT_BYTES);
+      } catch (error) {
+        if (error instanceof BodyTooLargeError) {
+          this.#discardBody(request);
+          return problem(413, "Payload Too Large");
+        }
+        throw error;
+      }
+    }
+    if (state.finished) {
+      return undefined;
+    }
+    let body: unknown;
+    if (bodyBuffer !== undefined) {
+      const contentTypeHeader = request.headers["content-type"];
+      const contentType = Array.isArray(contentTypeHeader)
+        ? contentTypeHeader[0]
+        : contentTypeHeader;
+      const parsedBody = parseBody(bodyBuffer, contentType);
+      if (parsedBody.error !== undefined) {
+        return parsedBody.error;
+      }
+      body = parsedBody.value;
+    }
+
+    if (route.hasSchemas) {
+      const validated = await validateRouteInputs(route, {
+        params,
+        query,
+        body,
+      });
+      if (state.finished) {
+        return undefined;
+      }
+      if (validated.issues.length > 0) {
+        return validationProblem(validated.issues);
+      }
+      params = validated.values.params;
+      query = validated.values.query;
+      body = validated.values.body;
+    }
+
+    const context = new RequestContext(
+      state,
+      request.method ?? "GET",
+      path,
+      params,
+      true,
+      query,
+      true,
+      body,
+      request,
+    );
+    const result = route.handler(context);
+    if (isPromiseLike(result)) {
+      const resolved = await result;
+      if (state.finished) {
+        return undefined;
+      }
+      return toRouteResponse(resolved);
+    }
+    return toRouteResponse(result);
+  }
+
+  #discardBody(request: IncomingMessage): void {
+    request.on("error", () => {});
+    if (!request.readableEnded) {
+      request.resume();
+    }
+  }
+
+  #writeResponse(
+    response: ServerResponse,
+    method: string,
+    result: RouteResponse,
+  ): void {
+    if (response.writableEnded || response.destroyed) {
+      return;
+    }
+    try {
+      const parts = responseParts(result);
+      const noBody =
+        method === "HEAD" ||
+        parts.status === 204 ||
+        parts.status === 205 ||
+        parts.status === 304;
+      response.writeHead(parts.status, parts.writeHeaders);
+      if (noBody || parts.body === undefined) {
+        response.end();
+      } else {
+        response.end(parts.body);
+      }
+    } catch {
+      response.destroy();
+    }
+  }
+
+  #handleError(error: unknown): RouteResponse {
+    if (!(error instanceof HttpError)) {
+      this.#reportError(error);
+    }
+    return errorResponse(error);
+  }
+
+  #reportError(error: unknown): void {
+    const onError = this.#onError;
+    if (onError === undefined) {
+      return;
+    }
+    try {
+      onError(error);
+    } catch {
+      // User error handlers must not take down the server.
+    }
+  }
+}
+
+/** Create a TypeScript-only Rustify server. */
+export function createServer(options?: ServerOptions): Server {
+  return new Server(options);
+}
+
+function normalizeTimeout(value: number | undefined): number {
+  if (value === undefined) {
+    return 30_000;
+  }
+  if (!Number.isInteger(value) || value <= 0 || value > 0xffff_ffff) {
+    throw new RangeError(
+      "requestTimeoutMs must be an integer greater than zero",
+    );
+  }
+  return value;
+}
+
+function normalizeLimit(value: number | undefined): number {
+  if (value === undefined) {
+    return 1024;
+  }
+  if (!Number.isInteger(value) || value < 1 || value > 1024) {
+    throw new RangeError("maxInFlight must be an integer from 1 to 1024");
+  }
+  return value;
+}
+
+function schemaOrUndefined(
+  value: unknown,
+  part: "params" | "query" | "body",
+  method: string,
+  path: string,
+): StandardSchemaV1 | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isStandardSchema(value)) {
+    throw new TypeError(
+      `route ${method} ${path} ${part} must be a Standard Schema v1 validator`,
+    );
+  }
+  return value;
+}
+
+class BodyTooLargeError extends Error {}
+
+function requestHasBody(request: IncomingMessage): boolean {
+  if (request.headers["transfer-encoding"] !== undefined) {
+    return true;
+  }
+  const length = request.headers["content-length"];
+  if (length === undefined) {
+    return false;
+  }
+  const parsed = Number(length);
+  return Number.isFinite(parsed) && parsed > 0;
+}
+
+function readRequestBody(
+  request: IncomingMessage,
+  limit: number,
+): Promise<Buffer | undefined> {
+  return new Promise((resolve, reject) => {
+    const lengthHeader = request.headers["content-length"];
+    if (lengthHeader !== undefined) {
+      const length = Number(lengthHeader);
+      if (Number.isFinite(length) && length > limit) {
+        reject(new BodyTooLargeError());
+        return;
+      }
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const cleanup = () => {
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onError);
+      request.off("aborted", onAborted);
+    };
+    const settle = (action: () => void) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      action();
+    };
+    const onData = (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > limit) {
+        request.pause();
+        settle(() => reject(new BodyTooLargeError()));
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onEnd = () => {
+      settle(() => {
+        resolve(
+          total === 0
+            ? undefined
+            : chunks.length === 1
+              ? chunks[0]
+              : Buffer.concat(chunks, total),
+        );
+      });
+    };
+    const onError = (error: Error) => {
+      settle(() => reject(error));
+    };
+    const onAborted = () => {
+      settle(() => reject(new Error("request aborted")));
+    };
+    request.on("data", onData);
+    request.once("end", onEnd);
+    request.once("error", onError);
+    request.once("aborted", onAborted);
+  });
+}
+
+function buildHeaders(rawHeaders: readonly string[]): IncomingHeaders {
+  if (rawHeaders.length === 0) {
+    return EMPTY_HEADERS;
+  }
+  const headers: Record<string, string | string[]> = {};
+  for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
+    addValue(
+      headers,
+      rawHeaders[index].toLowerCase(),
+      rawHeaders[index + 1],
+    );
+  }
+  return headers;
+}
+
+function containsJsonSubtype(contentType: string | undefined): boolean {
+  if (contentType === undefined) {
+    return false;
+  }
+  const mediaType = contentType.split(";", 1)[0].trim().toLowerCase();
+  if (mediaType === "application/json") {
+    return true;
+  }
+  const slash = mediaType.indexOf("/");
+  return slash !== -1 && mediaType.slice(slash + 1).endsWith("+json");
+}
+
+function parseBody(
+  body: Buffer | undefined,
+  contentType: string | undefined,
+): ParsedBody {
+  if (body === undefined || body.length === 0) {
+    return { value: undefined };
+  }
+  if (!containsJsonSubtype(contentType)) {
+    return { value: body };
+  }
+  if (!isUtf8(body)) {
+    return {
+      error: validationProblem([
+        {
+          pointer: "#/body",
+          code: "invalid_json",
+          message: "request body is not valid UTF-8 JSON",
+        },
+      ]),
+    };
+  }
+  try {
+    return { value: JSON.parse(body.toString("utf8")) };
+  } catch {
+    return {
+      error: validationProblem([
+        {
+          pointer: "#/body",
+          code: "invalid_json",
+          message: "request body is not valid JSON",
+        },
+      ]),
+    };
+  }
+}
+
+class RequestContext implements RouteContext<unknown, unknown, unknown> {
+  readonly method: string;
+  readonly path: string;
+  readonly body: unknown;
+  #params: unknown;
+  #paramsReady: boolean;
+  #query: unknown;
+  #queryReady: boolean;
+  readonly #state: RequestState;
+  readonly #request: IncomingMessage;
+  #headers: IncomingHeaders | undefined;
+
+  constructor(
+    state: RequestState,
+    method: string,
+    path: string,
+    params: unknown,
+    paramsReady: boolean,
+    query: unknown,
+    queryReady: boolean,
+    body: unknown,
+    request: IncomingMessage,
+  ) {
+    this.#state = state;
+    this.#request = request;
+    this.method = method;
+    this.path = path;
+    this.#params = params;
+    this.#paramsReady = paramsReady;
+    this.#query = query;
+    this.#queryReady = queryReady;
+    this.body = body;
+  }
+
+  get params(): unknown {
+    if (!this.#paramsReady) {
+      this.#params = {};
+      this.#paramsReady = true;
+    }
+    return this.#params;
+  }
+
+  get query(): unknown {
+    if (!this.#queryReady) {
+      this.#query = {};
+      this.#queryReady = true;
+    }
+    return this.#query;
+  }
+
+  get headers(): IncomingHeaders {
+    if (this.#headers === undefined) {
+      this.#headers = buildHeaders(this.#request.rawHeaders);
+    }
+    return this.#headers;
+  }
+
+  get signal(): AbortSignal {
+    const state = this.#state;
+    if (state.controller === undefined) {
+      state.controller = new AbortController();
+      if (
+        state.aborted ||
+        this.#request.aborted ||
+        state.response.destroyed
+      ) {
+        state.aborted = true;
+        state.controller.abort();
+      } else {
+        const onAbort = () => {
+          if (state.finished) {
+            return;
+          }
+          state.aborted = true;
+          state.controller?.abort();
+        };
+        this.#request.once("aborted", onAbort);
+        state.response.once("close", onAbort);
+      }
+    }
+    return state.controller.signal;
+  }
+}
