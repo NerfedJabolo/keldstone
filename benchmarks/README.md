@@ -14,6 +14,12 @@ configuration.
   (`benchmarks/src/bin/rustify_engine_baseline.rs`): the in-house engine over
   the raw `Service` seam, with the same fixture routes and no framework router
   or typed context.
+- `target/release/rustify-framework-baseline`
+  (`benchmarks/src/bin/rustify_framework_baseline.rs`): the typed `rustify`
+  framework on the same routes, including its router, typed input decoding,
+  context, timeout/panic boundary, and handler dispatch. The echo route is raw
+  so it can preserve the exact octet-stream bytes; its request snapshot copies
+  the body, which is part of that baseline's cost.
 - `benchmarks/node/fastify_baseline.mjs`: an idiomatic Fastify 5 server. This
   is the baseline for the Node adapter gate.
 - `benchmarks/node/rustify_node_baseline.mjs`: the experimental raw N-API
@@ -25,7 +31,7 @@ configuration.
   asynchronous by default to match the Fastify baseline;
   `RUSTIFY_NODE_ASYNC_HANDLERS=0` measures the synchronous handler path.
 
-All three expose:
+All server baselines expose these routes and bytes:
 
 | Method | Path | Response |
 |---|---|---|
@@ -40,6 +46,9 @@ The Rustify engine baseline uses default `ServerConfig` limits, timeouts, and
 one task per connection over the in-house parser/writer; it performs the same
 hand-written route matching and copies echoed bodies because raw responses are
 owned.
+The framework baseline additionally exercises `App` route dispatch, typed
+context construction, endpoint future boxing, the handler timeout, and the
+panic boundary.
 The raw bridge exposes the route bytes through the Rust engine and a Node
 main-thread dispatch. The shipped TypeScript adapter exposes the same route
 bytes on Node's built-in HTTP server. Both use Rustify's `{id}` route syntax;
@@ -67,16 +76,19 @@ OHA=/path/to/oha TRIALS=3 DURATION=5s \
 
 The script:
 
-1. Builds the hyper and Rustify engine baselines in release mode.
+1. Builds the hyper, Rustify engine, and typed-framework baselines in release
+   mode.
 2. Installs the Fastify baseline from the frozen pnpm lockfile when Fastify is
    selected, builds the experimental N-API addon only when the `bridge` server
    is selected, and builds the TypeScript adapter when `adapter` is selected.
 3. Runs trials with servers interleaved: only one server is resident at a time,
    but the order rotates every trial so time-varying background load does not
    always favor the same server.
-4. Optionally runs an untimed static-GET warmup before the measured workloads
-   when `WARMUP` is set; the default leaves the measured sequence unchanged.
-   The summarized tables use the median of the trials.
+4. Optionally runs warmups before the measured workloads when `WARMUP` is set.
+   By default it warms `/static` only. `WARMUP_WORKLOADS=all` warms every
+   measured workload, or a whitespace-separated list warms that subset. The
+   summarized tables use the median of the trials, plus paired-trial ratios for
+   known server pairs.
 5. Saves raw oha JSON, server logs, payloads, environment metadata, and a
    markdown summary under `benchmarks/results/raw/<timestamp>-baselines/`.
    That directory is gitignored; curated reports live directly in
@@ -89,14 +101,40 @@ Workloads run in this order: `static`, `static-close` (keep-alive disabled),
 
 Useful environment overrides: `DURATION`, `CONNECTIONS`, `TRIALS`, `WARMUP`,
 `WORKLOADS` (whitespace-separated subset of the reference workloads),
+`WARMUP_WORKLOADS` (`all` or a workload subset),
 `SERVER_CPUS`, `LOADGEN_CPUS`, `SERVER_CPU_QUOTA`, `SERVER_MEMORY_MAX`,
 `LOADGEN_CPU_QUOTA`, `LOADGEN_MEMORY_MAX`, `SERVER_WORKERS`, `OHA_WORKERS`,
-`HYPER_ADDR`, `RUSTIFY_ADDR`, `FASTIFY_ADDR`, `SERVERS`, `RESULTS_DIR`,
-`REQUEST_TIMEOUT`.
+`HYPER_ADDR`, `RUSTIFY_ADDR`, `FRAMEWORK_ADDR`, `FASTIFY_ADDR`,
+`SERVER_RESOURCE_SAMPLE`, `RUSTIFY_BENCH_TIMEOUTS`,
+`RUSTIFY_BENCH_MAX_CONNECTIONS`, `SERVERS`, `RESULTS_DIR`, `REQUEST_TIMEOUT`.
 For an engine-only gate, use `SERVERS="hyper rustify"`. For the M5 Node
 adapter gate, use `SERVERS="adapter fastify"` and `WORKLOADS=json`; the
 `bridge` server measures the rejected raw handoff without the public
 TypeScript wrapper.
+
+`SERVER_RESOURCE_SAMPLE=1` reads the server's `/proc` CPU and RSS before and
+after each measured run, stores a `.resources.json` sidecar next to each oha
+result, and adds a `CPU µs/req` column to the summary. When systemd scope
+ceilings are active, it also records cgroup CPU usage/throttling and memory
+counters. CPU is process-wide across server threads.
+
+`WARMUP_WORKLOADS=all` is the recommended setting for the dedicated-host
+protocol (it warms each selected route once before the measured sequence; the
+legacy static-only behavior remains the default). Example:
+
+```sh
+WARMUP=5s WARMUP_WORKLOADS=all TRIALS=7 DURATION=5s \
+  OHA=/path/to/oha SERVERS="framework rustify hyper" \
+  benchmarks/scripts/run-baselines.sh
+```
+
+For engine attribution runs, `RUSTIFY_BENCH_TIMEOUTS=relaxed` gives the engine
+baseline one-hour header, body, idle, and write deadlines instead of its
+production defaults; `RUSTIFY_BENCH_MAX_CONNECTIONS` overrides the connection
+cap. These are benchmark-only diagnostic controls on
+`rustify-engine-baseline`, not production defaults. The minimal hyper baseline
+does not expose equivalent timeout controls; record that limitation alongside
+the results.
 
 `SERVER_CPUS` and `LOADGEN_CPUS` use `taskset -c` CPU-list syntax. Worker
 overrides set `TOKIO_WORKER_THREADS` for the Rust servers and
@@ -110,7 +148,8 @@ OHA=/path/to/oha SERVERS="hyper rustify" TRIALS=3 DURATION=5s WARMUP=5s \
 
 The host used for the recorded development measurements had no privileged CPU
 isolation or frequency controls, so pinned/warmed runs are still not a
-substitute for a dedicated host.
+substitute for a dedicated host. The pre-registered gate protocol and current
+status are in [performance-protocol.md](performance-protocol.md).
 
 Run the Node adapter gate with:
 
@@ -193,3 +232,4 @@ The performance gates and fallback rules are defined in
 - [2026-12-25 M4 Rust v1 gate](results/2026-12-25-m4-rust-v1-gate.md)
 - [2026-12-25 M5 Node adapter gate](results/2026-12-25-m5-node-adapter-gate.md)
 - [2026-12-26 M5 Node adapter, resource-capped recheck](results/2026-12-26-m5-node-adapter-resource-capped.md)
+- [2026-12-26 performance Phase 0 readiness](results/2026-12-26-performance-phase0-readiness.md)

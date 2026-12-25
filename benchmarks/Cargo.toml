@@ -13,6 +13,10 @@ path = "src/bin/hyper_baseline.rs"
 name = "rustify-engine-baseline"
 path = "src/bin/rustify_engine_baseline.rs"
 
+[[bin]]
+name = "rustify-framework-baseline"
+path = "src/bin/rustify_framework_baseline.rs"
+
 [lints]
 workspace = true
 
@@ -23,4 +27,5 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rustify-http = { path = "../crates/rustify-http" }
+rustify = { path = "../crates/rustify" }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }

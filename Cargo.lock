@@ -483,6 +483,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rustify",
  "rustify-http",
  "tokio",
 ]

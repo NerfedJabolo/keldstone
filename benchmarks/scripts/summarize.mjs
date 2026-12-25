@@ -2,6 +2,8 @@
 //
 // Usage: node summarize.mjs <raw-dir>
 // Expected layout: <raw-dir>/<label>/<label>__<workload>__t<N>.json
+// Optional resource samples may be stored next to each result as
+// <label>__<workload>__t<N>.resources.json.
 
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -17,10 +19,20 @@ const WORKLOAD_ORDER = [
 
 const labelOrder = [
   "hyper",
-  "fastify",
   "rustify",
+  "framework",
+  "fastify",
+  "adapter",
+  "bridge",
   "rustify-node",
   "rustify-fallback",
+];
+
+const PAIRED_COMPARISONS = [
+  ["rustify", "hyper"],
+  ["framework", "hyper"],
+  ["framework", "rustify"],
+  ["adapter", "fastify"],
 ];
 
 function median(values) {
@@ -30,6 +42,27 @@ function median(values) {
   return sorted.length % 2 === 0
     ? (sorted[middle - 1] + sorted[middle]) / 2
     : sorted[middle];
+}
+
+function cpuUsPerRequest(sample) {
+  const resources = sample.resources;
+  if (resources === null || resources === undefined) return undefined;
+  const cpuTicks = Number(resources.cpu_ticks);
+  const clockTicks = Number(resources.clock_ticks);
+  const requests =
+    Number(sample.data.summary.requestsPerSec) *
+    Number(sample.data.summary.total);
+  if (
+    !Number.isFinite(cpuTicks) ||
+    !Number.isFinite(clockTicks) ||
+    !Number.isFinite(requests) ||
+    cpuTicks <= 0 ||
+    clockTicks <= 0 ||
+    requests <= 0
+  ) {
+    return undefined;
+  }
+  return (cpuTicks / clockTicks) * 1_000_000 / requests;
 }
 
 const rawDir = process.argv[2];
@@ -45,64 +78,160 @@ const labels = (await readdir(rawDir, { withFileTypes: true }))
     const left = labelOrder.indexOf(a);
     const right = labelOrder.indexOf(b);
     if (left !== -1 || right !== -1) {
-      return (left === -1 ? labelOrder.length : left) - (right === -1 ? labelOrder.length : right);
+      return (left === -1 ? labelOrder.length : left) -
+        (right === -1 ? labelOrder.length : right);
     }
     return a.localeCompare(b);
   });
 
-const rows = [];
-const runLabels = new Set();
-
+const samplesByLabel = new Map();
 for (const label of labels) {
   const dir = path.join(rawDir, label);
   const files = (await readdir(dir)).filter(
-    (name) => name.startsWith(`${label}__`) && name.endsWith(".json"),
+    (name) =>
+      name.startsWith(`${label}__`) &&
+      name.endsWith(".json") &&
+      !name.endsWith(".resources.json"),
   );
 
   const byWorkload = new Map();
   for (const file of files) {
-    const match = file.match(/^.+__(.+)__t\d+\.json$/);
+    const match = file.match(/^.+__(.+)__t(\d+)\.json$/);
     if (!match) continue;
     const workload = match[1];
+    const trial = Number(match[2]);
     const data = JSON.parse(await readFile(path.join(dir, file), "utf8"));
-    if (!byWorkload.has(workload)) byWorkload.set(workload, []);
-    byWorkload.get(workload).push(data);
+    let resources;
+    try {
+      resources = JSON.parse(
+        await readFile(
+          path.join(dir, file.replace(/\.json$/, ".resources.json")),
+          "utf8",
+        ),
+      );
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    if (!byWorkload.has(workload)) byWorkload.set(workload, new Map());
+    byWorkload.get(workload).set(trial, { data, resources });
   }
+  samplesByLabel.set(label, byWorkload);
+}
 
+const rows = [];
+for (const [label, byWorkload] of samplesByLabel) {
   for (const workload of WORKLOAD_ORDER) {
     const samples = byWorkload.get(workload);
-    if (!samples || samples.length === 0) continue;
+    if (!samples || samples.size === 0) continue;
+    const values = [...samples.values()];
 
-    const rps = median(samples.map((sample) => sample.summary.requestsPerSec));
-    const p50 = median(samples.map((sample) => sample.metrics.latency_ms.p50));
-    const p99 = median(samples.map((sample) => sample.metrics.latency_ms.p99));
-    const success = median(samples.map((sample) => sample.summary.successRate));
-    const bytes = median(samples.map((sample) => sample.summary.sizePerRequest));
+    const rps = median(values.map((sample) => sample.data.summary.requestsPerSec));
+    const p50 = median(values.map((sample) => sample.data.metrics.latency_ms.p50));
+    const p99 = median(values.map((sample) => sample.data.metrics.latency_ms.p99));
+    const success = median(values.map((sample) => sample.data.summary.successRate));
+    const bytes = median(values.map((sample) => sample.data.summary.sizePerRequest));
+    const cpu = values
+      .map(cpuUsPerRequest)
+      .filter((value) => value !== undefined);
 
     rows.push({
       label,
       workload,
-      trials: samples.length,
+      trials: values.length,
       rps,
       p50,
       p99,
       success,
       bytes,
+      cpuUsPerRequest: cpu.length === 0 ? undefined : median(cpu),
     });
-    runLabels.add(label);
   }
 }
 
-console.log("| Server | Workload | Trials | Requests/sec | p50 ms | p99 ms | Success | Bytes/resp |");
-console.log("|---|---|---:|---:|---:|---:|---:|---:|");
+const hasCpu = rows.some((row) => row.cpuUsPerRequest !== undefined);
+const header = [
+  "Server",
+  "Workload",
+  "Trials",
+  "Requests/sec",
+  "p50 ms",
+  "p99 ms",
+  "Success",
+  "Bytes/resp",
+];
+if (hasCpu) header.push("CPU µs/req");
+
+console.log(`| ${header.join(" | ")} |`);
+console.log(
+  `|${header
+    .map((_, index) => (index >= 2 ? "---:" : "---"))
+    .join("|")}|`,
+);
 for (const row of rows) {
-  console.log(
-    `| ${row.label} | ${row.workload} | ${row.trials} | ${row.rps.toFixed(0)} | ${row.p50.toFixed(3)} | ${row.p99.toFixed(3)} | ${(row.success * 100).toFixed(2)}% | ${row.bytes.toFixed(0)} |`,
-  );
+  const cells = [
+    row.label,
+    row.workload,
+    String(row.trials),
+    row.rps.toFixed(0),
+    row.p50.toFixed(3),
+    row.p99.toFixed(3),
+    `${(row.success * 100).toFixed(2)}%`,
+    row.bytes.toFixed(0),
+  ];
+  if (hasCpu) {
+    cells.push(
+      row.cpuUsPerRequest === undefined
+        ? "-"
+        : row.cpuUsPerRequest.toFixed(2),
+    );
+  }
+  console.log(`| ${cells.join(" | ")} |`);
+}
+
+const pairedRows = [];
+for (const workload of WORKLOAD_ORDER) {
+  for (const [left, right] of PAIRED_COMPARISONS) {
+    const leftTrials = samplesByLabel.get(left)?.get(workload);
+    const rightTrials = samplesByLabel.get(right)?.get(workload);
+    if (!leftTrials || !rightTrials) continue;
+    const commonTrials = [...leftTrials.keys()]
+      .filter((trial) => rightTrials.has(trial))
+      .sort((a, b) => a - b);
+    if (commonTrials.length === 0) continue;
+    const ratios = commonTrials.map(
+      (trial) =>
+        leftTrials.get(trial).data.summary.requestsPerSec /
+        rightTrials.get(trial).data.summary.requestsPerSec,
+    );
+    pairedRows.push({
+      workload,
+      left,
+      right,
+      trials: commonTrials.length,
+      median: median(ratios),
+      mean: ratios.reduce((sum, value) => sum + value, 0) / ratios.length,
+      min: Math.min(...ratios),
+      max: Math.max(...ratios),
+    });
+  }
+}
+
+if (pairedRows.length > 0) {
+  console.log("");
+  console.log("## Paired trials");
+  console.log("");
+  console.log("Throughput ratios are left/right; > 1 means the left server is faster.");
+  console.log("");
+  console.log("| Workload | Left | Right | Trials | Median ratio | Mean | Min | Max |");
+  console.log("|---|---|---|---:|---:|---:|---:|---:|");
+  for (const row of pairedRows) {
+    console.log(
+      `| ${row.workload} | ${row.left} | ${row.right} | ${row.trials} | ${row.median.toFixed(3)} | ${row.mean.toFixed(3)} | ${row.min.toFixed(3)} | ${row.max.toFixed(3)} |`,
+    );
+  }
 }
 
 if (rows.length === 0) {
   console.error("no matching oha results found");
   process.exit(1);
 }
-

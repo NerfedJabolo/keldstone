@@ -29,6 +29,13 @@ and [resource-capped recheck](benchmarks/results/2026-12-26-m5-node-adapter-reso
 record the bridge attempts, fallback iterations, ceilings, and host caveat.
 No dedicated-host performance claim is published.
 
+A dedicated-host protocol for the next Rust engine and Node adapter
+performance gate is pre-registered in
+[benchmarks/performance-protocol.md](benchmarks/performance-protocol.md).
+Phase 0 tooling is in place and smoke-tested, but the gate has not been run on
+a dedicated host; no engine optimization or fallback decision has been made.
+See the [Phase 0 readiness record](benchmarks/results/2026-12-26-performance-phase0-readiness.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -69,6 +76,8 @@ No dedicated-host performance claim is published.
 - [M4 Rust v1 gate report](benchmarks/results/2026-12-25-m4-rust-v1-gate.md)
 - [M5 Node adapter gate report](benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
 - [M5 Node adapter resource-capped recheck](benchmarks/results/2026-12-26-m5-node-adapter-resource-capped.md)
+- [Performance protocol and Phase 0 status](benchmarks/performance-protocol.md)
+- [Performance Phase 0 readiness](benchmarks/results/2026-12-26-performance-phase0-readiness.md)
 - [Changelog](CHANGELOG.md)
 
 ## Workspace

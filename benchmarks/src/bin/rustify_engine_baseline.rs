@@ -8,6 +8,7 @@
 use std::error::Error;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http::{Method, StatusCode};
@@ -85,23 +86,62 @@ fn parse_addr() -> Result<SocketAddr, Box<dyn Error>> {
     Ok(addr.parse()?)
 }
 
+fn benchmark_config() -> Result<ServerConfig, Box<dyn Error>> {
+    let mut config = ServerConfig::default();
+
+    match std::env::var("RUSTIFY_BENCH_TIMEOUTS") {
+        Ok(value) if value.is_empty() || value == "default" => {}
+        Ok(value) if value == "relaxed" => {
+            let relaxed = Duration::from_secs(3600);
+            config.timeouts.header_read = relaxed;
+            config.timeouts.body_read = relaxed;
+            config.timeouts.keep_alive_idle = relaxed;
+            config.timeouts.write = relaxed;
+        }
+        Ok(value) => {
+            return Err(format!("invalid RUSTIFY_BENCH_TIMEOUTS={value:?}").into());
+        }
+        Err(std::env::VarError::NotPresent) => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    match std::env::var("RUSTIFY_BENCH_MAX_CONNECTIONS") {
+        Ok(value) if value.is_empty() => {}
+        Ok(value) => {
+            let parsed: usize = value.parse().map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("invalid RUSTIFY_BENCH_MAX_CONNECTIONS={value:?}"),
+                )
+            })?;
+            if parsed == 0 {
+                return Err("RUSTIFY_BENCH_MAX_CONNECTIONS must be greater than zero".into());
+            }
+            config.limits.max_connections = parsed;
+        }
+        Err(std::env::VarError::NotPresent) => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    Ok(config)
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
     let addr = parse_addr()?;
+    let config = benchmark_config()?;
     let listener = TcpListener::bind(addr).await?;
     println!(
         "rustify-engine-baseline listening on http://{}",
         listener.local_addr()?
     );
+    println!(
+        "rustify-engine-baseline timeouts={:?} max_connections={}",
+        config.timeouts, config.limits.max_connections
+    );
 
     let (_shutdown, shutdown_rx) = watch::channel(false);
-    serve(
-        listener,
-        Arc::new(EngineBaseline),
-        ServerConfig::default(),
-        shutdown_rx,
-    )
-    .await?;
+    serve(listener, Arc::new(EngineBaseline), config, shutdown_rx).await?;
 
     Ok(())
 }

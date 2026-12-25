@@ -75,3 +75,6 @@ Recorded results live in `benchmarks/results/`.
   uncertified. Pinned CPU-cost probes did not establish a reliable miss, so
   the fallback was not invoked and no performance-parity claim was published.
   See [the M4 gate report](../../benchmarks/results/2026-12-25-m4-rust-v1-gate.md).
+- The next dedicated-host Rust and Node performance protocol is pre-registered
+  in [benchmarks/performance-protocol.md](../../benchmarks/performance-protocol.md).
+  Its gate execution remains pending; no optimization pass has started.

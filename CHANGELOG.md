@@ -15,7 +15,13 @@
   Node 22 and 24.
 - Benchmark harness support for selecting reference workloads with
   `WORKLOADS`, optional per-process CPU/memory ceilings via systemd cgroups,
+  per-workload warmups, paired-trial summaries, per-server CPU/RSS sampling,
   and an isolated build helper for the experimental N-API bridge.
+- A typed-framework benchmark baseline (`rustify-framework-baseline`) plus
+  benchmark-only engine attribution controls for timeout and connection-cap
+  experiments.
+- A pre-registered dedicated-host performance protocol and Phase 0 readiness
+  record; the current shared host remains diagnostic-only.
 
 ### Changed
 

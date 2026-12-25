@@ -25,15 +25,18 @@ FASTIFY_ADDR="${FASTIFY_ADDR:-127.0.0.1:3002}"
 RUSTIFY_ADDR="${RUSTIFY_ADDR:-127.0.0.1:3003}"
 ADAPTER_ADDR="${ADAPTER_ADDR:-127.0.0.1:3004}"
 BRIDGE_ADDR="${BRIDGE_ADDR:-127.0.0.1:3005}"
+FRAMEWORK_ADDR="${FRAMEWORK_ADDR:-127.0.0.1:3006}"
 SERVERS="${SERVERS:-hyper rustify fastify}"
 WORKLOADS="${WORKLOADS:-static static-close param json echo-1k echo-64k}"
 WARMUP="${WARMUP:-0s}"
+WARMUP_WORKLOADS="${WARMUP_WORKLOADS:-}"
 SERVER_CPUS="${SERVER_CPUS:-}"
 LOADGEN_CPUS="${LOADGEN_CPUS:-}"
 SERVER_CPU_QUOTA="${SERVER_CPU_QUOTA:-}"
 SERVER_MEMORY_MAX="${SERVER_MEMORY_MAX:-}"
 LOADGEN_CPU_QUOTA="${LOADGEN_CPU_QUOTA:-}"
 LOADGEN_MEMORY_MAX="${LOADGEN_MEMORY_MAX:-}"
+SERVER_RESOURCE_SAMPLE="${SERVER_RESOURCE_SAMPLE:-0}"
 SERVER_WORKERS="${SERVER_WORKERS:-}"
 OHA_WORKERS="${OHA_WORKERS:-}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -48,7 +51,7 @@ has_server() {
 
 for server in $SERVERS; do
     case "$server" in
-        hyper | rustify | fastify | bridge | adapter) ;;
+        hyper | rustify | framework | fastify | bridge | adapter) ;;
         *)
             echo "error: unknown server '$server' in SERVERS" >&2
             exit 1
@@ -61,6 +64,19 @@ for workload in $WORKLOADS; do
         static | static-close | param | json | echo-1k | echo-64k) ;;
         *)
             echo "error: unknown workload '$workload' in WORKLOADS" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ "$WARMUP_WORKLOADS" == "all" ]]; then
+    WARMUP_WORKLOADS="$WORKLOADS"
+fi
+for workload in $WARMUP_WORKLOADS; do
+    case "$workload" in
+        static | static-close | param | json | echo-1k | echo-64k) ;;
+        *)
+            echo "error: unknown workload '$workload' in WARMUP_WORKLOADS" >&2
             exit 1
             ;;
     esac
@@ -80,6 +96,15 @@ if [[ -n "$SERVER_CPUS" || -n "$LOADGEN_CPUS" ]] && ! command -v taskset >/dev/n
     echo "error: taskset is required when SERVER_CPUS or LOADGEN_CPUS is set" >&2
     exit 1
 fi
+
+case "$SERVER_RESOURCE_SAMPLE" in
+    0 | 1) ;;
+    *)
+        echo "error: SERVER_RESOURCE_SAMPLE must be 0 or 1" >&2
+        exit 1
+        ;;
+esac
+CLK_TCK="$(getconf CLK_TCK 2>/dev/null || echo 100)"
 
 SERVER_SCOPE=()
 LOADGEN_SCOPE=()
@@ -120,6 +145,61 @@ RAW_DIR="$RESULTS_DIR/raw"
 LOG_DIR="$RESULTS_DIR/logs"
 PAYLOAD_DIR="$RESULTS_DIR/payloads"
 mkdir -p "$RAW_DIR" "$LOG_DIR" "$PAYLOAD_DIR"
+
+read_proc_cpu_ticks() {
+    local pid="$1"
+    local stat
+    [[ -n "$pid" && -r "/proc/$pid/stat" ]] || {
+        printf '0\n'
+        return 0
+    }
+    stat="$(<"/proc/$pid/stat")"
+    stat="${stat##*) }"
+    awk '{ print $12 + $13 }' <<<"$stat"
+}
+
+read_status_kb() {
+    local pid="$1"
+    local key="$2"
+    local value
+    [[ -n "$pid" && -r "/proc/$pid/status" ]] || {
+        printf '0\n'
+        return 0
+    }
+    value="$(awk -v key="$key" '$1 == key ":" { print $2; exit }' "/proc/$pid/status")"
+    printf '%s\n' "${value:-0}"
+}
+
+read_cgroup_path() {
+    local pid="$1"
+    [[ -n "$pid" && -r "/proc/$pid/cgroup" ]] || {
+        printf '\n'
+        return 0
+    }
+    awk -F: '$1 == "0" { print $3; exit }' "/proc/$pid/cgroup"
+}
+
+read_cgroup_cpu_stat() {
+    local path="$1"
+    local key="$2"
+    local value
+    [[ -n "$path" && -r "/sys/fs/cgroup$path/cpu.stat" ]] || {
+        printf '\n'
+        return 0
+    }
+    value="$(awk -v key="$key" '$1 == key { print $2; exit }' "/sys/fs/cgroup$path/cpu.stat")"
+    printf '%s\n' "$value"
+}
+
+read_cgroup_memory() {
+    local path="$1"
+    local file="$2"
+    [[ -n "$path" && -r "/sys/fs/cgroup$path/$file" ]] || {
+        printf '\n'
+        return 0
+    }
+    cat "/sys/fs/cgroup$path/$file"
+}
 
 SERVER_PID=""
 cleanup() {
@@ -179,6 +259,20 @@ start_rustify() {
     wait_for_server "http://$RUSTIFY_ADDR/static"
 }
 
+start_framework() {
+    local -a prefix=()
+    if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
+    if [[ -n "$SERVER_WORKERS" ]]; then
+        TOKIO_WORKER_THREADS="$SERVER_WORKERS" "${SERVER_SCOPE[@]}" "${prefix[@]}" \
+            "$ROOT/target/release/rustify-framework-baseline" "$FRAMEWORK_ADDR" >"$LOG_DIR/framework.log" 2>&1 &
+    else
+        "${SERVER_SCOPE[@]}" "${prefix[@]}" \
+            "$ROOT/target/release/rustify-framework-baseline" "$FRAMEWORK_ADDR" >"$LOG_DIR/framework.log" 2>&1 &
+    fi
+    SERVER_PID=$!
+    wait_for_server "http://$FRAMEWORK_ADDR/static"
+}
+
 start_bridge() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
@@ -221,6 +315,23 @@ run_workload() {
     local -a worker_args=()
     if [[ -n "$OHA_WORKERS" ]]; then worker_args=(--worker-threads "$OHA_WORKERS"); fi
 
+    local sample_cpu_start=0
+    local sample_cgroup_path=""
+    local sample_cgroup_cpu_start=""
+    local sample_cgroup_throttle_start=""
+    if [[ "$SERVER_RESOURCE_SAMPLE" == "1" ]]; then
+        sample_cpu_start="$(read_proc_cpu_ticks "$SERVER_PID")"
+        if ((${#SERVER_SCOPE[@]})); then
+            sample_cgroup_path="$(read_cgroup_path "$SERVER_PID")"
+            if [[ -n "$sample_cgroup_path" ]]; then
+                sample_cgroup_cpu_start="$(read_cgroup_cpu_stat "$sample_cgroup_path" usage_usec)"
+                sample_cgroup_throttle_start="$(
+                    read_cgroup_cpu_stat "$sample_cgroup_path" throttled_usec
+                )"
+            fi
+        fi
+    fi
+
     "${LOADGEN_SCOPE[@]}" "${prefix[@]}" "$OHA" \
         "${worker_args[@]}" \
         --no-tui \
@@ -231,6 +342,53 @@ run_workload() {
         -o "$out" \
         "$@" \
         "$base_url" >"${out%.json}.log" 2>&1
+
+    if [[ "$SERVER_RESOURCE_SAMPLE" == "1" ]]; then
+        local cpu_end rss_end hwm_end
+        cpu_end="$(read_proc_cpu_ticks "$SERVER_PID")"
+        rss_end="$(read_status_kb "$SERVER_PID" VmRSS)"
+        hwm_end="$(read_status_kb "$SERVER_PID" VmHWM)"
+        local cgroup_usage_json=null
+        local cgroup_throttle_json=null
+        local cgroup_memory_peak_json=null
+        local cgroup_memory_current_json=null
+        if [[ -n "$sample_cgroup_path" ]]; then
+            local usage_end throttle_end
+            usage_end="$(read_cgroup_cpu_stat "$sample_cgroup_path" usage_usec)"
+            throttle_end="$(read_cgroup_cpu_stat "$sample_cgroup_path" throttled_usec)"
+            if [[ -n "$sample_cgroup_cpu_start" && -n "$usage_end" ]]; then
+                cgroup_usage_json="$((usage_end - sample_cgroup_cpu_start))"
+            fi
+            if [[ -n "$sample_cgroup_throttle_start" && -n "$throttle_end" ]]; then
+                cgroup_throttle_json="$((throttle_end - sample_cgroup_throttle_start))"
+            fi
+            local memory_peak memory_current
+            memory_peak="$(read_cgroup_memory "$sample_cgroup_path" memory.peak)"
+            memory_current="$(read_cgroup_memory "$sample_cgroup_path" memory.current)"
+            if [[ -n "$memory_peak" ]]; then
+                cgroup_memory_peak_json="$memory_peak"
+            fi
+            if [[ -n "$memory_current" ]]; then
+                cgroup_memory_current_json="$memory_current"
+            fi
+        fi
+
+        cat >"${out%.json}.resources.json" <<EOF
+{
+  "label": "$label",
+  "workload": "$workload",
+  "trial": $trial,
+  "clock_ticks": $CLK_TCK,
+  "cpu_ticks": $((cpu_end - sample_cpu_start)),
+  "rss_end_kb": $rss_end,
+  "vmhwm_kb": $hwm_end,
+  "cgroup_cpu_usage_usec": $cgroup_usage_json,
+  "cgroup_cpu_throttled_usec": $cgroup_throttle_json,
+  "cgroup_memory_peak_bytes": $cgroup_memory_peak_json,
+  "cgroup_memory_current_bytes": $cgroup_memory_current_json
+}
+EOF
+    fi
 }
 
 warmup_server() {
@@ -246,14 +404,56 @@ warmup_server() {
     local -a worker_args=()
     if [[ -n "$OHA_WORKERS" ]]; then worker_args=(--worker-threads "$OHA_WORKERS"); fi
 
-    echo "  $label / warmup / static / $WARMUP"
-    "${LOADGEN_SCOPE[@]}" "${prefix[@]}" "$OHA" \
-        "${worker_args[@]}" \
-        --no-tui \
-        -z "$WARMUP" \
-        -c "$CONNECTIONS" \
-        -t "$REQUEST_TIMEOUT" \
-        "$base_url/static" >"$LOG_DIR/$label.warmup.log" 2>&1
+    local warmup_workloads=()
+    if [[ -n "$WARMUP_WORKLOADS" ]]; then
+        read -r -a warmup_workloads <<<"$WARMUP_WORKLOADS"
+    else
+        warmup_workloads=(static)
+    fi
+
+    local workload
+    for workload in "${warmup_workloads[@]}"; do
+        local -a target_args=()
+        case "$workload" in
+            static)
+                target_args=("$base_url/static")
+                ;;
+            static-close)
+                target_args=("$base_url/static" --disable-keepalive)
+                ;;
+            param)
+                target_args=("$base_url/users/42")
+                ;;
+            json)
+                target_args=("$base_url/json")
+                ;;
+            echo-1k)
+                target_args=(
+                    "$base_url/echo"
+                    -m POST
+                    -T application/octet-stream
+                    -D "$PAYLOAD_DIR/echo-1k.bin"
+                )
+                ;;
+            echo-64k)
+                target_args=(
+                    "$base_url/echo"
+                    -m POST
+                    -T application/octet-stream
+                    -D "$PAYLOAD_DIR/echo-64k.bin"
+                )
+                ;;
+        esac
+
+        echo "  $label / warmup / $workload / $WARMUP"
+        "${LOADGEN_SCOPE[@]}" "${prefix[@]}" "$OHA" \
+            "${worker_args[@]}" \
+            --no-tui \
+            -z "$WARMUP" \
+            -c "$CONNECTIONS" \
+            -t "$REQUEST_TIMEOUT" \
+            "${target_args[@]}" >"$LOG_DIR/$label.warmup.$workload.log" 2>&1
+    done
 }
 
 measure_trial() {
@@ -292,7 +492,8 @@ head -c 65536 /dev/zero | tr '\0' 'a' >"$PAYLOAD_DIR/echo-64k.bin"
 
 echo "Building benchmark servers..."
 cargo build --manifest-path "$ROOT/Cargo.toml" --release -p rustify-benchmarks \
-    --bin hyper-baseline --bin rustify-engine-baseline >/dev/null
+    --bin hyper-baseline --bin rustify-engine-baseline \
+    --bin rustify-framework-baseline >/dev/null
 
 if has_server fastify || has_server bridge || has_server adapter; then
     echo "Installing JavaScript dependencies..."
@@ -329,6 +530,7 @@ fi
     echo "oha: $("$OHA" --version)"
     echo "hyper: 1.13.1"
     echo "rustify: engine baseline from the current workspace"
+    echo "framework: typed Rust framework baseline from the current workspace"
     echo "bridge: experimental raw N-API bridge baseline (prebuilt responses)"
     echo "adapter: Node-native TypeScript adapter public API baseline"
     echo "node_handlers: ${RUSTIFY_NODE_ASYNC_HANDLERS:-async}"
@@ -337,6 +539,7 @@ fi
     echo "servers: $SERVERS"
     echo "workloads: $WORKLOADS"
     echo "warmup: $WARMUP"
+    echo "warmup_workloads: ${WARMUP_WORKLOADS:-static}"
     echo "server_cpus: ${SERVER_CPUS:-unpinned}"
     echo "loadgen_cpus: ${LOADGEN_CPUS:-unpinned}"
     echo "server_cpu_quota: ${SERVER_CPU_QUOTA:-unbounded}"
@@ -344,6 +547,9 @@ fi
     echo "loadgen_cpu_quota: ${LOADGEN_CPU_QUOTA:-unbounded}"
     echo "loadgen_memory_max: ${LOADGEN_MEMORY_MAX:-unbounded}"
     echo "resource_scope_mechanism: $RESOURCE_SCOPE_MECHANISM"
+    echo "server_resource_sample: ${SERVER_RESOURCE_SAMPLE}"
+    echo "rustify_engine_timeouts: ${RUSTIFY_BENCH_TIMEOUTS:-default}"
+    echo "rustify_engine_max_connections: ${RUSTIFY_BENCH_MAX_CONNECTIONS:-default}"
     echo "server_workers: ${SERVER_WORKERS:-runtime default}"
     echo "oha_workers: ${OHA_WORKERS:-oha default}"
     echo "schedule: interleaved by trial, direction alternates"
@@ -376,6 +582,11 @@ for trial in $(seq 1 "$TRIALS"); do
                 start_rustify
                 warmup_server rustify "http://$RUSTIFY_ADDR"
                 measure_trial rustify "http://$RUSTIFY_ADDR" "$trial"
+                ;;
+            framework)
+                start_framework
+                warmup_server framework "http://$FRAMEWORK_ADDR"
+                measure_trial framework "http://$FRAMEWORK_ADDR" "$trial"
                 ;;
             fastify)
                 start_fastify
