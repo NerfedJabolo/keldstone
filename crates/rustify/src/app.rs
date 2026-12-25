@@ -6,7 +6,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
 use http::{HeaderValue, Method, StatusCode, header};
@@ -20,6 +20,10 @@ use rustify_http::{Request, Response, ServerConfig, Service, TargetKind};
 use crate::manifest::{
     ContractManifest, ManifestError, RouteContract, auto_operation_id, build_manifest,
     validate_operation_id,
+};
+use crate::middleware::{
+    CompressionConfig, CorsConfig, RequestId, RequestIdConfig, TracingConfig, compress_response,
+    request_accepts_gzip,
 };
 use crate::raw::{RawCtx, RawHandler, RawRequest};
 use crate::response::{
@@ -37,6 +41,13 @@ struct EndpointCall<'a> {
     path: &'a str,
     query: Option<&'a str>,
     path_values: &'a [&'a str],
+    extensions: Extensions,
+}
+
+struct TraceContext {
+    started: Instant,
+    method: Method,
+    path: String,
 }
 
 trait Endpoint: Send + Sync + 'static {
@@ -117,7 +128,7 @@ where
                 request.method().clone(),
                 request.version(),
                 request.peer_addr(),
-                Extensions::new(),
+                call.extensions,
                 raw_request,
             );
 
@@ -193,7 +204,7 @@ where
             };
 
             let raw = RawRequest::snapshot(call.request, call.path, call.query, &path_params);
-            let ctx = RawCtx::new(raw, Arc::clone(&self.state));
+            let ctx = RawCtx::new(raw, Arc::clone(&self.state), call.extensions);
             self.handler.call(ctx).await.into_response()
         })
     }
@@ -206,6 +217,10 @@ pub struct App<S> {
     registered_methods: Vec<Method>,
     contracts: Vec<RouteContract>,
     handler_timeout: Duration,
+    request_id: Option<RequestIdConfig>,
+    cors: Option<CorsConfig>,
+    compression: Option<CompressionConfig>,
+    tracing: Option<TracingConfig>,
 }
 
 impl<S> App<S> {
@@ -217,6 +232,10 @@ impl<S> App<S> {
             registered_methods: Vec::new(),
             contracts: Vec::new(),
             handler_timeout: DEFAULT_HANDLER_TIMEOUT,
+            request_id: None,
+            cors: None,
+            compression: None,
+            tracing: None,
         }
     }
 
@@ -226,6 +245,32 @@ impl<S> App<S> {
     /// the pipeline future and returns a 504 Problem Details response.
     pub fn with_handler_timeout(mut self, timeout: Duration) -> Self {
         self.handler_timeout = timeout;
+        self
+    }
+
+    /// Enable request-id generation and response headers for every route.
+    ///
+    /// The id is also inserted into request extensions as [`RequestId`].
+    pub fn with_request_id(mut self, config: RequestIdConfig) -> Self {
+        self.request_id = Some(config);
+        self
+    }
+
+    /// Enable CORS handling for every route, including preflight requests.
+    pub fn with_cors(mut self, config: CorsConfig) -> Self {
+        self.cors = Some(config);
+        self
+    }
+
+    /// Enable gzip compression for complete buffered responses.
+    pub fn with_compression(mut self, config: CompressionConfig) -> Self {
+        self.compression = Some(config);
+        self
+    }
+
+    /// Emit one `tracing` info event per completed request.
+    pub fn with_tracing(mut self, config: TracingConfig) -> Self {
+        self.tracing = Some(config);
         self
     }
 
@@ -305,6 +350,90 @@ impl<S> App<S> {
     }
 
     async fn dispatch<'a>(&'a self, request: Request<'a>) -> Response {
+        let trace = self.tracing.as_ref().map(|_| TraceContext {
+            started: Instant::now(),
+            method: request.method().clone(),
+            path: String::from_utf8_lossy(request.path()).into_owned(),
+        });
+        let request_id = self
+            .request_id
+            .as_ref()
+            .map(|config| config.resolve(&request));
+
+        let mut extensions = Extensions::new();
+        if let Some(request_id) = &request_id {
+            extensions.insert(RequestId::new(request_id.clone()));
+        }
+
+        if let Some(cors) = &self.cors
+            && let Some(mut response) = cors.preflight_response(&request)
+        {
+            self.apply_request_id(&mut response, request_id.as_deref());
+            Self::finish_trace(trace.as_ref(), request_id.as_deref(), response.status());
+            return response;
+        }
+
+        let cors_plan = self
+            .cors
+            .as_ref()
+            .and_then(|cors| cors.actual_plan(&request));
+        let accepts_gzip = self
+            .compression
+            .as_ref()
+            .is_some_and(|_| request_accepts_gzip(&request));
+
+        let mut response = self.dispatch_route(request, extensions).await;
+        if let Some(plan) = cors_plan {
+            plan.apply(&mut response);
+        }
+        if let Some(compression) = &self.compression {
+            compress_response(&mut response, accepts_gzip, compression);
+        }
+        self.apply_request_id(&mut response, request_id.as_deref());
+        Self::finish_trace(trace.as_ref(), request_id.as_deref(), response.status());
+        response
+    }
+
+    fn apply_request_id(&self, response: &mut Response, request_id: Option<&str>) {
+        if let (Some(config), Some(request_id)) = (&self.request_id, request_id)
+            && let Ok(value) = HeaderValue::from_str(request_id)
+        {
+            response
+                .headers_mut()
+                .insert(config.header().clone(), value);
+        }
+    }
+
+    fn finish_trace(trace: Option<&TraceContext>, request_id: Option<&str>, status: StatusCode) {
+        let Some(trace) = trace else {
+            return;
+        };
+        let latency_ms = trace.started.elapsed().as_secs_f64() * 1000.0;
+        if let Some(request_id) = request_id {
+            tracing::info!(
+                method = %trace.method,
+                path = %trace.path,
+                status = status.as_u16(),
+                latency_ms,
+                request_id,
+                "rustify request completed"
+            );
+        } else {
+            tracing::info!(
+                method = %trace.method,
+                path = %trace.path,
+                status = status.as_u16(),
+                latency_ms,
+                "rustify request completed"
+            );
+        }
+    }
+
+    async fn dispatch_route<'a>(
+        &'a self,
+        request: Request<'a>,
+        extensions: Extensions,
+    ) -> Response {
         let method = request.method();
 
         let path = match std::str::from_utf8(request.path()) {
@@ -357,6 +486,7 @@ impl<S> App<S> {
                     path,
                     query: raw_query,
                     path_values: captures.as_slice(),
+                    extensions,
                 };
                 let future = AssertUnwindSafe(endpoint.call(call)).catch_unwind();
                 match tokio::time::timeout(self.handler_timeout, future).await {

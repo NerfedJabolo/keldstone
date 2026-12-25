@@ -21,6 +21,11 @@ HYPER_ADDR="${HYPER_ADDR:-127.0.0.1:3001}"
 FASTIFY_ADDR="${FASTIFY_ADDR:-127.0.0.1:3002}"
 RUSTIFY_ADDR="${RUSTIFY_ADDR:-127.0.0.1:3003}"
 SERVERS="${SERVERS:-hyper rustify fastify}"
+WARMUP="${WARMUP:-0s}"
+SERVER_CPUS="${SERVER_CPUS:-}"
+LOADGEN_CPUS="${LOADGEN_CPUS:-}"
+SERVER_WORKERS="${SERVER_WORKERS:-}"
+OHA_WORKERS="${OHA_WORKERS:-}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RESULTS_DIR="${RESULTS_DIR:-$ROOT/benchmarks/results/raw/$STAMP-baselines}"
 
@@ -51,6 +56,11 @@ if ! command -v node >/dev/null 2>&1; then
     exit 1
 fi
 
+if [[ -n "$SERVER_CPUS" || -n "$LOADGEN_CPUS" ]] && ! command -v taskset >/dev/null 2>&1; then
+    echo "error: taskset is required when SERVER_CPUS or LOADGEN_CPUS is set" >&2
+    exit 1
+fi
+
 RAW_DIR="$RESULTS_DIR/raw"
 LOG_DIR="$RESULTS_DIR/logs"
 PAYLOAD_DIR="$RESULTS_DIR/payloads"
@@ -78,19 +88,35 @@ wait_for_server() {
 }
 
 start_hyper() {
-    "$ROOT/target/release/hyper-baseline" "$HYPER_ADDR" >"$LOG_DIR/hyper.log" 2>&1 &
+    local -a prefix=()
+    if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
+    if [[ -n "$SERVER_WORKERS" ]]; then
+        TOKIO_WORKER_THREADS="$SERVER_WORKERS" "${prefix[@]}" \
+            "$ROOT/target/release/hyper-baseline" "$HYPER_ADDR" >"$LOG_DIR/hyper.log" 2>&1 &
+    else
+        "${prefix[@]}" "$ROOT/target/release/hyper-baseline" "$HYPER_ADDR" >"$LOG_DIR/hyper.log" 2>&1 &
+    fi
     SERVER_PID=$!
     wait_for_server "http://$HYPER_ADDR/static"
 }
 
 start_fastify() {
-    node "$ROOT/benchmarks/node/fastify_baseline.mjs" "$FASTIFY_ADDR" >"$LOG_DIR/fastify.log" 2>&1 &
+    local -a prefix=()
+    if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
+    "${prefix[@]}" node "$ROOT/benchmarks/node/fastify_baseline.mjs" "$FASTIFY_ADDR" >"$LOG_DIR/fastify.log" 2>&1 &
     SERVER_PID=$!
     wait_for_server "http://$FASTIFY_ADDR/static"
 }
 
 start_rustify() {
-    "$ROOT/target/release/rustify-engine-baseline" "$RUSTIFY_ADDR" >"$LOG_DIR/rustify.log" 2>&1 &
+    local -a prefix=()
+    if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
+    if [[ -n "$SERVER_WORKERS" ]]; then
+        TOKIO_WORKER_THREADS="$SERVER_WORKERS" "${prefix[@]}" \
+            "$ROOT/target/release/rustify-engine-baseline" "$RUSTIFY_ADDR" >"$LOG_DIR/rustify.log" 2>&1 &
+    else
+        "${prefix[@]}" "$ROOT/target/release/rustify-engine-baseline" "$RUSTIFY_ADDR" >"$LOG_DIR/rustify.log" 2>&1 &
+    fi
     SERVER_PID=$!
     wait_for_server "http://$RUSTIFY_ADDR/static"
 }
@@ -114,7 +140,13 @@ run_workload() {
     mkdir -p "$(dirname "$out")"
 
     echo "  $label / $workload / trial $trial"
-    "$OHA" \
+    local -a prefix=()
+    if [[ -n "$LOADGEN_CPUS" ]]; then prefix=(taskset -c "$LOADGEN_CPUS"); fi
+    local -a worker_args=()
+    if [[ -n "$OHA_WORKERS" ]]; then worker_args=(--worker-threads "$OHA_WORKERS"); fi
+
+    "${prefix[@]}" "$OHA" \
+        "${worker_args[@]}" \
         --no-tui \
         -z "$DURATION" \
         -c "$CONNECTIONS" \
@@ -123,6 +155,29 @@ run_workload() {
         -o "$out" \
         "$@" \
         "$base_url" >"${out%.json}.log" 2>&1
+}
+
+warmup_server() {
+    local label="$1"
+    local base_url="$2"
+
+    if [[ "$WARMUP" == "0s" || -z "$WARMUP" ]]; then
+        return 0
+    fi
+
+    local -a prefix=()
+    if [[ -n "$LOADGEN_CPUS" ]]; then prefix=(taskset -c "$LOADGEN_CPUS"); fi
+    local -a worker_args=()
+    if [[ -n "$OHA_WORKERS" ]]; then worker_args=(--worker-threads "$OHA_WORKERS"); fi
+
+    echo "  $label / warmup / static / $WARMUP"
+    "${prefix[@]}" "$OHA" \
+        "${worker_args[@]}" \
+        --no-tui \
+        -z "$WARMUP" \
+        -c "$CONNECTIONS" \
+        -t "$REQUEST_TIMEOUT" \
+        "$base_url/static" >"$LOG_DIR/$label.warmup.log" 2>&1
 }
 
 measure_trial() {
@@ -168,6 +223,11 @@ fi
     echo "rustify: engine baseline from the current workspace"
     echo "fastify: $(node -p "require('$ROOT/benchmarks/node/node_modules/fastify/package.json').version" 2>/dev/null || echo unknown)"
     echo "servers: $SERVERS"
+    echo "warmup: $WARMUP"
+    echo "server_cpus: ${SERVER_CPUS:-unpinned}"
+    echo "loadgen_cpus: ${LOADGEN_CPUS:-unpinned}"
+    echo "server_workers: ${SERVER_WORKERS:-runtime default}"
+    echo "oha_workers: ${OHA_WORKERS:-oha default}"
     echo "schedule: interleaved by trial, direction alternates"
     echo "duration: $DURATION"
     echo "connections: $CONNECTIONS"
@@ -191,14 +251,17 @@ for trial in $(seq 1 "$TRIALS"); do
         case "$server" in
             hyper)
                 start_hyper
+                warmup_server hyper "http://$HYPER_ADDR"
                 measure_trial hyper "http://$HYPER_ADDR" "$trial"
                 ;;
             rustify)
                 start_rustify
+                warmup_server rustify "http://$RUSTIFY_ADDR"
                 measure_trial rustify "http://$RUSTIFY_ADDR" "$trial"
                 ;;
             fastify)
                 start_fastify
+                warmup_server fastify "http://$FASTIFY_ADDR"
                 measure_trial fastify "http://$FASTIFY_ADDR" "$trial"
                 ;;
         esac

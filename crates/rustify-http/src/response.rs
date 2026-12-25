@@ -60,6 +60,11 @@ impl ResponseHeaders {
         }
     }
 
+    /// Remove all fields with a header name.
+    pub fn remove(&mut self, name: &HeaderName) {
+        self.entries.retain(|(field, _)| field != name);
+    }
+
     /// Return the first value for a header name.
     pub fn get(&self, name: &HeaderName) -> Option<&HeaderValue> {
         self.entries

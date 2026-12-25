@@ -17,6 +17,7 @@ unsafe_code = "deny"
 
 [workspace.dependencies]
 bytes = "1"
+flate2 = "1"
 futures-core = "0.3"
 http = "1"
 proc-macro2 = "1"
@@ -28,3 +29,5 @@ serde_path_to_error = "0.1"
 smallvec = "1"
 syn = { version = "2", features = ["full"] }
 tokio = { version = "1", default-features = false }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }

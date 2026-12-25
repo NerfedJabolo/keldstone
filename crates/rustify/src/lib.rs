@@ -41,6 +41,7 @@ pub mod guard;
 pub mod handler;
 pub mod layer;
 pub mod manifest;
+pub mod middleware;
 pub mod raw;
 pub mod response;
 pub mod schema;
@@ -57,6 +58,7 @@ pub use manifest::{
     ContractManifest, MANIFEST_VERSION, ManifestBody, ManifestError, ManifestField, ManifestInput,
     ManifestResponse, ManifestRoute, Schema, SchemaField,
 };
+pub use middleware::{CompressionConfig, CorsConfig, RequestId, RequestIdConfig, TracingConfig};
 pub use raw::{RawCtx, RawHandler, RawRequest};
 pub use response::{Created, IntoResponse, Json, NoContent};
 pub use rustify_core::{

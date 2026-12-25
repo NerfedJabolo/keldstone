@@ -8,7 +8,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use rustify_core::PathParams;
 use rustify_http::{Request, Scheme, Version};
 
-use crate::IntoResponse;
+use crate::{Extensions, IntoResponse};
 
 /// A fully owned snapshot of one request.
 ///
@@ -88,16 +88,31 @@ pub struct RawCtx<S> {
     /// The owned raw request.
     pub request: RawRequest,
     state: Arc<S>,
+    extensions: Extensions,
 }
 
 impl<S> RawCtx<S> {
-    pub(crate) fn new(request: RawRequest, state: Arc<S>) -> Self {
-        Self { request, state }
+    pub(crate) fn new(request: RawRequest, state: Arc<S>, extensions: Extensions) -> Self {
+        Self {
+            request,
+            state,
+            extensions,
+        }
     }
 
     /// Borrow application state.
     pub fn state(&self) -> &S {
         &self.state
+    }
+
+    /// Borrow typed request extensions, including built-in request ids.
+    pub fn extensions(&self) -> &Extensions {
+        &self.extensions
+    }
+
+    /// Mutably access typed request extensions.
+    pub fn extensions_mut(&mut self) -> &mut Extensions {
+        &mut self.extensions
     }
 }
 
