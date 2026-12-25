@@ -5,10 +5,11 @@ custom HTTP/1.1 engine on Tokio, typed route contracts for Rust handlers, and
 an optional TypeScript path: generated typed clients, followed by a Node.js
 adapter for TypeScript-only servers.
 
-The M0 foundations and the M1 HTTP/1.1 engine are implemented. The in-house
-engine is retained after a host-limited viability check; the final parity gate
-is an M4 requirement. The typed framework is next. Nothing is a released API
-yet, and crate versions do not imply compatibility.
+The M0 foundations, the M1 HTTP/1.1 engine, and the M2 typed Rust framework
+core are implemented. The in-house engine is retained after a host-limited
+viability check; the final parity gate is an M4 requirement. The typed
+TypeScript client is next. Nothing is a released API yet, and crate versions
+do not imply compatibility.
 
 ## Direction
 
@@ -35,6 +36,7 @@ yet, and crate versions do not imply compatibility.
 - [ADR 0005: Node adapter boundary](docs/adr/0005-node-adapter.md)
 - [ADR 0006: Peer disconnect, half-close, and handler cancellation](docs/adr/0006-peer-disconnect.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
+- [Rust framework guide](docs/framework.md)
 - [Benchmarks](benchmarks/README.md)
 - [M1 engine gate report](benchmarks/results/2026-12-25-m1-engine-gate.md)
 
@@ -43,9 +45,9 @@ yet, and crate versions do not imply compatibility.
 | Path | Purpose |
 |---|---|
 | `crates/rustify-http` | HTTP/1.1 parser, connection engine, limits, and raw dispatch |
-| `crates/rustify-core` | Router, contracts, context, middleware, and errors |
-| `crates/rustify` | Public facade and server lifecycle |
-| `crates/rustify-derive` | Contract, validation, and schema derives |
+| `crates/rustify-core` | Router, typed input contracts, validation, and Problem Details |
+| `crates/rustify` | Public facade: context, guards/layers, handlers, and server lifecycle |
+| `crates/rustify-derive` | Input contract derive; schema/client derives arrive with M3 |
 | `benchmarks` | Baseline servers and benchmark tooling |
 | `docs` | ADRs, protocol scope, and recorded results |
 

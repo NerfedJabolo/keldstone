@@ -1,0 +1,271 @@
+# Rust framework guide (M2)
+
+This guide describes the framework surface implemented in milestone M2. The
+API is pre-release and not semver-stable.
+
+## Quick start
+
+```rust
+use rustify::{App, Ctx, Json, Input, ProblemDetails};
+use serde::Serialize;
+
+#[derive(Input)]
+struct GetUser {
+    #[input(path)]
+    id: u64,
+}
+
+#[derive(Serialize)]
+struct User {
+    id: u64,
+}
+
+async fn get_user(ctx: Ctx<GetUser, ()>) -> Result<Json<User>, ProblemDetails> {
+    Ok(Json(User { id: ctx.id }))
+}
+
+# async fn build() -> Result<(), rustify::RouteError> {
+let mut app = App::new(());
+app.get("/users/{id}").input::<GetUser>().handle(get_user)?;
+# Ok(())
+# }
+```
+
+Register typed routes with `.get(...)`, `.post(...)`, `.put(...)`,
+`.patch(...)`, `.delete(...)`, `.head(...)`, `.options(...)`, or
+`.route(method, path)`. A route without inputs still calls `.input::<()>()`
+before `.handle(...)`. Raw routes use `.handle_raw(...)` instead and are
+described below.
+
+## Routing
+
+- Patterns start with `/`. A segment is static, `{name}` (one non-empty
+  segment), or `{*name}` (the remainder, including `/`, always last).
+- Capture names are ASCII identifiers, because contract path field names must
+  match them.
+- Priority is static, then parameter, then catch-all. A higher-priority branch
+  that dead-ends is backtracked. Once a complete path leaf is found, method
+  resolution does not fall back to a lower-priority path shape.
+- Trailing slashes are significant. A `{param}` segment does not match an empty
+  segment. `/files/{*path}` matches `/files/` with an empty `path`, but not
+  `/files`.
+- Static segments and request paths are matched as raw bytes; percent escapes
+  in static segments are not decoded before matching.
+- GET routes automatically accept HEAD unless a HEAD route is registered.
+  OPTIONS is generated with an `Allow` header unless an OPTIONS route is
+  registered. Server-wide `OPTIONS *` returns the union of registered methods.
+- A path match with an unsupported method returns 405 with `Allow`. `Allow`
+  lists are sorted, include implicit HEAD for GET, and include OPTIONS.
+- Registering the same method twice at the same structural path returns
+  `RouteError::Conflict`. Invalid patterns and contract/path mismatches are
+  also registration errors.
+
+## Input contracts
+
+`#[derive(Input)]` implements `Input` for a named-field struct. Every field
+must have exactly one of:
+
+- `#[input(path)]` — parse one path parameter with the field's name;
+- `#[input(query)]` — parse query values with the field's name;
+- `#[input(body)]` — deserialize the one JSON request body.
+
+At most one body field is allowed. Generics, enums, tuple structs, and unit
+structs are not supported. Field names are wire names; renaming is not
+available yet.
+
+Registration compares the contract's path fields with the pattern parameters.
+Missing and extra names are returned as `RouteError::PathContractMismatch`.
+
+Path and query value types:
+
+- A scalar field (`String`, `bool`, integer types, `usize`, `isize`, `f32`,
+  `f64`) requires exactly one value.
+- `Option<T>` accepts zero or one value.
+- `Vec<T>` accepts zero or more values in order.
+- Duplicate scalar values return the `duplicate` issue; a missing scalar
+  returns `missing`; conversion failure returns `invalid`.
+
+Query strings use form-style decoding: `+` becomes a space and percent escapes
+are decoded as UTF-8. Repeated names are preserved. Unknown query fields are
+ignored. If a contract declares no query fields, the raw query is not parsed
+and malformed query escapes are not rejected by that route.
+
+Path captures are percent-decoded as UTF-8, but `+` remains a literal plus.
+Malformed escapes produce `invalid_encoding` with a `#/path/<name>` pointer.
+
+The body field is decoded with `serde` from JSON. A route with a body field
+requires `Content-Type: application/json` or a `+json` subtype; otherwise it
+returns 415. Body errors use pointers below `#/body`, for example
+`#/body/user/name`, and codes `missing`, `invalid_json`, or `invalid_value`.
+Validation issues from all contract fields are collected in declaration order
+(one issue per field); a malformed path/query encoding aborts before field
+decoding with the `#/path` or `#/query` issue.
+
+Validation failures and framework errors use RFC 9457 Problem Details with
+`application/problem+json`. Validation problems include an `errors` array whose
+entries have `pointer`, `code`, and `message`.
+
+## Handlers and context
+
+Handlers are async functions or closures shaped as
+`Fn(Ctx<C, S>) -> Fut`. The returned future must be owned and `'static`, so it
+may not borrow from the handler value.
+
+`Ctx<C, S>` contains:
+
+- `input: C` and `Deref<Target = C>`;
+- application state through `state()`;
+- `method()`, `version()`, and `peer_addr()`;
+- typed request `extensions()` and `extensions_mut()`;
+- an optionally captured `raw_request()`.
+
+Success responses can return:
+
+- `Json<T>` — 200 JSON;
+- `Created<T>` — 201 JSON;
+- `NoContent` — 204 with no body;
+- a raw engine `Response` for custom headers, status, and streaming;
+- `ProblemDetails` or `Result<R, E>` where both sides implement
+  `IntoResponse`.
+
+JSON serialization failure becomes a 500 Problem Details response. Outputs are
+trusted application data and are not revalidated on the request path.
+
+### Raw request opt-in
+
+Typed contexts are copy-free by default. Add `.with_raw_request()` to the typed
+route builder to capture an owned `RawRequest` (method, version, scheme, target,
+path, query, header map, body, peer address, and decoded path parameters). This
+copies headers/body/path values per request and is excluded from the
+allocation-free typed baseline.
+
+### Routes and route metadata
+
+No schema metadata or contract manifest is exported yet. Required fields,
+indexes, and pointers are generated by the input derive; response schema
+metadata is planned with the M3 client work. Raw routes are excluded from
+client contracts.
+
+## Guards
+
+Guards run after input extraction, inside the layers, in registration order.
+Register them in order:
+
+```rust
+app.get("/admin")
+    .input::<()>()
+    .guard(require_auth)
+    .handle(admin)
+    .unwrap();
+```
+
+A guard is an async function `Ctx<C, S> -> Result<Ctx<C, S>, ProblemDetails>`.
+It returns the context to continue and can insert typed extensions:
+
+```rust
+# use rustify::{Ctx, ProblemDetails};
+# use http::StatusCode;
+# struct User(&'static str);
+# async fn require_auth(mut ctx: Ctx<(), ()>) -> Result<Ctx<(), ()>, ProblemDetails> {
+if false {
+    return Err(ProblemDetails::new(StatusCode::UNAUTHORIZED, "Unauthorized"));
+}
+ctx.extensions_mut().insert(User("admin"));
+Ok(ctx)
+# }
+```
+
+An `Err` short-circuits the remaining guards and handler with that Problem
+Details response. Guard futures are boxed and count as optional allocations.
+
+## Layers
+
+Implement `Layer<C, S>` for middleware that wraps the guard-and-handler
+pipeline:
+
+- The first registered layer is outermost.
+- A layer receives the typed context and a `Next<C, S>`, and returns a
+  `ResponseFuture`.
+- Calling `next.run(ctx)` continues; not calling it short-circuits.
+- Extensions inserted before `next.run` are visible to inner layers, guards,
+  and the handler.
+- Layers can mutate the response after awaiting the continuation.
+
+Layer futures and their `Next` boxes allocate per layer. They are optional
+functionality and excluded from the typed static-GET allocation baseline.
+
+Current order:
+
+1. input extraction and validation;
+2. layers, outermost to innermost;
+3. guards, in registration order;
+4. handler.
+
+Application-wide and group middleware/route groups are not implemented yet.
+
+## Raw routes
+
+```rust
+use rustify::{RawCtx, Response};
+
+async fn raw(ctx: RawCtx<()>) -> Response {
+    Response::new(http::StatusCode::OK, "plain text")
+}
+
+let mut app = rustify::App::new(());
+app.get("/raw").handle_raw(raw).unwrap();
+```
+
+Raw handlers receive an owned `RawRequest` snapshot and return anything that
+implements `IntoResponse`. They have full status/header/body control and can
+return a streaming `Response`. Route pattern matching and path parameter
+decoding still apply. Raw routes opt out of generated client contracts and
+perform no typed content-type validation.
+
+## Lifecycle, timeouts, and panics
+
+`App::bind(addr, ServerConfig)` returns a bound `Server` and a `ServerHandle`.
+`Server::serve()` runs until `ServerHandle::shutdown()` requests graceful
+shutdown or the engine's shutdown grace period expires. `Server::local_addr`
+and `ServerHandle::local_addr` expose the bound address. A lower-level
+`serve(listener, app, config, watch::Receiver<bool>)` entry also exists.
+
+The framework applies a default handler timeout of 30 seconds
+(`DEFAULT_HANDLER_TIMEOUT`). Configure it with
+`App::with_handler_timeout(Duration)`. The budget covers input decoding,
+layers, guards, and the handler; exceeding it drops the pipeline future and
+returns a 504 Problem Details response.
+
+Panics from the same pipeline are caught and converted into a 500 Problem
+Details response. A panic does not terminate the server or the application.
+The timeout and panic boundary do not add heap allocations to the typed fast
+path.
+
+Streaming response bodies are produced after the handler returns its
+`Response`; the handler budget does not limit response streaming. Peer-FIN
+cancellation is not implemented; handler timeout is the first-release
+application cancellation mechanism (see ADR 0006).
+
+## Allocation evidence
+
+`crates/rustify/tests/allocation.rs` runs the typed framework on a
+current-thread server thread with a counting allocator. Across 10 steady-state
+keep-alive static GETs after warmup it observes exactly 10 server-thread
+allocations: one erased endpoint future per request. Routing, path/query
+setup, context construction, typed `Input for ()` decoding, the handler
+future, timeout, and panic isolation add no further heap allocations.
+
+Typed input decoding, raw request capture, guards, and layers can allocate and
+are documented as optional costs. The final throughput/latency gate remains an
+M4 requirement on a controlled host.
+
+## Current limitations
+
+- No route groups or application/global layers yet.
+- No built-in CORS, compression, request-id, or logging layers yet.
+- No schema metadata or generated TypeScript client yet (M3).
+- No typed header extractors; use raw request capture or a raw route.
+- No input constraints beyond type parsing (no ranges or string lengths).
+- No wire-name renaming for input fields.
+- No borrowed zero-copy raw route handler; raw request snapshots are owned.
+- Request bodies remain fully buffered, as fixed by the M1 engine.

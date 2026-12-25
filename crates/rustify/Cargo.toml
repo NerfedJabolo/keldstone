@@ -8,3 +8,14 @@ description = "Rust-first backend HTTP framework"
 workspace = true
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http.workspace = true
+rustify-core = { path = "../rustify-core" }
+rustify-derive = { path = "../rustify-derive" }
+rustify-http = { path = "../rustify-http" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

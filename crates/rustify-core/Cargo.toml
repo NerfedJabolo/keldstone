@@ -8,3 +8,8 @@ description = "Router, contract, context, and error model for Rustify"
 workspace = true
 
 [dependencies]
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+smallvec.workspace = true

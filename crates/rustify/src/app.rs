@@ -1,0 +1,646 @@
+//! Application routing, typed dispatch, and server integration.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::FutureExt;
+use http::{HeaderValue, Method, StatusCode, header};
+use rustify_core::{
+    Input, PathParams, PatternError, ProblemDetails, QueryParams, RawInput, RouteConflict,
+    RouteMatch, RoutePattern, Router, ValidationErrors, ValidationIssue, decode_path_params,
+    expand_allowed_methods, parse_query,
+};
+use rustify_http::{Request, Response, ServerConfig, Service, TargetKind};
+
+use crate::raw::{RawCtx, RawHandler, RawRequest};
+use crate::response::{
+    IntoResponse, handler_timeout as handler_timeout_response, internal_server_error,
+    problem_response, validation_response,
+};
+use crate::{Ctx, Extensions, Guard, Handler, Layer, Next};
+
+/// Default budget for the application pipeline: input decoding, layers, guards,
+/// and the handler itself.
+pub const DEFAULT_HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct EndpointCall<'a> {
+    request: Request<'a>,
+    path: &'a str,
+    query: Option<&'a str>,
+    path_values: &'a [&'a str],
+}
+
+trait Endpoint: Send + Sync + 'static {
+    fn call<'a>(
+        &'a self,
+        call: EndpointCall<'a>,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>>;
+}
+
+struct TypedEndpoint<C, S, H> {
+    handler: H,
+    state: Arc<S>,
+    path_names: Vec<String>,
+    guards: Vec<Arc<dyn Guard<C, S>>>,
+    layers: Vec<Arc<dyn Layer<C, S>>>,
+    include_raw: bool,
+}
+
+impl<C, S, H> Endpoint for TypedEndpoint<C, S, H>
+where
+    C: Input + 'static,
+    S: Send + Sync + 'static,
+    H: Handler<C, S>,
+{
+    fn call<'a>(
+        &'a self,
+        call: EndpointCall<'a>,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
+        Box::pin(async move {
+            let request = call.request;
+            let content_type_json = request
+                .headers()
+                .get("content-type")
+                .is_some_and(is_json_media_type);
+
+            if C::HAS_BODY && !content_type_json {
+                return problem_response(&ProblemDetails::new(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "Unsupported Media Type",
+                ));
+            }
+
+            let path_params = if self.path_names.is_empty() {
+                PathParams::new()
+            } else {
+                match decode_path_params(&self.path_names, call.path_values) {
+                    Ok(params) => params,
+                    Err(issue) => {
+                        return validation_response(ValidationErrors::from(issue));
+                    }
+                }
+            };
+
+            let query = if C::QUERY_FIELDS.is_empty() {
+                QueryParams::new()
+            } else {
+                match parse_query(call.query) {
+                    Ok(query) => query,
+                    Err(issue) => {
+                        return validation_response(ValidationErrors::from(issue));
+                    }
+                }
+            };
+
+            let raw = RawInput::new(&path_params, &query, request.body());
+            let input = match C::decode(raw) {
+                Ok(input) => input,
+                Err(errors) => return validation_response(errors),
+            };
+
+            let raw_request = self
+                .include_raw
+                .then(|| RawRequest::snapshot(request, call.path, call.query, &path_params));
+
+            let ctx = Ctx::new(
+                input,
+                Arc::clone(&self.state),
+                request.method().clone(),
+                request.version(),
+                request.peer_addr(),
+                Extensions::new(),
+                raw_request,
+            );
+
+            if self.layers.is_empty() {
+                match run_guards(&self.guards, ctx).await {
+                    Ok(ctx) => self.handler.call(ctx).await.into_response(),
+                    Err(problem) => problem_response(&problem),
+                }
+            } else {
+                let mut next = base_next(&self.handler, &self.guards);
+                for layer in self.layers.iter().rev() {
+                    let layer = layer.as_ref();
+                    let inner = next;
+                    next = Next::new(move |ctx| layer.call(ctx, inner));
+                }
+                next.run(ctx).await
+            }
+        })
+    }
+}
+
+async fn run_guards<C: 'static, S: 'static>(
+    guards: &[Arc<dyn Guard<C, S>>],
+    mut ctx: Ctx<C, S>,
+) -> Result<Ctx<C, S>, ProblemDetails> {
+    for guard in guards {
+        ctx = guard.check(ctx).await?;
+    }
+    Ok(ctx)
+}
+
+fn base_next<'a, C, S, H>(handler: &'a H, guards: &'a [Arc<dyn Guard<C, S>>]) -> Next<'a, C, S>
+where
+    C: Input + 'static,
+    S: Send + Sync + 'static,
+    H: Handler<C, S>,
+{
+    Next::new(move |ctx| {
+        Box::pin(async move {
+            match run_guards(guards, ctx).await {
+                Ok(ctx) => handler.call(ctx).await.into_response(),
+                Err(problem) => problem_response(&problem),
+            }
+        })
+    })
+}
+
+struct RawEndpoint<S, H> {
+    handler: H,
+    state: Arc<S>,
+    path_names: Vec<String>,
+}
+
+impl<S, H> Endpoint for RawEndpoint<S, H>
+where
+    S: Send + Sync + 'static,
+    H: RawHandler<S>,
+{
+    fn call<'a>(
+        &'a self,
+        call: EndpointCall<'a>,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
+        Box::pin(async move {
+            let path_params = if self.path_names.is_empty() {
+                PathParams::new()
+            } else {
+                match decode_path_params(&self.path_names, call.path_values) {
+                    Ok(params) => params,
+                    Err(issue) => {
+                        return validation_response(ValidationErrors::from(issue));
+                    }
+                }
+            };
+
+            let raw = RawRequest::snapshot(call.request, call.path, call.query, &path_params);
+            let ctx = RawCtx::new(raw, Arc::clone(&self.state));
+            self.handler.call(ctx).await.into_response()
+        })
+    }
+}
+
+/// An application with typed routes and shared state.
+pub struct App<S> {
+    state: Arc<S>,
+    router: Router<Arc<dyn Endpoint>>,
+    registered_methods: Vec<Method>,
+    handler_timeout: Duration,
+}
+
+impl<S> App<S> {
+    /// Create an app with shared application state.
+    pub fn new(state: S) -> Self {
+        Self {
+            state: Arc::new(state),
+            router: Router::new(),
+            registered_methods: Vec::new(),
+            handler_timeout: DEFAULT_HANDLER_TIMEOUT,
+        }
+    }
+
+    /// Set the budget for input decoding, layers, guards, and handler execution.
+    ///
+    /// The default is [`DEFAULT_HANDLER_TIMEOUT`]. Exceeding the budget drops
+    /// the pipeline future and returns a 504 Problem Details response.
+    pub fn with_handler_timeout(mut self, timeout: Duration) -> Self {
+        self.handler_timeout = timeout;
+        self
+    }
+
+    /// Borrow application state.
+    pub fn state(&self) -> &S {
+        &self.state
+    }
+
+    /// Begin a GET route.
+    pub fn get(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::GET, path)
+    }
+
+    /// Begin a POST route.
+    pub fn post(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::POST, path)
+    }
+
+    /// Begin a PUT route.
+    pub fn put(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::PUT, path)
+    }
+
+    /// Begin a PATCH route.
+    pub fn patch(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::PATCH, path)
+    }
+
+    /// Begin a DELETE route.
+    pub fn delete(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::DELETE, path)
+    }
+
+    /// Begin an explicit HEAD route.
+    pub fn head(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::HEAD, path)
+    }
+
+    /// Begin an explicit OPTIONS route.
+    pub fn options(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::OPTIONS, path)
+    }
+
+    /// Begin a route for an arbitrary method.
+    pub fn route(&mut self, method: Method, path: &str) -> RouteBuilder<'_, S> {
+        RouteBuilder {
+            app: self,
+            method,
+            path: path.to_owned(),
+        }
+    }
+
+    fn record_method(&mut self, method: &Method) {
+        if !self
+            .registered_methods
+            .iter()
+            .any(|registered| registered == method)
+        {
+            self.registered_methods.push(method.clone());
+        }
+    }
+
+    async fn dispatch<'a>(&'a self, request: Request<'a>) -> Response {
+        let method = request.method();
+
+        let path = match std::str::from_utf8(request.path()) {
+            Ok(path) => path,
+            Err(_) => {
+                return validation_response(ValidationErrors::from(ValidationIssue::new(
+                    "#/path",
+                    "invalid_encoding",
+                    "request path is not valid UTF-8",
+                )));
+            }
+        };
+
+        if request.target_kind() == TargetKind::Asterisk {
+            if *method != Method::OPTIONS {
+                return validation_response(ValidationErrors::from(ValidationIssue::new(
+                    "#/path",
+                    "invalid_target",
+                    "the asterisk target is valid only for OPTIONS",
+                )));
+            }
+            let allowed = expand_allowed_methods(self.registered_methods.iter().cloned());
+            return no_content_with_allow(&allowed);
+        }
+
+        let path = if request.target_kind() == TargetKind::Absolute && path.is_empty() {
+            "/"
+        } else {
+            path
+        };
+
+        let raw_query = match request.query() {
+            Some(bytes) => match std::str::from_utf8(bytes) {
+                Ok(query) => Some(query),
+                Err(_) => {
+                    return validation_response(ValidationErrors::from(ValidationIssue::new(
+                        "#/query",
+                        "invalid_encoding",
+                        "query string is not valid UTF-8",
+                    )));
+                }
+            },
+            None => None,
+        };
+
+        match self.router.match_route(method, path) {
+            RouteMatch::Found { endpoint, captures } => {
+                let call = EndpointCall {
+                    request,
+                    path,
+                    query: raw_query,
+                    path_values: captures.as_slice(),
+                };
+                let future = AssertUnwindSafe(endpoint.call(call)).catch_unwind();
+                match tokio::time::timeout(self.handler_timeout, future).await {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(_panic)) => internal_server_error(),
+                    Err(_) => handler_timeout_response(),
+                }
+            }
+            RouteMatch::OptionsAutomatic { allowed } => no_content_with_allow(&allowed),
+            RouteMatch::MethodNotAllowed { allowed } => {
+                let mut response = problem_response(&ProblemDetails::new(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "Method Not Allowed",
+                ));
+                response
+                    .headers_mut()
+                    .append(header::ALLOW, allow_header_value(&allowed));
+                response
+            }
+            RouteMatch::NotFound => {
+                problem_response(&ProblemDetails::new(StatusCode::NOT_FOUND, "Not Found"))
+            }
+        }
+    }
+}
+
+impl<S> Service for App<S>
+where
+    S: Send + Sync + 'static,
+{
+    async fn call<'a>(&'a self, request: Request<'a>) -> Response {
+        self.dispatch(request).await
+    }
+}
+
+impl<S> App<S>
+where
+    S: Send + Sync + 'static,
+{
+    /// Bind a listener and prepare a [`Server`](crate::Server).
+    pub async fn bind<A: tokio::net::ToSocketAddrs>(
+        self,
+        addr: A,
+        config: ServerConfig,
+    ) -> std::io::Result<(crate::Server<S>, crate::ServerHandle)> {
+        crate::Server::bind(addr, self, config).await
+    }
+}
+
+/// A route being built before its input contract is chosen.
+#[must_use = "call .input::<C>() or .handle_raw(...) to complete the route"]
+pub struct RouteBuilder<'a, S> {
+    app: &'a mut App<S>,
+    method: Method,
+    path: String,
+}
+
+impl<'a, S> RouteBuilder<'a, S> {
+    /// Attach a typed input contract.
+    pub fn input<C: Input + 'static>(self) -> TypedRouteBuilder<'a, S, C> {
+        TypedRouteBuilder {
+            app: self.app,
+            method: self.method,
+            path: self.path,
+            guards: Vec::new(),
+            layers: Vec::new(),
+            include_raw: false,
+        }
+    }
+
+    /// Register a raw handler with full request and response control.
+    ///
+    /// Raw routes do not participate in typed input decoding or generated
+    /// client contracts. Path parameters are still matched and decoded into the
+    /// request snapshot.
+    pub fn handle_raw<H>(self, handler: H) -> Result<(), RouteError>
+    where
+        S: Send + Sync + 'static,
+        H: RawHandler<S>,
+    {
+        let pattern = RoutePattern::parse(&self.path).map_err(RouteError::Pattern)?;
+        let path_names = pattern.params().to_vec();
+        let endpoint: Arc<dyn Endpoint> = Arc::new(RawEndpoint::<S, H> {
+            handler,
+            state: Arc::clone(&self.app.state),
+            path_names,
+        });
+
+        self.app
+            .router
+            .insert(self.method.clone(), &pattern, endpoint)
+            .map_err(RouteError::Conflict)?;
+        self.app.record_method(&self.method);
+        Ok(())
+    }
+}
+
+/// A typed route being built.
+#[must_use = "call .handle(...) to complete the route"]
+pub struct TypedRouteBuilder<'a, S, C> {
+    app: &'a mut App<S>,
+    method: Method,
+    path: String,
+    guards: Vec<Arc<dyn Guard<C, S>>>,
+    layers: Vec<Arc<dyn Layer<C, S>>>,
+    include_raw: bool,
+}
+
+impl<'a, S, C> TypedRouteBuilder<'a, S, C>
+where
+    C: Input + 'static,
+    S: Send + Sync + 'static,
+{
+    /// Add a guard after input extraction.
+    ///
+    /// Guards run in registration order. A guard that returns a
+    /// [`ProblemDetails`] short-circuits the remaining guards and handler.
+    pub fn guard<G>(mut self, guard: G) -> Self
+    where
+        G: Guard<C, S>,
+    {
+        let guard: Arc<dyn Guard<C, S>> = Arc::new(guard);
+        self.guards.push(guard);
+        self
+    }
+
+    /// Add a layer around the guard-and-handler pipeline.
+    ///
+    /// The first registered layer is outermost. Layers run after input
+    /// extraction and in registration order.
+    pub fn layer<L>(mut self, layer: L) -> Self
+    where
+        L: Layer<C, S>,
+    {
+        let layer: Arc<dyn Layer<C, S>> = Arc::new(layer);
+        self.layers.push(layer);
+        self
+    }
+
+    /// Capture an owned raw request snapshot in the typed context.
+    ///
+    /// This opts into copying headers, body, and path parameters per request;
+    /// the default typed pipeline stays copy-free.
+    pub fn with_raw_request(mut self) -> Self {
+        self.include_raw = true;
+        self
+    }
+
+    /// Validate and register the handler.
+    ///
+    /// Returns an error if the pattern is invalid, the contract's path fields
+    /// do not match the path parameters, or the method is already registered
+    /// at the same structural path.
+    pub fn handle<H>(self, handler: H) -> Result<(), RouteError>
+    where
+        H: Handler<C, S>,
+    {
+        let pattern = RoutePattern::parse(&self.path).map_err(RouteError::Pattern)?;
+        validate_path_contract::<C>(&pattern)?;
+        let path_names = pattern.params().to_vec();
+
+        let endpoint: Arc<dyn Endpoint> = Arc::new(TypedEndpoint::<C, S, H> {
+            handler,
+            state: Arc::clone(&self.app.state),
+            path_names,
+            guards: self.guards,
+            layers: self.layers,
+            include_raw: self.include_raw,
+        });
+
+        self.app
+            .router
+            .insert(self.method.clone(), &pattern, endpoint)
+            .map_err(RouteError::Conflict)?;
+        self.app.record_method(&self.method);
+        Ok(())
+    }
+}
+
+fn validate_path_contract<C: Input>(pattern: &RoutePattern) -> Result<(), RouteError> {
+    let expected: BTreeSet<&str> = pattern.params().iter().map(String::as_str).collect();
+    let mut provided = BTreeSet::new();
+    for field in C::PATH_FIELDS {
+        if !provided.insert(*field) {
+            return Err(RouteError::DuplicatePathField((*field).to_owned()));
+        }
+    }
+
+    let missing = expected
+        .difference(&provided)
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    let unexpected = provided
+        .difference(&expected)
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+
+    if missing.is_empty() && unexpected.is_empty() {
+        Ok(())
+    } else {
+        Err(RouteError::PathContractMismatch {
+            missing,
+            unexpected,
+        })
+    }
+}
+
+/// A route registration failure.
+#[derive(Debug)]
+pub enum RouteError {
+    /// The path pattern is invalid.
+    Pattern(PatternError),
+    /// The input contract's path fields do not match the pattern parameters.
+    PathContractMismatch {
+        /// Pattern parameters absent from the contract.
+        missing: Vec<String>,
+        /// Contract path fields absent from the pattern.
+        unexpected: Vec<String>,
+    },
+    /// The contract lists a path field more than once.
+    DuplicatePathField(String),
+    /// A route already exists for this method at the same structural path.
+    Conflict(RouteConflict),
+}
+
+impl fmt::Display for RouteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pattern(error) => write!(f, "invalid route pattern: {error}"),
+            Self::PathContractMismatch {
+                missing,
+                unexpected,
+            } => {
+                write!(
+                    f,
+                    "path contract mismatch (missing: {missing:?}, unexpected: {unexpected:?})"
+                )
+            }
+            Self::DuplicatePathField(field) => {
+                write!(f, "duplicate contract path field {field:?}")
+            }
+            Self::Conflict(error) => write!(f, "route conflict: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RouteError {}
+
+fn no_content_with_allow(allowed: &[Method]) -> Response {
+    let mut response = Response::empty(StatusCode::NO_CONTENT);
+    response
+        .headers_mut()
+        .append(header::ALLOW, allow_header_value(allowed));
+    response
+}
+
+fn allow_header_value(allowed: &[Method]) -> HeaderValue {
+    let joined = allowed
+        .iter()
+        .map(Method::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    HeaderValue::from_str(&joined).unwrap_or_else(|_| HeaderValue::from_static("OPTIONS"))
+}
+
+fn is_json_media_type(value: &[u8]) -> bool {
+    let media = value.split(|byte| *byte == b';').next().unwrap_or(&[]);
+    let media = trim_ows(media);
+    if media.eq_ignore_ascii_case(b"application/json") {
+        return true;
+    }
+    media
+        .rsplit(|byte| *byte == b'/')
+        .next()
+        .is_some_and(|subtype| {
+            subtype.len() >= 5 && subtype[subtype.len() - 5..].eq_ignore_ascii_case(b"+json")
+        })
+}
+
+fn trim_ows(mut value: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = value.split_first() {
+        if *first == b' ' || *first == b'\t' {
+            value = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((last, rest)) = value.split_last() {
+        if *last == b' ' || *last == b'\t' {
+            value = rest;
+        } else {
+            break;
+        }
+    }
+    value
+}
+
+/// Serve an app on an already-bound listener until shutdown is signaled.
+pub async fn serve<S>(
+    listener: tokio::net::TcpListener,
+    app: App<S>,
+    config: ServerConfig,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> std::io::Result<()>
+where
+    S: Send + Sync + 'static,
+{
+    rustify_http::serve(listener, Arc::new(app), config, shutdown).await
+}

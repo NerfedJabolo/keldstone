@@ -1,8 +1,19 @@
 //! Framework-independent pieces of Rustify.
 //!
-//! The router, typed input contracts, context, middleware stages, and RFC 9457
-//! error model live here. The engine and the public facade depend on this crate;
-//! this crate never depends on a particular HTTP wire implementation.
-//!
-//! The implementation is planned for milestone M2. This placeholder keeps the
-//! workspace structure honest and gives the engine and facade a stable home.
+//! The router, typed input contracts, and RFC 9457 error model live here. The
+//! engine and the public facade depend on this crate; this crate never depends
+//! on a particular HTTP wire implementation.
+
+pub mod input;
+pub mod problem;
+pub mod router;
+
+pub use input::{
+    FromInput, Input, InputError, PathParams, QueryParams, RawInput, Scalar, decode_json_body,
+    decode_path_params, parse_query,
+};
+pub use problem::{ProblemDetails, ValidationErrors, ValidationIssue};
+pub use router::{
+    CaptureValues, PatternError, RouteConflict, RouteMatch, RoutePattern, Router,
+    expand_allowed_methods,
+};
