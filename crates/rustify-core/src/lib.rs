@@ -4,10 +4,12 @@
 //! engine and the public facade depend on this crate; this crate never depends
 //! on a particular HTTP wire implementation.
 
+pub mod contract;
 pub mod input;
 pub mod problem;
 pub mod router;
 
+pub use contract::{InputBody, InputContract, InputField, JsonSchemaDocument, ResponseContract};
 pub use input::{
     FromInput, Input, InputError, PathParams, QueryParams, RawInput, Scalar, decode_json_body,
     decode_path_params, parse_query,

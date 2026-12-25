@@ -1,9 +1,11 @@
 //! Response wrappers and the conversion trait used by handlers.
 
 use http::{StatusCode, header};
-use rustify_core::{ProblemDetails, ValidationErrors};
+use rustify_core::{ProblemDetails, ResponseContract, ValidationErrors};
 use rustify_http::{Response, ResponseBody};
 use serde::Serialize;
+
+use crate::schema::{JsonSchema, document_for};
 
 const APPLICATION_JSON: &str = "application/json";
 const APPLICATION_PROBLEM_JSON: &str = "application/problem+json";
@@ -12,6 +14,17 @@ const APPLICATION_PROBLEM_JSON: &str = "application/problem+json";
 pub trait IntoResponse {
     /// Build the response.
     fn into_response(self) -> Response;
+
+    /// Metadata for generated clients, or `None` for a raw/opaque response.
+    ///
+    /// Schema-bearing wrappers override this. Raw responses and custom response
+    /// types opt out by keeping the default.
+    fn contract() -> Option<ResponseContract>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 impl IntoResponse for Response {
@@ -26,6 +39,10 @@ impl<R: IntoResponse, E: IntoResponse> IntoResponse for Result<R, E> {
             Ok(response) => response.into_response(),
             Err(error) => error.into_response(),
         }
+    }
+
+    fn contract() -> Option<ResponseContract> {
+        R::contract()
     }
 }
 
@@ -52,9 +69,16 @@ impl<T> Json<T> {
     }
 }
 
-impl<T: Serialize> IntoResponse for Json<T> {
+impl<T: Serialize + JsonSchema> IntoResponse for Json<T> {
     fn into_response(self) -> Response {
         json_response(StatusCode::OK, &self.0)
+    }
+
+    fn contract() -> Option<ResponseContract> {
+        Some(ResponseContract {
+            status: StatusCode::OK.as_u16(),
+            body: Some(document_for::<T>()),
+        })
     }
 }
 
@@ -69,9 +93,16 @@ impl<T> Created<T> {
     }
 }
 
-impl<T: Serialize> IntoResponse for Created<T> {
+impl<T: Serialize + JsonSchema> IntoResponse for Created<T> {
     fn into_response(self) -> Response {
         json_response(StatusCode::CREATED, &self.0)
+    }
+
+    fn contract() -> Option<ResponseContract> {
+        Some(ResponseContract {
+            status: StatusCode::CREATED.as_u16(),
+            body: Some(document_for::<T>()),
+        })
     }
 }
 
@@ -82,6 +113,13 @@ pub struct NoContent;
 impl IntoResponse for NoContent {
     fn into_response(self) -> Response {
         Response::empty(StatusCode::NO_CONTENT)
+    }
+
+    fn contract() -> Option<ResponseContract> {
+        Some(ResponseContract {
+            status: StatusCode::NO_CONTENT.as_u16(),
+            body: None,
+        })
     }
 }
 

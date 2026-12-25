@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use http::{HeaderValue, StatusCode, header};
 use rustify::{
-    App, Created, Ctx, Input, Json, Layer, Next, NoContent, PathParams, ProblemDetails,
+    App, Created, Ctx, Input, Json, JsonSchema, Layer, Next, NoContent, PathParams, ProblemDetails,
     QueryParams, RawCtx, RawInput, Response, ResponseFuture, RouteError, ServerConfig, serve,
 };
 use serde::{Deserialize, Serialize};
@@ -26,12 +26,12 @@ struct GetUser {
     verbose: Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct NewUser {
     name: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct NewUserDraft {
     user: NewUser,
 }
@@ -48,7 +48,7 @@ struct DeleteUser {
     id: u64,
 }
 
-#[derive(Input, Serialize)]
+#[derive(Input, Serialize, JsonSchema)]
 struct EchoQuery {
     #[input(query)]
     page: Option<u32>,
@@ -58,7 +58,7 @@ struct EchoQuery {
     flag: bool,
 }
 
-#[derive(Input, Serialize)]
+#[derive(Input, Serialize, JsonSchema)]
 struct FileInput {
     #[input(path)]
     path: String,
@@ -72,11 +72,18 @@ struct TwoRequired {
     second: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct UserView {
     id: u64,
     name: String,
     verbose: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct GuardedView {
+    user: String,
+    layer: String,
+    greeting: String,
 }
 
 async fn get_user(ctx: Ctx<GetUser, AppState>) -> Json<UserView> {
@@ -159,7 +166,7 @@ async fn require_auth(mut ctx: Ctx<(), AppState>) -> Result<Ctx<(), AppState>, P
     Ok(ctx)
 }
 
-async fn guarded(ctx: Ctx<(), AppState>) -> Json<serde_json::Value> {
+async fn guarded(ctx: Ctx<(), AppState>) -> Json<GuardedView> {
     let user = ctx
         .extensions()
         .get::<AuthUser>()
@@ -170,11 +177,11 @@ async fn guarded(ctx: Ctx<(), AppState>) -> Json<serde_json::Value> {
         .get::<LayerMarker>()
         .map(|value| value.0.clone())
         .unwrap_or_default();
-    Json(serde_json::json!({
-        "user": user,
-        "layer": layer,
-        "greeting": ctx.state().greeting,
-    }))
+    Json(GuardedView {
+        user,
+        layer,
+        greeting: ctx.state().greeting.clone(),
+    })
 }
 
 async fn raw_absent(ctx: Ctx<(), AppState>) -> Json<bool> {

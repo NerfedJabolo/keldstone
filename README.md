@@ -5,11 +5,11 @@ custom HTTP/1.1 engine on Tokio, typed route contracts for Rust handlers, and
 an optional TypeScript path: generated typed clients, followed by a Node.js
 adapter for TypeScript-only servers.
 
-The M0 foundations, the M1 HTTP/1.1 engine, and the M2 typed Rust framework
-core are implemented. The in-house engine is retained after a host-limited
-viability check; the final parity gate is an M4 requirement. The typed
-TypeScript client is next. Nothing is a released API yet, and crate versions
-do not imply compatibility.
+The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
+and the M3 generated TypeScript client are implemented. The in-house engine is
+retained after a host-limited viability check; the final parity gate is an M4
+requirement. Milestone M4 hardening is next. Nothing is a released API yet,
+and crate and package versions do not imply compatibility.
 
 ## Direction
 
@@ -35,8 +35,10 @@ do not imply compatibility.
 - [ADR 0004: Performance gates and fallback policy](docs/adr/0004-performance-fallbacks.md)
 - [ADR 0005: Node adapter boundary](docs/adr/0005-node-adapter.md)
 - [ADR 0006: Peer disconnect, half-close, and handler cancellation](docs/adr/0006-peer-disconnect.md)
+- [ADR 0007: Schema metadata lowering and the TypeScript client](docs/adr/0007-schema-metadata-and-client.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [Rust framework guide](docs/framework.md)
+- [Typed TypeScript client guide](docs/client.md)
 - [Benchmarks](benchmarks/README.md)
 - [M1 engine gate report](benchmarks/results/2026-12-25-m1-engine-gate.md)
 
@@ -47,7 +49,8 @@ do not imply compatibility.
 | `crates/rustify-http` | HTTP/1.1 parser, connection engine, limits, and raw dispatch |
 | `crates/rustify-core` | Router, typed input contracts, validation, and Problem Details |
 | `crates/rustify` | Public facade: context, guards/layers, handlers, and server lifecycle |
-| `crates/rustify-derive` | Input contract derive; schema/client derives arrive with M3 |
+| `crates/rustify-derive` | Input contract decode and schema metadata derive |
+| `packages/client` | `rustify-client` fetch runtime and `rustify-client-gen` TypeScript generator |
 | `benchmarks` | Baseline servers and benchmark tooling |
 | `docs` | ADRs, protocol scope, and recorded results |
 
@@ -60,6 +63,10 @@ versions used for recorded checks and benchmarks.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+
+pnpm install
+pnpm --filter rustify-client test
+pnpm --filter rustify-client test:e2e
 ```
 
 HTTP/1.1 conformance and performance work is tracked in

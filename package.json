@@ -3,7 +3,8 @@
   "private": true,
   "packageManager": "pnpm@11.28.5",
   "scripts": {
-    "bench:fastify": "pnpm --filter rustify-fastify-baseline start"
+    "bench:fastify": "pnpm --filter rustify-fastify-baseline start",
+    "test:client": "pnpm --filter rustify-client test",
+    "test:client:e2e": "pnpm --filter rustify-client test:e2e"
   }
 }
-

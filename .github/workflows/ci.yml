@@ -29,3 +29,41 @@ jobs:
         run: node scripts/update-h1-status.mjs && git diff --exit-code docs/http11-requirements.md
       - name: Docs
         run: cargo doc --workspace --no-deps
+
+  client:
+    name: TypeScript client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Client tests
+        run: pnpm --filter rustify-client test
+
+  client-e2e:
+    name: Rust-to-TypeScript client E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generated client against Rust example server
+        run: pnpm --filter rustify-client test:e2e

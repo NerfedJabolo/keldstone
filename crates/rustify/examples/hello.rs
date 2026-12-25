@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use rustify::{App, Ctx, Input, Json, ProblemDetails, ServerConfig};
+use rustify::{App, Ctx, Input, Json, JsonSchema, ProblemDetails, ServerConfig};
 use serde::Serialize;
 
 struct AppState {
@@ -10,12 +10,12 @@ struct AppState {
 #[derive(Input)]
 struct GetUser {
     #[input(path)]
-    id: u64,
+    id: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct User {
-    id: u64,
+    id: u32,
     greeting: String,
 }
 

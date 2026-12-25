@@ -25,7 +25,7 @@ pub fn derive_input(input: TokenStream) -> TokenStream {
         .into()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Path,
     Query,
@@ -111,6 +111,41 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         .collect();
     let has_body = body_count == 1;
 
+    let schema_fields = |source: Source| {
+        specs
+            .iter()
+            .filter(move |spec| spec.source == source)
+            .map(|spec| {
+                let ty = spec.ty;
+                let field_name = spec.name.as_str();
+                quote! {
+                    ::rustify::InputField {
+                        name: ::std::string::String::from(#field_name),
+                        optional: <#ty as ::rustify::FromInput>::OPTIONAL,
+                        repeated: <#ty as ::rustify::FromInput>::REPEATED,
+                        schema: ::rustify::schema::document_for::<#ty>(),
+                    }
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let path_schemas = schema_fields(Source::Path);
+    let query_schemas = schema_fields(Source::Query);
+    let body_schema = specs
+        .iter()
+        .find(|spec| matches!(spec.source, Source::Body))
+        .map(|spec| {
+            let ty = spec.ty;
+            let field_name = spec.name.as_str();
+            quote! {
+                ::core::option::Option::Some(::rustify::InputBody {
+                    name: ::std::string::String::from(#field_name),
+                    schema: ::rustify::schema::document_for::<#ty>(),
+                })
+            }
+        })
+        .unwrap_or_else(|| quote! { ::core::option::Option::None });
+
     let mut value_bindings = Vec::with_capacity(specs.len());
     let mut initializers = Vec::with_capacity(specs.len());
     for (index, spec) in specs.iter().enumerate() {
@@ -169,6 +204,14 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             const PATH_FIELDS: &'static [&'static str] = &[#(#path_names),*];
             const QUERY_FIELDS: &'static [&'static str] = &[#(#query_names),*];
             const HAS_BODY: bool = #has_body;
+
+            fn contract() -> ::core::option::Option<::rustify::InputContract> {
+                ::core::option::Option::Some(::rustify::InputContract {
+                    path: ::std::vec![#(#path_schemas),*],
+                    query: ::std::vec![#(#query_schemas),*],
+                    body: #body_schema,
+                })
+            }
 
             fn decode(
                 __rustify_raw: ::rustify::RawInput<'_>,

@@ -1,0 +1,1042 @@
+//! Versioned, deterministic contract manifest export.
+//!
+//! Schema documents captured from schemars are lowered into a narrow,
+//! client-facing schema model. Unsupported constructs fail manifest export
+//! rather than being approximated.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use http::Method;
+use rustify_core::{InputContract, InputField, JsonSchemaDocument, ResponseContract};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+/// Current manifest format version.
+pub const MANIFEST_VERSION: u32 = 1;
+
+/// The client contract manifest for an application.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ContractManifest {
+    /// Manifest format version.
+    pub version: u32,
+    /// Contract routes sorted by path and method.
+    pub routes: Vec<ManifestRoute>,
+}
+
+impl ContractManifest {
+    /// Serialize the manifest as deterministic, pretty-printed JSON.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        let mut json = serde_json::to_string_pretty(self)?;
+        json.push('\n');
+        Ok(json)
+    }
+}
+
+/// One schema-bearing contract route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestRoute {
+    /// Uppercase HTTP method.
+    pub method: String,
+    /// Route pattern.
+    pub path: String,
+    /// Stable client method name.
+    pub operation_id: String,
+    /// Typed input metadata.
+    pub input: ManifestInput,
+    /// Declared success response metadata.
+    pub response: ManifestResponse,
+}
+
+/// Manifest input metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManifestInput {
+    /// Required path fields, sorted by name.
+    pub path: Vec<ManifestField>,
+    /// Query fields, sorted by name.
+    pub query: Vec<ManifestField>,
+    /// The body field, when the contract has one.
+    pub body: Option<ManifestBody>,
+}
+
+/// One path or query field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManifestField {
+    /// Field name.
+    pub name: String,
+    /// Whether the field may be omitted.
+    pub optional: bool,
+    /// Whether repeated query values are sent as an array.
+    pub repeated: bool,
+    /// Schema for one field value.
+    pub schema: Schema,
+}
+
+/// The JSON body field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManifestBody {
+    /// Contract field name.
+    pub name: String,
+    /// Schema for the complete JSON body.
+    pub schema: Schema,
+}
+
+/// The declared success response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManifestResponse {
+    /// Exact success status.
+    pub status: u16,
+    /// Success body schema, or `None` for a bodyless response.
+    pub body: Option<Schema>,
+}
+
+/// The narrow schema model consumed by the TypeScript generator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Schema {
+    /// A JSON string.
+    String,
+    /// A JSON integer with a JavaScript-safe format.
+    Integer {
+        /// The integer format from the source schema.
+        format: String,
+    },
+    /// A JSON number.
+    Number,
+    /// A JSON boolean.
+    Boolean,
+    /// JSON null.
+    Null,
+    /// A string enum.
+    Enum {
+        /// Allowed string values.
+        values: Vec<String>,
+    },
+    /// A homogeneous array.
+    Array {
+        /// Item schema.
+        items: Box<Schema>,
+    },
+    /// An object with known fields.
+    Object {
+        /// Fields sorted by name.
+        fields: Vec<SchemaField>,
+    },
+    /// A string-keyed map.
+    Map {
+        /// Value schema.
+        values: Box<Schema>,
+    },
+    /// A tagged union.
+    Union {
+        /// Variants in source order.
+        variants: Vec<Schema>,
+    },
+    /// A nullable value.
+    Nullable {
+        /// The non-null schema.
+        schema: Box<Schema>,
+    },
+}
+
+/// One object field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SchemaField {
+    /// Field name.
+    pub name: String,
+    /// Whether the field may be omitted.
+    pub optional: bool,
+    /// Field schema.
+    pub schema: Schema,
+}
+
+/// A manifest export failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestError {
+    message: String,
+}
+
+impl ManifestError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    /// The diagnostic message.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ManifestError {}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RouteContract {
+    pub method: Method,
+    pub path: String,
+    pub operation_id: String,
+    pub input: InputContract,
+    pub response: ResponseContract,
+}
+
+/// Validate a client operation id.
+pub(crate) fn validate_operation_id(operation_id: &str) -> Result<(), String> {
+    let mut chars = operation_id.chars();
+    let Some(first) = chars.next() else {
+        return Err("operation id must not be empty".to_owned());
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return Err(format!(
+            "operation id `{operation_id}` must start with an ASCII letter or underscore"
+        ));
+    }
+    if !chars.all(|character| character.is_ascii_alphanumeric() || character == '_') {
+        return Err(format!(
+            "operation id `{operation_id}` may contain only ASCII letters, digits, and underscores"
+        ));
+    }
+    Ok(())
+}
+
+/// Derive a deterministic operation id from a method and path pattern.
+pub(crate) fn auto_operation_id(method: &Method, path: &str) -> String {
+    let method_lower = method.as_str().to_ascii_lowercase();
+    let parts: Vec<String> = method_lower
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .enumerate()
+        .map(|(index, part)| {
+            if index == 0 {
+                part.to_owned()
+            } else {
+                capitalize(part)
+            }
+        })
+        .collect();
+
+    let mut method_id = parts.join("");
+    if method_id.is_empty() {
+        method_id.push_str("call");
+    }
+    if !method_id.starts_with(|character: char| character.is_ascii_alphabetic()) {
+        method_id.insert(0, 'm');
+    }
+
+    let mut suffix = String::new();
+    if path != "/" {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        for segment in path.split('/') {
+            if segment.is_empty() {
+                continue;
+            }
+            if segment.starts_with('{') && segment.ends_with('}') {
+                let mut name = &segment[1..segment.len() - 1];
+                if let Some(rest) = name.strip_prefix('*') {
+                    name = rest;
+                }
+                suffix.push_str("By");
+                for word in words(name) {
+                    suffix.push_str(&capitalize(word));
+                }
+            } else {
+                for word in words(segment) {
+                    suffix.push_str(&capitalize(word));
+                }
+            }
+        }
+    }
+    if suffix.is_empty() {
+        suffix.push_str("Root");
+    }
+
+    format!("{method_id}{suffix}")
+}
+
+fn words(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => {
+            let mut capitalized = first.to_ascii_uppercase().to_string();
+            capitalized.push_str(chars.as_str());
+            capitalized
+        }
+        None => String::new(),
+    }
+}
+
+/// Build the manifest for the supplied contract routes.
+pub(crate) fn build_manifest(
+    contracts: &[RouteContract],
+) -> Result<ContractManifest, ManifestError> {
+    let mut ordered: Vec<&RouteContract> = contracts
+        .iter()
+        .filter(|route| route.method != Method::HEAD && route.method != Method::OPTIONS)
+        .collect();
+    ordered.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.method.as_str().cmp(right.method.as_str()))
+    });
+
+    let mut operation_ids = BTreeSet::new();
+    let mut routes = Vec::with_capacity(ordered.len());
+
+    for route in ordered {
+        if let Err(message) = validate_operation_id(&route.operation_id) {
+            return Err(route_error(route, message));
+        }
+        if !operation_ids.insert(route.operation_id.clone()) {
+            return Err(route_error(
+                route,
+                format!("duplicate operation id `{}`", route.operation_id),
+            ));
+        }
+        if route.method == Method::GET && route.input.body.is_some() {
+            return Err(route_error(
+                route,
+                "GET routes with a JSON body are not supported by the generated fetch client",
+            ));
+        }
+        if !(200..300).contains(&route.response.status) {
+            return Err(route_error(
+                route,
+                format!(
+                    "success status {} is not a 2xx status",
+                    route.response.status
+                ),
+            ));
+        }
+
+        routes.push(ManifestRoute {
+            method: route.method.as_str().to_owned(),
+            path: route.path.clone(),
+            operation_id: route.operation_id.clone(),
+            input: build_input(route)?,
+            response: build_response(route)?,
+        });
+    }
+
+    Ok(ContractManifest {
+        version: MANIFEST_VERSION,
+        routes,
+    })
+}
+
+fn route_error(route: &RouteContract, message: impl Into<String>) -> ManifestError {
+    ManifestError::new(format!(
+        "{} {}: {}",
+        route.method,
+        route.path,
+        message.into()
+    ))
+}
+
+fn build_input(route: &RouteContract) -> Result<ManifestInput, ManifestError> {
+    let mut names = BTreeSet::new();
+    for field in route.input.path.iter().chain(route.input.query.iter()) {
+        if !names.insert(field.name.clone()) {
+            return Err(route_error(
+                route,
+                format!("duplicate input field name `{}`", field.name),
+            ));
+        }
+    }
+    if let Some(body) = &route.input.body
+        && !names.insert(body.name.clone())
+    {
+        return Err(route_error(
+            route,
+            format!("duplicate input field name `{}`", body.name),
+        ));
+    }
+
+    let mut path = Vec::with_capacity(route.input.path.len());
+    for field in &route.input.path {
+        if field.optional || field.repeated {
+            return Err(route_error(
+                route,
+                format!("path field `{}` must be a required scalar", field.name),
+            ));
+        }
+        let schema = lower_document(&field.schema)
+            .map_err(|error| route_error(route, format!("path field `{}`: {error}", field.name)))?;
+        if !is_scalar_value_schema(&schema) {
+            return Err(route_error(
+                route,
+                format!(
+                    "path field `{}` must be a scalar or string enum",
+                    field.name
+                ),
+            ));
+        }
+        path.push(ManifestField {
+            name: field.name.clone(),
+            optional: false,
+            repeated: false,
+            schema,
+        });
+    }
+    path.sort_by(|left, right| left.name.cmp(&right.name));
+
+    let mut query = Vec::with_capacity(route.input.query.len());
+    for field in &route.input.query {
+        let schema = lower_document(&field.schema).map_err(|error| {
+            route_error(route, format!("query field `{}`: {error}", field.name))
+        })?;
+        let schema = normalize_query_value(field, schema).map_err(|error| {
+            route_error(route, format!("query field `{}`: {error}", field.name))
+        })?;
+        query.push(ManifestField {
+            name: field.name.clone(),
+            optional: field.optional,
+            repeated: field.repeated,
+            schema,
+        });
+    }
+    query.sort_by(|left, right| left.name.cmp(&right.name));
+
+    let body = match &route.input.body {
+        Some(body) => {
+            let schema = lower_document(&body.schema).map_err(|error| {
+                route_error(route, format!("body field `{}`: {error}", body.name))
+            })?;
+            Some(ManifestBody {
+                name: body.name.clone(),
+                schema,
+            })
+        }
+        None => None,
+    };
+
+    Ok(ManifestInput { path, query, body })
+}
+
+fn build_response(route: &RouteContract) -> Result<ManifestResponse, ManifestError> {
+    let body = route
+        .response
+        .body
+        .as_ref()
+        .map(lower_document)
+        .transpose()
+        .map_err(|error| route_error(route, format!("response: {error}")))?;
+    Ok(ManifestResponse {
+        status: route.response.status,
+        body,
+    })
+}
+
+fn normalize_query_value(field: &InputField, mut schema: Schema) -> Result<Schema, String> {
+    if field.optional
+        && let Schema::Nullable { schema: inner } = schema
+    {
+        schema = *inner;
+    }
+    if field.repeated {
+        match schema {
+            Schema::Array { items } => schema = *items,
+            _ => {
+                return Err("repeated query fields must have an array schema".to_owned());
+            }
+        }
+    }
+    if matches!(schema, Schema::Nullable { .. }) {
+        return Err(
+            "nullable query values are not supported; express optionality with Option<T>"
+                .to_owned(),
+        );
+    }
+    if !is_scalar_value_schema(&schema) {
+        return Err("query values must be scalars or string enums".to_owned());
+    }
+    Ok(schema)
+}
+
+fn is_scalar_value_schema(schema: &Schema) -> bool {
+    matches!(
+        schema,
+        Schema::String
+            | Schema::Integer { .. }
+            | Schema::Number
+            | Schema::Boolean
+            | Schema::Enum { .. }
+    )
+}
+
+fn lower_document(document: &JsonSchemaDocument) -> Result<Schema, String> {
+    let root = document.as_value();
+    let mut references = Vec::new();
+    lower_node(root, root, &mut references)
+}
+
+const SUPPORTED_KEYWORDS: &[&str] = &[
+    "$schema",
+    "$id",
+    "$defs",
+    "definitions",
+    "$comment",
+    "title",
+    "description",
+    "default",
+    "examples",
+    "deprecated",
+    "readOnly",
+    "writeOnly",
+    "$ref",
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "items",
+    "anyOf",
+    "oneOf",
+    "const",
+    "enum",
+    "format",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "minProperties",
+    "maxProperties",
+    "contentEncoding",
+    "contentMediaType",
+];
+
+const STRUCTURAL_KEYS: &[&str] = &[
+    "$ref",
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "items",
+    "anyOf",
+    "oneOf",
+    "const",
+    "enum",
+    "format",
+];
+
+fn lower_node(node: &Value, root: &Value, references: &mut Vec<String>) -> Result<Schema, String> {
+    let Some(object) = node.as_object() else {
+        return Err("schemas of any value (boolean schemas) are not supported".to_owned());
+    };
+
+    if object.contains_key("patternProperties") || object.contains_key("propertyNames") {
+        return Err(
+            "map keys other than JSON strings are not supported in client contracts".to_owned(),
+        );
+    }
+    for key in object.keys() {
+        if !SUPPORTED_KEYWORDS.contains(&key.as_str()) {
+            return Err(format!("unsupported schema keyword `{key}`"));
+        }
+    }
+
+    if let Some(reference_value) = object.get("$ref") {
+        ensure_structural_keys(object, "$ref", &["$ref"])?;
+        let reference = reference_value
+            .as_str()
+            .ok_or_else(|| "`$ref` must be a string".to_owned())?;
+        if references.iter().any(|existing| existing == reference) {
+            return Err(format!(
+                "recursive schema reference `{reference}` is not supported"
+            ));
+        }
+        let target = resolve_reference(root, reference)?;
+        references.push(reference.to_owned());
+        let result = lower_node(target, root, references);
+        references.pop();
+        return result;
+    }
+
+    if object.contains_key("anyOf") {
+        ensure_structural_keys(object, "anyOf", &["anyOf"])?;
+        return lower_any_of(object, root, references);
+    }
+    if object.contains_key("oneOf") {
+        ensure_structural_keys(object, "oneOf", &["oneOf"])?;
+        return lower_one_of(object, root, references);
+    }
+
+    let Some(type_value) = object.get("type") else {
+        return Err("schema has no supported `type`".to_owned());
+    };
+    let (type_name, nullable) = parse_type(type_value)?;
+    let schema = lower_typed(object, type_name, root, references)?;
+    if nullable {
+        Ok(Schema::Nullable {
+            schema: Box::new(schema),
+        })
+    } else {
+        Ok(schema)
+    }
+}
+
+fn ensure_structural_keys(
+    object: &Map<String, Value>,
+    form: &str,
+    allowed: &[&str],
+) -> Result<(), String> {
+    for key in STRUCTURAL_KEYS {
+        if object.contains_key(*key) && !allowed.contains(key) {
+            return Err(format!("`{key}` is not supported alongside `{form}`"));
+        }
+    }
+    Ok(())
+}
+
+fn lower_any_of(
+    object: &Map<String, Value>,
+    root: &Value,
+    references: &mut Vec<String>,
+) -> Result<Schema, String> {
+    let variants = lower_variants(object, "anyOf", root, references)?;
+    let null_count = variants
+        .iter()
+        .filter(|schema| matches!(schema, Schema::Null))
+        .count();
+    let non_null: Vec<Schema> = variants
+        .into_iter()
+        .filter(|schema| !matches!(schema, Schema::Null))
+        .collect();
+
+    if null_count == 1 && non_null.len() == 1 {
+        Ok(Schema::Nullable {
+            schema: Box::new(non_null.into_iter().next().expect("one variant")),
+        })
+    } else if null_count == 0 {
+        Err("untagged unions (anyOf) are not supported; use a tagged enum".to_owned())
+    } else {
+        Err("`anyOf` is supported only as a nullable wrapper around one schema".to_owned())
+    }
+}
+
+fn lower_one_of(
+    object: &Map<String, Value>,
+    root: &Value,
+    references: &mut Vec<String>,
+) -> Result<Schema, String> {
+    let variants = lower_variants(object, "oneOf", root, references)?;
+    let null_count = variants
+        .iter()
+        .filter(|schema| matches!(schema, Schema::Null))
+        .count();
+    let non_null: Vec<Schema> = variants
+        .into_iter()
+        .filter(|schema| !matches!(schema, Schema::Null))
+        .collect();
+
+    if null_count == 0 {
+        Ok(Schema::Union { variants: non_null })
+    } else if null_count == 1 && non_null.len() == 1 {
+        Ok(Schema::Nullable {
+            schema: Box::new(non_null.into_iter().next().expect("one variant")),
+        })
+    } else {
+        Err("`oneOf` with null is supported only around one non-null variant".to_owned())
+    }
+}
+
+fn lower_variants(
+    object: &Map<String, Value>,
+    key: &str,
+    root: &Value,
+    references: &mut Vec<String>,
+) -> Result<Vec<Schema>, String> {
+    let values = object
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("`{key}` must be an array"))?;
+    if values.is_empty() {
+        return Err(format!("`{key}` must not be empty"));
+    }
+    let mut variants = Vec::with_capacity(values.len());
+    for value in values {
+        variants.push(lower_node(value, root, references)?);
+    }
+    Ok(variants)
+}
+
+fn parse_type(value: &Value) -> Result<(&str, bool), String> {
+    match value {
+        Value::String(name) => Ok((name.as_str(), false)),
+        Value::Array(items) => {
+            let mut names = Vec::with_capacity(items.len());
+            for item in items {
+                names.push(
+                    item.as_str()
+                        .ok_or_else(|| "`type` array entries must be strings".to_owned())?,
+                );
+            }
+            if names.is_empty() {
+                return Err("`type` array must not be empty".to_owned());
+            }
+            let nullable = names.contains(&"null");
+            let non_null: Vec<&str> = names
+                .iter()
+                .copied()
+                .filter(|name| *name != "null")
+                .collect();
+            match non_null.as_slice() {
+                [single] => Ok((*single, nullable)),
+                [] if nullable => Ok(("null", false)),
+                _ => Err(
+                    "unions of JSON Schema types are not supported; use a tagged enum".to_owned(),
+                ),
+            }
+        }
+        _ => Err("`type` must be a string or an array of strings".to_owned()),
+    }
+}
+
+fn lower_typed(
+    object: &Map<String, Value>,
+    type_name: &str,
+    root: &Value,
+    references: &mut Vec<String>,
+) -> Result<Schema, String> {
+    match type_name {
+        "object" => lower_object(object, root, references),
+        "array" => lower_array(object, root, references),
+        "string" => lower_string(object),
+        "integer" => lower_integer(object),
+        "number" => {
+            ensure_scalar_shape(object, type_name)?;
+            ensure_no_literals(object, type_name)?;
+            Ok(Schema::Number)
+        }
+        "boolean" => {
+            ensure_scalar_shape(object, type_name)?;
+            ensure_no_literals(object, type_name)?;
+            Ok(Schema::Boolean)
+        }
+        "null" => {
+            ensure_scalar_shape(object, type_name)?;
+            ensure_no_literals(object, type_name)?;
+            Ok(Schema::Null)
+        }
+        other => Err(format!("unsupported JSON Schema type `{other}`")),
+    }
+}
+
+fn lower_object(
+    object: &Map<String, Value>,
+    root: &Value,
+    references: &mut Vec<String>,
+) -> Result<Schema, String> {
+    if object.contains_key("items") {
+        return Err("`items` is not supported on an object schema".to_owned());
+    }
+    if object.contains_key("enum") || object.contains_key("const") {
+        return Err("`enum` and `const` object schemas are not supported".to_owned());
+    }
+    if object.contains_key("format") {
+        return Err("`format` is not supported on an object schema".to_owned());
+    }
+
+    let empty = Map::new();
+    let properties = match object.get("properties") {
+        Some(value) => value
+            .as_object()
+            .ok_or_else(|| "`properties` must be an object".to_owned())?,
+        None => &empty,
+    };
+
+    let mut required = BTreeSet::new();
+    if let Some(value) = object.get("required") {
+        let items = value
+            .as_array()
+            .ok_or_else(|| "`required` must be an array".to_owned())?;
+        for item in items {
+            let name = item
+                .as_str()
+                .ok_or_else(|| "`required` entries must be strings".to_owned())?;
+            required.insert(name.to_owned());
+        }
+    }
+
+    for name in &required {
+        if !properties.contains_key(name) {
+            return Err(format!("required property `{name}` has no property schema"));
+        }
+    }
+
+    let additional = object.get("additionalProperties");
+
+    if properties.is_empty() {
+        match additional {
+            None | Some(Value::Bool(false)) => {
+                return Ok(Schema::Object { fields: Vec::new() });
+            }
+            Some(Value::Bool(true)) => {
+                return Err(
+                    "untyped additional properties are not supported; use a typed map or object schema"
+                        .to_owned(),
+                );
+            }
+            Some(schema @ Value::Object(_)) => {
+                let values = lower_node(schema, root, references)?;
+                return Ok(Schema::Map {
+                    values: Box::new(values),
+                });
+            }
+            Some(_) => {
+                return Err("`additionalProperties` must be a boolean or schema".to_owned());
+            }
+        }
+    }
+
+    match additional {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => {
+            return Err(
+                "untyped additional properties are not supported; use a typed map or object schema"
+                    .to_owned(),
+            );
+        }
+        Some(Value::Object(_)) => {
+            return Err(
+                "objects with both named properties and an additional-properties schema are not supported"
+                    .to_owned(),
+            );
+        }
+        Some(_) => return Err("`additionalProperties` must be a boolean or schema".to_owned()),
+    }
+
+    let mut names: Vec<&String> = properties.keys().collect();
+    names.sort();
+    let mut fields = Vec::with_capacity(names.len());
+    for name in names {
+        let value = properties
+            .get(name)
+            .expect("property name came from the property map");
+        fields.push(SchemaField {
+            name: name.clone(),
+            optional: !required.contains(name),
+            schema: lower_node(value, root, references)?,
+        });
+    }
+    Ok(Schema::Object { fields })
+}
+
+fn lower_array(
+    object: &Map<String, Value>,
+    root: &Value,
+    references: &mut Vec<String>,
+) -> Result<Schema, String> {
+    ensure_not_object_keywords(object, "array")?;
+    if object.contains_key("enum") || object.contains_key("const") {
+        return Err("`enum` and `const` array schemas are not supported".to_owned());
+    }
+    if object.contains_key("format") {
+        return Err("`format` is not supported on an array schema".to_owned());
+    }
+    let Some(items) = object.get("items") else {
+        return Err("array schemas must declare `items`".to_owned());
+    };
+    if !items.is_object() {
+        return Err("untyped array items are not supported".to_owned());
+    }
+    Ok(Schema::Array {
+        items: Box::new(lower_node(items, root, references)?),
+    })
+}
+
+fn lower_string(object: &Map<String, Value>) -> Result<Schema, String> {
+    ensure_scalar_shape(object, "string")?;
+    if object.contains_key("const") && object.contains_key("enum") {
+        return Err("`const` and `enum` cannot both be used on a string schema".to_owned());
+    }
+    if let Some(constant) = object.get("const") {
+        let text = constant
+            .as_str()
+            .ok_or_else(|| "only string literal constants are supported".to_owned())?;
+        return Ok(Schema::Enum {
+            values: vec![text.to_owned()],
+        });
+    }
+    if let Some(values) = object.get("enum") {
+        let values = values
+            .as_array()
+            .ok_or_else(|| "`enum` must be an array".to_owned())?;
+        if values.is_empty() {
+            return Err("`enum` must not be empty".to_owned());
+        }
+        let mut strings = Vec::new();
+        let mut nullable = false;
+        for value in values {
+            match value {
+                Value::String(text) => {
+                    if !strings.iter().any(|existing| existing == text) {
+                        strings.push(text.clone());
+                    }
+                }
+                Value::Null => nullable = true,
+                _ => {
+                    return Err("string enum schemas may contain only strings or null".to_owned());
+                }
+            }
+        }
+        if strings.is_empty() {
+            return Ok(Schema::Null);
+        }
+        let schema = Schema::Enum { values: strings };
+        return if nullable {
+            Ok(Schema::Nullable {
+                schema: Box::new(schema),
+            })
+        } else {
+            Ok(schema)
+        };
+    }
+    Ok(Schema::String)
+}
+
+fn lower_integer(object: &Map<String, Value>) -> Result<Schema, String> {
+    ensure_scalar_shape(object, "integer")?;
+    ensure_no_literals(object, "integer")?;
+    let format = object
+        .get("format")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            "integer schemas must declare a 32-bit or smaller format; larger values must be encoded as strings"
+                .to_owned()
+        })?;
+    match format {
+        "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" => Ok(Schema::Integer {
+            format: format.to_owned(),
+        }),
+        "int64" | "uint64" | "int" | "uint" => Err(format!(
+            "integer format `{format}` is outside the JavaScript safe integer range; use a 32-bit integer or encode the value as a string"
+        )),
+        other => Err(format!(
+            "unsupported integer format `{other}`; use a 32-bit integer or encode larger values as strings"
+        )),
+    }
+}
+
+fn ensure_scalar_shape(object: &Map<String, Value>, type_name: &str) -> Result<(), String> {
+    if object.contains_key("properties")
+        || object.contains_key("required")
+        || object.contains_key("additionalProperties")
+        || object.contains_key("items")
+    {
+        return Err(format!(
+            "object/array keywords are not supported on a `{type_name}` schema"
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_not_object_keywords(object: &Map<String, Value>, type_name: &str) -> Result<(), String> {
+    if object.contains_key("properties")
+        || object.contains_key("required")
+        || object.contains_key("additionalProperties")
+    {
+        return Err(format!(
+            "object keywords are not supported on a `{type_name}` schema"
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_no_literals(object: &Map<String, Value>, type_name: &str) -> Result<(), String> {
+    if object.contains_key("enum") || object.contains_key("const") {
+        return Err(format!(
+            "literal values are not supported for `{type_name}` schemas"
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_reference<'a>(root: &'a Value, reference: &str) -> Result<&'a Value, String> {
+    let Some(fragment) = reference.strip_prefix('#') else {
+        return Err(format!(
+            "external schema reference `{reference}` is not supported"
+        ));
+    };
+    if fragment.is_empty() {
+        return Ok(root);
+    }
+    if !fragment.starts_with('/') {
+        return Err(format!(
+            "schema reference `{reference}` must be a local JSON Pointer"
+        ));
+    }
+
+    let mut current = root;
+    for raw in fragment[1..].split('/') {
+        let part = raw.replace("~1", "/").replace("~0", "~");
+        current = match current {
+            Value::Object(map) => map
+                .get(&part)
+                .ok_or_else(|| format!("schema reference `{reference}` cannot be resolved"))?,
+            Value::Array(items) => {
+                let index: usize = part
+                    .parse()
+                    .map_err(|_| format!("schema reference `{reference}` has an invalid index"))?;
+                items
+                    .get(index)
+                    .ok_or_else(|| format!("schema reference `{reference}` cannot be resolved"))?
+            }
+            _ => {
+                return Err(format!("schema reference `{reference}` cannot be resolved"));
+            }
+        };
+    }
+    Ok(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_ids_are_deterministic_and_readable() {
+        assert_eq!(
+            auto_operation_id(&Method::GET, "/users/{id}"),
+            "getUsersById"
+        );
+        assert_eq!(auto_operation_id(&Method::GET, "/"), "getRoot");
+        assert_eq!(auto_operation_id(&Method::POST, "/users"), "postUsers");
+        assert_eq!(
+            auto_operation_id(&Method::PATCH, "/orgs/{org_id}/users/{user_id}"),
+            "patchOrgsByOrgIdUsersByUserId"
+        );
+        assert_eq!(
+            auto_operation_id(&Method::from_bytes(b"M-SEARCH").unwrap(), "/x"),
+            "mSearchX"
+        );
+    }
+
+    #[test]
+    fn operation_id_validation_is_ascii_identifier_only() {
+        assert!(validate_operation_id("getUser").is_ok());
+        assert!(validate_operation_id("_internal").is_ok());
+        assert!(validate_operation_id("").is_err());
+        assert!(validate_operation_id("get-user").is_err());
+        assert!(validate_operation_id("1get").is_err());
+        assert!(validate_operation_id("get user").is_err());
+    }
+}

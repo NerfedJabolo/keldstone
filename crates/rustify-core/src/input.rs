@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use serde::de::DeserializeOwned;
 use serde_path_to_error::Segment as ErrorSegment;
 
+use crate::contract::InputContract;
 use crate::problem::{ValidationErrors, ValidationIssue};
 
 /// A typed route input contract.
@@ -22,6 +23,14 @@ pub trait Input: Sized + Send + 'static {
     /// Whether this contract has a JSON body field.
     const HAS_BODY: bool;
 
+    /// Schema metadata for generated clients.
+    ///
+    /// The derive implements this. Manual implementations opt out of generated
+    /// clients unless they override this method.
+    fn contract() -> Option<InputContract> {
+        None
+    }
+
     /// Decode and validate all fields.
     fn decode(raw: RawInput<'_>) -> Result<Self, ValidationErrors>;
 }
@@ -30,6 +39,10 @@ impl Input for () {
     const PATH_FIELDS: &'static [&'static str] = &[];
     const QUERY_FIELDS: &'static [&'static str] = &[];
     const HAS_BODY: bool = false;
+
+    fn contract() -> Option<InputContract> {
+        Some(InputContract::default())
+    }
 
     fn decode(_raw: RawInput<'_>) -> Result<Self, ValidationErrors> {
         Ok(())
@@ -74,6 +87,11 @@ pub trait Scalar: Sized {
 /// A scalar field requires exactly one value. `Option<T>` accepts zero or one.
 /// `Vec<T>` accepts zero or more and preserves order.
 pub trait FromInput: Sized {
+    /// Whether a missing field is accepted by this input shape.
+    const OPTIONAL: bool = false;
+    /// Whether repeated query values are collected into this input shape.
+    const REPEATED: bool = false;
+
     /// Parse the values collected for one field.
     fn from_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Result<Self, InputError>;
 }
@@ -117,6 +135,8 @@ scalar_impls!(
 );
 
 impl<T: Scalar> FromInput for Option<T> {
+    const OPTIONAL: bool = true;
+
     fn from_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Result<Self, InputError> {
         let mut values = values.into_iter();
         match (values.next(), values.next()) {
@@ -128,6 +148,9 @@ impl<T: Scalar> FromInput for Option<T> {
 }
 
 impl<T: Scalar> FromInput for Vec<T> {
+    const OPTIONAL: bool = true;
+    const REPEATED: bool = true;
+
     fn from_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Result<Self, InputError> {
         let mut parsed = Vec::new();
         for value in values {

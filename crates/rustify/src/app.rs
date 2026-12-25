@@ -17,6 +17,10 @@ use rustify_core::{
 };
 use rustify_http::{Request, Response, ServerConfig, Service, TargetKind};
 
+use crate::manifest::{
+    ContractManifest, ManifestError, RouteContract, auto_operation_id, build_manifest,
+    validate_operation_id,
+};
 use crate::raw::{RawCtx, RawHandler, RawRequest};
 use crate::response::{
     IntoResponse, handler_timeout as handler_timeout_response, internal_server_error,
@@ -200,6 +204,7 @@ pub struct App<S> {
     state: Arc<S>,
     router: Router<Arc<dyn Endpoint>>,
     registered_methods: Vec<Method>,
+    contracts: Vec<RouteContract>,
     handler_timeout: Duration,
 }
 
@@ -210,6 +215,7 @@ impl<S> App<S> {
             state: Arc::new(state),
             router: Router::new(),
             registered_methods: Vec::new(),
+            contracts: Vec::new(),
             handler_timeout: DEFAULT_HANDLER_TIMEOUT,
         }
     }
@@ -226,6 +232,22 @@ impl<S> App<S> {
     /// Borrow application state.
     pub fn state(&self) -> &S {
         &self.state
+    }
+
+    /// Export the versioned client contract manifest without binding a socket.
+    ///
+    /// Only schema-bearing typed routes are included. Raw routes, routes with
+    /// raw responses, HEAD, and OPTIONS are omitted. Unsupported schema
+    /// constructs fail the export instead of being approximated.
+    pub fn contract_manifest(&self) -> Result<ContractManifest, ManifestError> {
+        build_manifest(&self.contracts)
+    }
+
+    /// Export the client contract manifest as deterministic pretty JSON.
+    pub fn contract_manifest_json(&self) -> Result<String, ManifestError> {
+        self.contract_manifest()?
+            .to_json_pretty()
+            .map_err(|error| ManifestError::new(format!("failed to serialize manifest: {error}")))
     }
 
     /// Begin a GET route.
@@ -402,6 +424,7 @@ impl<'a, S> RouteBuilder<'a, S> {
             guards: Vec::new(),
             layers: Vec::new(),
             include_raw: false,
+            operation_id: None,
         }
     }
 
@@ -441,6 +464,7 @@ pub struct TypedRouteBuilder<'a, S, C> {
     guards: Vec<Arc<dyn Guard<C, S>>>,
     layers: Vec<Arc<dyn Layer<C, S>>>,
     include_raw: bool,
+    operation_id: Option<String>,
 }
 
 impl<'a, S, C> TypedRouteBuilder<'a, S, C>
@@ -483,6 +507,17 @@ where
         self
     }
 
+    /// Set the generated client's operation id for this route.
+    ///
+    /// A deterministic id is derived from the method and path when this is not
+    /// called. Operation ids must be unique among schema-bearing routes and
+    /// use ASCII letters, digits, and underscores, starting with a letter or
+    /// underscore.
+    pub fn operation_id(mut self, operation_id: impl Into<String>) -> Self {
+        self.operation_id = Some(operation_id.into());
+        self
+    }
+
     /// Validate and register the handler.
     ///
     /// Returns an error if the pattern is invalid, the contract's path fields
@@ -492,24 +527,53 @@ where
     where
         H: Handler<C, S>,
     {
-        let pattern = RoutePattern::parse(&self.path).map_err(RouteError::Pattern)?;
+        let TypedRouteBuilder {
+            app,
+            method,
+            path,
+            guards,
+            layers,
+            include_raw,
+            operation_id,
+        } = self;
+
+        let pattern = RoutePattern::parse(&path).map_err(RouteError::Pattern)?;
         validate_path_contract::<C>(&pattern)?;
         let path_names = pattern.params().to_vec();
 
+        let operation_id = operation_id.unwrap_or_else(|| auto_operation_id(&method, &path));
+        validate_operation_id(&operation_id).map_err(RouteError::InvalidOperationId)?;
+
+        let contract = if method == Method::HEAD || method == Method::OPTIONS {
+            None
+        } else {
+            match <H::Response as IntoResponse>::contract() {
+                Some(response) => C::contract().map(|input| RouteContract {
+                    method: method.clone(),
+                    path: path.clone(),
+                    operation_id: operation_id.clone(),
+                    input,
+                    response,
+                }),
+                None => None,
+            }
+        };
         let endpoint: Arc<dyn Endpoint> = Arc::new(TypedEndpoint::<C, S, H> {
             handler,
-            state: Arc::clone(&self.app.state),
+            state: Arc::clone(&app.state),
             path_names,
-            guards: self.guards,
-            layers: self.layers,
-            include_raw: self.include_raw,
+            guards,
+            layers,
+            include_raw,
         });
 
-        self.app
-            .router
-            .insert(self.method.clone(), &pattern, endpoint)
+        app.router
+            .insert(method.clone(), &pattern, endpoint)
             .map_err(RouteError::Conflict)?;
-        self.app.record_method(&self.method);
+        if let Some(contract) = contract {
+            app.contracts.push(contract);
+        }
+        app.record_method(&method);
         Ok(())
     }
 }
@@ -556,6 +620,8 @@ pub enum RouteError {
     },
     /// The contract lists a path field more than once.
     DuplicatePathField(String),
+    /// A client operation id is syntactically invalid.
+    InvalidOperationId(String),
     /// A route already exists for this method at the same structural path.
     Conflict(RouteConflict),
 }
@@ -575,6 +641,9 @@ impl fmt::Display for RouteError {
             }
             Self::DuplicatePathField(field) => {
                 write!(f, "duplicate contract path field {field:?}")
+            }
+            Self::InvalidOperationId(message) => {
+                write!(f, "invalid client operation id: {message}")
             }
             Self::Conflict(error) => write!(f, "route conflict: {error}"),
         }
