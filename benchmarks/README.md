@@ -60,8 +60,9 @@ The script:
 3. Runs trials with servers interleaved: only one server is resident at a time,
    but the order rotates every trial so time-varying background load does not
    always favor the same server.
-4. Warms nothing separately; each workload is run for the configured duration
-   and trial count. The summarized tables use the median of the trials.
+4. Optionally runs an untimed static-GET warmup before the measured workloads
+   when `WARMUP` is set; the default leaves the measured sequence unchanged.
+   The summarized tables use the median of the trials.
 5. Saves raw oha JSON, server logs, payloads, environment metadata, and a
    markdown summary under `benchmarks/results/raw/<timestamp>-baselines/`.
    That directory is gitignored; curated reports live directly in
@@ -72,10 +73,24 @@ Workloads run in this order: `static`, `static-close` (keep-alive disabled),
 `param`, `json`, `echo-1k`, `echo-64k`. By default the selected servers are
 `hyper rustify fastify`.
 
-Useful environment overrides: `DURATION`, `CONNECTIONS`, `TRIALS`,
-`HYPER_ADDR`, `RUSTIFY_ADDR`, `FASTIFY_ADDR`, `SERVERS`, `RESULTS_DIR`,
-`REQUEST_TIMEOUT`. For an engine-only gate, use
-`SERVERS="hyper rustify"`.
+Useful environment overrides: `DURATION`, `CONNECTIONS`, `TRIALS`, `WARMUP`,
+`SERVER_CPUS`, `LOADGEN_CPUS`, `SERVER_WORKERS`, `OHA_WORKERS`, `HYPER_ADDR`,
+`RUSTIFY_ADDR`, `FASTIFY_ADDR`, `SERVERS`, `RESULTS_DIR`, `REQUEST_TIMEOUT`.
+For an engine-only gate, use `SERVERS="hyper rustify"`.
+
+`SERVER_CPUS` and `LOADGEN_CPUS` use `taskset -c` CPU-list syntax. Worker
+overrides set `TOKIO_WORKER_THREADS` for the Rust servers and
+`--worker-threads` for oha. A recorded pinned protocol, for example:
+
+```sh
+OHA=/path/to/oha SERVERS="hyper rustify" TRIALS=3 DURATION=5s WARMUP=5s \
+  SERVER_CPUS=0-3 SERVER_WORKERS=4 LOADGEN_CPUS=4-13 OHA_WORKERS=8 \
+  benchmarks/scripts/run-baselines.sh
+```
+
+The host used for the recorded development measurements had no privileged CPU
+isolation or frequency controls, so pinned/warmed runs are still not a
+substitute for a dedicated host.
 
 ## Differential checks
 
@@ -117,3 +132,4 @@ The performance gates and fallback rules are defined in
 
 - [2026-12-25 M0 baselines](results/2026-12-25-m0-baselines.md)
 - [2026-12-25 M1 engine gate](results/2026-12-25-m1-engine-gate.md)
+- [2026-12-25 M4 Rust v1 gate](results/2026-12-25-m4-rust-v1-gate.md)

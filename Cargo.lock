@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "rustify"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-benchmarks"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "http",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "http",
  "serde",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-derive"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-http"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "futures-core",

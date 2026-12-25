@@ -1,7 +1,7 @@
-# Rust framework guide (M2–M3)
+# Rust framework guide (v1.0)
 
-This guide describes the framework surface implemented in milestones M2 and
-M3. The API is pre-release and not semver-stable. The generated TypeScript
+This guide describes the v1.0 Rust framework surface. The public Rust API is
+covered by semantic versioning from this milestone. The generated TypeScript
 client pipeline is described in the [client guide](client.md).
 
 ## Quick start
@@ -74,6 +74,37 @@ At most one body field is allowed. Generics, enums, tuple structs, and unit
 structs are not supported. Field names are wire names; renaming is not
 available yet.
 
+Path and query attributes can carry scalar constraints:
+
+```rust
+# use rustify::Input;
+#[derive(Input)]
+struct Search {
+    #[input(path, min = 1, max = 9999)]
+    id: u32,
+    #[input(query, min_len = 1, max_len = 64)]
+    q: String,
+    #[input(query, min = 1, max = 100)]
+    limit: Option<u32>,
+    #[input(query, min_len = 1, max_len = 20)]
+    tags: Vec<String>,
+}
+```
+
+- `min` and `max` apply to numeric path/query fields and their `Option<T>`
+  forms. Integer bounds compare exactly for integer fields; floating-point
+  bounds are compared as `f64`.
+- `min_len` and `max_len` apply to `String` (Unicode scalar count) and `Vec<T>`
+  (element count), including `Option<T>` forms. Query arrays count repeated
+  values.
+- Unsupported type/constraint combinations fail at compile time. Body fields
+  do not accept constraint attributes; shape and conversion rules for JSON
+  bodies come from `serde` and the `JsonSchema` contract.
+- Constraint violations use the stable issue codes `minimum`, `maximum`,
+  `min_length`, and `max_length` with the normal path/query pointer.
+- Scalar constraints are server-side validation only. Manifest version 1 does
+  not encode them, and generated clients do not reproduce them.
+
 Registration compares the contract's path fields with the pattern parameters.
 Missing and extra names are returned as `RouteError::PathContractMismatch`.
 
@@ -119,6 +150,10 @@ may not borrow from the handler value.
 - `method()`, `version()`, and `peer_addr()`;
 - typed request `extensions()` and `extensions_mut()`;
 - an optionally captured `raw_request()`.
+
+Raw route contexts expose `RawCtx::extensions()` and
+`RawCtx::extensions_mut()` as well, so built-in request ids and application
+extension values are available to raw handlers.
 
 Success responses can return:
 
@@ -219,6 +254,55 @@ Current order:
 
 Application-wide and group middleware/route groups are not implemented yet.
 
+## Built-in application layers
+
+Built-ins are configured on the app before serving. Each configuration
+consumes and returns the app:
+
+```rust
+use rustify::{
+    App, CompressionConfig, CorsConfig, RequestIdConfig, TracingConfig,
+};
+
+let app = App::new(())
+    .with_request_id(RequestIdConfig::new())
+    .with_cors(
+        CorsConfig::new(["https://app.example"]).allow_credentials(true),
+    )
+    .with_compression(CompressionConfig::new().min_size(1024))
+    .with_tracing(TracingConfig::new());
+```
+
+- **Request ids:** generates a UUID v4 per request and returns it in
+  `x-request-id` (or `RequestIdConfig::header_name`). The id is inserted into
+  typed and raw request extensions as `RequestId`. A valid incoming header can
+  be trusted with `accept_incoming(true)`; the default ignores client values.
+  Response headers are applied to every response, including routing errors and
+  CORS preflights.
+- **CORS:** `OPTIONS` requests with `Origin` and
+  `Access-Control-Request-Method` are handled before routing and receive `204`.
+  Allowed preflights carry the configured grant headers. Disallowed preflights
+  also receive `204` but no grant headers, so browsers do not proceed. Actual
+  requests with a disallowed `Origin` are served without CORS headers. The
+  policy supports exact origins or `permissive()` wildcard origin, allowed
+  methods, restricted or any requested headers, exposed headers, credentials,
+  and `Max-Age`. Wildcard origins with credentials reflect the origin instead
+  of emitting `*`.
+- **Compression:** gzip for complete buffered responses with a compressible
+  media type, at least `min_size` bytes, no existing `Content-Encoding`, and an
+  `Accept-Encoding` value that accepts gzip. `Vary: Accept-Encoding` is added
+  to eligible responses. Streaming bodies pass through unchanged. Compression
+  runs synchronously on the request task.
+- **Tracing:** emits one `tracing` info event per completed request with
+  `method`, `path`, `status`, `latency_ms`, and optional `request_id` fields.
+  Install a subscriber to collect it. The default is disabled.
+
+With all built-ins disabled, the default typed path remains allocation-free
+apart from the erased handler future. Enabling a built-in opts into the
+allocations and CPU work it needs. Built-ins run at the application boundary
+around the route pipeline; user-defined application-wide middleware is not
+implemented.
+
 ## Raw routes
 
 ```rust
@@ -272,17 +356,25 @@ setup, context construction, typed `Input for ()` decoding, the handler
 future, timeout, and panic isolation add no further heap allocations.
 
 Typed input decoding, raw request capture, guards, and layers can allocate and
-are documented as optional costs. The final throughput/latency gate remains an
-M4 requirement on a controlled host.
+are documented as optional costs. Built-ins are also optional costs when
+enabled. The M4 gate report records host-limited measurements and the
+outstanding dedicated-host parity check in
+[the M4 gate report](../benchmarks/results/2026-12-25-m4-rust-v1-gate.md).
 
 ## Current limitations
 
-- No route groups or application/global layers yet.
-- No built-in CORS, compression, request-id, or logging layers yet.
+- No route groups or user-defined application-wide middleware yet; built-in
+  app layers are configured with `App::with_*`, and typed layers are
+  per-route.
 - No typed header extractors; use raw request capture or a raw route.
-- No input constraints beyond type parsing (no ranges or string lengths).
+- Input constraints cover numeric `min`/`max` and `String`/`Vec` length only;
+  there are no pattern, format, or enum constraints. Body constraints are not
+  expressed in the contract attributes.
+- Scalar constraints are not encoded in manifest version 1 or enforced by the
+  generated TypeScript client; the server still enforces them.
 - No wire-name renaming for input fields.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies remain fully buffered, as fixed by the M1 engine.
+- Built-in compression applies only to complete buffered responses.
 - Generated clients cover schema-bearing non-HEAD/OPTIONS routes only; see the
   [client guide](client.md) for the supported schema subset.

@@ -19,6 +19,8 @@ struct BoundedInput {
     ids: Vec<u32>,
     #[input(query, min = -1.5, max = 1.5)]
     ratio: Option<f64>,
+    #[input(query, min = -5, max = 5)]
+    offset: Option<i32>,
 }
 
 async fn bounded(ctx: Ctx<BoundedInput, ()>) -> NoContent {
@@ -28,6 +30,7 @@ async fn bounded(ctx: Ctx<BoundedInput, ()>) -> NoContent {
         ctx.tag.as_deref(),
         ctx.ids.len(),
         ctx.ratio,
+        ctx.offset,
     );
     NoContent
 }
@@ -112,9 +115,9 @@ async fn scalar_constraints_accept_boundaries_and_skip_absent_options() {
 
     for target in [
         "/items/1?page=1&tag=ab&ids=1&ratio=-1.5",
-        "/items/100?page=10&tag=abcd&ids=1&ids=2&ratio=1.5",
+        "/items/100?page=10&tag=abcd&ids=1&ids=2&ratio=1.5&offset=5",
         "/items/50?ids=1",
-        "/items/50?tag=%C3%A9%C3%A9&ids=1",
+        "/items/50?tag=%C3%A9%C3%A9&ids=1&offset=-5",
     ] {
         let response = get(server.addr, target).await;
         assert_eq!(response.status, 204, "{target}");
@@ -198,6 +201,14 @@ async fn scalar_constraints_report_stable_codes_and_pointers() {
         "#/query/ratio",
         "maximum",
         "must be at most 1.5",
+    )
+    .await;
+    assert_issue(
+        &server,
+        "/items/5?offset=-6&ids=1",
+        "#/query/offset",
+        "minimum",
+        "must be at least -5",
     )
     .await;
 

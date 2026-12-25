@@ -25,6 +25,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Fuzz feature compiles
+        run: cargo check -p rustify-http --features fuzz
       - name: Requirements matrix is current
         run: node scripts/update-h1-status.mjs && git diff --exit-code docs/http11-requirements.md
       - name: Docs

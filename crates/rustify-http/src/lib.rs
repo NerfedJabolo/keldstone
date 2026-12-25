@@ -5,13 +5,16 @@
 //! Rustify-owned semantic request and response types so the engine can be
 //! replaced under the fallback policy without changing user code.
 //!
-//! The engine is under active M1 implementation. Its API is not yet stable.
+//! The engine API is stable for Rust v1 and is the seam used by the fallback
+//! policy described in ADR 0004.
 
 mod body;
 mod config;
 mod conn;
 mod date;
 mod error;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 mod headers;
 mod parser;
 mod request;

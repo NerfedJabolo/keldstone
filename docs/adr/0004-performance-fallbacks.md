@@ -67,3 +67,11 @@ avoid.
 
 Recorded results live in `benchmarks/results/`.
 
+## Recorded gate outcomes
+
+- The M1 engine gate was host-limited; no reliable miss was established and
+  the in-house engine was retained.
+- The M4 Rust v1 gate's dedicated-host throughput/p99 check remained
+  uncertified. Pinned CPU-cost probes did not establish a reliable miss, so
+  the fallback was not invoked and no performance-parity claim was published.
+  See [the M4 gate report](../../benchmarks/results/2026-12-25-m4-rust-v1-gate.md).

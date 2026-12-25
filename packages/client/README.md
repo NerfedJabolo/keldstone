@@ -1,0 +1,28 @@
+# rustify-client
+
+Fetch runtime and TypeScript client generator for Rustify contract manifests.
+
+```sh
+cargo run -p rustify --example contract_api -- manifest > manifest.json
+rustify-client-gen manifest.json client.ts
+```
+
+```ts
+import { createClient, RustifyError } from "./client.js";
+
+const api = createClient({ baseUrl: "https://api.example.com" });
+const user = await api.getUser({ id: 1 });
+
+try {
+  await api.getUser({ id: 0 });
+} catch (error) {
+  if (error instanceof RustifyError) {
+    console.error(error.status, error.problem?.title);
+  }
+}
+```
+
+The generated client imports its runtime from `rustify-client`. The runtime
+uses the platform `fetch` API and has no Node.js dependency. The repository's
+`docs/client.md` documents the full client guide, manifest format, supported
+schema subset, and server-side contract requirements.

@@ -1,4 +1,4 @@
-# Typed TypeScript client (M3)
+# Typed TypeScript client (v1.0)
 
 The M3 client pipeline has three parts:
 
@@ -207,6 +207,11 @@ Generated code imports the runtime from `rustify-client`. The runtime uses the
 platform fetch API, so the same client works in browsers and current Node.js
 LTS releases.
 
+Server-side scalar constraints (`min`, `max`, `min_len`, `max_len` on Rust
+path/query fields) are not encoded in manifest version 1 and are not enforced
+by generated clients. The Rust server still validates them and returns a
+`RustifyError` with a 400 Problem Details body.
+
 ## Evidence and current limitations
 
 The Rust manifest tests cover deterministic output, exclusion of raw/HEAD/OPTIONS
@@ -229,4 +234,3 @@ The current client generator has these limitations:
 - no runtime validation of response bodies;
 - no incremental generation mode or watch mode;
 - no route groups or app-wide middleware contract metadata yet.
-

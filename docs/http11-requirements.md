@@ -196,17 +196,22 @@ Recorded 2026-12-25:
 - **Randomized inputs (H1-ENG-004):** deterministic smoke-fuzz tests feed
   20,000 random/variant request heads to the parser, 15,000 random inputs to
   the chunk decoder, and 48 random connections to a live server. No case
-  panicked or killed the server. Coverage-guided fuzz campaigns remain part of
-  M4 hardening.
+  panicked or killed the server. Coverage-guided campaigns on 2026-12-25 added
+  1,767,505 request-head executions, 830,249 chunked-body executions, and
+  1,387,709 query/route executions without a crash or sanitizer finding; the
+  targets and reproduction commands are in `fuzz/`.
 - **Differential valid traffic:** `benchmarks/scripts/differential.mjs` sent 10
   valid GET, HEAD, parameterized, fixed-body, and chunked-body cases to the
   hyper baseline and the in-house engine baseline. All 10 matched on status,
   body, and representation headers.
 - **Performance:** the M1 engine viability gate is recorded in
   [2026-12-25 M1 engine gate](../benchmarks/results/2026-12-25-m1-engine-gate.md).
-  The comparison was host-limited and is not yet a parity claim; the in-house
-  engine is retained, and the final parity gate remains an M4 release
-  requirement.
+  The M4 hardening measurements are recorded in
+  [2026-12-25 M4 Rust v1 gate](../benchmarks/results/2026-12-25-m4-rust-v1-gate.md).
+  The dedicated-host throughput/p99 parity gate could not be certified on this
+  shared host; pinned CPU-cost probes were within measurement noise of hyper.
+  The in-house engine is retained and the ADR 0004 fallback was not invoked,
+  but no performance-parity claim is published.
 - **Known partial:** H1-RESP-008's disconnect wording is narrowed above and the
   deferred cancellation clause is explained below.
 

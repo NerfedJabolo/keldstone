@@ -1,0 +1,46 @@
+# Changelog
+
+## 1.0.0 — 2026-12-25
+
+Rust v1 hardening milestone. The Rust crates and `rustify-client` are version
+1.0.0; the Node adapter remains a later milestone.
+
+### Added
+
+- Typed Rust route contracts, compile-time input decoding, scalar
+  `min`/`max`/`min_len`/`max_len` constraints, guards, route layers, shared
+  state, typed extensions, raw routes, and raw request snapshots.
+- Contract manifest version 1 and the generated `rustify-client` TypeScript
+  client with exact success-status handling and typed `RustifyError` errors.
+- Opt-in application built-ins: request ids, CORS preflights and response
+  headers, gzip for complete buffered responses, and request tracing events.
+- H1 HTTP/1.1 engine with strict framing, Host validation, limits, timeouts,
+  graceful shutdown, streaming responses, and allocation/conformance gates.
+- Coverage-guided fuzz targets for request heads, chunked bodies, query
+  decoding, and route patterns.
+
+### Verification
+
+- Rust workspace tests, clippy (`-D warnings`), rustfmt, and rustdoc checks
+  pass; the typed static-GET allocation gate remains one allocation per
+  request.
+- TypeScript client tests and the Rust-server-to-generated-client end-to-end
+  test pass.
+- Short coverage-guided fuzz campaigns completed without a crash artifact.
+- The M4 Rust v1 gate report records the available performance evidence. The
+  dedicated-host throughput/p99 parity gate is not certified; the in-house
+  engine was retained because the pinned CPU-cost probes did not establish a
+  reliable miss, and no fallback was invoked.
+
+### Known limitations
+
+- Peer-FIN cancellation remains deferred; handler timeout is the v1
+  cancellation mechanism (ADR 0006).
+- Performance parity with hyper is not claimed until the dedicated-host gate
+  is rerun.
+- No route groups or user-defined application-wide middleware; no header
+  extractors, request-body streaming, or wire-name renaming.
+- Generated clients cover schema-bearing non-HEAD/OPTIONS routes and do not
+  enforce server-side scalar constraints or validate response bodies at
+  runtime.
+- The Node adapter (M5) is not part of this release.

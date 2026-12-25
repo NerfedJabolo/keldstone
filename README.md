@@ -6,10 +6,14 @@ an optional TypeScript path: generated typed clients, followed by a Node.js
 adapter for TypeScript-only servers.
 
 The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
-and the M3 generated TypeScript client are implemented. The in-house engine is
-retained after a host-limited viability check; the final parity gate is an M4
-requirement. Milestone M4 hardening is next. Nothing is a released API yet,
-and crate and package versions do not imply compatibility.
+the M3 generated TypeScript client, and the M4 Rust v1 hardening are
+implemented. The Rust crates and `rustify-client` package are at **1.0.0**.
+The in-house engine was retained after the bounded optimization pass: pinned
+CPU-cost probes did not establish a reliable performance miss, but the
+dedicated-host throughput/p99 parity gate could not be certified on this shared
+development host. No performance-parity claim is published; see the
+[M4 gate report](benchmarks/results/2026-12-25-m4-rust-v1-gate.md). The M5 Node
+adapter is next.
 
 ## Direction
 
@@ -36,11 +40,14 @@ and crate and package versions do not imply compatibility.
 - [ADR 0005: Node adapter boundary](docs/adr/0005-node-adapter.md)
 - [ADR 0006: Peer disconnect, half-close, and handler cancellation](docs/adr/0006-peer-disconnect.md)
 - [ADR 0007: Schema metadata lowering and the TypeScript client](docs/adr/0007-schema-metadata-and-client.md)
+- [ADR 0008: Rust v1 constraints, built-ins, and gate disposition](docs/adr/0008-rust-v1-hardening.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [Rust framework guide](docs/framework.md)
 - [Typed TypeScript client guide](docs/client.md)
 - [Benchmarks](benchmarks/README.md)
 - [M1 engine gate report](benchmarks/results/2026-12-25-m1-engine-gate.md)
+- [M4 Rust v1 gate report](benchmarks/results/2026-12-25-m4-rust-v1-gate.md)
+- [Changelog](CHANGELOG.md)
 
 ## Workspace
 
@@ -52,6 +59,7 @@ and crate and package versions do not imply compatibility.
 | `crates/rustify-derive` | Input contract decode and schema metadata derive |
 | `packages/client` | `rustify-client` fetch runtime and `rustify-client-gen` TypeScript generator |
 | `benchmarks` | Baseline servers and benchmark tooling |
+| `fuzz` | Coverage-guided targets for request heads, chunked bodies, queries, and routes |
 | `docs` | ADRs, protocol scope, and recorded results |
 
 ## Development
@@ -63,11 +71,15 @@ versions used for recorded checks and benchmarks.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo check -p rustify-http --features fuzz
 
 pnpm install
 pnpm --filter rustify-client test
 pnpm --filter rustify-client test:e2e
 ```
+
+Coverage-guided fuzzing uses the standalone `fuzz/` crate; see
+[fuzz/README.md](fuzz/README.md) for the nightly setup and commands.
 
 HTTP/1.1 conformance and performance work is tracked in
 [docs/http11-requirements.md](docs/http11-requirements.md) and

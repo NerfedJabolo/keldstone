@@ -7,6 +7,10 @@ description = "HTTP/1.1 engine for Rustify"
 [lints]
 workspace = true
 
+[features]
+# Internal entry points used by the coverage-guided fuzz targets.
+fuzz = []
+
 [dependencies]
 bytes.workspace = true
 futures-core.workspace = true

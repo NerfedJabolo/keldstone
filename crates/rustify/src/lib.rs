@@ -1,8 +1,8 @@
 //! Rustify is a Rust-first backend HTTP framework.
 //!
-//! The crate is pre-release. It pairs the HTTP/1.1 engine with typed route
-//! contracts, shared application state, JSON response wrappers, and RFC 9457
-//! problem responses.
+//! Version 1.0 pairs the HTTP/1.1 engine with typed route contracts, scalar
+//! input constraints, shared application state, JSON response wrappers, RFC
+//! 9457 problem responses, and opt-in application built-ins.
 //!
 //! # Example
 //!
