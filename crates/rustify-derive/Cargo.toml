@@ -1,0 +1,14 @@
+[package]
+name = "rustify-derive"
+version.workspace = true
+edition.workspace = true
+description = "Derive macros for Rustify route contracts"
+
+[lints]
+workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+

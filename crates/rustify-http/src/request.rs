@@ -1,0 +1,223 @@
+//! Semantic request types handed to the raw dispatch seam.
+//!
+//! Requests borrow their bytes from the connection's reusable read buffer and,
+//! for chunked bodies, from the connection's decoded-body scratch buffer. A
+//! [`Service`](crate::Service) implementation must therefore finish using a
+//! request before its returned future completes. Data that must outlive the
+//! request (spawned work, streamed handlers) has to be copied into owned
+//! storage by the service.
+
+use std::net::SocketAddr;
+use std::ops::Deref;
+
+use http::Method;
+
+use crate::headers::{HeaderSpan, RequestHeaders};
+
+/// HTTP protocol version negotiated for a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Version {
+    /// HTTP/1.0
+    Http10,
+    /// HTTP/1.1
+    Http11,
+}
+
+impl Version {
+    /// The wire spelling of this version.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Http10 => "HTTP/1.0",
+            Self::Http11 => "HTTP/1.1",
+        }
+    }
+}
+
+/// URI scheme context of the listener that accepted a request.
+///
+/// The initial engine is cleartext-only and therefore constructs `Http`.
+/// `Https` exists so a future TLS listener does not need to change request
+/// semantics or the absolute-form scheme check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scheme {
+    /// The cleartext `http` scheme.
+    Http,
+    /// The `https` scheme, reserved for a TLS listener.
+    Https,
+}
+
+impl Scheme {
+    /// The scheme name used in absolute request targets.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+        }
+    }
+}
+
+/// The syntactic form of the request target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetKind {
+    /// `/path?query`: the common origin-server form.
+    Origin,
+    /// `http://authority/path?query`: accepted from clients that speak the
+    /// absolute form.
+    Absolute,
+    /// `*`: valid only for a server-wide OPTIONS request.
+    Asterisk,
+}
+
+/// A borrowed request head.
+///
+/// The bytes are owned by the connection's read buffer. Header values are
+/// exposed as bytes because HTTP permits opaque `obs-text`; callers decide
+/// whether a particular field must be ASCII or UTF-8.
+#[derive(Debug, Clone, Copy)]
+pub struct RequestHead<'a> {
+    method: &'a Method,
+    version: Version,
+    scheme: Scheme,
+    target_kind: TargetKind,
+    buffer: &'a [u8],
+    spans: &'a [HeaderSpan],
+    raw_target: &'a [u8],
+    path: &'a [u8],
+    query: Option<&'a [u8]>,
+    authority: Option<&'a [u8]>,
+}
+
+impl<'a> RequestHead<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        method: &'a Method,
+        version: Version,
+        scheme: Scheme,
+        target_kind: TargetKind,
+        buffer: &'a [u8],
+        spans: &'a [HeaderSpan],
+        raw_target: &'a [u8],
+        path: &'a [u8],
+        query: Option<&'a [u8]>,
+        authority: Option<&'a [u8]>,
+    ) -> Self {
+        Self {
+            method,
+            version,
+            scheme,
+            target_kind,
+            buffer,
+            spans,
+            raw_target,
+            path,
+            query,
+            authority,
+        }
+    }
+
+    /// The case-sensitive request method.
+    pub fn method(&self) -> &Method {
+        self.method
+    }
+
+    /// The request's HTTP version.
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// The scheme context of the accepting listener.
+    pub fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
+    /// The syntactic form of the request target.
+    pub fn target_kind(&self) -> TargetKind {
+        self.target_kind
+    }
+
+    /// The request target exactly as received, before path/query splitting.
+    pub fn raw_target(&self) -> &'a [u8] {
+        self.raw_target
+    }
+
+    /// The path portion of the target.
+    ///
+    /// For an origin-form request this begins with `/`. For an absolute-form
+    /// target it can be empty. For `OPTIONS *` it is `*`. Percent escapes are
+    /// not decoded at this layer.
+    pub fn path(&self) -> &'a [u8] {
+        self.path
+    }
+
+    /// The query component after the first `?`, if one was present.
+    pub fn query(&self) -> Option<&'a [u8]> {
+        self.query
+    }
+
+    /// The request authority used for routing.
+    ///
+    /// For origin-form and asterisk-form targets this is the Host field value.
+    /// For absolute-form targets it is the target's authority, as RFC 9112
+    /// requires; Host is still validated separately for HTTP/1.1. The bytes
+    /// are not normalized.
+    pub fn authority(&self) -> Option<&'a [u8]> {
+        self.authority
+    }
+
+    /// The ordered, borrowed header view.
+    pub fn headers(&self) -> RequestHeaders<'a> {
+        RequestHeaders::new(self.buffer, self.spans)
+    }
+
+    /// Borrow the underlying request bytes.
+    pub(crate) fn buffer(&self) -> &'a [u8] {
+        self.buffer
+    }
+}
+
+/// A complete request, including its already-decoded buffered body.
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    head: RequestHead<'a>,
+    body: &'a [u8],
+    peer_addr: Option<SocketAddr>,
+}
+
+impl<'a> Request<'a> {
+    pub(crate) fn new(head: RequestHead<'a>, body: &'a [u8], peer_addr: Option<SocketAddr>) -> Self {
+        Self {
+            head,
+            body,
+            peer_addr,
+        }
+    }
+
+    /// The request head.
+    pub fn head(&self) -> &RequestHead<'a> {
+        &self.head
+    }
+
+    /// The fully decoded body. Empty when the request carries no body.
+    pub fn body(&self) -> &'a [u8] {
+        self.body
+    }
+
+    /// The peer address of the connection, when it has one.
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        self.peer_addr
+    }
+
+    /// Consume the request and return its body.
+    pub fn into_body(self) -> &'a [u8] {
+        self.body
+    }
+}
+
+impl<'a> Deref for Request<'a> {
+    type Target = RequestHead<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.head
+    }
+}
+

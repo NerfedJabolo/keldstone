@@ -1,0 +1,90 @@
+# Benchmarks
+
+The benchmark harness exists to make performance gates reproducible, not to
+produce marketing numbers. Every server measured by this harness answers the
+same workload bytes for the same request, under the same host and load
+configuration.
+
+## Reference servers
+
+- `target/release/hyper-baseline` (`benchmarks/src/bin/hyper_baseline.rs`):
+  a minimal hyper 1.x HTTP/1.1 server with no framework layer. This is the
+  primary engine baseline.
+- `benchmarks/node/fastify_baseline.mjs`: an idiomatic Fastify 5 server. This
+  is the baseline for the future Node adapter.
+
+Both expose:
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/static` | `hello from rustify\n`, `text/plain; charset=utf-8` |
+| GET | `/json` | `{"message":"hello","items":[1,2,3]}`, `application/json` |
+| GET | `/users/42` | parameterized JSON route |
+| POST | `/echo` | request body echoed as `application/octet-stream` |
+
+The hyper baseline uses one Tokio task per connection, hyper's HTTP/1.1 server
+with keep-alive, and hand-written route matching. It does not set a body limit.
+Fastify uses its default HTTP/1.1 server, a `*` content-type parser for raw
+echo bodies, and a 16 MiB body limit. Differences in framework defaults are
+part of what the baselines represent; the configuration is recorded so the
+same baselines are used for every comparison.
+
+## Running
+
+Prerequisites:
+
+- Rust toolchain from `rust-toolchain.toml`
+- Node.js and pnpm (the workspace lockfile pins Fastify)
+- [oha](https://github.com/hatoo/oha) 1.x, for example `cargo install oha --locked`
+
+If `oha` is not on `PATH`, set `OHA=/path/to/oha`.
+
+```sh
+OHA=/path/to/oha TRIALS=3 DURATION=5s \
+  benchmarks/scripts/run-baselines.sh
+```
+
+The script:
+
+1. Builds the hyper baseline in release mode.
+2. Installs the Fastify baseline from the frozen pnpm lockfile.
+3. Starts each server in turn, on a loopback address, so only one server is
+   resident at a time.
+4. Warms nothing separately; each workload is run for the configured duration
+   and trial count. The summarized tables use the median of the trials.
+5. Saves raw oha JSON, server logs, payloads, environment metadata, and a
+   markdown summary under `benchmarks/results/raw/<timestamp>-baselines/`.
+   That directory is gitignored; curated reports live directly in
+   `benchmarks/results/`.
+
+Defaults: 5 s per trial, 64 connections, 3 trials, 30 s per-request timeout.
+Workloads run in this order: `static`, `static-close` (keep-alive disabled),
+`param`, `json`, `echo-1k`, `echo-64k`.
+
+Useful environment overrides: `DURATION`, `CONNECTIONS`, `TRIALS`,
+`HYPER_ADDR`, `FASTIFY_ADDR`, `RESULTS_DIR`, `REQUEST_TIMEOUT`.
+
+## What the numbers mean
+
+- This is a closed-loop load test: a fixed number of connections, each sending
+  its next request when the previous response completes. Latency is affected by
+  coordinated omission; no throughput claim is made for open-loop traffic at a
+  fixed arrival rate.
+- The server and the load generator run on the same host. They compete for CPU
+  and memory bandwidth, so absolute requests/second are specific to that host
+  and load. Comparisons are valid within a single run where both servers see
+  the same conditions.
+- A baseline recorded on a development machine is preliminary. Release gates
+  should be recorded on a quiet or dedicated Linux host, with the metadata file
+  kept alongside the report.
+- The harness measures the complete HTTP request/response path. It does not
+  separate parsing, routing, handler, and serialization costs; the allocation
+  budget tests do that for the Rust engine.
+- No compression, TLS, or HTTP/2 is involved. All traffic is cleartext
+  HTTP/1.1.
+
+The performance gates and fallback rules are defined in
+[ADR 0004](../docs/adr/0004-performance-fallbacks.md). Recorded reports:
+
+- [2026-12-25 M0 baselines](results/2026-12-25-m0-baselines.md)
+

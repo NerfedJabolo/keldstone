@@ -1,0 +1,10 @@
+[package]
+name = "rustify"
+version.workspace = true
+edition.workspace = true
+description = "Rust-first backend HTTP framework"
+
+[lints]
+workspace = true
+
+[dependencies]

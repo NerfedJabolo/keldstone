@@ -1,0 +1,10 @@
+[package]
+name = "rustify-core"
+version.workspace = true
+edition.workspace = true
+description = "Router, contract, context, and error model for Rustify"
+
+[lints]
+workspace = true
+
+[dependencies]

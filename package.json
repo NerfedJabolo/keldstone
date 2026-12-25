@@ -1,0 +1,9 @@
+{
+  "name": "rustify-workspace",
+  "private": true,
+  "packageManager": "pnpm@11.28.5",
+  "scripts": {
+    "bench:fastify": "pnpm --filter rustify-fastify-baseline start"
+  }
+}
+

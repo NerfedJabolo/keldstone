@@ -1,0 +1,20 @@
+[package]
+name = "rustify-benchmarks"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Baseline servers and benchmark harness for Rustify"
+
+[[bin]]
+name = "hyper-baseline"
+path = "src/bin/hyper_baseline.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
