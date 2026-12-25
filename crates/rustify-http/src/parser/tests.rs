@@ -634,3 +634,130 @@ fn h1_conn_001_connection_close_is_recorded() {
         ProtocolErrorKind::BadRequest
     );
 }
+
+#[test]
+fn h1_fld_007_whitespace_preceded_lines_are_rejected() {
+    for request in [
+        b"GET / HTTP/1.1\r\nHost: example.com\r\n \r\nX: y\r\n\r\n".as_slice(),
+        b"GET / HTTP/1.1\r\nHost: example.com\r\n \tX: y\r\n\r\n",
+    ] {
+        assert_eq!(error(request), ProtocolErrorKind::BadRequest);
+    }
+}
+
+#[test]
+fn h1_eng_002_path_and_header_views_borrow_the_request_buffer() {
+    let request = b"GET /users/42?x=1 HTTP/1.1\r\nHost: example.com\r\nX-Test: value\r\n\r\n";
+    let parser = parse(request).unwrap();
+    let head = parser.request_head(request);
+
+    let base = request.as_ptr() as usize;
+    let end = base + request.len();
+    let inside = |slice: &[u8]| {
+        let start = slice.as_ptr() as usize;
+        start >= base && start + slice.len() <= end
+    };
+
+    assert!(inside(head.path()));
+    assert!(inside(head.query().unwrap()));
+    assert!(inside(head.authority().unwrap()));
+    for header in head.headers().iter() {
+        assert!(inside(header.name));
+        assert!(inside(header.value));
+    }
+}
+
+#[test]
+fn h1_err_003_request_smuggling_corpus_is_rejected() {
+    let cases: &[(&[u8], ProtocolErrorKind)] = &[
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5, 5\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked, chunked\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked, gzip\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
+            ProtocolErrorKind::NotImplemented,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length : 5\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nX-Fold: a\r\n b\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\nHost: example.com\r\nContent-Length: 0\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nHost: example.com\r\nContent-Length: 0\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+        (
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nX: a\x00b\r\n\r\n",
+            ProtocolErrorKind::BadRequest,
+        ),
+    ];
+
+    for (request, expected) in cases {
+        let mut parser = HeadParser::new(Scheme::Http);
+        let err = parser
+            .parse(request, &Limits::default())
+            .expect_err("ambiguous request must be rejected");
+        assert_eq!(err.kind(), *expected, "{request:?}");
+    }
+}
+
+#[test]
+fn h1_eng_004_randomized_heads_never_panic() {
+    let limits = Limits::default();
+    let mut seed = 0x0bad_f00d_cafe_beefu64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    for case in 0..20_000u32 {
+        let len = (next() % 320) as usize;
+        let mut bytes = Vec::with_capacity(len + 48);
+        if case % 2 == 0 {
+            bytes.extend_from_slice(b"GET / HTTP/1.1\r\nHost: example.com\r\n");
+        }
+        for _ in 0..len {
+            bytes.push((next() >> 32) as u8);
+        }
+        if case % 3 == 0 {
+            bytes.extend_from_slice(b"\r\n\r\n");
+        }
+
+        let mut parser = HeadParser::new(Scheme::Http);
+        let _ = parser.parse(&bytes, &limits);
+    }
+}

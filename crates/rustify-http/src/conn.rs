@@ -227,6 +227,34 @@ where
     }
 }
 
+/// Finish a closing response without a TCP reset swallowing it.
+///
+/// Half-close the write side, then discard remaining peer input until EOF or a
+/// short drain deadline. This is deliberately best-effort: a peer that does
+/// not close only costs the bounded drain window.
+async fn linger_close<S>(stream: &mut S, limit: Duration) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    // Signal that no more responses will follow on this connection.
+    let _ = stream.shutdown().await;
+    if limit.is_zero() {
+        return Ok(());
+    }
+
+    let deadline = Instant::now() + limit;
+    let mut discard = [0u8; 1024];
+    loop {
+        if Instant::now() >= deadline {
+            return Ok(());
+        }
+        match timeout_at(deadline, stream.read(&mut discard)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return Ok(()),
+            Ok(Ok(_)) => {}
+        }
+    }
+}
+
 async fn body_read<S>(
     stream: &mut S,
     buffer: &mut ReadBuffer,
@@ -493,7 +521,133 @@ where
         first_request = false;
 
         if !keep_alive || *shutdown_rx.borrow() {
+            linger_close(&mut stream, timeouts.close_drain).await?;
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+
+    use http::StatusCode;
+    use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+    use tokio::sync::{Notify, watch};
+    use tokio::time::{sleep, timeout};
+
+    use crate::response::Response;
+
+    struct CountingStream<S> {
+        inner: S,
+        reads: Arc<AtomicUsize>,
+        bytes_read: Arc<AtomicUsize>,
+    }
+
+    impl<S: AsyncRead + Unpin> AsyncRead for CountingStream<S> {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            let before = buf.filled().len();
+            let result = Pin::new(&mut this.inner).poll_read(cx, buf);
+            if matches!(&result, Poll::Ready(Ok(()))) {
+                let read = buf.filled().len().saturating_sub(before);
+                this.reads.fetch_add(1, Ordering::SeqCst);
+                this.bytes_read.fetch_add(read, Ordering::SeqCst);
+            }
+            result
+        }
+    }
+
+    impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+        }
+    }
+
+    struct BlockingService {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    impl Service for BlockingService {
+        async fn call<'a>(&'a self, request: Request<'a>) -> Response {
+            let _ = request.path();
+            self.entered.notify_one();
+            self.release.notified().await;
+            Response::new(StatusCode::OK, b"ok".as_slice())
+        }
+    }
+
+    #[tokio::test]
+    async fn h1_conn_003_no_reads_are_issued_while_a_handler_runs() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let bytes_read = Arc::new(AtomicUsize::new(0));
+        let stream = CountingStream {
+            inner: server,
+            reads: Arc::clone(&reads),
+            bytes_read: Arc::clone(&bytes_read),
+        };
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let service = Arc::new(BlockingService {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let task = tokio::spawn(serve_connection(
+            stream,
+            service,
+            Arc::new(ServerConfig::default()),
+            shutdown_rx,
+            None,
+            Scheme::Http,
+        ));
+
+        // One complete request followed by far more pipelined bytes than the
+        // read-ahead window.
+        let mut payload = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec();
+        payload.extend(std::iter::repeat_n(b'A', 32 * 1024));
+        client.write_all(&payload).await.unwrap();
+
+        timeout(Duration::from_secs(1), entered.notified())
+            .await
+            .expect("handler did not start");
+
+        let reads_at_entry = reads.load(Ordering::SeqCst);
+        let bytes_at_entry = bytes_read.load(Ordering::SeqCst);
+        assert!(
+            bytes_at_entry < 32 * 1024,
+            "the whole pipeline was drained before the handler ran"
+        );
+
+        sleep(Duration::from_millis(30)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), reads_at_entry);
+        assert_eq!(bytes_read.load(Ordering::SeqCst), bytes_at_entry);
+
+        task.abort();
+        let _ = task.await;
     }
 }

@@ -1,5 +1,6 @@
 //! Allocation-free IMF-fixdate formatting for the Date response field.
 
+use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const WEEKDAYS: [&[u8; 3]; 7] = [b"Sun", b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat"];
@@ -9,12 +10,29 @@ const MONTHS: [&[u8; 3]; 12] = [
 
 /// Format `SystemTime` as an IMF-fixdate, for example
 /// `Sun, 06 Nov 1994 08:49:37 GMT`.
+///
+/// Formatting is cached per worker thread at one-second granularity. The
+/// common keep-alive response path therefore reuses the previous formatted
+/// date instead of recomputing calendar fields for every response.
 pub(crate) fn format_http_date(time: SystemTime) -> [u8; 29] {
     let seconds = time
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
-    format_unix_seconds(seconds)
+
+    thread_local! {
+        static CACHE: Cell<(u64, [u8; 29])> = const { Cell::new((u64::MAX, [0; 29])) };
+    }
+
+    CACHE.with(|cache| {
+        let cached = cache.get();
+        if cached.0 == seconds {
+            return cached.1;
+        }
+        let formatted = format_unix_seconds(seconds);
+        cache.set((seconds, formatted));
+        formatted
+    })
 }
 
 pub(crate) fn format_unix_seconds(seconds: u64) -> [u8; 29] {

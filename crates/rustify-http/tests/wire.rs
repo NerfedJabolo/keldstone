@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -32,8 +33,32 @@ impl Stream for ChunkStream {
     }
 }
 
+static INFINITE_CHUNK: [u8; 16 * 1024] = [b'x'; 16 * 1024];
+
+struct InfiniteStream {
+    dropped: Arc<AtomicBool>,
+}
+
+impl Stream for InfiniteStream {
+    type Item = std::io::Result<Bytes>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Ready(Some(Ok(Bytes::from_static(&INFINITE_CHUNK))))
+    }
+}
+
+impl Drop for InfiniteStream {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
 struct TestService {
     slow_started: Arc<Notify>,
+    infinite_dropped: Arc<AtomicBool>,
 }
 
 impl Service for TestService {
@@ -45,6 +70,12 @@ impl Service for TestService {
             (_, b"/stream") => {
                 let stream = ChunkStream {
                     chunks: VecDeque::from([Bytes::from_static(b"ab"), Bytes::from_static(b"cde")]),
+                };
+                Response::new(StatusCode::OK, ResponseBody::stream(stream))
+            }
+            (_, b"/infinite") => {
+                let stream = InfiniteStream {
+                    dropped: Arc::clone(&self.infinite_dropped),
                 };
                 Response::new(StatusCode::OK, ResponseBody::stream(stream))
             }
@@ -63,6 +94,7 @@ struct RunningServer {
     shutdown: watch::Sender<bool>,
     task: Option<JoinHandle<std::io::Result<()>>>,
     slow_started: Arc<Notify>,
+    infinite_dropped: Arc<AtomicBool>,
 }
 
 impl RunningServer {
@@ -71,8 +103,10 @@ impl RunningServer {
         let addr = listener.local_addr().unwrap();
         let (shutdown, shutdown_rx) = watch::channel(false);
         let slow_started = Arc::new(Notify::new());
+        let infinite_dropped = Arc::new(AtomicBool::new(false));
         let service = TestService {
             slow_started: Arc::clone(&slow_started),
+            infinite_dropped: Arc::clone(&infinite_dropped),
         };
         let task = tokio::spawn(serve(listener, Arc::new(service), config, shutdown_rx));
         Self {
@@ -80,6 +114,7 @@ impl RunningServer {
             shutdown,
             task: Some(task),
             slow_started,
+            infinite_dropped,
         }
     }
 
@@ -561,4 +596,234 @@ async fn h1_conn_011_graceful_shutdown_finishes_in_flight_and_closes_idle() {
     expect_eof(&mut slow).await;
 
     server.stop().await;
+}
+
+#[tokio::test]
+async fn h1_conn_006_closing_response_survives_pipelined_junk() {
+    let server = RunningServer::default_config().await;
+    let mut stream = connect(&server).await;
+
+    let mut request =
+        b"GET /one HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n".to_vec();
+    // Far more pipelined bytes than the read-ahead window. Without a staged
+    // close, closing the socket with this much unread input can trigger a TCP
+    // reset that discards the response.
+    request.extend(std::iter::repeat_n(b'A', 64 * 1024));
+    stream.write_all(&request).await.unwrap();
+    stream.shutdown().await.unwrap();
+
+    let (head, body) = read_response(&mut stream).await;
+    assert_eq!(body, b"one");
+    assert!(head_contains(&head, "connection: close"));
+    expect_eof(&mut stream).await;
+}
+
+#[tokio::test]
+async fn h1_conn_010_framing_errors_never_reuse_the_connection() {
+    let server = RunningServer::default_config().await;
+
+    for request in [
+        b"POST /echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n".as_slice(),
+        b"POST /echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\n",
+        b"POST /echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: abc\r\n\r\n",
+        b"POST /echo HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked, gzip\r\n\r\n",
+    ] {
+        let (head, _) = error_exchange(&server, request).await;
+        assert!(
+            head.starts_with("HTTP/1.1 400 "),
+            "expected 400 for {request:?}, got {head:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn h1_conn_012_connection_limit_applies_backpressure() {
+    let server = RunningServer::start(ServerConfig {
+        limits: Limits {
+            max_connections: 1,
+            ..Limits::default()
+        },
+        ..ServerConfig::default()
+    })
+    .await;
+
+    let mut first = connect(&server).await;
+    send(
+        &mut first,
+        b"GET /one HTTP/1.1\r\nHost: example.com\r\n\r\n",
+    )
+    .await;
+    let (_, body) = read_response(&mut first).await;
+    assert_eq!(body, b"one");
+
+    // The first connection is still open and owns the only permit.
+    let mut second = connect(&server).await;
+    send(
+        &mut second,
+        b"GET /one HTTP/1.1\r\nHost: example.com\r\n\r\n",
+    )
+    .await;
+    let early = timeout(Duration::from_millis(100), read_response(&mut second)).await;
+    assert!(
+        early.is_err(),
+        "a connection above max_connections must wait, not be served"
+    );
+
+    drop(first);
+    let (head, body) = timeout(IO_TIMEOUT, read_response(&mut second))
+        .await
+        .expect("second connection was not served after a permit was released");
+    assert!(head.starts_with("HTTP/1.1 200 "));
+    assert_eq!(body, b"one");
+}
+
+#[tokio::test]
+async fn h1_err_004_oversized_fields_are_rejected_not_truncated() {
+    let server = RunningServer::start(ServerConfig {
+        limits: Limits {
+            max_header_bytes: 24,
+            ..Limits::default()
+        },
+        ..ServerConfig::default()
+    })
+    .await;
+
+    let (head, _) = error_exchange(
+        &server,
+        b"GET / HTTP/1.1\r\nHost: example.com\r\nX: y\r\n\r\n",
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 431 "));
+}
+
+#[tokio::test]
+async fn h1_eng_003_raw_service_seam_carries_fixed_and_streamed_responses() {
+    let server = RunningServer::default_config().await;
+
+    let mut fixed_stream = connect(&server).await;
+    send(
+        &mut fixed_stream,
+        b"GET /one HTTP/1.1\r\nHost: example.com\r\n\r\n",
+    )
+    .await;
+    let (_, fixed_body) = read_response(&mut fixed_stream).await;
+    assert_eq!(fixed_body, b"one");
+
+    let mut stream_stream = connect(&server).await;
+    send(
+        &mut stream_stream,
+        b"GET /stream HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let text = String::from_utf8(read_all(&mut stream_stream).await).unwrap();
+    assert!(text.contains("transfer-encoding: chunked"));
+    assert!(text.ends_with("2\r\nab\r\n3\r\ncde\r\n0\r\n\r\n"));
+}
+
+#[tokio::test]
+async fn h1_resp_008_interim_response_is_followed_by_exactly_one_final_response() {
+    let server = RunningServer::default_config().await;
+    let mut stream = connect(&server).await;
+
+    send(
+        &mut stream,
+        b"POST /echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n",
+    )
+    .await;
+    let mut interim = [0u8; 25];
+    timeout(IO_TIMEOUT, stream.read_exact(&mut interim))
+        .await
+        .expect("timed out waiting for 100 Continue")
+        .unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+
+    send(&mut stream, b"abc").await;
+    let (_, body) = read_response(&mut stream).await;
+    assert_eq!(body, b"abc");
+
+    // The connection is still framed correctly: this request's response is the
+    // next one, not a duplicated final response.
+    send(
+        &mut stream,
+        b"GET /one HTTP/1.1\r\nHost: example.com\r\n\r\n",
+    )
+    .await;
+    let (_, body) = read_response(&mut stream).await;
+    assert_eq!(body, b"one");
+}
+
+#[tokio::test]
+#[allow(deprecated)] // SO_LINGER with zero is the point: force an abortive RST.
+async fn h1_resp_008_peer_reset_drops_the_response_stream() {
+    let server = RunningServer::default_config().await;
+    let mut stream = connect(&server).await;
+    stream.set_linger(Some(Duration::ZERO)).unwrap();
+
+    send(
+        &mut stream,
+        b"GET /infinite HTTP/1.1\r\nHost: example.com\r\n\r\n",
+    )
+    .await;
+    // Let the response begin, then reset the connection with unread data.
+    sleep(Duration::from_millis(20)).await;
+    drop(stream);
+
+    timeout(IO_TIMEOUT, async {
+        while !server.infinite_dropped.load(Ordering::SeqCst) {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("response stream was not dropped after the peer reset");
+}
+
+#[tokio::test]
+async fn h1_eng_004_randomized_wire_requests_do_not_kill_the_server() {
+    let server = RunningServer::default_config().await;
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    for case in 0..48u32 {
+        let mut stream = connect(&server).await;
+        let len = (next() % 200) as usize;
+        let mut bytes = Vec::with_capacity(len + 48);
+        if case % 2 == 0 {
+            bytes.extend_from_slice(b"GET / HTTP/1.1\r\nHost: example.com\r\n");
+        }
+        for _ in 0..len {
+            bytes.push((next() >> 32) as u8);
+        }
+        if case % 3 == 0 {
+            bytes.extend_from_slice(b"\r\n\r\n");
+        }
+
+        let _ = stream.write_all(&bytes).await;
+        let _ = stream.shutdown().await;
+
+        let mut discard = [0u8; 1024];
+        let _ = timeout(Duration::from_secs(1), async {
+            loop {
+                match stream.read(&mut discard).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+    }
+
+    // The server must still be alive and serving valid traffic.
+    let mut client = connect(&server).await;
+    send(
+        &mut client,
+        b"GET /one HTTP/1.1\r\nHost: example.com\r\n\r\n",
+    )
+    .await;
+    let (_, body) = read_response(&mut client).await;
+    assert_eq!(body, b"one");
 }

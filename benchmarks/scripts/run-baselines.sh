@@ -2,7 +2,7 @@
 # Build and run the reference HTTP/1.1 baselines with oha.
 #
 # Requirements:
-#   - cargo/rustc (to build the hyper baseline)
+#   - cargo/rustc (to build the hyper and Rustify engine baselines)
 #   - pnpm and Node.js (to run the Fastify baseline; its dependency is local)
 #   - oha 1.x on PATH, or set OHA=/path/to/oha
 #
@@ -19,8 +19,27 @@ TRIALS="${TRIALS:-3}"
 REQUEST_TIMEOUT="${REQUEST_TIMEOUT:-30s}"
 HYPER_ADDR="${HYPER_ADDR:-127.0.0.1:3001}"
 FASTIFY_ADDR="${FASTIFY_ADDR:-127.0.0.1:3002}"
+RUSTIFY_ADDR="${RUSTIFY_ADDR:-127.0.0.1:3003}"
+SERVERS="${SERVERS:-hyper rustify fastify}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RESULTS_DIR="${RESULTS_DIR:-$ROOT/benchmarks/results/raw/$STAMP-baselines}"
+
+has_server() {
+    case " $SERVERS " in
+        *" $1 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+for server in $SERVERS; do
+    case "$server" in
+        hyper | rustify | fastify) ;;
+        *)
+            echo "error: unknown server '$server' in SERVERS" >&2
+            exit 1
+            ;;
+    esac
+done
 
 if ! command -v "$OHA" >/dev/null 2>&1; then
     echo "error: oha not found (OHA=$OHA). Install it with 'cargo install oha --locked' or set OHA." >&2
@@ -70,6 +89,12 @@ start_fastify() {
     wait_for_server "http://$FASTIFY_ADDR/static"
 }
 
+start_rustify() {
+    "$ROOT/target/release/rustify-engine-baseline" "$RUSTIFY_ADDR" >"$LOG_DIR/rustify.log" 2>&1 &
+    SERVER_PID=$!
+    wait_for_server "http://$RUSTIFY_ADDR/static"
+}
+
 stop_server() {
     if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
         kill "$SERVER_PID" 2>/dev/null || true
@@ -100,30 +125,32 @@ run_workload() {
         "$base_url" >"${out%.json}.log" 2>&1
 }
 
-measure_server() {
+measure_trial() {
     local label="$1"
     local base_url="$2"
+    local trial="$3"
 
-    for trial in $(seq 1 "$TRIALS"); do
-        run_workload "$label" "$trial" "static" "$base_url/static"
-        run_workload "$label" "$trial" "static-close" "$base_url/static" --disable-keepalive
-        run_workload "$label" "$trial" "param" "$base_url/users/42"
-        run_workload "$label" "$trial" "json" "$base_url/json"
-        run_workload "$label" "$trial" "echo-1k" "$base_url/echo" \
-            -m POST -T application/octet-stream -D "$PAYLOAD_DIR/echo-1k.bin"
-        run_workload "$label" "$trial" "echo-64k" "$base_url/echo" \
-            -m POST -T application/octet-stream -D "$PAYLOAD_DIR/echo-64k.bin"
-    done
+    run_workload "$label" "$trial" "static" "$base_url/static"
+    run_workload "$label" "$trial" "static-close" "$base_url/static" --disable-keepalive
+    run_workload "$label" "$trial" "param" "$base_url/users/42"
+    run_workload "$label" "$trial" "json" "$base_url/json"
+    run_workload "$label" "$trial" "echo-1k" "$base_url/echo" \
+        -m POST -T application/octet-stream -D "$PAYLOAD_DIR/echo-1k.bin"
+    run_workload "$label" "$trial" "echo-64k" "$base_url/echo" \
+        -m POST -T application/octet-stream -D "$PAYLOAD_DIR/echo-64k.bin"
 }
 
 head -c 1024 /dev/zero | tr '\0' 'a' >"$PAYLOAD_DIR/echo-1k.bin"
 head -c 65536 /dev/zero | tr '\0' 'a' >"$PAYLOAD_DIR/echo-64k.bin"
 
-echo "Building hyper baseline..."
-cargo build --manifest-path "$ROOT/Cargo.toml" --release -p rustify-benchmarks --bin hyper-baseline >/dev/null
+echo "Building benchmark servers..."
+cargo build --manifest-path "$ROOT/Cargo.toml" --release -p rustify-benchmarks \
+    --bin hyper-baseline --bin rustify-engine-baseline >/dev/null
 
-echo "Installing Fastify baseline dependencies..."
-(cd "$ROOT" && pnpm install --frozen-lockfile --reporter=silent)
+if has_server fastify; then
+    echo "Installing Fastify baseline dependencies..."
+    (cd "$ROOT" && pnpm install --frozen-lockfile --reporter=silent)
+fi
 
 {
     echo "date_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -138,7 +165,10 @@ echo "Installing Fastify baseline dependencies..."
     echo "pnpm: $(pnpm --version)"
     echo "oha: $("$OHA" --version)"
     echo "hyper: 1.13.1"
+    echo "rustify: engine baseline from the current workspace"
     echo "fastify: $(node -p "require('$ROOT/benchmarks/node/node_modules/fastify/package.json').version" 2>/dev/null || echo unknown)"
+    echo "servers: $SERVERS"
+    echo "schedule: interleaved by trial, direction alternates"
     echo "duration: $DURATION"
     echo "connections: $CONNECTIONS"
     echo "trials: $TRIALS"
@@ -147,15 +177,34 @@ echo "Installing Fastify baseline dependencies..."
     echo "keepalive: enabled except static-close"
 } >"$RESULTS_DIR/metadata.txt"
 
-echo "Measuring hyper baseline..."
-start_hyper
-measure_server hyper "http://$HYPER_ADDR"
-stop_server
+read -r -a SERVER_LIST <<<"$SERVERS"
+SERVER_COUNT="${#SERVER_LIST[@]}"
+for trial in $(seq 1 "$TRIALS"); do
+    for ((position = 0; position < SERVER_COUNT; position++)); do
+        if ((trial % 2 == 0)); then
+            server="${SERVER_LIST[$((SERVER_COUNT - 1 - position))]}"
+        else
+            server="${SERVER_LIST[$position]}"
+        fi
 
-echo "Measuring Fastify baseline..."
-start_fastify
-measure_server fastify "http://$FASTIFY_ADDR"
-stop_server
+        echo "Trial $trial: $server"
+        case "$server" in
+            hyper)
+                start_hyper
+                measure_trial hyper "http://$HYPER_ADDR" "$trial"
+                ;;
+            rustify)
+                start_rustify
+                measure_trial rustify "http://$RUSTIFY_ADDR" "$trial"
+                ;;
+            fastify)
+                start_fastify
+                measure_trial fastify "http://$FASTIFY_ADDR" "$trial"
+                ;;
+        esac
+        stop_server
+    done
+done
 
 echo "loadavg_end: $(cut -d' ' -f1-3 /proc/loadavg)" >>"$RESULTS_DIR/metadata.txt"
 

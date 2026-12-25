@@ -20,16 +20,21 @@ memory and predictable behavior under slow clients and overload.
 2. Read-ahead is bounded. A connection does not accumulate an unbounded queue
    of pipelined requests or body bytes while a handler is running. The next
    request is processed only after the previous response is finished.
-3. Request heads, path fragments, header values, and bodies can be borrowed
-   from reference-counted connection buffers. Those buffers stay alive while a
-   handler holds views into them and are reused when ownership allows. Copying
-   happens only when a representation or ownership boundary requires it.
+3. Request heads, path fragments, header values, and bodies are borrowed from
+   connection-owned reusable buffers. The connection does not read again or
+   reuse those bytes until the handler finishes, so no reference-counting is
+   needed on the hot path. Leftover pipelined bytes are moved to the front
+   between requests. Copying happens only when a representation requires
+   contiguous decoded chunks or an owned response body.
 4. Request bodies are buffered, up to configurable global and per-route limits,
    before the typed handler is invoked. Response bodies can stream with
    backpressure. Request-body streaming is excluded from the first release.
 5. Limits cover request line, header size and count, chunk metadata, body size,
-   idle and slow reads, handler execution, and response writes. Overload has
-   explicit behavior; queues and buffers do not grow without bound.
+   idle and slow reads, and response writes. A final close-signalling response
+   half-closes the write side and drains remaining peer input for a bounded
+   `close_drain` window so a TCP reset cannot discard that response. Handler
+   execution timeouts are a framework-layer concern. Overload has explicit
+   behavior; queues and buffers do not grow without bound.
 6. On a steady-state keep-alive static GET, the in-house engine's parsing,
    routing, context construction, and built-in non-optional layers make no
    per-request heap allocations. The erased handler future is the only
@@ -54,4 +59,3 @@ memory and predictable behavior under slow clients and overload.
 - Fallback engines will have different internal allocation behavior, so the
   allocation budgets are re-stated against the selected engine while budgets
   for Rustify-owned layers remain.
-

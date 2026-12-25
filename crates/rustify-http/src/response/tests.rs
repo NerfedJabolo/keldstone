@@ -388,3 +388,31 @@ async fn stream_errors_abort_the_response() {
     let error = write(response, context()).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Other);
 }
+
+#[test]
+fn h1_err_002_response_fields_reject_crlf_injection() {
+    for value in [
+        b"ok\r\nX-Evil: 1".as_slice(),
+        b"ok\nX-Evil: 1",
+        b"ok\rX-Evil: 1",
+        b"ok\0",
+        b"ok\x7f",
+    ] {
+        assert!(
+            HeaderValue::from_bytes(value).is_err(),
+            "value {value:?} must not be representable"
+        );
+    }
+
+    for name in [
+        b"X-Evil\r\n".as_slice(),
+        b"X-Evil\n",
+        b"X Evil",
+        b"Bad:Colon",
+    ] {
+        assert!(
+            HeaderName::from_bytes(name).is_err(),
+            "name {name:?} must not be representable"
+        );
+    }
+}

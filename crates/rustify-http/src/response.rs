@@ -476,22 +476,32 @@ where
 
     match plan.mode {
         BodyMode::None => {
-            with_timeout(timeouts.write, io.write_all(scratch)).await?;
-            with_timeout(timeouts.write, io.flush()).await?;
+            with_timeout(timeouts.write, async {
+                io.write_all(scratch).await?;
+                io.flush().await
+            })
+            .await?;
         }
         BodyMode::Fixed => {
             let ResponseBody::Full(body) = body else {
                 return Err(internal_error("fixed body plan without a fixed body"));
             };
-            let mut parts = [IoSlice::new(scratch), IoSlice::new(&body)];
-            with_timeout(timeouts.write, write_vectored_all(io, &mut parts)).await?;
-            with_timeout(timeouts.write, io.flush()).await?;
+            with_timeout(timeouts.write, async {
+                let mut parts = [IoSlice::new(scratch), IoSlice::new(&body)];
+                write_vectored_all(io, &mut parts).await?;
+                io.flush().await
+            })
+            .await?;
         }
         BodyMode::Chunked => {
             let ResponseBody::Stream(mut stream) = body else {
                 return Err(internal_error("chunked body plan without a stream"));
             };
-            with_timeout(timeouts.write, io.write_all(scratch)).await?;
+            with_timeout(timeouts.write, async {
+                io.write_all(scratch).await?;
+                io.flush().await
+            })
+            .await?;
 
             while let Some(item) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
                 let chunk = item?;
@@ -500,31 +510,44 @@ where
                 }
                 scratch.clear();
                 append_hex_size(scratch, chunk.len());
-                let mut parts = [
-                    IoSlice::new(scratch),
-                    IoSlice::new(&chunk),
-                    IoSlice::new(b"\r\n"),
-                ];
-                with_timeout(timeouts.write, write_vectored_all(io, &mut parts)).await?;
-                with_timeout(timeouts.write, io.flush()).await?;
+                with_timeout(timeouts.write, async {
+                    let mut parts = [
+                        IoSlice::new(scratch),
+                        IoSlice::new(&chunk),
+                        IoSlice::new(b"\r\n"),
+                    ];
+                    write_vectored_all(io, &mut parts).await?;
+                    io.flush().await
+                })
+                .await?;
             }
 
-            with_timeout(timeouts.write, io.write_all(b"0\r\n\r\n")).await?;
-            with_timeout(timeouts.write, io.flush()).await?;
+            with_timeout(timeouts.write, async {
+                io.write_all(b"0\r\n\r\n").await?;
+                io.flush().await
+            })
+            .await?;
         }
         BodyMode::CloseDelimited => {
             let ResponseBody::Stream(mut stream) = body else {
                 return Err(internal_error("close-delimited body plan without a stream"));
             };
-            with_timeout(timeouts.write, io.write_all(scratch)).await?;
+            with_timeout(timeouts.write, async {
+                io.write_all(scratch).await?;
+                io.flush().await
+            })
+            .await?;
 
             while let Some(item) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
                 let chunk = item?;
                 if chunk.is_empty() {
                     continue;
                 }
-                with_timeout(timeouts.write, io.write_all(&chunk)).await?;
-                with_timeout(timeouts.write, io.flush()).await?;
+                with_timeout(timeouts.write, async {
+                    io.write_all(&chunk).await?;
+                    io.flush().await
+                })
+                .await?;
             }
 
             with_timeout(timeouts.write, io.flush()).await?;

@@ -170,3 +170,34 @@ fn h1_body_013_decoded_chunks_are_concatenated_as_the_body() {
     let (body, _) = decode(message);
     assert_eq!(body, b"hello world");
 }
+
+#[test]
+fn h1_chunk_005_trailer_framing_fields_do_not_change_framing() {
+    let message = b"1\r\na\r\n0\r\nContent-Length: 999\r\nTransfer-Encoding: chunked\r\nHost: example.com\r\n\r\nNEXT";
+    let (body, raw_len) = decode(message);
+    assert_eq!(body, b"a");
+    assert_eq!(raw_len, message.len() - b"NEXT".len());
+}
+
+#[test]
+fn h1_eng_004_randomized_chunked_inputs_never_panic() {
+    let limits = Limits::default();
+    let mut seed = 0xfeed_face_1234_5678u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    for _ in 0..15_000u32 {
+        let len = (next() % 256) as usize;
+        let mut input = Vec::with_capacity(len);
+        for _ in 0..len {
+            input.push((next() >> 24) as u8);
+        }
+        let mut decoder = ChunkedDecoder::new();
+        let mut scratch = Vec::new();
+        let _ = decoder.decode(&input, &mut scratch, &limits);
+    }
+}

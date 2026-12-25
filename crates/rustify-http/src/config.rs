@@ -72,6 +72,13 @@ pub struct Timeouts {
     pub keep_alive_idle: Duration,
     /// Maximum time for one response write (head or one body chunk).
     pub write: Duration,
+    /// After a final close-signalling response, how long to drain the peer's
+    /// remaining input before fully closing the socket.
+    ///
+    /// This is the staged-close step that avoids a TCP reset discarding the
+    /// final response when the client pipelined more bytes than the engine
+    /// consumed.
+    pub close_drain: Duration,
     /// Maximum time a graceful shutdown waits for in-flight responses.
     pub shutdown_grace: Duration,
 }
@@ -83,6 +90,7 @@ impl Default for Timeouts {
             body_read: Duration::from_secs(30),
             keep_alive_idle: Duration::from_secs(30),
             write: Duration::from_secs(10),
+            close_drain: Duration::from_millis(250),
             shutdown_grace: Duration::from_secs(10),
         }
     }
