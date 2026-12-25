@@ -96,4 +96,3 @@ pub struct ServerConfig {
     /// Phase timeouts.
     pub timeouts: Timeouts,
 }
-

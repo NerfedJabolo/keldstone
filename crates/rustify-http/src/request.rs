@@ -168,11 +168,6 @@ impl<'a> RequestHead<'a> {
     pub fn headers(&self) -> RequestHeaders<'a> {
         RequestHeaders::new(self.buffer, self.spans)
     }
-
-    /// Borrow the underlying request bytes.
-    pub(crate) fn buffer(&self) -> &'a [u8] {
-        self.buffer
-    }
 }
 
 /// A complete request, including its already-decoded buffered body.
@@ -184,7 +179,11 @@ pub struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    pub(crate) fn new(head: RequestHead<'a>, body: &'a [u8], peer_addr: Option<SocketAddr>) -> Self {
+    pub(crate) fn new(
+        head: RequestHead<'a>,
+        body: &'a [u8],
+        peer_addr: Option<SocketAddr>,
+    ) -> Self {
         Self {
             head,
             body,
@@ -220,4 +219,3 @@ impl<'a> Deref for Request<'a> {
         &self.head
     }
 }
-

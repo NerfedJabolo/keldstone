@@ -9,12 +9,18 @@ description = "Baseline servers and benchmark harness for Rustify"
 name = "hyper-baseline"
 path = "src/bin/hyper_baseline.rs"
 
+[[bin]]
+name = "rustify-engine-baseline"
+path = "src/bin/rustify_engine_baseline.rs"
+
 [lints]
 workspace = true
 
 [dependencies]
 bytes.workspace = true
+http.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+rustify-http = { path = "../crates/rustify-http" }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }

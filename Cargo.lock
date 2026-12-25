@@ -121,6 +121,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
+name = "memchr"
+version = "2.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+
+[[package]]
 name = "mio"
 version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -164,9 +170,11 @@ name = "rustify-benchmarks"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rustify-http",
  "tokio",
 ]
 
@@ -181,6 +189,14 @@ version = "0.1.0"
 [[package]]
 name = "rustify-http"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "http",
+ "memchr",
+ "smallvec",
+ "tokio",
+]
 
 [[package]]
 name = "signal-hook-registry"
@@ -225,6 +241,7 @@ version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
+ "bytes",
  "libc",
  "mio",
  "pin-project-lite",

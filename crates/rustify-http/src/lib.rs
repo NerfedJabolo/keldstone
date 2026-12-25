@@ -5,6 +5,24 @@
 //! Rustify-owned semantic request and response types so the engine can be
 //! replaced under the fallback policy without changing user code.
 //!
-//! The initial implementation is being built under milestone M1. Until the
-//! protocol scope in `docs/http11-requirements.md` is implemented and verified,
-//! this crate intentionally exposes no engine API.
+//! The engine is under active M1 implementation. Its API is not yet stable.
+
+mod body;
+mod config;
+mod conn;
+mod date;
+mod error;
+mod headers;
+mod parser;
+mod request;
+mod response;
+mod server;
+mod service;
+
+pub use config::{Limits, ServerConfig, Timeouts};
+pub use error::{ProtocolError, ProtocolErrorKind};
+pub use headers::{Header, RequestHeaders, RequestHeadersIter};
+pub use request::{Request, RequestHead, Scheme, TargetKind, Version};
+pub use response::{Response, ResponseBody, ResponseHeaders, ResponseStream};
+pub use server::serve;
+pub use service::Service;

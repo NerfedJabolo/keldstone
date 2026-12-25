@@ -28,7 +28,7 @@ impl Span {
         self.end as usize
     }
 
-    pub(crate) fn get<'a>(self, buffer: &'a [u8]) -> &'a [u8] {
+    pub(crate) fn get(self, buffer: &[u8]) -> &[u8] {
         &buffer[self.start()..self.end()]
     }
 }
@@ -107,7 +107,6 @@ impl<'a> RequestHeaders<'a> {
             }
         })
     }
-
 }
 
 /// Iterator returned by [`RequestHeaders::iter`].
@@ -264,9 +263,10 @@ pub(crate) fn valid_authority(value: &[u8]) -> bool {
         return false;
     }
 
-    if !host.iter().all(|&byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_')
-    }) {
+    if !host
+        .iter()
+        .all(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+    {
         return false;
     }
 
