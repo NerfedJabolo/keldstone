@@ -58,6 +58,8 @@ extern crate self as rustify;
 pub mod app;
 #[cfg(feature = "auth")]
 pub mod auth;
+#[cfg(feature = "authorization")]
+pub mod authorization;
 #[cfg(feature = "response-cache")]
 pub mod cache;
 pub mod cancellation;
@@ -116,6 +118,11 @@ pub use app::{
 };
 #[cfg(feature = "auth")]
 pub use auth::{ApiKey, BasicCredentials, BearerToken};
+#[cfg(feature = "authorization")]
+pub use authorization::{
+    AuthorizationError, AuthorizationRequest, Authorizer, Principal, Require, RequireAuthenticated,
+    RequireRole, RequireScope,
+};
 #[cfg(feature = "response-cache")]
 pub use cache::{
     CacheControl, CachedResponse, MemoryResponseCacheStore, ResponseCache, ResponseCacheConfig,

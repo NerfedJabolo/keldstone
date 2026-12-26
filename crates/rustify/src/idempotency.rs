@@ -418,7 +418,19 @@ where
                 .extensions()
                 .get::<IdempotencyScope>()
                 .map(|scope| scope.0.clone())
-                .unwrap_or_default();
+                .unwrap_or_else(|| {
+                    #[cfg(feature = "authorization")]
+                    {
+                        ctx.extensions()
+                            .get::<crate::authorization::Principal>()
+                            .map(|principal| principal.subject.clone())
+                            .unwrap_or_default()
+                    }
+                    #[cfg(not(feature = "authorization"))]
+                    {
+                        String::new()
+                    }
+                });
             let store_key = format!("{}:{}:{}", self.config.namespace, scope, key);
             let request = IdempotencyRequest {
                 store_key,

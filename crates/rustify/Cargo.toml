@@ -24,6 +24,7 @@ cookies = ["cookie/signed"]
 sessions = ["cookies"]
 csrf = ["sessions", "dep:subtle"]
 auth = ["dep:base64"]
+authorization = []
 security = ["dep:ipnet", "dep:forwarded-header-value"]
 rate-limit = []
 sse = ["dep:bytes"]
@@ -39,6 +40,7 @@ batteries = [
     "sessions",
     "csrf",
     "auth",
+    "authorization",
     "security",
     "rate-limit",
     "sse",

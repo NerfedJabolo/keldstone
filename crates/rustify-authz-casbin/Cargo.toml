@@ -1,0 +1,17 @@
+[package]
+name = "rustify-authz-casbin"
+version.workspace = true
+edition.workspace = true
+description = "Apache Casbin authorization adapter for Rustify"
+
+[dependencies]
+casbin = { version = "3", default-features = false, features = ["runtime-tokio"] }
+rustify = { path = "../rustify", default-features = false, features = ["authorization"] }
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+http.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
