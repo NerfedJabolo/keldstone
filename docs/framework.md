@@ -4,6 +4,12 @@ This guide describes the v1.0 Rust framework surface. The public Rust API is
 covered by semantic versioning from this milestone. The generated TypeScript
 client pipeline is described in the [client guide](client.md).
 
+Post-M6 Wave 1 adds route groups, route-agnostic middleware, typed header and
+cookie inputs, wire-name overrides, richer validation, response helpers, error
+hooks, and test helpers. The `validation` feature enables `pattern`, `format`,
+and nested `garde` body validation; the `testing` feature enables
+`TestClient`/`TestServer`.
+
 ## Quick start
 
 ```rust
@@ -61,6 +67,33 @@ described below.
   `RouteError::Conflict`. Invalid patterns and contract/path mismatches are
   also registration errors.
 
+### Route groups
+
+Use `App::group(prefix, configure)` to register routes under a prefix:
+
+```rust
+let mut app = App::new(());
+app.group("/api", |api| {
+    api.layer(ApiAuth::new());
+    api.get("/users/{id}").input::<GetUser>().handle(get_user)?;
+    api.group("/v1", |v1| {
+        v1.get("/ping").input::<()>().handle(ping)?;
+        Ok(())
+    })?;
+    Ok(())
+})?;
+```
+
+Group prefixes nest and are flattened into the full route pattern at
+registration. Prefixes must start with `/`, cannot end with `/` unless exactly
+`/`, and cannot contain catch-all parameters. Group middleware applies to
+matched endpoints registered after the layer call, including an implicit HEAD
+for a GET route, but not to automatic OPTIONS, 404, or 405 responses.
+
+Set an optional route name with `.name("...")` on a route builder. Registered
+metadata is available from `App::route_metadata()` and to group middleware
+through `RequestContext::route()`.
+
 ## Input contracts
 
 `#[derive(Input)]` implements `Input` for a named-field struct. Every field
@@ -68,13 +101,36 @@ must have exactly one of:
 
 - `#[input(path)]` — parse one path parameter with the field's name;
 - `#[input(query)]` — parse query values with the field's name;
+- `#[input(header)]` or `#[input(header = "wire-name")]` — parse one request
+  header, matched case-insensitively;
+- `#[input(cookie)]` or `#[input(cookie = "wire-name")]` — parse one cookie,
+  matched case-sensitively;
 - `#[input(body)]` — deserialize the one JSON request body.
 
 At most one body field is allowed. Generics, enums, tuple structs, and unit
-structs are not supported. Field names are wire names; renaming is not
-available yet.
+structs are not supported. Field names are wire names. Use `rename = "..."`
+on path, query, body, header, or cookie fields to override the wire name:
 
-Path and query attributes can carry scalar constraints:
+```rust
+# use rustify::Input;
+#[derive(Input)]
+struct RequestInput {
+    #[input(path, rename = "id")]
+    item_id: u32,
+    #[input(query, rename = "q")]
+    search: Option<String>,
+    #[input(header = "x-request-id")]
+    request_id: Option<String>,
+    #[input(cookie = "session")]
+    session: Option<String>,
+}
+```
+
+Header and cookie fields use the same scalar, `Option<T>`, and `Vec<T>` rules
+as query fields. Missing, duplicate, and invalid values point at
+`#/headers/<name>` or `#/cookies/<name>`.
+
+Path, query, header, and cookie attributes can carry scalar constraints:
 
 ```rust
 # use rustify::Input;
@@ -88,20 +144,31 @@ struct Search {
     limit: Option<u32>,
     #[input(query, min_len = 1, max_len = 20)]
     tags: Vec<String>,
+    #[input(query, in = ["small", "large"])]
+    size: Option<String>,
 }
 ```
 
-- `min` and `max` apply to numeric path/query fields and their `Option<T>`
+- `min` and `max` apply to numeric path, query, header, and cookie fields and
+  their `Option<T>`
   forms. Integer bounds compare exactly for integer fields; floating-point
   bounds are compared as `f64`.
 - `min_len` and `max_len` apply to `String` (Unicode scalar count) and `Vec<T>`
   (element count), including `Option<T>` forms. Query arrays count repeated
   values.
+- `in = ["a", "b"]` accepts only the listed string values for present
+  `String`/`Option<String>`/`Vec<String>` fields.
+- With the optional `validation` feature, `pattern = "..."` (regular
+  expression), `format = "email" | "uuid" | "ip" | "ipv4" | "ipv6"`, and
+  `#[input(body, validate)]` for `garde` validation of the body type are
+  available. `garde` is re-exported as `rustify::validation::garde`.
 - Unsupported type/constraint combinations fail at compile time. Body fields
-  do not accept constraint attributes; shape and conversion rules for JSON
-  bodies come from `serde` and the `JsonSchema` contract.
+  do not accept scalar constraint attributes; shape and conversion rules for
+  JSON bodies come from `serde` and the `JsonSchema` contract, with optional
+  `garde` validation.
 - Constraint violations use the stable issue codes `minimum`, `maximum`,
-  `min_length`, and `max_length` with the normal path/query pointer.
+  `min_length`, `max_length`, `enum`, `pattern`, and `format` with the normal
+  field pointer. `garde` issues use code `invalid` below `#/body`.
 - Scalar constraints are server-side validation only. Manifest version 1 does
   not encode them, and generated clients do not reproduce them.
 
@@ -125,13 +192,21 @@ and malformed query escapes are not rejected by that route.
 Path captures are percent-decoded as UTF-8, but `+` remains a literal plus.
 Malformed escapes produce `invalid_encoding` with a `#/path/<name>` pointer.
 
+Header lookup scans the borrowed request header view without building a
+header map. Cookie lookup uses the `cookie` parser. Header names are matched
+case-insensitively; cookie names are case-sensitive.
+
 The body field is decoded with `serde` from JSON. A route with a body field
 requires `Content-Type: application/json` or a `+json` subtype; otherwise it
 returns 415. Body errors use pointers below `#/body`, for example
 `#/body/user/name`, and codes `missing`, `invalid_json`, or `invalid_value`.
-Validation issues from all contract fields are collected in declaration order
-(one issue per field); a malformed path/query encoding aborts before field
-decoding with the `#/path` or `#/query` issue.
+With `#[input(body, validate)]` under the `validation` feature, `garde`
+validation runs after deserialization and reports `invalid` issues at JSON
+pointers below `#/body`.
+Validation issues from all contract fields are collected in declaration order;
+scalar path/query/header/cookie fields contribute at most one issue each, while
+nested body validation may contribute several. A malformed path/query encoding
+aborts before field decoding with the `#/path` or `#/query` issue.
 
 Validation failures and framework errors use RFC 9457 Problem Details with
 `application/problem+json`. Validation problems include an `errors` array whose
@@ -160,6 +235,12 @@ Success responses can return:
 - `Json<T>` — 200 JSON; `T` must also implement `JsonSchema`;
 - `Created<T>` — 201 JSON; `T` must also implement `JsonSchema`;
 - `NoContent` — 204 with no body;
+- `Text<T>` — 200 plain text (`text/plain; charset=utf-8`);
+- `Html<T>` — 200 HTML (`text/html; charset=utf-8`);
+- `Bytes<T>` — 200 bytes (`application/octet-stream`);
+- `Redirect` — a redirect with a validated `Location` header; `Redirect::to`
+  uses 303, with `found`, `see_other`, `temporary`, `permanent`, and
+  `with_status` for explicit statuses;
 - a raw engine `Response` for custom headers, status, and streaming;
 - `ProblemDetails` or `Result<R, E>` where both sides implement
   `IntoResponse`.
@@ -168,6 +249,36 @@ JSON serialization failure becomes a 500 Problem Details response. Outputs are
 trusted application data and are not revalidated on the request path. Raw
 responses opt out of generated client response metadata; custom response
 wrappers opt out unless they implement `IntoResponse::contract`.
+
+### Error reporting
+
+`App::with_error_hook` registers a synchronous callback that receives an owned
+`ErrorContext` (method, raw path, final status, and resolved request id) after
+CORS, compression, request-id, and tracing processing. It runs for every 4xx
+and 5xx response, including validation failures, panic responses, and timeout
+responses. A panic in the hook is caught and ignored.
+
+### Testing
+
+The optional `testing` feature adds `rustify::testing::TestClient` and
+`TestServer`. `TestClient` runs requests through the full application pipeline
+in-process and collects buffered or streaming response bodies. `TestServer`
+binds `127.0.0.1:0`, starts the real server, exposes its address/base URL, and
+supports graceful shutdown. See the `testing` examples in the integration test
+suite for the request builder and response assertions.
+
+```rust
+# async fn example() -> Result<(), Box<dyn std::error::Error>> {
+let client = app.test_client();
+let response = client
+    .get("/users/42")
+    .header("x-request-id", "test-1")
+    .send()
+    .await?;
+assert_eq!(response.status(), http::StatusCode::OK);
+# Ok(())
+# }
+```
 
 ### Raw request opt-in
 
@@ -229,7 +340,52 @@ Ok(ctx)
 An `Err` short-circuits the remaining guards and handler with that Problem
 Details response. Guard futures are boxed and count as optional allocations.
 
-## Layers
+## Middleware and layers
+
+There are two middleware tiers:
+
+- `Middleware<S>` is route-agnostic and runs before input extraction. Register
+  it with `App::layer` or `Group::layer`.
+- `Layer<C, S>` is typed and runs after input extraction around the
+  guard-and-handler pipeline.
+
+### Route-agnostic middleware
+
+```rust
+use rustify::{Middleware, NextHttp, RequestContext, ResponseFuture};
+
+struct Marker;
+
+impl<S> Middleware<S> for Marker
+where
+    S: Send + Sync + 'static,
+{
+    fn call<'a>(
+        &'a self,
+        ctx: RequestContext<'a, S>,
+        next: NextHttp<'a, S>,
+    ) -> ResponseFuture<'a> {
+        Box::pin(async move {
+            let mut response = next.run(ctx).await;
+            // add or inspect headers here
+            response
+        })
+    }
+}
+```
+
+The context carries the semantic request, shared state, typed extensions, and
+optional matched route metadata (`RouteInfo` with template and name). App-level
+middleware wraps CORS preflight, routing, unmatched routes, automatic OPTIONS,
+and 405 responses. Group middleware wraps matched group endpoints, including
+implicit HEAD for a GET route, but not automatic OPTIONS, 404, or 405.
+
+Middleware runs in registration order, with the first layer outermost.
+Calling `next.run(ctx)` continues; not calling it short-circuits. Extensions
+inserted before `next.run` are visible to inner middleware, group middleware,
+input extraction, guards, and the handler.
+
+### Typed layers
 
 Implement `Layer<C, S>` for middleware that wraps the guard-and-handler
 pipeline:
@@ -245,14 +401,23 @@ pipeline:
 Layer futures and their `Next` boxes allocate per layer. They are optional
 functionality and excluded from the typed static-GET allocation baseline.
 
-Current order:
+The request pipeline order is:
 
-1. input extraction and validation;
-2. layers, outermost to innermost;
-3. guards, in registration order;
-4. handler.
+1. request-id resolution;
+2. app-level middleware, outermost to innermost (wrapping preflight/routing);
+3. CORS preflight handling;
+4. route matching;
+5. group middleware, outermost to innermost;
+6. input extraction and validation;
+7. typed route layers, outermost to innermost;
+8. guards, in registration order;
+9. handler;
+10. CORS response headers, compression, request-id response headers, tracing,
+    and the error hook.
 
-Application-wide and group middleware/route groups are not implemented yet.
+The handler timeout and panic boundary cover app/group middleware, input
+decoding, typed layers, guards, and the handler. They do not cover response
+streaming or final response writing.
 
 ## Built-in application layers
 
@@ -300,8 +465,8 @@ let app = App::new(())
 With all built-ins disabled, the default typed path remains allocation-free
 apart from the erased handler future. Enabling a built-in opts into the
 allocations and CPU work it needs. Built-ins run at the application boundary
-around the route pipeline; user-defined application-wide middleware is not
-implemented.
+around the route pipeline. User-defined app middleware wraps CORS preflight
+and route dispatch but runs inside the built-in response shaping stage.
 
 ## Raw routes
 
@@ -332,9 +497,10 @@ and `ServerHandle::local_addr` expose the bound address. A lower-level
 
 The framework applies a default handler timeout of 30 seconds
 (`DEFAULT_HANDLER_TIMEOUT`). Configure it with
-`App::with_handler_timeout(Duration)`. The budget covers input decoding,
-layers, guards, and the handler; exceeding it drops the pipeline future and
-returns a 504 Problem Details response.
+`App::with_handler_timeout(Duration)`. The budget covers app/group middleware,
+route matching, input decoding, typed layers, guards, and the handler;
+exceeding it drops the pipeline future and returns a 504 Problem Details
+response.
 
 Panics from the same pipeline are caught and converted into a 500 Problem
 Details response. A panic does not terminate the server or the application.
@@ -435,16 +601,17 @@ outstanding dedicated-host parity check in
 
 The consolidated list is in [Limitations and non-goals](limitations.md).
 
-- No route groups or user-defined application-wide middleware yet; built-in
-  app layers are configured with `App::with_*`, and typed layers are
-  per-route.
-- No typed header extractors; use raw request capture or a raw route.
-- Input constraints cover numeric `min`/`max` and `String`/`Vec` length only;
-  there are no pattern, format, or enum constraints. Body constraints are not
-  expressed in the contract attributes.
+- Group middleware applies only to routes registered after the layer call and
+  not to automatic OPTIONS, 404, or 405 responses; app-level middleware covers
+  those cases.
+- Input constraints cover numeric `min`/`max`, `String`/`Vec` length, and the
+  `in` allow-list by default. `pattern`, `format`, and nested body validation
+  require the optional `validation` feature.
 - Scalar constraints are not encoded in manifest version 1 or enforced by the
-  generated TypeScript client; the server still enforces them.
-- No wire-name renaming for input fields.
+  generated TypeScript client; the server still enforces them. Header and
+  cookie fields are available to the server and contract metadata but are not
+  yet emitted in manifest version 1.
+- `TestClient` and `TestServer` require the optional `testing` feature.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies remain fully buffered, as fixed by the M1 engine.
 - Built-in compression applies only to complete buffered responses.

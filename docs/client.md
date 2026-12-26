@@ -233,4 +233,5 @@ The current client generator has these limitations:
 - no schema references or recursive types (schemas are inlined);
 - no runtime validation of response bodies;
 - no incremental generation mode or watch mode;
-- no route groups or app-wide middleware contract metadata yet.
+- no route-group or app-wide middleware metadata in the client contract; group
+  prefixes are flattened into route paths.

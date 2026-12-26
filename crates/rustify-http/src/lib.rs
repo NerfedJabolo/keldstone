@@ -27,6 +27,8 @@ mod request;
 mod response;
 mod server;
 mod service;
+#[cfg(feature = "testing")]
+pub mod testing;
 #[cfg(feature = "tls")]
 mod tls;
 mod transport;

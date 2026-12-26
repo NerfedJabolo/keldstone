@@ -1,6 +1,6 @@
 //! Response wrappers and the conversion trait used by handlers.
 
-use http::{StatusCode, header};
+use http::{HeaderValue, StatusCode, header};
 use rustify_core::{ProblemDetails, ResponseContract, ValidationErrors};
 use rustify_http::{Response, ResponseBody};
 use serde::Serialize;
@@ -121,6 +121,131 @@ impl IntoResponse for NoContent {
             body: None,
         })
     }
+}
+
+/// A `200 OK` plain-text response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text<T>(pub T);
+
+impl<T> Text<T> {
+    /// Wrap a value as plain text.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+}
+
+impl<T: Into<String>> IntoResponse for Text<T> {
+    fn into_response(self) -> Response {
+        text_response(StatusCode::OK, "text/plain; charset=utf-8", self.0.into())
+    }
+}
+
+/// A `200 OK` HTML response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Html<T>(pub T);
+
+impl<T> Html<T> {
+    /// Wrap a value as HTML.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+}
+
+impl<T: Into<String>> IntoResponse for Html<T> {
+    fn into_response(self) -> Response {
+        text_response(StatusCode::OK, "text/html; charset=utf-8", self.0.into())
+    }
+}
+
+/// A `200 OK` byte response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bytes<T>(pub T);
+
+impl<T> Bytes<T> {
+    /// Wrap a value as an opaque byte response.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+}
+
+impl<T: Into<Vec<u8>>> IntoResponse for Bytes<T> {
+    fn into_response(self) -> Response {
+        let mut response = Response::full(StatusCode::OK, self.0.into());
+        response.headers_mut().append(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        response
+    }
+}
+
+/// A redirect response with a validated `Location` header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redirect {
+    status: StatusCode,
+    location: String,
+}
+
+impl Redirect {
+    /// A `303 See Other` redirect, preserving safe follow-up GET semantics.
+    pub fn to(location: impl Into<String>) -> Self {
+        Self::with_status(StatusCode::SEE_OTHER, location)
+    }
+
+    /// A redirect with an explicit 3xx status.
+    pub fn with_status(status: StatusCode, location: impl Into<String>) -> Self {
+        Self {
+            status,
+            location: location.into(),
+        }
+    }
+
+    /// A `302 Found` redirect.
+    pub fn found(location: impl Into<String>) -> Self {
+        Self::with_status(StatusCode::FOUND, location)
+    }
+
+    /// A `303 See Other` redirect.
+    pub fn see_other(location: impl Into<String>) -> Self {
+        Self::with_status(StatusCode::SEE_OTHER, location)
+    }
+
+    /// A `307 Temporary Redirect` redirect.
+    pub fn temporary(location: impl Into<String>) -> Self {
+        Self::with_status(StatusCode::TEMPORARY_REDIRECT, location)
+    }
+
+    /// A `308 Permanent Redirect` redirect.
+    pub fn permanent(location: impl Into<String>) -> Self {
+        Self::with_status(StatusCode::PERMANENT_REDIRECT, location)
+    }
+
+    /// The response status.
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The target location.
+    pub fn location(&self) -> &str {
+        &self.location
+    }
+}
+
+impl IntoResponse for Redirect {
+    fn into_response(self) -> Response {
+        match HeaderValue::from_str(&self.location) {
+            Ok(location) => Response::empty(self.status).with_header(header::LOCATION, location),
+            Err(_) => internal_server_error(),
+        }
+    }
+}
+
+fn text_response(status: StatusCode, content_type: &'static str, body: String) -> Response {
+    let mut response = Response::full(status, body.into_bytes());
+    response
+        .headers_mut()
+        .append(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
 }
 
 fn json_response<T: Serialize>(status: StatusCode, value: &T) -> Response {

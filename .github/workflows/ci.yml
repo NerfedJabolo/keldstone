@@ -44,6 +44,15 @@ jobs:
           cargo clippy -p rustify --all-targets --features http2 -- -D warnings
           cargo test -p rustify --features tls,http2
           cargo clippy -p rustify --all-targets --features tls,http2 -- -D warnings
+      - name: Wave 1 feature matrix
+        run: |
+          cargo test -p rustify-http --features testing
+          cargo test -p rustify --features validation
+          cargo clippy -p rustify --all-targets --features validation -- -D warnings
+          cargo test -p rustify --features testing
+          cargo clippy -p rustify --all-targets --features testing -- -D warnings
+          cargo test -p rustify --features validation,testing
+          cargo clippy -p rustify --all-targets --features validation,testing -- -D warnings
       - name: HTTP/2 conformance (h2spec 2.6.0)
         run: bash scripts/h2spec.sh
       - name: Fuzz feature compiles

@@ -1,0 +1,83 @@
+# Post-M6 Rustify roadmap
+
+- Status: Wave 1 implemented; Waves 2–5 not started
+- Scope: Rust framework first; Node adapter parity remains a separate track
+
+## Goal
+
+Make Rustify complete for normal backend teams without turning the default
+build into a monolithic dependency graph. Core HTTP framework ergonomics belong
+in the framework; batteries are delivered as opt-in features, an opt-in
+`batteries` bundle, starter templates, and separate official integrations.
+
+The existing flat-route typed path, HTTP/1.1 allocation budget, TLS/HTTP2
+features, contract manifest, RFC 9457 errors, CORS/request-id/gzip/tracing, and
+Node adapter remain the baseline. No performance claim is published without a
+pre-registered dedicated-host run.
+
+## Wave 1 — Core composition and contract DX (implemented)
+
+See [ADR 0014](adr/0014-wave1-routing-middleware-and-inputs.md) for the API and
+ordering decisions.
+
+- Route groups/nesting and route-agnostic `App`/`Group` middleware.
+- Route names and metadata.
+- Typed header/cookie inputs, wire-name overrides, allow-list constraints, and
+  optional `pattern`/`format`/`garde` body validation.
+- `Text`/`Html`/`Bytes`/`Redirect` response helpers and error hooks.
+- Optional `testing` feature with `TestClient`/`TestServer`.
+- `rustify::prelude`.
+
+The existing flat and grouped typed static-GET allocation gates remain at one
+erased endpoint future per request.
+
+## Wave 2 — Production web essentials (not started)
+
+- Streaming static-file service with ETag/Last-Modified, conditional requests,
+  ranges, precompressed variants, SPA fallback, and traversal protection.
+- Cookie jar, signed cookies, server-side sessions, CSRF, auth extractors
+  (Basic/Bearer/API key), security headers, bounded rate limiting, and
+  trusted-proxy/client-IP handling.
+- SSE response/event helper with keep-alive and backpressure.
+
+## Wave 3 — API documentation and operations (not started)
+
+- OpenAPI 3.1 export from the unified contract model, route metadata, error
+  schemas, and docs UI.
+- Contract manifest v2 for constraints and header/cookie fields, coordinated
+  with generated-client releases.
+- Low-cardinality metrics/histograms, health/readiness helpers, and optional
+  OpenTelemetry integration.
+
+## Wave 4 — Streaming I/O and real-time (not started)
+
+- Explicit streaming request-body API, multipart/uploads with bounded spooling,
+  and optional streaming compression.
+- WebSocket H1/TLS upgrades with limits and backpressure; H2 extended CONNECT
+  remains a later protocol extension.
+- Cooperative cancellation for streams and upgrades.
+
+## Wave 5 — Batteries-included developer platform (not started)
+
+- `batteries` meta-feature and starter templates.
+- `rustify` CLI (`new`, `dev`, `routes`, OpenAPI export, client generation) and
+  starter templates.
+- Official SQLx and template integrations, cookbook, and deployment examples.
+
+## Cross-cutting guardrails
+
+- New heavy dependencies are opt-in features or separate official crates; the
+  default build stays lean.
+- No unsafe code, no hand-rolled cryptographic/protocol primitives, and bounded
+  memory for middleware stores, uploads, sessions, rate limits, and queues.
+- Existing H1/TLS/HTTP2 allocation and protocol gates remain mandatory.
+  Streaming/upload/WebSocket work registers dedicated protocols before any
+  throughput claim.
+- Every feature ships with tests, examples, guide/cookbook documentation, and
+  CI feature-matrix coverage.
+
+## Non-goals
+
+An in-house ORM, admin panel, background-job scheduler, email system,
+GraphQL/gRPC stack, OAuth/OIDC server, template engine, or HTTP/3 are not core
+framework work. They remain ecosystem or later official integrations.

@@ -1,9 +1,11 @@
 # Limitations and non-goals
 
-This page records the known limitations of the M6 Rustify release and the Node
-adapter TLS/HTTP2 follow-up. The [M6 plan](m6-tls-http2-plan.md),
+This page records the known limitations of the M6 Rustify release, the Node
+adapter TLS/HTTP2 follow-up, and post-M6 Wave 1. The [M6 plan](m6-tls-http2-plan.md),
 [framework guide](framework.md), [Node adapter guide](node-adapter.md), and
-[HTTP/2 requirements](http2-requirements.md) remain the detailed references.
+[HTTP/2 requirements](http2-requirements.md), plus
+[ADR 0014](adr/0014-wave1-routing-middleware-and-inputs.md), remain the
+detailed references.
 
 ## Transport and protocol
 
@@ -33,20 +35,23 @@ adapter TLS/HTTP2 follow-up. The [M6 plan](m6-tls-http2-plan.md),
 
 ## Rust framework
 
-- No route groups or user-defined application-wide middleware yet; built-in
-  app layers are configured with `App::with_*`, and typed layers are
-  per-route.
-- No typed header extractors; use raw request capture or a raw route.
-- Input constraints cover numeric `min`/`max` and `String`/`Vec` length only;
-  pattern, format, and enum constraints are not expressed in contracts.
-  Body constraints are not expressed in contract attributes.
+- Group middleware applies only to routes registered after the layer call and
+  not to automatic OPTIONS, 404, or 405 responses; app-level middleware covers
+  those cases.
+- Input constraints cover numeric `min`/`max`, `String`/`Vec` length, and `in`
+  allow-lists by default. `pattern`/`format` (email, UUID, IP) and nested
+  `garde` body validation require the `validation` feature.
 - Scalar constraints are not encoded in manifest version 1 or enforced by the
-  generated TypeScript client; the Rust server still enforces them.
-- No wire-name renaming for input fields.
+  generated TypeScript client; the Rust server still enforces them. Header
+  and cookie fields are not emitted in manifest version 1.
 - Raw route handlers receive owned request snapshots rather than a borrowed
   zero-copy view.
 - Request bodies are fully buffered. Built-in compression applies only to
   complete buffered responses.
+- No static-file service, sessions/auth/CSRF, rate limiting, SSE,
+  WebSocket upgrade, OpenAPI export, metrics/health endpoints, CLI, or
+  batteries bundle is included in Wave 1.
+- `TestClient`/`TestServer` require the optional `testing` feature.
 - Peer-FIN cancellation of an already-running handler is not implemented; the
   handler timeout remains the primary cancellation mechanism.
 - The generated client surface covers schema-bearing non-HEAD/OPTIONS routes;
@@ -77,6 +82,7 @@ adapter TLS/HTTP2 follow-up. The [M6 plan](m6-tls-http2-plan.md),
 - No schema references or recursive types; schemas are inlined.
 - No runtime validation of response bodies.
 - No incremental generation or watch mode.
-- No route groups or app-wide middleware contract metadata yet.
+- Route-group and app-middleware metadata is not part of the generated client
+  contract; group prefixes appear only in the manifest route paths.
 - Any HTTPS or HTTP/2 behavior comes from the JavaScript runtime's `fetch`
   implementation, not a Rustify-specific client transport layer.

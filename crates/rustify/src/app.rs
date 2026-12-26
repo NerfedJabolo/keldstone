@@ -17,6 +17,9 @@ use rustify_core::{
 };
 use rustify_http::{Request, Response, ServerConfig, Service, TargetKind, TransportConfig};
 
+use crate::error::{ErrorContext, ErrorHook};
+use crate::fields::RequestFieldSource;
+use crate::layer::{Middleware, NextHttp, RequestContext, RouteInfo};
 use crate::manifest::{
     ContractManifest, ManifestError, RouteContract, auto_operation_id, build_manifest,
     validate_operation_id,
@@ -32,8 +35,8 @@ use crate::response::{
 };
 use crate::{Ctx, Extensions, Guard, Handler, Layer, Next};
 
-/// Default budget for the application pipeline: input decoding, layers, guards,
-/// and the handler itself.
+/// Default budget for the user pipeline: app/group middleware, route matching,
+/// input decoding, typed layers, guards, and the handler itself.
 pub const DEFAULT_HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct EndpointCall<'a> {
@@ -50,6 +53,31 @@ struct TraceContext {
     path: String,
 }
 
+/// Public metadata for one registered route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteMetadata {
+    method: Method,
+    template: String,
+    name: Option<String>,
+}
+
+impl RouteMetadata {
+    /// The registered HTTP method.
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+
+    /// The full route template, including group prefixes.
+    pub fn template(&self) -> &str {
+        &self.template
+    }
+
+    /// The optional route name.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
 trait Endpoint: Send + Sync + 'static {
     fn call<'a>(
         &'a self,
@@ -63,6 +91,9 @@ struct TypedEndpoint<C, S, H> {
     path_names: Vec<String>,
     guards: Vec<Arc<dyn Guard<C, S>>>,
     layers: Vec<Arc<dyn Layer<C, S>>>,
+    group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    template: String,
+    name: Option<String>,
     include_raw: bool,
 }
 
@@ -76,77 +107,125 @@ where
         &'a self,
         call: EndpointCall<'a>,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
-        Box::pin(async move {
-            let request = call.request;
-            let content_type_json = request
-                .headers()
-                .get("content-type")
-                .is_some_and(is_json_media_type);
+        if self.group_layers.is_none() {
+            return Box::pin(self.call_inner(call));
+        }
 
-            if C::HAS_BODY && !content_type_json {
-                return problem_response(&ProblemDetails::new(
-                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                    "Unsupported Media Type",
-                ));
+        let EndpointCall {
+            request,
+            path,
+            query,
+            path_values,
+            extensions,
+        } = call;
+        let route = RouteInfo::new(&self.template, self.name.as_deref());
+        let ctx = RequestContext::new(request, self.state.as_ref(), extensions, Some(route));
+        let mut next = NextHttp::new(move |ctx| {
+            let (request, extensions) = ctx.into_parts();
+            Box::pin(self.call_inner(EndpointCall {
+                request,
+                path,
+                query,
+                path_values,
+                extensions,
+            }))
+        });
+        for layer in self
+            .group_layers
+            .as_ref()
+            .expect("group layers are present")
+            .iter()
+            .rev()
+        {
+            let layer = layer.as_ref();
+            let inner = next;
+            next = NextHttp::new(move |ctx| layer.call(ctx, inner));
+        }
+        next.run(ctx)
+    }
+}
+
+impl<C, S, H> TypedEndpoint<C, S, H>
+where
+    C: Input + 'static,
+    S: Send + Sync + 'static,
+    H: Handler<C, S>,
+{
+    async fn call_inner<'a>(&'a self, call: EndpointCall<'a>) -> Response {
+        let request = call.request;
+        let content_type_json = request
+            .headers()
+            .get("content-type")
+            .is_some_and(is_json_media_type);
+
+        if C::HAS_BODY && !content_type_json {
+            return problem_response(&ProblemDetails::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Unsupported Media Type",
+            ));
+        }
+
+        let path_params = if self.path_names.is_empty() {
+            PathParams::new()
+        } else {
+            match decode_path_params(&self.path_names, call.path_values) {
+                Ok(params) => params,
+                Err(issue) => {
+                    return validation_response(ValidationErrors::from(issue));
+                }
             }
+        };
 
-            let path_params = if self.path_names.is_empty() {
-                PathParams::new()
-            } else {
-                match decode_path_params(&self.path_names, call.path_values) {
-                    Ok(params) => params,
-                    Err(issue) => {
-                        return validation_response(ValidationErrors::from(issue));
-                    }
+        let query = if C::QUERY_FIELDS.is_empty() {
+            QueryParams::new()
+        } else {
+            match parse_query(call.query) {
+                Ok(query) => query,
+                Err(issue) => {
+                    return validation_response(ValidationErrors::from(issue));
                 }
-            };
-
-            let query = if C::QUERY_FIELDS.is_empty() {
-                QueryParams::new()
-            } else {
-                match parse_query(call.query) {
-                    Ok(query) => query,
-                    Err(issue) => {
-                        return validation_response(ValidationErrors::from(issue));
-                    }
-                }
-            };
-
-            let raw = RawInput::new(&path_params, &query, request.body());
-            let input = match C::decode(raw) {
-                Ok(input) => input,
-                Err(errors) => return validation_response(errors),
-            };
-
-            let raw_request = self
-                .include_raw
-                .then(|| RawRequest::snapshot(request, call.path, call.query, &path_params));
-
-            let ctx = Ctx::new(
-                input,
-                Arc::clone(&self.state),
-                request.method().clone(),
-                request.version(),
-                request.peer_addr(),
-                call.extensions,
-                raw_request,
-            );
-
-            if self.layers.is_empty() {
-                match run_guards(&self.guards, ctx).await {
-                    Ok(ctx) => self.handler.call(ctx).await.into_response(),
-                    Err(problem) => problem_response(&problem),
-                }
-            } else {
-                let mut next = base_next(&self.handler, &self.guards);
-                for layer in self.layers.iter().rev() {
-                    let layer = layer.as_ref();
-                    let inner = next;
-                    next = Next::new(move |ctx| layer.call(ctx, inner));
-                }
-                next.run(ctx).await
             }
-        })
+        };
+
+        let raw = RawInput::new(&path_params, &query, request.body());
+        let input = match if C::HEADER_FIELDS.is_empty() && C::COOKIE_FIELDS.is_empty() {
+            C::decode(raw)
+        } else {
+            let fields = RequestFieldSource::new(request.headers());
+            C::decode(raw.with_fields(&fields))
+        } {
+            Ok(input) => input,
+            Err(errors) => return validation_response(errors),
+        };
+
+        let raw_request = self
+            .include_raw
+            .then(|| RawRequest::snapshot(request, call.path, call.query, &path_params));
+
+        let ctx = Ctx::new(
+            input,
+            Arc::clone(&self.state),
+            request.method().clone(),
+            request.version(),
+            request.peer_addr(),
+            call.extensions,
+            raw_request,
+        );
+
+        if self.layers.is_empty() {
+            match run_guards(&self.guards, ctx).await {
+                Ok(ctx) => self.handler.call(ctx).await.into_response(),
+                Err(problem) => problem_response(&problem),
+            }
+        } else {
+            let mut next = base_next(&self.handler, &self.guards);
+            for layer in self.layers.iter().rev() {
+                let layer = layer.as_ref();
+                let inner = next;
+                next = Next::new(move |ctx| layer.call(ctx, inner));
+            }
+            next.run(ctx).await
+        }
     }
 }
 
@@ -180,6 +259,9 @@ struct RawEndpoint<S, H> {
     handler: H,
     state: Arc<S>,
     path_names: Vec<String>,
+    group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    template: String,
+    name: Option<String>,
 }
 
 impl<S, H> Endpoint for RawEndpoint<S, H>
@@ -191,22 +273,64 @@ where
         &'a self,
         call: EndpointCall<'a>,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
-        Box::pin(async move {
-            let path_params = if self.path_names.is_empty() {
-                PathParams::new()
-            } else {
-                match decode_path_params(&self.path_names, call.path_values) {
-                    Ok(params) => params,
-                    Err(issue) => {
-                        return validation_response(ValidationErrors::from(issue));
-                    }
-                }
-            };
+        if self.group_layers.is_none() {
+            return Box::pin(self.call_inner(call));
+        }
 
-            let raw = RawRequest::snapshot(call.request, call.path, call.query, &path_params);
-            let ctx = RawCtx::new(raw, Arc::clone(&self.state), call.extensions);
-            self.handler.call(ctx).await.into_response()
-        })
+        let EndpointCall {
+            request,
+            path,
+            query,
+            path_values,
+            extensions,
+        } = call;
+        let route = RouteInfo::new(&self.template, self.name.as_deref());
+        let ctx = RequestContext::new(request, self.state.as_ref(), extensions, Some(route));
+        let mut next = NextHttp::new(move |ctx| {
+            let (request, extensions) = ctx.into_parts();
+            Box::pin(self.call_inner(EndpointCall {
+                request,
+                path,
+                query,
+                path_values,
+                extensions,
+            }))
+        });
+        for layer in self
+            .group_layers
+            .as_ref()
+            .expect("group layers are present")
+            .iter()
+            .rev()
+        {
+            let layer = layer.as_ref();
+            let inner = next;
+            next = NextHttp::new(move |ctx| layer.call(ctx, inner));
+        }
+        next.run(ctx)
+    }
+}
+
+impl<S, H> RawEndpoint<S, H>
+where
+    S: Send + Sync + 'static,
+    H: RawHandler<S>,
+{
+    async fn call_inner<'a>(&'a self, call: EndpointCall<'a>) -> Response {
+        let path_params = if self.path_names.is_empty() {
+            PathParams::new()
+        } else {
+            match decode_path_params(&self.path_names, call.path_values) {
+                Ok(params) => params,
+                Err(issue) => {
+                    return validation_response(ValidationErrors::from(issue));
+                }
+            }
+        };
+
+        let raw = RawRequest::snapshot(call.request, call.path, call.query, &path_params);
+        let ctx = RawCtx::new(raw, Arc::clone(&self.state), call.extensions);
+        self.handler.call(ctx).await.into_response()
     }
 }
 
@@ -216,11 +340,14 @@ pub struct App<S> {
     router: Router<Arc<dyn Endpoint>>,
     registered_methods: Vec<Method>,
     contracts: Vec<RouteContract>,
+    route_metadata: Vec<RouteMetadata>,
+    middlewares: Vec<Arc<dyn Middleware<S>>>,
     handler_timeout: Duration,
     request_id: Option<RequestIdConfig>,
     cors: Option<CorsConfig>,
     compression: Option<CompressionConfig>,
     tracing: Option<TracingConfig>,
+    error_hook: Option<ErrorHook>,
 }
 
 impl<S> App<S> {
@@ -231,15 +358,19 @@ impl<S> App<S> {
             router: Router::new(),
             registered_methods: Vec::new(),
             contracts: Vec::new(),
+            route_metadata: Vec::new(),
+            middlewares: Vec::new(),
             handler_timeout: DEFAULT_HANDLER_TIMEOUT,
             request_id: None,
             cors: None,
             compression: None,
             tracing: None,
+            error_hook: None,
         }
     }
 
-    /// Set the budget for input decoding, layers, guards, and handler execution.
+    /// Set the budget for middleware, routing, input decoding, layers, guards,
+    /// and handler execution.
     ///
     /// The default is [`DEFAULT_HANDLER_TIMEOUT`]. Exceeding the budget drops
     /// the pipeline future and returns a 504 Problem Details response.
@@ -272,6 +403,57 @@ impl<S> App<S> {
     pub fn with_tracing(mut self, config: TracingConfig) -> Self {
         self.tracing = Some(config);
         self
+    }
+
+    /// Add route-agnostic middleware around the application pipeline.
+    ///
+    /// Middleware runs in registration order. App-level middleware wraps
+    /// routing, including CORS preflight, unmatched routes, automatic OPTIONS,
+    /// and 405 responses. It runs after request-id resolution and before
+    /// input extraction.
+    pub fn layer<M>(mut self, middleware: M) -> Self
+    where
+        M: Middleware<S>,
+    {
+        self.middlewares.push(Arc::new(middleware));
+        self
+    }
+
+    /// Report responses with 4xx and 5xx statuses after response shaping.
+    ///
+    /// This includes validation failures, application problem responses,
+    /// panics, and handler timeouts. A panic inside the hook is caught and
+    /// ignored. The hook must not block for long on the request path.
+    pub fn with_error_hook<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&ErrorContext) + Send + Sync + 'static,
+    {
+        self.error_hook = Some(Arc::new(hook));
+        self
+    }
+
+    /// Metadata for routes registered in registration order.
+    pub fn route_metadata(&self) -> &[RouteMetadata] {
+        &self.route_metadata
+    }
+
+    /// Register a group of routes under a common prefix.
+    ///
+    /// Group layers added before route registration apply to later routes in
+    /// the group, including routes in nested groups created afterward. Group
+    /// middleware runs only for matched endpoints (and an implicit HEAD for a
+    /// GET route), not for automatic OPTIONS, 404, or 405 responses.
+    pub fn group<F>(&mut self, prefix: &str, configure: F) -> Result<(), RouteError>
+    where
+        F: FnOnce(&mut Group<'_, S>) -> Result<(), RouteError>,
+    {
+        let prefix = validate_group_prefix(prefix)?;
+        let mut group = Group {
+            app: self,
+            prefix,
+            layers: None,
+        };
+        configure(&mut group)
     }
 
     /// Borrow application state.
@@ -336,6 +518,8 @@ impl<S> App<S> {
             app: self,
             method,
             path: path.to_owned(),
+            group_layers: None,
+            name: None,
         }
     }
 
@@ -349,7 +533,10 @@ impl<S> App<S> {
         }
     }
 
-    async fn dispatch<'a>(&'a self, request: Request<'a>) -> Response {
+    async fn dispatch<'a>(&'a self, request: Request<'a>) -> Response
+    where
+        S: Send + Sync + 'static,
+    {
         let trace = self.tracing.as_ref().map(|_| TraceContext {
             started: Instant::now(),
             method: request.method().clone(),
@@ -365,24 +552,55 @@ impl<S> App<S> {
             extensions.insert(RequestId::new(request_id.clone()));
         }
 
-        if let Some(cors) = &self.cors
-            && let Some(mut response) = cors.preflight_response(&request)
-        {
-            self.apply_request_id(&mut response, request_id.as_deref());
-            Self::finish_trace(trace.as_ref(), request_id.as_deref(), response.status());
-            return response;
-        }
-
-        let cors_plan = self
+        let request_snapshot = request;
+        let preflight = self
             .cors
             .as_ref()
-            .and_then(|cors| cors.actual_plan(&request));
-        let accepts_gzip = self
-            .compression
-            .as_ref()
-            .is_some_and(|_| request_accepts_gzip(&request));
+            .and_then(|cors| cors.preflight_response(&request));
+        let cors_plan = if preflight.is_some() {
+            None
+        } else {
+            self.cors
+                .as_ref()
+                .and_then(|cors| cors.actual_plan(&request))
+        };
+        let accepts_gzip = preflight.is_none()
+            && self
+                .compression
+                .as_ref()
+                .is_some_and(|_| request_accepts_gzip(&request));
 
-        let mut response = self.dispatch_route(request, extensions).await;
+        let pipeline = AssertUnwindSafe(async move {
+            if self.middlewares.is_empty() {
+                match preflight {
+                    Some(response) => response,
+                    None => self.dispatch_route(request, extensions).await,
+                }
+            } else {
+                let ctx = RequestContext::new(request, self.state.as_ref(), extensions, None);
+                let mut next = NextHttp::new(move |ctx| {
+                    let (request, extensions) = ctx.into_parts();
+                    Box::pin(async move {
+                        match preflight {
+                            Some(response) => response,
+                            None => self.dispatch_route(request, extensions).await,
+                        }
+                    })
+                });
+                for middleware in self.middlewares.iter().rev() {
+                    let middleware = middleware.as_ref();
+                    let inner = next;
+                    next = NextHttp::new(move |ctx| middleware.call(ctx, inner));
+                }
+                next.run(ctx).await
+            }
+        });
+        let mut response =
+            match tokio::time::timeout(self.handler_timeout, pipeline.catch_unwind()).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(_panic)) => internal_server_error(),
+                Err(_) => handler_timeout_response(),
+            };
         if let Some(plan) = cors_plan {
             plan.apply(&mut response);
         }
@@ -391,7 +609,25 @@ impl<S> App<S> {
         }
         self.apply_request_id(&mut response, request_id.as_deref());
         Self::finish_trace(trace.as_ref(), request_id.as_deref(), response.status());
+        self.report_error(request_snapshot, request_id.as_deref(), &response);
         response
+    }
+
+    fn report_error(&self, request: Request<'_>, request_id: Option<&str>, response: &Response) {
+        let Some(hook) = &self.error_hook else {
+            return;
+        };
+        let status = response.status();
+        if !(status.is_client_error() || status.is_server_error()) {
+            return;
+        }
+        let context = ErrorContext {
+            method: request.method().clone(),
+            path: String::from_utf8_lossy(request.path()).into_owned(),
+            status,
+            request_id: request_id.map(str::to_owned),
+        };
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| hook(&context)));
     }
 
     fn apply_request_id(&self, response: &mut Response, request_id: Option<&str>) {
@@ -488,12 +724,7 @@ impl<S> App<S> {
                     path_values: captures.as_slice(),
                     extensions,
                 };
-                let future = AssertUnwindSafe(endpoint.call(call)).catch_unwind();
-                match tokio::time::timeout(self.handler_timeout, future).await {
-                    Ok(Ok(response)) => response,
-                    Ok(Err(_panic)) => internal_server_error(),
-                    Err(_) => handler_timeout_response(),
-                }
+                endpoint.call(call).await
             }
             RouteMatch::OptionsAutomatic { allowed } => no_content_with_allow(&allowed),
             RouteMatch::MethodNotAllowed { allowed } => {
@@ -556,15 +787,25 @@ pub struct RouteBuilder<'a, S> {
     app: &'a mut App<S>,
     method: Method,
     path: String,
+    group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    name: Option<String>,
 }
 
 impl<'a, S> RouteBuilder<'a, S> {
+    /// Set an optional route name for metadata and future API documentation.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     /// Attach a typed input contract.
     pub fn input<C: Input + 'static>(self) -> TypedRouteBuilder<'a, S, C> {
         TypedRouteBuilder {
             app: self.app,
             method: self.method,
             path: self.path,
+            group_layers: self.group_layers,
+            name: self.name,
             guards: Vec::new(),
             layers: Vec::new(),
             include_raw: false,
@@ -588,6 +829,9 @@ impl<'a, S> RouteBuilder<'a, S> {
             handler,
             state: Arc::clone(&self.app.state),
             path_names,
+            group_layers: self.group_layers,
+            template: self.path.clone(),
+            name: self.name.clone(),
         });
 
         self.app
@@ -595,6 +839,11 @@ impl<'a, S> RouteBuilder<'a, S> {
             .insert(self.method.clone(), &pattern, endpoint)
             .map_err(RouteError::Conflict)?;
         self.app.record_method(&self.method);
+        self.app.route_metadata.push(RouteMetadata {
+            method: self.method,
+            template: self.path,
+            name: self.name,
+        });
         Ok(())
     }
 }
@@ -605,6 +854,8 @@ pub struct TypedRouteBuilder<'a, S, C> {
     app: &'a mut App<S>,
     method: Method,
     path: String,
+    group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    name: Option<String>,
     guards: Vec<Arc<dyn Guard<C, S>>>,
     layers: Vec<Arc<dyn Layer<C, S>>>,
     include_raw: bool,
@@ -616,6 +867,12 @@ where
     C: Input + 'static,
     S: Send + Sync + 'static,
 {
+    /// Set an optional route name for metadata and future API documentation.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     /// Add a guard after input extraction.
     ///
     /// Guards run in registration order. A guard that returns a
@@ -675,6 +932,8 @@ where
             app,
             method,
             path,
+            group_layers,
+            name,
             guards,
             layers,
             include_raw,
@@ -708,6 +967,9 @@ where
             path_names,
             guards,
             layers,
+            group_layers,
+            template: path.clone(),
+            name: name.clone(),
             include_raw,
         });
 
@@ -718,7 +980,148 @@ where
             app.contracts.push(contract);
         }
         app.record_method(&method);
+        app.route_metadata.push(RouteMetadata {
+            method,
+            template: path,
+            name,
+        });
         Ok(())
+    }
+}
+
+/// A route group with a common prefix and route-agnostic middleware.
+///
+/// Group layers apply to routes registered after the layer is added, including
+/// routes in nested groups created afterward.
+pub struct Group<'a, S> {
+    app: &'a mut App<S>,
+    prefix: String,
+    layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+}
+
+impl<S> Group<'_, S> {
+    /// Add middleware for subsequently registered routes in this group.
+    ///
+    /// The first registered layer is outermost.
+    pub fn layer<M>(&mut self, middleware: M) -> &mut Self
+    where
+        M: Middleware<S>,
+    {
+        let mut layers = self
+            .layers
+            .as_ref()
+            .map(|layers| layers.to_vec())
+            .unwrap_or_default();
+        layers.push(Arc::new(middleware));
+        self.layers = Some(Arc::from(layers));
+        self
+    }
+
+    /// Begin a GET route in this group.
+    pub fn get(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::GET, path)
+    }
+
+    /// Begin a POST route in this group.
+    pub fn post(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::POST, path)
+    }
+
+    /// Begin a PUT route in this group.
+    pub fn put(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::PUT, path)
+    }
+
+    /// Begin a PATCH route in this group.
+    pub fn patch(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::PATCH, path)
+    }
+
+    /// Begin a DELETE route in this group.
+    pub fn delete(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::DELETE, path)
+    }
+
+    /// Begin an explicit HEAD route in this group.
+    pub fn head(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::HEAD, path)
+    }
+
+    /// Begin an explicit OPTIONS route in this group.
+    pub fn options(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::OPTIONS, path)
+    }
+
+    /// Begin a route for an arbitrary method in this group.
+    pub fn route(&mut self, method: Method, path: &str) -> RouteBuilder<'_, S> {
+        let path = if path.starts_with('/') {
+            join_route_path(&self.prefix, path)
+        } else {
+            // Preserve the invalid relative path so route registration reports
+            // the normal pattern error instead of silently treating it as a
+            // suffix of the group prefix.
+            path.to_owned()
+        };
+        RouteBuilder {
+            app: &mut *self.app,
+            method,
+            path,
+            group_layers: self.layers.clone(),
+            name: None,
+        }
+    }
+
+    /// Register a nested route group.
+    pub fn group<F>(&mut self, prefix: &str, configure: F) -> Result<(), RouteError>
+    where
+        F: FnOnce(&mut Group<'_, S>) -> Result<(), RouteError>,
+    {
+        let prefix = join_group_prefix(&self.prefix, prefix)?;
+        let mut group = Group {
+            app: &mut *self.app,
+            prefix,
+            layers: self.layers.clone(),
+        };
+        configure(&mut group)
+    }
+}
+
+fn validate_group_prefix(prefix: &str) -> Result<String, RouteError> {
+    if prefix.is_empty() || !prefix.starts_with('/') {
+        return Err(RouteError::InvalidGroupPrefix(
+            "group prefix must start with `/`".to_owned(),
+        ));
+    }
+    if prefix.len() > 1 && prefix.ends_with('/') {
+        return Err(RouteError::InvalidGroupPrefix(
+            "group prefix must not end with `/` unless it is exactly `/`".to_owned(),
+        ));
+    }
+    if prefix.contains("{*") {
+        return Err(RouteError::InvalidGroupPrefix(
+            "group prefixes cannot contain catch-all parameters".to_owned(),
+        ));
+    }
+    RoutePattern::parse(prefix).map_err(RouteError::Pattern)?;
+    Ok(prefix.to_owned())
+}
+
+fn join_group_prefix(parent: &str, child: &str) -> Result<String, RouteError> {
+    let child = validate_group_prefix(child)?;
+    if child == "/" {
+        return Ok(parent.to_owned());
+    }
+    if parent == "/" {
+        return Ok(child);
+    }
+    Ok(format!("{parent}{child}"))
+}
+
+fn join_route_path(prefix: &str, path: &str) -> String {
+    if prefix == "/" {
+        path.to_owned()
+    } else {
+        format!("{prefix}{path}")
     }
 }
 
@@ -755,6 +1158,8 @@ fn validate_path_contract<C: Input>(pattern: &RoutePattern) -> Result<(), RouteE
 pub enum RouteError {
     /// The path pattern is invalid.
     Pattern(PatternError),
+    /// A route-group prefix is invalid.
+    InvalidGroupPrefix(String),
     /// The input contract's path fields do not match the pattern parameters.
     PathContractMismatch {
         /// Pattern parameters absent from the contract.
@@ -774,6 +1179,7 @@ impl fmt::Display for RouteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pattern(error) => write!(f, "invalid route pattern: {error}"),
+            Self::InvalidGroupPrefix(message) => write!(f, "invalid group prefix: {message}"),
             Self::PathContractMismatch {
                 missing,
                 unexpected,

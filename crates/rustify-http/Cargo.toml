@@ -10,6 +10,7 @@ workspace = true
 [features]
 # Internal entry points used by the coverage-guided fuzz targets.
 fuzz = []
+testing = []
 tls = ["dep:rustls", "dep:tokio-rustls"]
 http2 = ["dep:h2"]
 

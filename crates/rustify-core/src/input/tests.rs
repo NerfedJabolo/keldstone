@@ -120,6 +120,86 @@ fn json_body_errors_have_body_pointers() {
     assert_eq!(trailing.code(), "invalid_json");
 }
 
+struct TestFields {
+    headers: Vec<(&'static str, &'static [u8])>,
+    cookies: Vec<(&'static str, &'static [u8])>,
+}
+
+impl RequestFields for TestFields {
+    fn header<'a>(&'a self, name: &str, visit: &mut dyn FnMut(&'a [u8])) -> Result<(), InputError> {
+        for (field_name, value) in &self.headers {
+            if *field_name == name {
+                visit(value);
+            }
+        }
+        Ok(())
+    }
+
+    fn cookie<'a>(&'a self, name: &str, visit: &mut dyn FnMut(&'a [u8])) -> Result<(), InputError> {
+        for (field_name, value) in &self.cookies {
+            if *field_name == name {
+                visit(value);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn parses_header_and_cookie_fields_from_the_borrowed_source() {
+    let fields = TestFields {
+        headers: vec![("x-request-id", b"abc"), ("x-tag", b"a"), ("x-tag", b"b")],
+        cookies: vec![("session", b"cookie-value")],
+    };
+    let empty_path = PathParams::new();
+    let empty_query = QueryParams::new();
+    let raw = RawInput::new(&empty_path, &empty_query, b"").with_fields(&fields);
+
+    assert_eq!(raw.parse_header::<String>("x-request-id").unwrap(), "abc");
+    assert_eq!(
+        raw.parse_header::<Vec<String>>("x-tag").unwrap(),
+        vec!["a".to_owned(), "b".to_owned()]
+    );
+    assert_eq!(
+        raw.parse_cookie::<String>("session").unwrap(),
+        "cookie-value"
+    );
+    assert_eq!(raw.parse_header::<Option<u32>>("missing").unwrap(), None);
+}
+
+#[test]
+fn header_and_cookie_errors_use_part_pointers() {
+    let fields = TestFields {
+        headers: vec![("x-id", b"1"), ("x-id", b"2"), ("x-bad", &[0xff])],
+        cookies: vec![("session", b"value")],
+    };
+    let empty_path = PathParams::new();
+    let empty_query = QueryParams::new();
+    let raw = RawInput::new(&empty_path, &empty_query, b"").with_fields(&fields);
+
+    let duplicate = raw.parse_header::<u32>("x-id").unwrap_err();
+    assert_eq!(duplicate.pointer(), "#/headers/x-id");
+    assert_eq!(duplicate.code(), "duplicate");
+
+    let invalid = raw.parse_header::<String>("x-bad").unwrap_err();
+    assert_eq!(invalid.pointer(), "#/headers/x-bad");
+    assert_eq!(invalid.code(), "invalid_encoding");
+
+    let missing = raw.parse_cookie::<String>("missing").unwrap_err();
+    assert_eq!(missing.pointer(), "#/cookies/missing");
+    assert_eq!(missing.code(), "missing");
+}
+
+#[test]
+fn value_in_constraint_applies_to_scalars_options_and_sequences() {
+    assert!(String::from("a").check_in(&["a", "b"]));
+    assert!(!String::from("c").check_in(&["a", "b"]));
+    assert!(Some(String::from("b")).check_in(&["a", "b"]));
+    assert!(None::<String>.check_in(&["a"]));
+    assert!(vec![String::from("a"), String::from("b")].check_in(&["a", "b"]));
+    assert!(!vec![String::from("a"), String::from("c")].check_in(&["a", "b"]));
+}
+
 #[test]
 fn unit_contract_has_no_inputs() {
     assert!(<() as Input>::PATH_FIELDS.is_empty());

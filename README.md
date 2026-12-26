@@ -51,6 +51,15 @@ the
 [M6 plan](docs/m6-tls-http2-plan.md) and the
 [Rust framework guide](docs/framework.md).
 
+Post-M6 Wave 1 is also implemented: route groups and route-agnostic
+application/group middleware, typed header and cookie inputs with wire-name
+overrides, allow-list/pattern/format validation and optional nested `garde`
+body validation (`validation`), response helpers, error reporting hooks, and
+optional `TestClient`/`TestServer` helpers (`testing`). The flat and grouped typed static-GET
+allocation gates remain at one erased endpoint future per request. See
+[ADR 0014](docs/adr/0014-wave1-routing-middleware-and-inputs.md) and the
+[Rust framework guide](docs/framework.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -86,6 +95,8 @@ the
 - [ADR 0011: TLS and HTTP/2 implementation foundations](docs/adr/0011-tls-http2-foundations.md)
 - [ADR 0012: M6 transport API, limits, and compatibility](docs/adr/0012-m6-transport-api-and-limits.md)
 - [ADR 0013: Node adapter TLS and HTTP/2](docs/adr/0013-node-adapter-tls-http2.md)
+- [ADR 0014: Wave 1 routing, middleware, and inputs](docs/adr/0014-wave1-routing-middleware-and-inputs.md)
+- [Post-M6 roadmap](docs/post-m6-roadmap.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [HTTP/2 requirements matrix](docs/http2-requirements.md)
 - [M6 TLS/HTTP2 plan](docs/m6-tls-http2-plan.md)

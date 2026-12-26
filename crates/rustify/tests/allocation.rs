@@ -8,7 +8,7 @@
 //! a warmup request and observed across steady-state keep-alive requests.
 //! One allocation per request is allowed for the erased endpoint future; the
 //! typed pipeline itself, including the built-in timeout and panic boundary,
-//! must not allocate.
+//! must not allocate. A group route without layers uses the same budget.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -26,6 +26,7 @@ use tokio::runtime::Builder;
 use tokio::sync::watch;
 
 const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+const GROUP_REQUEST: &[u8] = b"GET /api/ HTTP/1.1\r\nHost: example.com\r\n\r\n";
 const MEASURED_REQUESTS: usize = 10;
 
 thread_local! {
@@ -106,16 +107,16 @@ fn read_response(reader: &mut BufReader<TcpStream>) -> (String, Vec<u8>) {
     (head, body)
 }
 
-fn exchange(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>) -> (String, Vec<u8>) {
-    stream.write_all(REQUEST).unwrap();
+fn exchange(
+    stream: &mut TcpStream,
+    reader: &mut BufReader<TcpStream>,
+    request: &[u8],
+) -> (String, Vec<u8>) {
+    stream.write_all(request).unwrap();
     read_response(reader)
 }
 
-#[test]
-fn m2_typed_static_get_allows_only_the_erased_endpoint_future_allocation() {
-    let mut app = App::new(());
-    app.get("/").input::<()>().handle(static_get).unwrap();
-
+fn measure_allocations(app: App<()>, request: &'static [u8]) -> usize {
     let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (ready_tx, ready_rx) = mpsc::channel();
@@ -143,14 +144,14 @@ fn m2_typed_static_get_allows_only_the_erased_endpoint_future_allocation() {
     let mut reader = BufReader::new(stream);
 
     // Warm up the connection and let the server settle into its idle wait.
-    let (_, body) = exchange(&mut writer, &mut reader);
+    let (_, body) = exchange(&mut writer, &mut reader, request);
     assert_eq!(body, b"hello");
     thread::sleep(Duration::from_millis(50));
 
     ALLOCATIONS.store(0, Ordering::SeqCst);
 
     for _ in 0..MEASURED_REQUESTS {
-        let (_, body) = exchange(&mut writer, &mut reader);
+        let (_, body) = exchange(&mut writer, &mut reader, request);
         assert_eq!(body, b"hello");
     }
 
@@ -166,8 +167,29 @@ fn m2_typed_static_get_allows_only_the_erased_endpoint_future_allocation() {
     let _ = shutdown_tx.send(true);
     server_thread.join().unwrap();
 
+    allocations
+}
+
+#[test]
+fn m2_typed_static_get_allows_only_the_erased_endpoint_future_allocation() {
+    let mut app = App::new(());
+    app.get("/").input::<()>().handle(static_get).unwrap();
+    let allocations = measure_allocations(app, REQUEST);
     assert_eq!(
         allocations, MEASURED_REQUESTS,
         "typed framework must allocate exactly one erased endpoint future per request"
+    );
+
+    let mut grouped = App::new(());
+    grouped
+        .group("/api", |api| {
+            api.get("/").input::<()>().handle(static_get)?;
+            Ok(())
+        })
+        .unwrap();
+    let grouped_allocations = measure_allocations(grouped, GROUP_REQUEST);
+    assert_eq!(
+        grouped_allocations, MEASURED_REQUESTS,
+        "route grouping without layers must not add allocations"
     );
 }

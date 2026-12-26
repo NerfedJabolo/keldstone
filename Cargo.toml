@@ -19,13 +19,16 @@ unsafe_code = "deny"
 
 [workspace.dependencies]
 bytes = "1"
+cookie = { version = "0.18", default-features = false }
 flate2 = "1"
 futures-core = "0.3"
+garde = { version = "0.23", default-features = false, features = ["derive", "email", "regex"] }
 h2 = "0.4"
 http = "1"
 proc-macro2 = "1"
 quote = "1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+regex = "1"
 rustls = "0.23"
 schemars = { version = "1.2.3", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

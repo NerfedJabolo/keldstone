@@ -1,5 +1,50 @@
 # Changelog
 
+## Unreleased — post-M6 Wave 1
+
+### Added
+
+- Route groups and nested prefixes with `Group::layer` route-agnostic
+  middleware, plus `App::layer` application-wide middleware. Group prefixes are
+  flattened at registration; group middleware runs before input extraction and
+  applies only to routes registered after the layer call and to implicit HEAD.
+- Optional route names and route metadata via `RouteBuilder::name`,
+  `App::route_metadata()`, and `RequestContext::route()` for group middleware.
+- Typed header and cookie fields on `Input` (`header = "..."`, `cookie = "..."`),
+  wire-name overrides (`rename = "..."`), case-insensitive header matching,
+  cookie parsing through the `cookie` crate, and header/cookie schema metadata.
+- New scalar constraints: `in = [...]`, plus `pattern = "..."` and supported
+  `format` values under the optional `validation` feature. Nested body
+  validation uses `#[input(body, validate)]` with `garde`. Header/cookie fields
+  and new constraints are not yet encoded in manifest version 1.
+- Response wrappers `Text`, `Html`, `Bytes`, and `Redirect`, and
+  `App::with_error_hook` for 4xx/5xx reporting after response shaping.
+- Optional `testing` feature with in-process `TestClient`/`TestResponse` and
+  real-listener `TestServer`, backed by a safe `rustify-http` request builder.
+- `rustify::prelude` and [ADR 0014](docs/adr/0014-wave1-routing-middleware-and-inputs.md).
+
+### Changed
+
+- The handler timeout and panic boundary now also cover application/group
+  middleware, not only the endpoint call. Response streaming remains outside
+  that boundary.
+- Header/cookie input parsing scans borrowed request values without building a
+  header map. Header/cookie scalar targets still allocate according to their
+  target type.
+- Node/TypeScript packages are unchanged by this wave.
+
+### Verification
+
+- New integration tests cover route groups and nested prefixes, app/group
+  middleware ordering, CORS preflight, automatic OPTIONS/405/404 behavior,
+  typed headers/cookies, renames, allow-lists, pattern/format validation,
+  nested `garde` body validation, response wrappers, error hooks, and
+  TestClient/TestServer.
+- The flat and grouped typed static-GET allocation gates both remain at one
+  erased endpoint future allocation per request.
+- `validation` and `testing` are optional features; default builds retain the
+  existing dependency and allocation profile.
+
 ## Unreleased — Node adapter TLS and HTTP/2
 
 ### Added

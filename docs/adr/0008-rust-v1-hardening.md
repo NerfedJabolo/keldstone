@@ -61,7 +61,8 @@ also requires a disposition when the dedicated-host environment is unavailable.
   path intact.
 - User-defined application-wide middleware and route groups remain out of
   scope for v1; route layers and the built-in boundary cover the documented
-  surface.
+  surface. Post-M6 Wave 1 extends this surface; see
+  [ADR 0014](0014-wave1-routing-middleware-and-inputs.md).
 - Scalar constraints are server-side policy, not a generated-client validation
   contract. Adding them to a later manifest version requires an explicit
   versioned extension.

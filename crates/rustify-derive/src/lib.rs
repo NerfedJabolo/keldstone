@@ -4,10 +4,13 @@ use proc_macro::TokenStream;
 use proc_macro2::{Literal, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
 use syn::{
-    Data, DeriveInput, Expr, ExprLit, Fields, Ident, Lit, LitInt, Meta, Token, Type, UnOp,
-    parse_macro_input,
+    Data, DeriveInput, Expr, ExprLit, Fields, Ident, Lit, LitInt, LitStr, Meta, Token, Type, UnOp,
+    bracketed, parse_macro_input,
 };
+
+const SUPPORTED_FORMATS: &[&str] = &["email", "ip", "ipv4", "ipv6", "uuid"];
 
 /// Derive the `Input` contract trait for a named struct.
 ///
@@ -15,18 +18,24 @@ use syn::{
 ///
 /// - `#[input(path)]` — decode a path parameter with the same name;
 /// - `#[input(query)]` — decode query values with the same name;
+/// - `#[input(header)]` or `#[input(header = "wire-name")]` — decode a header;
+/// - `#[input(cookie)]` or `#[input(cookie = "wire-name")]` — decode a cookie;
 /// - `#[input(body)]` — deserialize the JSON request body. At most one field may use
 ///   this attribute.
 ///
-/// Path and query fields may add scalar constraints to the same attribute:
-/// `min = 1`, `max = 10`, `min_len = 1`, and `max_len = 64`. Numeric bounds
-/// apply to numeric types (including `Option<T>`); length bounds apply to
-/// `String` (Unicode scalar values) and `Vec<T>` (element count), including
-/// their `Option<T>` forms. Body fields do not accept constraints.
+/// Path, query, header, and cookie fields may add scalar constraints to the
+/// same attribute: `min = 1`, `max = 10`, `min_len = 1`, `max_len = 64`,
+/// `pattern = "..."`, `format = "email" | "uuid" | "ip" | "ipv4" | "ipv6"`,
+/// and `in = ["a", "b"]`. Numeric bounds apply to numeric types (including
+/// `Option<T>`); length, pattern, format, and allow-list constraints apply to
+/// `String`, `Option<String>`, and `Vec<String>` forms. The `pattern`, `format`,
+/// and body `validate` features require the facade's `validation` feature.
 ///
-/// The derive requires no generics and currently uses field names as wire
-/// names. The generated implementation refers to the facade crate as
-/// `::rustify`.
+/// Use `rename = "wire-name"` for path/query/body fields, or the immediate
+/// `header = "..."`/`cookie = "..."` form, to override the wire name.
+///
+/// The derive requires no generics. The generated implementation refers to the
+/// facade crate as `::rustify`.
 #[proc_macro_derive(Input, attributes(input))]
 pub fn derive_input(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -39,7 +48,21 @@ pub fn derive_input(input: TokenStream) -> TokenStream {
 enum Source {
     Path,
     Query,
+    Header,
+    Cookie,
     Body,
+}
+
+impl Source {
+    fn part(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Header => "headers",
+            Self::Cookie => "cookies",
+            Self::Body => "body",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -93,33 +116,93 @@ struct Constraints {
     max: Option<BoundLiteral>,
     min_len: Option<usize>,
     max_len: Option<usize>,
+    pattern: Option<String>,
+    format: Option<String>,
+    one_of: Option<Vec<String>>,
 }
 
 impl Constraints {
     fn is_empty(&self) -> bool {
-        self.min.is_none() && self.max.is_none() && self.min_len.is_none() && self.max_len.is_none()
+        self.min.is_none()
+            && self.max.is_none()
+            && self.min_len.is_none()
+            && self.max_len.is_none()
+            && self.pattern.is_none()
+            && self.format.is_none()
+            && self.one_of.is_none()
     }
 }
 
 struct InputArgs {
     source: Source,
+    wire_name: Option<String>,
     constraints: Constraints,
+    validate_body: bool,
 }
 
 impl Parse for InputArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let source: Ident = input.parse()?;
-        let source = source_from_ident(&source)?;
+        let source_ident: Ident = input.parse()?;
+        let source = source_from_ident(&source_ident)?;
+        let mut wire_name = None;
+
+        if matches!(source, Source::Header | Source::Cookie) && input.peek(Token![=]) {
+            input.parse::<Token![=]>()?;
+            let value: LitStr = input.parse()?;
+            wire_name = Some(value.value());
+        }
+
         let mut constraints = Constraints::default();
+        let mut validate_body = false;
 
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
                 break;
             }
+
+            if input.peek(Token![in]) {
+                input.parse::<Token![in]>()?;
+                input.parse::<Token![=]>()?;
+                if constraints.one_of.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &source_ident,
+                        "duplicate `in` constraint",
+                    ));
+                }
+                let content;
+                bracketed!(content in input);
+                let values: Punctuated<LitStr, Token![,]> =
+                    content.parse_terminated(|input| input.parse(), Token![,])?;
+                if values.is_empty() {
+                    return Err(syn::Error::new_spanned(
+                        &source_ident,
+                        "an `in` allow-list must contain at least one value",
+                    ));
+                }
+                constraints.one_of = Some(values.iter().map(LitStr::value).collect());
+                continue;
+            }
+
             let key: Ident = input.parse()?;
+            let key_name = key.to_string();
+
+            if key_name == "validate" {
+                if input.peek(Token![=]) {
+                    return Err(syn::Error::new_spanned(
+                        &key,
+                        "`validate` does not take a value",
+                    ));
+                }
+                if validate_body {
+                    return Err(syn::Error::new_spanned(&key, "duplicate `validate` flag"));
+                }
+                validate_body = true;
+                continue;
+            }
+
             input.parse::<Token![=]>()?;
-            match key.to_string().as_str() {
+            match key_name.as_str() {
                 "min" => {
                     if constraints.min.is_some() {
                         return Err(syn::Error::new_spanned(&key, "duplicate `min` constraint"));
@@ -154,11 +237,63 @@ impl Parse for InputArgs {
                     let value: LitInt = input.parse()?;
                     constraints.max_len = Some(length_bound(&value)?);
                 }
+                "rename" => {
+                    if wire_name.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            &key,
+                            "field wire name was specified more than once",
+                        ));
+                    }
+                    let value: LitStr = input.parse()?;
+                    if value.value().is_empty() {
+                        return Err(syn::Error::new_spanned(
+                            &value,
+                            "renamed wire names must not be empty",
+                        ));
+                    }
+                    wire_name = Some(value.value());
+                }
+                "pattern" => {
+                    if constraints.pattern.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            &key,
+                            "duplicate `pattern` constraint",
+                        ));
+                    }
+                    let value: LitStr = input.parse()?;
+                    if let Err(error) = regex::Regex::new(&value.value()) {
+                        return Err(syn::Error::new_spanned(
+                            &value,
+                            format!("invalid regular expression: {error}"),
+                        ));
+                    }
+                    constraints.pattern = Some(value.value());
+                }
+                "format" => {
+                    if constraints.format.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            &key,
+                            "duplicate `format` constraint",
+                        ));
+                    }
+                    let value: LitStr = input.parse()?;
+                    let format = value.value();
+                    if !SUPPORTED_FORMATS.contains(&format.as_str()) {
+                        return Err(syn::Error::new_spanned(
+                            &value,
+                            format!(
+                                "unsupported format `{format}`; expected one of: {}",
+                                SUPPORTED_FORMATS.join(", ")
+                            ),
+                        ));
+                    }
+                    constraints.format = Some(format);
+                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         &key,
                         format!(
-                            "unsupported input attribute `{other}`; expected min, max, min_len, or max_len"
+                            "unsupported input attribute `{other}`; expected min, max, min_len, max_len, pattern, format, in, rename, or validate"
                         ),
                     ));
                 }
@@ -167,7 +302,9 @@ impl Parse for InputArgs {
 
         Ok(Self {
             source,
+            wire_name,
             constraints,
+            validate_body,
         })
     }
 }
@@ -178,6 +315,7 @@ struct FieldSpec<'a> {
     name: String,
     source: Source,
     constraints: Constraints,
+    validate_body: bool,
 }
 
 fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
@@ -219,7 +357,9 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
 
     for field in fields {
         let ident = field.ident.as_ref().expect("named field");
-        let (source, constraints) = field_source(field)?;
+        let args = field_source(field)?;
+        let source = args.source;
+        let constraints = args.constraints;
         if matches!(source, Source::Body) {
             body_count += 1;
             if body_count > 1 {
@@ -231,19 +371,35 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             if !constraints.is_empty() {
                 return Err(syn::Error::new_spanned(
                     field,
-                    "min/max/min_len/max_len constraints apply only to path and query fields",
+                    "scalar constraints apply only to path, query, header, and cookie fields",
                 ));
             }
+        } else if args.validate_body {
+            return Err(syn::Error::new_spanned(
+                field,
+                "the `validate` flag applies only to a body field",
+            ));
         }
 
         let raw_name = ident.to_string();
-        let name = raw_name.strip_prefix("r#").unwrap_or(&raw_name).to_owned();
+        let raw_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
+        let name = args.wire_name.unwrap_or_else(|| raw_name.to_owned());
+        if matches!(source, Source::Header | Source::Cookie) && !is_token(&name) {
+            return Err(syn::Error::new_spanned(
+                field,
+                format!(
+                    "{} wire name `{name}` must be an ASCII HTTP token",
+                    source.part()
+                ),
+            ));
+        }
         specs.push(FieldSpec {
             ident,
             ty: &field.ty,
             name,
             source,
             constraints,
+            validate_body: args.validate_body,
         });
     }
 
@@ -255,6 +411,16 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     let query_names: Vec<&str> = specs
         .iter()
         .filter(|spec| matches!(spec.source, Source::Query))
+        .map(|spec| spec.name.as_str())
+        .collect();
+    let header_names: Vec<&str> = specs
+        .iter()
+        .filter(|spec| matches!(spec.source, Source::Header))
+        .map(|spec| spec.name.as_str())
+        .collect();
+    let cookie_names: Vec<&str> = specs
+        .iter()
+        .filter(|spec| matches!(spec.source, Source::Cookie))
         .map(|spec| spec.name.as_str())
         .collect();
     let has_body = body_count == 1;
@@ -279,6 +445,8 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     };
     let path_schemas = schema_fields(Source::Path);
     let query_schemas = schema_fields(Source::Query);
+    let header_schemas = schema_fields(Source::Header);
+    let cookie_schemas = schema_fields(Source::Cookie);
     let body_schema = specs
         .iter()
         .find(|spec| matches!(spec.source, Source::Body))
@@ -308,11 +476,17 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             Source::Query => quote! {
                 __rustify_raw.parse_query::<#ty>(#field_name)
             },
+            Source::Header => quote! {
+                __rustify_raw.parse_header::<#ty>(#field_name)
+            },
+            Source::Cookie => quote! {
+                __rustify_raw.parse_cookie::<#ty>(#field_name)
+            },
             Source::Body => quote! {
                 __rustify_raw.parse_body::<#ty>()
             },
         };
-        let checks = constraint_checks(spec);
+        let checks = constraint_checks(spec, index);
         let success = if checks.is_empty() {
             quote! {
                 ::core::option::Option::Some(value)
@@ -363,6 +537,8 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         impl ::rustify::Input for #name {
             const PATH_FIELDS: &'static [&'static str] = &[#(#path_names),*];
             const QUERY_FIELDS: &'static [&'static str] = &[#(#query_names),*];
+            const HEADER_FIELDS: &'static [&'static str] = &[#(#header_names),*];
+            const COOKIE_FIELDS: &'static [&'static str] = &[#(#cookie_names),*];
             const HAS_BODY: bool = #has_body;
 
             fn contract() -> ::core::option::Option<::rustify::InputContract> {
@@ -371,6 +547,14 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                     query: ::std::vec![#(#query_schemas),*],
                     body: #body_schema,
                 })
+            }
+
+            fn header_contract() -> ::std::vec::Vec<::rustify::InputField> {
+                ::std::vec![#(#header_schemas),*]
+            }
+
+            fn cookie_contract() -> ::std::vec::Vec<::rustify::InputField> {
+                ::std::vec![#(#cookie_schemas),*]
             }
 
             fn decode(
@@ -382,15 +566,11 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     })
 }
 
-fn constraint_checks(spec: &FieldSpec) -> Vec<TokenStream2> {
-    if spec.constraints.is_empty() {
+fn constraint_checks(spec: &FieldSpec, index: usize) -> Vec<TokenStream2> {
+    if spec.constraints.is_empty() && !spec.validate_body {
         return Vec::new();
     }
-    let source = match spec.source {
-        Source::Path => "path",
-        Source::Query => "query",
-        Source::Body => return Vec::new(),
-    };
+    let source = spec.source.part();
     let pointer = format!("#/{source}/{}", spec.name);
     let mut checks = Vec::new();
 
@@ -459,11 +639,95 @@ fn constraint_checks(spec: &FieldSpec) -> Vec<TokenStream2> {
         });
     }
 
+    if let Some(pattern) = &spec.constraints.pattern {
+        let static_name = format_ident!("__RUSTIFY_PATTERN_{index}");
+        let message = "does not match the required pattern";
+        checks.push(quote! {
+            if let ::core::option::Option::Some(__rustify_checked) = __rustify_checked_value.as_ref() {
+                static #static_name: ::std::sync::OnceLock<::rustify::validation::Regex> =
+                    ::std::sync::OnceLock::new();
+                let __rustify_regex = #static_name.get_or_init(|| {
+                    ::rustify::validation::Regex::new(#pattern)
+                        .expect("pattern was validated at compile time")
+                });
+                if !::rustify::validation::PatternConstraint::check_pattern(
+                    __rustify_checked,
+                    __rustify_regex,
+                ) {
+                    __rustify_errors.push(::rustify::ValidationIssue::new(
+                        #pointer,
+                        "pattern",
+                        #message,
+                    ));
+                    __rustify_checked_value = ::core::option::Option::None;
+                }
+            }
+        });
+    }
+
+    if let Some(format) = &spec.constraints.format {
+        let message = match format.as_str() {
+            "email" => "must be a valid email address",
+            "uuid" => "must be a valid UUID",
+            "ip" => "must be a valid IP address",
+            "ipv4" => "must be a valid IPv4 address",
+            "ipv6" => "must be a valid IPv6 address",
+            _ => "has an invalid format",
+        };
+        checks.push(quote! {
+            if let ::core::option::Option::Some(__rustify_checked) = __rustify_checked_value.as_ref() {
+                if !::rustify::validation::FormatConstraint::check_format(
+                    __rustify_checked,
+                    #format,
+                ) {
+                    __rustify_errors.push(::rustify::ValidationIssue::new(
+                        #pointer,
+                        "format",
+                        #message,
+                    ));
+                    __rustify_checked_value = ::core::option::Option::None;
+                }
+            }
+        });
+    }
+
+    if let Some(one_of) = &spec.constraints.one_of {
+        let message = format!("must be one of: {}", one_of.join(", "));
+        checks.push(quote! {
+            if let ::core::option::Option::Some(__rustify_checked) = __rustify_checked_value.as_ref() {
+                if !::rustify::ValueInConstraint::check_in(
+                    __rustify_checked,
+                    &[#(#one_of),*],
+                ) {
+                    __rustify_errors.push(::rustify::ValidationIssue::new(
+                        #pointer,
+                        "enum",
+                        #message,
+                    ));
+                    __rustify_checked_value = ::core::option::Option::None;
+                }
+            }
+        });
+    }
+
+    if spec.validate_body {
+        checks.push(quote! {
+            if let ::core::option::Option::Some(__rustify_checked) = __rustify_checked_value.as_ref() {
+                if let ::core::result::Result::Err(__rustify_issues) =
+                    ::rustify::validation::validate_body(__rustify_checked)
+                {
+                    __rustify_errors.extend(__rustify_issues);
+                    __rustify_checked_value = ::core::option::Option::None;
+                }
+            }
+        });
+    }
+
     checks
 }
 
-fn field_source(field: &syn::Field) -> syn::Result<(Source, Constraints)> {
-    let mut combined: Option<(Source, Constraints)> = None;
+fn field_source(field: &syn::Field) -> syn::Result<InputArgs> {
+    let mut combined: Option<InputArgs> = None;
 
     for attribute in &field.attrs {
         if !attribute.path().is_ident("input") {
@@ -478,17 +742,17 @@ fn field_source(field: &syn::Field) -> syn::Result<(Source, Constraints)> {
         if !matches!(attribute.meta, Meta::List(_)) {
             return Err(syn::Error::new_spanned(
                 attribute,
-                "use #[input(path)], #[input(query)], or #[input(body)]",
+                "use #[input(path)], #[input(query)], #[input(header)], #[input(cookie)], or #[input(body)]",
             ));
         }
         let args: InputArgs = attribute.parse_args()?;
-        combined = Some((args.source, args.constraints));
+        combined = Some(args);
     }
 
     combined.ok_or_else(|| {
         syn::Error::new_spanned(
             field,
-            "each Input field needs #[input(path)], #[input(query)], or #[input(body)]",
+            "each Input field needs #[input(path)], #[input(query)], #[input(header)], #[input(cookie)], or #[input(body)]",
         )
     })
 }
@@ -497,12 +761,38 @@ fn source_from_ident(source: &Ident) -> syn::Result<Source> {
     match source.to_string().as_str() {
         "path" => Ok(Source::Path),
         "query" => Ok(Source::Query),
+        "header" => Ok(Source::Header),
+        "cookie" => Ok(Source::Cookie),
         "body" => Ok(Source::Body),
         _ => Err(syn::Error::new_spanned(
             source,
-            "input source must be path, query, or body",
+            "input source must be path, query, header, cookie, or body",
         )),
     }
+}
+
+fn is_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
 }
 
 fn numeric_bound(expression: &Expr) -> syn::Result<BoundLiteral> {

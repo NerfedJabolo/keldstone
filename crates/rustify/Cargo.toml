@@ -10,11 +10,16 @@ workspace = true
 [features]
 tls = ["rustify-http/tls"]
 http2 = ["rustify-http/http2"]
+testing = ["rustify-http/testing"]
+validation = ["dep:garde", "dep:regex"]
 
 [dependencies]
+cookie.workspace = true
 flate2.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+garde = { workspace = true, optional = true }
 http.workspace = true
+regex = { workspace = true, optional = true }
 rustify-core = { path = "../rustify-core" }
 rustify-derive = { path = "../rustify-derive" }
 rustify-http = { path = "../rustify-http" }
