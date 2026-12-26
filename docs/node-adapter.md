@@ -1091,6 +1091,44 @@ before status handlers, CORS, security headers, compression, request IDs,
 metrics, and tracing; those still run for original and replayed responses.
 Redis-backed stores remain part of the separate ecosystem tier.
 
+## Testing helpers
+
+Testing helpers drive a real loopback listener through the configured transport:
+
+```ts
+import { createServer, TestServer } from "rustify-node";
+
+const server = createServer();
+server.get("/json", () => json({ ok: true }));
+
+const testServer = await TestServer.start(server);
+const response = await testServer.get("/json").header("x-test", "yes").send();
+console.log(response.status, response.json());
+
+const client = createServer().testClient(); // constructor equivalent
+await client.get("/json").send();
+await client.close();
+await testServer.shutdown();
+```
+
+`TestClient` starts the listener lazily on `start()` or the first request and
+supports `request(method, target)` plus `get`, `post`, `put`, `patch`, `delete`,
+`head`, and `options`. Request builders add repeated headers with `header()`,
+set raw bytes with `body()`, serialize JSON with `json()` (defaulting the
+content type), and run with `send()`. `TestServer.start(server)` starts
+immediately on `127.0.0.1:0` and exposes `address`, `host`, `port`, `transport`,
+`baseUrl`, delegated request helpers, and `shutdown()`/`close()`. The same
+helpers are available as `server.testClient(options)` and
+`createTestClient(server, options)`.
+
+`TestResponse` exposes `status`, `statusCode`, lower-case `headers`, `header()`
+for the first value, `headerValues()` for all values, the raw `body` Buffer,
+`text()`, and `json()`. Response bodies are collected without automatic
+decompression. The client follows the server transport (`http`, `https`,
+`h2c`, or `http2`) and skips TLS certificate verification for loopback test
+listeners. `ListenResult.transport` reports the selected transport, and
+`client.info` exposes the bound listener information after startup.
+
 ## Rate limiting
 
 Rate limiting is configured app-wide with one policy or an array of policies:
@@ -1262,8 +1300,9 @@ These describe `rustify-node` 0.2.0. The
   resolution, static files, cookie jars, sessions, CSRF, flash messages,
   cooperative cancellation tokens, rate limiting, auth extractors, principals,
   authorization guards, health checks, Prometheus metrics, request tracing,
-  response caching, idempotency, HTTP/1.1 WebSocket routes, buffered response
-  compression, and buffered request decompression are available. Streaming
+  response caching, idempotency, testing helpers, HTTP/1.1 WebSocket routes,
+  buffered response compression, and buffered request decompression are
+  available. Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header

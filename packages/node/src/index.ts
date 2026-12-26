@@ -7,6 +7,7 @@ export {
   type RequestIdOptions,
   type RouteGroup,
   type ServerOptions,
+  type ServerTransport,
 } from "./server.js";
 export {
   empty,
@@ -90,6 +91,14 @@ export {
   RateLimitStoreError,
 } from "./rate_limit.js";
 export { Health } from "./health.js";
+export {
+  createTestClient,
+  TestClient,
+  TestRequestBuilder,
+  TestResponse,
+  TestServer,
+} from "./testing.js";
+export type { TestHeaders } from "./testing.js";
 export { Metrics } from "./metrics.js";
 export {
   MemoryResponseCacheStore,

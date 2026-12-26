@@ -22,6 +22,7 @@ import {
   requireRole,
   requireScope,
   responseCache,
+  TestServer,
   UploadedFile,
 } from "../dist/index.js";
 
@@ -346,3 +347,8 @@ secureServer.get("/secure", () => text("ok"));
 createServer({ http2: "yes" });
 // @ts-expect-error https options must be an object
 createServer({ https: "not options" });
+
+const testClient = server.testClient();
+const testServerPromise = TestServer.start(server);
+void testClient;
+void testServerPromise;

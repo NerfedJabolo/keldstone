@@ -49,6 +49,7 @@ import {
   SseEventLog,
   SseReplayError,
   stream,
+  TestServer,
   text,
   withHeaders,
 } from "../dist/index.js";
@@ -4703,4 +4704,92 @@ test("response cache skips responses whose session would set a cookie", { timeou
     response = await fetch(`${base}/session`);
     assert.deepEqual(await response.json(), { calls: 2 });
   });
+});
+
+test("test clients and servers drive request builders over HTTP", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.get("/json", () => json({ ok: true }));
+  server.get("/cookies", () =>
+    withHeaders(json({ ok: true }), {
+      "set-cookie": ["a=1; Path=/", "b=2; Path=/"],
+    }),
+  );
+  server.post("/echo", (ctx) =>
+    json({ body: ctx.body, header: ctx.headers["x-test"] }),
+  );
+
+  const client = server.testClient();
+  assert.equal(client.baseUrl, undefined);
+  try {
+    let response = await client.get("/json").send();
+    assert.equal(response.status, 200);
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.header("Content-Type"), "application/json");
+    assert.deepEqual(response.json(), { ok: true });
+    assert.equal(response.text(), '{"ok":true}');
+    assert.match(client.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(client.info.transport, "http");
+
+    response = await client
+      .post("/echo")
+      .header("x-test", "yes")
+      .json({ value: 1 })
+      .send();
+    assert.deepEqual(response.json(), {
+      body: { value: 1 },
+      header: "yes",
+    });
+
+    response = await client.get("/cookies").send();
+    assert.equal(response.header("set-cookie"), "a=1; Path=/");
+    assert.deepEqual(response.headerValues("set-cookie"), [
+      "a=1; Path=/",
+      "b=2; Path=/",
+    ]);
+  } finally {
+    await client.close();
+  }
+
+  const secondServer = createServer();
+  secondServer.get("/json", () => json({ ok: true }));
+  const testServer = await TestServer.start(secondServer);
+  try {
+    assert.equal(testServer.transport, "http");
+    assert.ok(testServer.port > 0);
+    assert.equal(
+      testServer.baseUrl,
+      `http://${testServer.address}`,
+    );
+    const response = await testServer.get("/json").send();
+    assert.deepEqual(response.json(), { ok: true });
+  } finally {
+    await testServer.shutdown();
+  }
+});
+
+test("test clients support TLS, h2c, and secure HTTP/2 servers", { timeout: 20_000 }, async () => {
+  for (const [expected, options] of [
+    ["https", { https: TLS_OPTIONS }],
+    ["h2c", { http2: true }],
+    ["http2", { https: TLS_OPTIONS, http2: true }],
+  ]) {
+    const server = createServer(options);
+    server.get("/json", () => json({ transport: expected }));
+    server.post("/echo", (ctx) => json({ body: ctx.body }));
+    const client = server.testClient();
+    try {
+      let response = await client.get("/json").send();
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.json(), { transport: expected });
+      assert.equal(client.info.transport, expected);
+      response = await client
+        .post("/echo")
+        .json({ value: 2 })
+        .send();
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.json(), { body: { value: 2 } });
+    } finally {
+      await client.close();
+    }
+  }
 });

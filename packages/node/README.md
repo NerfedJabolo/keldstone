@@ -67,6 +67,8 @@ credentials, and `Principal` with authorization guards enforces roles/scopes.
 `tracing` receives final request events for logging. `responseCache` adds GET/HEAD
 response caching, weak ETags, and conditional responses; `idempotency` deduplicates
 requests by `Idempotency-Key` with replay, conflict, and fingerprint checks.
+`TestClient`/`TestServer` provide request builders and responses over real
+loopback listeners for HTTP, HTTPS, h2c, and secure HTTP/2 servers.
 
 ## TLS and HTTP/2
 

@@ -272,7 +272,7 @@ row lands in the first commit of that release.
 | Health checks | Yes | 0.4 | Both |
 | Tracing/request logging | Yes | 0.4 | Both |
 | OpenTelemetry integration | No | 0.5 | Both |
-| Testing helpers | No | 0.4 | Both |
+| Testing helpers | Yes (real loopback listener across all transports; no synthetic in-process dispatcher) | 0.4 | Both |
 | Redis session/rate-limit/idempotency/cache stores | No | 0.4 | Eco |
 | SQL session stores | No | 0.4 | Eco |
 | JWT/JWKS/OIDC authentication adapter | No | Eco | Eco |

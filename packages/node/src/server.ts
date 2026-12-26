@@ -133,6 +133,7 @@ import {
 import { Health } from "./health.js";
 import { Metrics } from "./metrics.js";
 import type { RequestTraceEvent, RequestTracer } from "./tracing.js";
+import { TestClient } from "./testing.js";
 import {
   createWebSocketEndpoint,
   resolveWebSocketOptions,
@@ -261,7 +262,12 @@ export interface ListenResult {
   address: string;
   host: string;
   port: number;
+  /** The transport the server is using: HTTP/1.1, TLS, h2c, or TLS HTTP/2. */
+  transport: ServerTransport;
 }
+
+/** The Node transport selected by server options. */
+export type ServerTransport = "http" | "https" | "h2c" | "http2";
 
 type InternalHandler = (
   context: RouteContext<unknown, unknown, unknown, unknown, unknown>,
@@ -319,8 +325,6 @@ interface RequestState {
   bodyRead: boolean;
   bufferedBody?: Buffer;
 }
-
-type Transport = "http" | "https" | "h2c" | "http2";
 
 interface AdapterRequest {
   readonly method?: string;
@@ -435,7 +439,7 @@ export class Server {
   readonly #metrics: Metrics | undefined;
   readonly #tracing: RequestTracer | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
-  readonly #transport: Transport;
+  readonly #transport: ServerTransport;
   readonly #https: HttpsOptions | undefined;
   readonly #middleware: Middleware[] = [];
   readonly #routes: InternalRoute[] = [];
@@ -568,6 +572,11 @@ export class Server {
   /** Whether the server is currently accepting connections. */
   get listening(): boolean {
     return this.#listening;
+  }
+
+  /** Create a real-listener test client for this server. */
+  testClient(options: ListenOptions = {}): TestClient {
+    return new TestClient(this, options);
   }
 
   /** Register a GET route. */
@@ -1028,6 +1037,7 @@ export class Server {
       address: `${formattedHost}:${address.port}`,
       host: address.address,
       port: address.port,
+      transport: this.#transport,
     };
   }
 
