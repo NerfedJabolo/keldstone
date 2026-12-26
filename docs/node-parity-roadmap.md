@@ -1,0 +1,404 @@
+# Node adapter full-parity roadmap
+
+**Status:** Draft for review — not an accepted ADR  
+**Date:** 2026-12-26  
+**Baseline:** `rustify-node` 0.2.0 (pure TypeScript transport) against Rustify 1.0.x  
+**Target:** `rustify-node` 1.0.0 full parity  
+**Supersedes:** the prior “parity deferred” planning position in [the Node adapter guide](node-adapter.md)
+
+## 1. Purpose
+
+Node adapter parity is now a committed program rather than a future nice-to-have.
+This document defines what “full parity” means, proposes an architecture, and
+sets release gates. It is intentionally a draft: the architecture decisions in
+section 8 need approval before native-engine implementation begins.
+
+The current adapter already covers Rustify’s routing, method handling, JSON
+bodies, Standard Schema validation, response helpers, Problem Details, HTTP/1.1,
+HTTPS, HTTP/2, timeouts, in-flight limits, and basic cancellation. It does not
+cover most of the rest of the framework.
+
+## 2. What “full parity” means
+
+Parity has four layers. Full parity requires all four to be addressed; it does
+not require Rust API names or Rust source code to appear in Node applications.
+
+| Layer | Meaning | Node 1.0 requirement |
+| --- | --- | --- |
+| Application parity | The same user-facing web framework capabilities and semantics | All core rows `Yes` in both runtime modes |
+| Contract and tooling parity | Routes defined in Node can produce manifests/OpenAPI and feed generated clients with the same contract model as Rust routes | All core rows `Yes` in both runtime modes |
+| Transport and protocol parity | HTTP parsing, limits, framing, timeout phases, trailers, HTTP/2 behavior, HTTP/3, and exact engine-level behavior | All protocol rows `Yes` in the native-engine runtime |
+| Performance and operational parity | Dedicated-host performance evidence, graceful shutdown, packaging, and supported Node versions | Required before parity certification |
+
+### Runtime modes
+
+The draft proposes two transport modes behind one TypeScript application layer:
+
+- **Node-native runtime** — the current pure-TypeScript adapter on
+  `node:http`, `node:https`, and `node:http2`. It has no native binary and is the
+  portable/fallback runtime. It must reach application and contract parity.
+- **Native-engine runtime** — the same TypeScript application layer using the
+  Rust HTTP engine through a N-API transport bridge. It provides exact protocol
+  behavior and HTTP/3. It must reach application and contract parity as well as
+  transport and protocol parity.
+
+The Node-native runtime is not expected to reproduce the Rust engine’s byte-level
+protocol behavior; that is the purpose of the native-engine runtime.
+
+### Equivalences, not copies
+
+- Rust’s `Input` derive and compile-time routes map to TypeScript types, Standard
+  Schema runtime validation, and contract metadata emitted by the Node adapter.
+- Rust `rustify-sqlx`/`rustify-templates` APIs are not ported literally. Node
+  applications use Node database/template ecosystems; first-party optional
+  adapters are handled by the ecosystem tier in section 5.
+- The native-engine runtime receives a documented Rustify TLS/transport
+  configuration. Node’s broad `https` options cannot be mapped one-for-one to
+  rustls; this is an explicit API decision, not a hidden compatibility promise.
+
+### Core parity versus ecosystem tier
+
+The Node 1.0 gate covers the `rustify` framework surface, the generated-client
+contract path, and the platform services required by that surface (including
+session stores). Separate companion crates and their Node equivalents are
+tracked as an ecosystem tier and can be pulled into 1.0 only by a separate scope
+decision.
+
+## 3. Recommended architecture
+
+### 3.1 One TypeScript application layer, two transports
+
+The router, handlers, middleware, validation, contracts, OpenAPI generation,
+sessions, static files, SSE, WebSockets, and other application features stay in
+the shared TypeScript layer. The transport boundary is the only native boundary.
+
+This avoids implementing every application feature twice. A request enters the
+chosen transport, is normalized into the adapter’s request model, and dispatches
+through the same TypeScript router and handler pipeline. Responses, streaming
+bodies, trailers, cancellation, and backpressure cross the same boundary in
+both modes.
+
+The native transport should be a fresh N-API bridge, not a restoration of the
+old bridge in `crates/rustify-node`. The old bridge routed and dispatched in Rust
+and missed the Fastify performance gate; its failure is recorded in [ADR 0010](adr/0010-node-adapter-node-native-fallback.md).
+The new bridge moves only the HTTP transport, so a new performance and protocol
+gate is required.
+
+### 3.2 Alternatives considered
+
+| Option | Result | Draft verdict |
+| --- | --- | --- |
+| A. Shared TypeScript application layer + Node-native and native-engine transports | One feature implementation; portable fallback; protocol parity and HTTP/3 in native mode | **Recommended** |
+| B. All-native runtime with Rust routing and a JavaScript handler bridge | Potentially closest to the Rust runtime, but rewrites the adapter and revives the rejected bridge architecture | Not recommended as the first step |
+| C. Node-native runtime only | Can reach application parity, but cannot reach engine/protocol parity or HTTP/3 | Insufficient for this program |
+
+If the native bridge cannot pass its gate, option B is the fallback architecture
+decision, not an automatic downgrade of the parity requirement.
+
+## 4. Release plan
+
+### 0.3.0 — Web runtime parity
+
+Goal: close the application-feature gap that does not depend on native
+transport.
+
+- Route groups; app/group/route middleware; guards.
+- Raw handlers; fallback, method-not-allowed, and status handlers.
+- Request-scoped extensions/state and request ids.
+- URL-encoded forms; multipart text and file fields with bounded spooling.
+- Streaming request bodies; streaming responses; SSE.
+- HTTP/1.1 WebSockets; content negotiation.
+- Static files; CORS; security headers; trusted proxies; request limits.
+- Cookies, signed/private cookies, sessions, CSRF, flash.
+- Configurable body limits, cancellation cleanup, and per-route limits.
+
+Gate: the Node adapter test suite imports the shared Rust fixture corpus for
+these capabilities; no new Rust core feature in scope is left without a Node
+row.
+
+### 0.4.0 — Contracts, security, and operations parity
+
+Goal: make Node-defined routes first-class in the Rustify contract and client
+tool pipeline, then finish the operational surface.
+
+- Contract metadata for Node routes: operation ids, names, summaries,
+  descriptions, tags, security metadata, and route inputs.
+- Manifest versions 1, 2, and 3 and OpenAPI 3.1 generation from Node routes.
+- Standard JSON Schema or explicit route schema metadata where Standard Schema
+  does not expose a JSON Schema.
+- Generated TypeScript client from Node-defined routes, including the existing
+  client e2e harness.
+- Auth extractors (Bearer, Basic, API key); authorization/principals; CSRF and
+  security integration points.
+- Rate limiting; response cache; idempotency; metrics; health; tracing/request
+  logging.
+- Test helpers equivalent to Rustify’s testing surface.
+- Optional Node adapters for Redis and SQL session stores.
+
+Gate: a TypeScript-only route emits a contract that the existing client
+generator consumes, and a generated client passes the e2e fixture against the
+Node adapter.
+
+### 0.5.0 — Transport hardening and native-engine preview
+
+Goal: finish transport-level features that can be delivered independently and
+prove the native-engine architecture.
+
+- Configurable TLS options; SNI/wildcard convenience; certificate reload;
+  mTLS; OCSP response attachment; ACME integration.
+- Request/response trailers; streaming compression and streaming request decompression.
+- HTTP/2 extended-CONNECT WebSockets and permessage-deflate.
+- New N-API native-engine transport: HTTP/1.1, TLS, HTTP/2, request/response
+  streaming, cancellation, and backpressure through the shared TypeScript layer.
+- Native packaging as an optional prebuilt package; the pure-TypeScript runtime
+  remains installable without it.
+
+Gate: the native transport passes protocol, streaming, cancellation, and
+performance tests for HTTP/1.1 and HTTP/2 before it can carry the 1.0 parity
+label. The preview is opt-in until this gate passes.
+
+### 1.0.0 — Full parity certification
+
+Goal: certify the complete matrix and make the parity runtime the default when
+its native package is available.
+
+- HTTP/3 over QUIC in the native-engine runtime, including the same limits,
+  cancellation, and streaming behavior as the Rust transport.
+- Engine-level protocol details: parser limits, timeout phases, header limits,
+  h2spec behavior where applicable, trailers, early data/Alt-Svc, and exact
+  error/status behavior.
+- Native-engine runtime becomes the default when installed; the Node-native
+  runtime remains the portable fallback with application/contract parity and
+  documented transport exceptions.
+- Dedicated-host performance gates for JSON, TLS, HTTP/2, and HTTP/3.
+- Node 22+ baseline, CI parity tests on all supported Node versions, updated
+  documentation and migration notes, and final parity sign-off.
+
+Gate: all core application/contract rows are `Yes` in both runtimes; all
+transport/protocol rows are `Yes` in the native-engine runtime; no unexplained
+`Partial` or `No` rows remain.
+
+## 5. Parity matrix
+
+Legend: **Yes** = implemented; **Partial** = simplified or different behavior;
+**No** = absent; **N/A** = Rust-specific or deliberately not applicable;
+**Both** = shared TypeScript application layer; **Native** = native-engine
+runtime; **Eco** = optional ecosystem adapter (required for a core feature where
+noted). Targets are the intended release for the row, not a promise that every
+row lands in the first commit of that release.
+
+### 5.1 Routing, dispatch, and request lifecycle
+
+| Capability | 0.2.0 | Target | Path |
+| --- | --- | --- | --- |
+| Static, parameter, and catch-all route patterns with priority/backtracking | Yes | — | Both |
+| Method helpers, arbitrary `route(method, path)`, method normalization | Yes | — | Both |
+| Automatic HEAD/OPTIONS, `Allow`, 405, and `OPTIONS *` | Yes | — | Both |
+| Duplicate-conflict detection and frozen registration after listen | Yes | — | Both |
+| Route groups and prefixes | No | 0.3 | Both |
+| App/group middleware ordering | No | 0.3 | Both |
+| Route-level middleware/layers | No | 0.3 | Both |
+| Guards | No | 0.3 | Both |
+| Raw handlers | No | 0.3 | Both |
+| Fallback, method-not-allowed, and custom status handlers | No | 0.3 | Both |
+| Route metadata: name, summary, description, tags, operation id | No | 0.4 | Both |
+| Compile-time input contracts | Partial (TypeScript types + Standard Schema) | 0.4 | Both |
+| Percent-decoding and form-query rules | Yes | — | Both |
+| Request deadline, cancellation signal, in-flight bound | Partial | 0.3 | Both |
+| Cooperative cancellation token equivalent | No | 0.3 | Both |
+
+### 5.2 Inputs, bodies, and validation
+
+| Capability | 0.2.0 | Target | Path |
+| --- | --- | --- | --- |
+| JSON and `+json` body parsing | Yes | — | Both |
+| URL-encoded form bodies | No | 0.3 | Both |
+| Multipart text/file bodies with bounded spooling | No | 0.3 | Both |
+| XML, YAML, and MessagePack bodies | No | 0.4 | Both |
+| Params/query/body Standard Schema validation | Yes | — | Both |
+| Header/cookie input schemas | No | 0.3 | Both |
+| Constraint metadata for contract emission | Partial | 0.4 | Both |
+| Normalized validation issue codes | Partial | 0.4 | Both |
+| Configurable server/route body limits | Partial (fixed 16 MiB) | 0.3 | Both |
+| Streaming request bodies | No | 0.3 | Both |
+| Request trailers | No | 0.5 | Both |
+| Raw request-body access | Partial | 0.3 | Both |
+| Request-scoped state/extensions | No | 0.3 | Both |
+| Request id and correlation metadata | No | 0.3 | Both |
+
+### 5.3 Responses, errors, and context
+
+| Capability | 0.2.0 | Target | Path |
+| --- | --- | --- | --- |
+| JSON/text/raw/empty/redirect/problem helpers | Yes | — | Both |
+| Status and header validation | Yes | — | Both |
+| Problem Details and validation error shape | Yes | — | Both |
+| 404/405/413/503/504 mapping | Yes | — | Both |
+| HEAD body suppression and 204/205/304 handling | Yes | — | Both |
+| Streaming responses | No | 0.3 | Both |
+| SSE | No | 0.3 | Both |
+| Response trailers | No | 0.5 | Both |
+| Content negotiation and `Vary: Accept` | No | 0.3 | Both |
+| Response compression | No | 0.3 | Both |
+| Streaming compression | No | 0.5 | Both |
+| Request decompression | No | 0.3 | Both |
+| Streaming request decompression | No | 0.5 | Both |
+| Handler error isolation via `onError` | Yes | — | Both |
+| Panic-equivalent failure isolation | Partial (JavaScript exceptions only) | — | Both |
+| Template rendering | N/A (Node template ecosystem) | Eco | Eco |
+
+### 5.4 Middleware and platform layers
+
+| Capability | 0.2.0 | Target | Path |
+| --- | --- | --- | --- |
+| CORS | No | 0.3 | Both |
+| Security headers | No | 0.3 | Both |
+| Trusted proxies and `Forwarded` handling | No | 0.3 | Both |
+| Request limits: concurrency, timeout, body | Partial | 0.3 | Both |
+| Static files, ranges, `If-Range`, directory listings | No | 0.3 | Both |
+| Cookies, signed cookies, private cookies | No | 0.3 | Both |
+| Sessions, memory store, sliding TTL, key rotation | No | 0.3 | Both |
+| CSRF | No | 0.3 | Both |
+| Flash messages | No | 0.3 | Both |
+| Auth extractors: Bearer, Basic, API key | No | 0.4 | Both |
+| Authorization/principals/guards | No | 0.4 | Both |
+| Rate limiting | No | 0.4 | Both |
+| Response cache | No | 0.4 | Both |
+| Idempotency | No | 0.4 | Both |
+| Metrics (Prometheus) | No | 0.4 | Both |
+| Health checks | No | 0.4 | Both |
+| Tracing/request logging | No | 0.4 | Both |
+| OpenTelemetry integration | No | 0.5 | Both |
+| Testing helpers | No | 0.4 | Both |
+| Redis session/rate-limit/idempotency/cache stores | No | 0.4 | Eco |
+| SQL session stores | No | 0.4 | Eco |
+| JWT/JWKS/OIDC authentication adapter | No | Eco | Eco |
+| Argon2id password hashing adapter | No | Eco | Eco |
+| Casbin authorization adapter | No | Eco | Eco |
+| SQLx-style database wrapper | N/A (Node database drivers) | Eco | Eco |
+
+### 5.5 Transport and protocol
+
+| Capability | 0.2.0 | Target | Path |
+| --- | --- | --- | --- |
+| HTTP/1.1 cleartext | Yes | — | Both |
+| HTTPS with Node TLS options | Yes | 0.5 (native mapping) | Both / Native |
+| HTTP/2 secure and prior-knowledge h2c | Yes | — | Both |
+| HTTP/1.1 `Upgrade: h2c` | No in Rustify | N/A | N/A |
+| HTTP/3 over QUIC | No | 1.0 | Native |
+| WebTransport and HTTP/3 extended CONNECT | No in Rustify | N/A | N/A |
+| HTTP/1.1 WebSockets | No | 0.3 | Both |
+| WebSocket `permessage-deflate` | No | 0.3 | Both |
+| HTTP/2 extended-CONNECT WebSockets | No | 0.5 | Both |
+| HTTP/2 WebSocket compression | No | 0.5 | Both |
+| Request/response streaming and backpressure | No | 0.3 | Both |
+| Request/response trailers | No | 0.5 | Native |
+| Engine header limits, parser behavior, and timeout phases | No | 1.0 | Native |
+| h2spec and engine protocol requirements parity | No | 1.0 | Native |
+| HTTP/3 0-RTT for safe methods and Alt-Svc | No | 1.0 | Native |
+| TLS SNI and wildcard convenience | Partial (Node options) | 0.5 | Both |
+| Certificate reload | No | 0.5 | Both |
+| mTLS | No | 0.5 | Both |
+| OCSP response attachment | No | 0.5 | Both |
+| ACME certificate provisioning | No | 0.5 | Both |
+| Graceful shutdown | Yes | — | Both |
+| Node TLS/HTTP limits and timeout-phase parity | Partial | 1.0 | Native |
+
+### 5.6 Contracts, code generation, and tests
+
+| Capability | 0.2.0 | Target | Path |
+| --- | --- | --- | --- |
+| Manifest versions 1, 2, and 3 from Node routes | No | 0.4 | Both |
+| OpenAPI 3.1 generation from Node routes | No | 0.4 | Both |
+| OpenAPI HTML docs viewer and scalar/ReDoc/Swagger presets | No | 0.4 | Both |
+| Operation metadata and security schemes | No | 0.4 | Both |
+| Standard JSON Schema / explicit contract schemas | No | 0.4 | Both |
+| Generated TypeScript client from Node routes | No | 0.4 | Both |
+| Client generation parity tests against Node routes | No | 0.4 | Both |
+| Test helpers for unit/integration parity | No | 0.4 | Both |
+| Shared Rust/Node fixture corpus in CI | Partial | Continuous | Both |
+| CLI/project scaffolding | No | 1.0 (decision) | Eco |
+
+### 5.7 Performance, packaging, and support
+
+| Capability | 0.2.0 | Target | Path |
+| --- | --- | --- | --- |
+| Dedicated-host JSON throughput/p99 parity | Partial (shared-host result only) | 1.0 | Both |
+| Dedicated-host TLS and HTTP/2 parity | No | 1.0 | Both |
+| Dedicated-host HTTP/3 parity | No | 1.0 | Native |
+| Pure-TypeScript install without native binary | Yes | — | Both |
+| Optional prebuilt native-engine package | No | 0.5 | Native |
+| Node 22+ as 1.0 baseline | No (currently declares Node 20+) | 1.0 | Both |
+| CI on all supported Node versions | Partial (22/24) | 1.0 | Both |
+
+## 6. Verification strategy
+
+1. **Shared fixture corpus.** Move or extend route, validation, error, and
+   contract fixtures so both Rust and Node tests consume the same behavior
+   cases. No application feature is complete until it has a Node fixture.
+2. **Parity CI.** Run the Node adapter suite on all supported Node versions,
+   against both runtimes where available, and fail when a matrix row marked
+   complete has no test.
+3. **Contract round-trips.** A Node-defined route must emit a manifest and
+   OpenAPI document, and the generated client must pass the e2e fixture against
+   the Node adapter.
+4. **Protocol tests.** Reuse the Rust engine’s protocol/requirements suites for
+   the native transport, including h2spec and HTTP/3 integration tests. The
+   Node-native transport is compared for application behavior, not byte-for-byte
+   engine behavior.
+5. **Performance gates.** Publish dedicated-host results for JSON, TLS,
+   HTTP/2, and HTTP/3. Do not claim native-engine parity from shared-host runs.
+6. **Packaging tests.** Install and test the pure-TypeScript package and the
+   optional native-engine package independently on each supported platform.
+7. **Feature-admission rule.** A new Rust application-facing feature ships with
+   a Node parity row and a target version. A Rust-only exception requires an
+   explicit decision in the feature’s ADR and in this matrix.
+
+## 7. Risks and decision gates
+
+| Risk | Consequence | Mitigation |
+| --- | --- | --- |
+| Native N-API bridge misses the performance gate again | Full transport parity is delayed or requires option B | Spike in 0.5; dedicated-host gates; explicit go/no-go before 1.0 |
+| Duplicate semantics in TypeScript application layer | Node behaves differently from Rust | Shared fixtures; contract round-trips; parity CI |
+| TLS/HTTP configuration divergence | Node TLS options do not map to rustls | Define a native transport configuration API and separate Node-native TLS docs |
+| Node HTTP stack limitations | Trailers, streaming, exact timeouts differ | Native engine transport for protocol rows; document Node-native exceptions |
+| HTTP/3 and native packaging cost | Platform matrix and maintenance grow | Optional native package; Node-native fallback; platform list decision |
+| Contract metadata not derivable from all validators | OpenAPI/client generation gaps | Standard JSON Schema plus explicit route schema metadata |
+| Scope creep into every companion crate | Parity program never closes | Core-gate definition; ecosystem tier below |
+
+The key go/no-go gate is the 0.5 native-engine spike. If it cannot pass the
+protocol and performance gates after a bounded attempt, the project must choose
+between option B (all-native runtime) and a documented exception to full
+transport parity. It must not silently call the Node-native runtime full parity.
+
+## 8. Decisions requested
+
+1. **Native runtime default.** At 1.0, should the native-engine runtime be the
+   default when its package is installed, with the Node-native runtime as the
+   portable fallback? *Draft recommendation: yes.*
+2. **Core gate versus ecosystem tier.** Does the 1.0 gate cover only the
+   `rustify` core + contract/client path, with companion adapters in a separate
+   tier? *Draft recommendation: yes; core sessions and rate-limiter stores are
+   required in the core gate.*
+3. **Native transport configuration.** Should native mode expose a Rustify TLS
+   configuration (PEM, SNI, reload, ACME, mTLS) separate from Node `https`
+   options, with a documented mapping for common cases? *Draft recommendation:
+   yes.*
+4. **Node baseline.** Should Node 22+ be the 1.0 baseline, moving the current
+   Node 20+ declaration? *Draft recommendation: yes; Node 20 is end-of-life.*
+5. **Option B trigger.** Is an all-native rewrite acceptable if the 0.5 bridge
+   spike misses the performance gate, or should full transport parity be
+   explicitly re-scoped at that point? *Draft recommendation: revisit with a
+   new ADR rather than starting the rewrite automatically.*
+
+## 9. Immediate next actions after approval
+
+1. Approve or amend the decisions in section 8 and record the chosen architecture
+   in an ADR.
+2. Start the 0.3 web-runtime wave; add the parity matrix check to CI.
+3. Design the shared contract/schema source for Node routes before implementing
+   the 0.4 generator work.
+4. Prototype the native transport in a time-boxed 0.5 spike with protocol and
+   performance gates; do not merge it into the default path before the gate.
+5. The Node adapter, limitations, roadmap, and README now link to this draft;
+   keep the matrix current as features land.

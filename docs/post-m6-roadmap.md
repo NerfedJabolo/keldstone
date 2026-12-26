@@ -140,6 +140,9 @@ A follow-up closed the framework feature gaps beyond the post-M6 roadmap:
   helpers, OpenAPI SRI/nonce helpers, SQLx cleanup and driver tests, and ACME
   custom-root/Pebble coverage
   ([ADR 0034](adr/0034-release-followup-hardening.md)).
+- **Node adapter full parity** committed program targeting `rustify-node` 1.0:
+  shared TypeScript application layer, Node-native fallback, native-engine
+  transport for protocol parity and HTTP/3 ([draft roadmap](node-parity-roadmap.md)).
 
 Deliberately deferred edges are recorded in the ADRs and
 [limitations](limitations.md); they are not unfinished roadmap items.

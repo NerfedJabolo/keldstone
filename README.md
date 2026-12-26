@@ -128,6 +128,11 @@ and nonce helpers, SQLx expired-session cleanup with PostgreSQL/MySQL test
 features, and an ACME custom-root/Pebble harness. See
 [ADR 0034](docs/adr/0034-release-followup-hardening.md).
 
+Node adapter full parity is now a committed program targeting `rustify-node`
+1.0, including a native-engine transport for protocol parity and HTTP/3. The
+architecture and release gates are open for review in the
+[draft Node adapter parity roadmap](docs/node-parity-roadmap.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -198,6 +203,7 @@ features, and an ACME custom-root/Pebble harness. See
 - [Rust framework guide](docs/framework.md)
 - [Typed TypeScript client guide](docs/client.md)
 - [Node.js adapter guide](docs/node-adapter.md)
+- [Node adapter full-parity roadmap (draft)](docs/node-parity-roadmap.md)
 - [Benchmarks](benchmarks/README.md)
 - [M1 engine gate report](benchmarks/results/2026-12-25-m1-engine-gate.md)
 - [M4 Rust v1 gate report](benchmarks/results/2026-12-25-m4-rust-v1-gate.md)

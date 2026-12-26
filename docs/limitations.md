@@ -211,6 +211,11 @@ follow-up is covered by
 
 ## Node adapter
 
+Full parity is now a committed program; the
+[draft parity roadmap](node-parity-roadmap.md) defines the architecture and
+release gates. The items below are current `rustify-node` 0.2.0 limitations,
+not the final target.
+
 - Request and response bodies are buffered; streaming is deferred.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
   parser error codes, and HTTP/1.0 edge behavior do not carry over.

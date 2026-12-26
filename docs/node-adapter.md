@@ -7,6 +7,10 @@ pure TypeScript/JavaScript, requires no native addon, and does not use the Rust
 engine. Rust applications continue to use the Rust framework and its in-house
 engine; the two route systems are separate.
 
+Full parity is now a committed target for the Node adapter. See the
+[draft Node adapter full-parity roadmap and matrix](node-parity-roadmap.md) for
+the proposed architecture, releases, and current gaps.
+
 The M5 foundation used `node:http`. The outside-M6 follow-up adds HTTPS and
 HTTP/2 behind the same API; see [ADR 0013](adr/0013-node-adapter-tls-http2.md).
 
@@ -314,6 +318,9 @@ and no platform-package matrix to publish. This replaces the bridge plan's
 prebuilt-binary requirement; see ADR 0010.
 
 ## Current limitations
+
+These describe `rustify-node` 0.2.0. The draft
+[parity roadmap](node-parity-roadmap.md) targets closing them for 1.0.
 
 - Request and response bodies are buffered; streaming responses are deferred.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
