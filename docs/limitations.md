@@ -20,13 +20,17 @@ follow-up is covered by
 
 - HTTP/1.1 cleartext remains the default. Native TLS, HTTP/2, and HTTP/3 are
   opt-in cargo features (`tls`, `http2`, `http3`).
-- The TLS convenience API supports TLS 1.2 and 1.3, no client authentication,
-  a default certificate, exact and single-label wildcard SNI, and atomic
-  certificate reload through `CertificateReloader`; reload affects new
-  connections (including HTTP/2 and HTTP/3), while established connections keep
-  their handshake certificate. mTLS policy and other advanced configuration
-  require `TlsConfig::from_rustls`. TLS 1.0/1.1, 0-RTT, and OCSP convenience
-  configuration are not provided.
+- The TLS convenience API supports TLS 1.2 and 1.3, a default certificate,
+  exact and single-label wildcard SNI, atomic certificate reload through
+  `CertificateReloader`, and required client authentication with a supplied CA
+  bundle through `TlsConfig::from_pem_with_client_ca` or
+  `TlsConfig::from_reloader_with_client_ca`; reload affects new connections
+  (including HTTP/2 and HTTP/3), while established connections keep their
+  handshake certificate. Other client-verification policies require
+  `TlsConfig::from_rustls`. TLS 1.0/1.1, 0-RTT, automatic OCSP fetching/refresh,
+  and automatic certificate file watching are not provided; attach DER OCSP
+  responses with `CertificateReloader::set_default_ocsp` and schedule
+  `reload_*_pem_files` from deployment tooling.
 - HTTP/2 is available over TLS with ALPN `h2`/`http/1.1` fallback, or as a
   prior-knowledge h2c listener. There is no protocol sniffing and no HTTP/1.1
   `Upgrade: h2c`.
@@ -142,33 +146,41 @@ follow-up is covered by
   memory or Redis stores; streaming responses and oversized responses are
   rejected rather than silently replayed.
 - `rustify-acme` is an optional experimental HTTP-01 provisioner. It uses
-  `instant-acme` and a `CertificateReloader`, but does not automate renewal
-  scheduling, account storage, port-80 serving, TLS-ALPN-01, or DNS-01.
+  `instant-acme` and a `CertificateReloader` and accepts a custom root CA PEM for
+  private/Pebble directories; an env-gated Pebble integration test is provided.
+  It does not automate renewal scheduling, account storage, port-80 serving,
+  TLS-ALPN-01, or DNS-01.
 - Flash messages (`flash`) are session-backed strings with per-direction count
   and byte bounds; they require `Sessions` outside `Flash`, and there are no
   message categories or cross-tab delivery guarantees.
 - Request-limit middleware (`request-limits`) applies at the request pipeline;
-  `BodyLimit` checks declared and buffered lengths after the transport has
-  buffered, so `ServerConfig::limits.max_body_bytes` remains the global pre-read
-  guard. Unbounded streaming bodies without `Content-Length` need an
-  application/engine strategy.
+  `BodyLimit` checks declared and buffered lengths and installs a byte budget on
+  streamed request bodies, so bodies without `Content-Length` fail with
+  `RequestBodyError::TooLarge` once the budget is read. Streaming raw handlers
+  must propagate that error to obtain the 413 Problem Details response.
+  `ServerConfig::limits.max_body_bytes` remains the global pre-read guard and
+  hard outer bound.
 - XML, YAML, and MessagePack typed bodies and response wrappers are independent
   opt-in features using `quick-xml`, `yaml_serde`, and `rmp-serde`. Parsing is
   depth/DTD/trailing-data hardened and bounded by the engine body limit, but
   OpenAPI schemas remain JSON Schema approximations and generated TypeScript
   clients reject these formats; manifest export rejects those routes.
 - OpenAPI UI presets (Scalar/ReDoc/Swagger UI) load upstream assets from
-  configurable URLs and do not bundle or SRI-verify them; the default
-  `SecurityHeaders` CSP blocks the viewers until the docs route or app allows
-  the required origins.
-- Content negotiation is an opt-in helper extension (`negotiation` feature);
-  route-level `produces`/`consumes` constraints and automatic content-type
-  selection for handlers are not part of the current API.
+  configurable URLs. `OpenApiDocs::script_integrity`/`style_integrity` add
+  Subresource Integrity attributes, and `OpenApiDocs::nonce` adds CSP nonce
+  attributes, but the presets do not bundle assets or configure CSP for the
+  application; the default `SecurityHeaders` CSP blocks viewers until the docs
+  route or app allows the required origins.
+- Content negotiation is an opt-in helper extension (`negotiation` feature).
+  Route builders support `produces`/`consumes` constraints, 406/415 rejection,
+  `Vary: Accept`, and route-scoped `Accepted`; handlers remain responsible for
+  selecting among multiple response representations.
 - Manifest v1 and v2 remain supported; manifest v3 adds multipart file fields
   and is consumed by `rustify-client` and `rustify-client-gen`. Version 2 adds
   header/cookie fields, constraints, and route summary/description/tags. File
   fields require manifest v3; v1/v2 export rejects file-bearing routes. Starter
-  templates export v2 by default. Group tags are inherited by later routes;
+  templates export v2 by default and v3 through `--manifest-v3`; generated
+  clients accept v1–v3. Group tags are inherited by later routes;
   group prefixes remain flattened into route paths.
 - Metrics are route-template Prometheus metrics held in-process; they are not a
   multi-process aggregation store. Health checks are synchronous. OpenTelemetry
@@ -182,12 +194,13 @@ follow-up is covered by
   demo migration at startup.
 - `rustify routes`/`openapi`/`client` rely on an explicit file or the starter
   `src/bin/export.rs` convention. Client generation requires Node.js and the
-  `rustify-client` CLI; starters export manifest v2 by default, while v1
-  manifests remain accepted.
+  `rustify-client` CLI; starters export manifest v2 by default and v3 through
+  `--manifest-v3`, while v1/v2 manifests remain accepted.
 - `rustify-sqlx` is a thin pool wrapper with an optional SQL-backed session
-  store (`sessions` feature, fixed `rustify_sessions` table); drivers,
-  migrations, and transaction policy remain application-owned (the full starter
-  provides one migration example).
+  store (`sessions` feature, fixed `rustify_sessions` table, and
+  `purge_expired()` cleanup); drivers, migrations, and transaction policy remain
+  application-owned (the full starter provides one migration example). Optional
+  `postgres`/`mysql` Cargo features enable env-gated driver integration tests.
   `rustify-templates` is a thin response layer; template loading/reloading and
   asset pipelines remain application or reverse-proxy concerns.
 - Peer-FIN cancellation of an already-running handler is not implemented;
@@ -205,7 +218,9 @@ follow-up is covered by
   Cleartext HTTP/2 is prior-knowledge h2c only; secure HTTP/2 enables HTTP/1.1
   ALPN fallback. HTTP/2 pseudo-headers are not exposed in `ctx.headers`.
 - TLS certificate rotation requires restarting the listener; no reload policy
-  is added beyond the supplied Node TLS options.
+  is added beyond the supplied Node TLS options. The Node adapter remains a
+  separate, intentionally narrower surface and does not automatically gain new
+  Rust-server features.
 - Routes are not generated into TypeScript clients from the adapter; the
   generated client is a separate Rust-manifest surface.
 - Validator-specific issue codes and formats are normalized to `invalid`, with
@@ -218,9 +233,10 @@ follow-up is covered by
 
 ## Generated TypeScript client
 
-- The generator consumes manifest versions 1 and 2. Version 2 adds generated
-  header/cookie inputs, local constraint checks, and doc comments; version 1 is
-  retained for compatibility.
+- The generator consumes manifest versions 1, 2, and 3. Version 2 adds
+  generated header/cookie inputs, local constraint checks, and doc comments;
+  version 3 adds multipart file fields and requires Blob-capable form handling.
+  Versions 1 and 2 are retained for compatibility.
 - No generated operations for raw routes, HEAD, or OPTIONS.
 - No schema references or recursive types; schemas are inlined.
 - No runtime validation of response bodies.

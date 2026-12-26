@@ -38,9 +38,9 @@ the wrapper also implements `Clone`, `Deref<Target = Pool<DB>>`, and
 Details response without exposing database details to clients.
 
 The crate does not choose a driver by default. Enable SQLx drivers through the
-application's normal SQLx dependency; the optional `sqlite` Cargo feature is
-available for the example and tests. Migrations, pool sizing, and transaction
-policy remain application-owned.
+application's normal SQLx dependency; the optional `sqlite`, `postgres`, and
+`mysql` Cargo features are available for the example and tests. Migrations,
+pool sizing, and transaction policy remain application-owned.
 
 ### Sessions
 
@@ -81,9 +81,19 @@ let sessions = Sessions::new(
 `SqlxSessionStore::from_pool(pool)` is also available. Saving runs a transaction
 that deletes the old row and inserts the new row (no dialect-specific upsert),
 `load` returns `None` for expired rows, and `data` is stored as JSON text.
-`delete` is a single delete. Database errors surface as session-store errors,
-which the sessions layer maps to a safe 500 response; SQL details are never sent
-to clients.
+`delete` is a single delete, and `purge_expired()` removes expired rows—schedule
+it from your application's maintenance task. Database errors surface as
+session-store errors, which the sessions layer maps to a safe 500 response; SQL
+details are never sent to clients.
+
+PostgreSQL and MySQL integration tests are feature-gated and skip without a URL:
+
+```sh
+RUSTIFY_TEST_POSTGRES_URL=postgres://user:pass@localhost/db \
+  cargo test -p rustify-sqlx --features sessions,postgres --test drivers
+RUSTIFY_TEST_MYSQL_URL=mysql://user:pass@localhost/db \
+  cargo test -p rustify-sqlx --features sessions,mysql --test drivers
+```
 
 ```sh
 cargo run -p rustify-sqlx --example sqlite --features sqlite
@@ -100,7 +110,9 @@ rustify new my-app --template full
 The optional `rustify-acme` crate is an experimental HTTP-01 ACME companion.
 It uses the maintained `instant-acme` client, integrates with the native
 `CertificateReloader` from `rustify`/`rustify-http`, and does not add ACME to
-the core or default dependency graph:
+the core or default dependency graph. Use
+`AcmeConfig::root_certificate_file(path)` to trust a private or test ACME CA such
+as Pebble; public ACME providers use the platform trust store by default:
 
 ```toml
 rustify-acme = "1.0.0"
@@ -146,6 +158,24 @@ responsibilities. Use the staging directory for testing and review the ACME
 provider's rate limits and terms before production use. The shared reloader
 updates new TLS connections, including HTTP/2 and HTTP/3; established
 connections keep their handshake certificate.
+
+For a real local ACME exercise, start Pebble and point the optional
+`crates/rustify-acme/tests/pebble.rs` test at its directory, root CA, and
+HTTP-01 listener. Pebble validates HTTP-01 on port 5002 by default:
+
+```sh
+export RUSTIFY_TEST_PEBBLE_DIRECTORY=https://localhost:14000/dir
+export RUSTIFY_TEST_PEBBLE_ROOT=/path/to/pebble-root.pem
+export RUSTIFY_TEST_ACME_DOMAIN=localhost
+export RUSTIFY_TEST_ACME_BIND=0.0.0.0:5002
+cargo test -p rustify-acme --test pebble -- --nocapture
+```
+
+The test skips unless `RUSTIFY_TEST_PEBBLE_DIRECTORY` is set. It starts the
+Rustify challenge server, runs `Acme::provision`, and requires the returned
+certificate and key to be non-empty. Use Pebble's `/roots/0` management endpoint
+to obtain the root certificate, and configure the challenge domain to resolve to
+the host running the test.
 
 ## Templates
 

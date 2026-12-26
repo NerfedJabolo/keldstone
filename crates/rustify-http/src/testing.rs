@@ -54,7 +54,7 @@ impl TestRequest {
     /// Start a request with a method and an origin-form target (`/path?query`).
     ///
     /// The asterisk target `*` is accepted for `OPTIONS *`. Absolute-form
-    /// targets are intentionally not synthesized; use [`TestServer`] when
+    /// targets are intentionally not synthesized; use `rustify::testing::TestServer` when
     /// absolute-form wire behavior matters.
     pub fn new(method: Method, target: impl Into<String>) -> Result<Self, TestRequestError> {
         let target = target.into();

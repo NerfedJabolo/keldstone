@@ -21,6 +21,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all --check
+      - name: Package manifests
+        run: |
+          for crate in rustify-core rustify-http rustify-derive rustify rustify-cli \
+            rustify-auth-password rustify-authz-casbin rustify-auth-jwt \
+            rustify-redis rustify-sqlx rustify-templates rustify-acme; do
+            cargo package --list -p "$crate" >/dev/null
+          done
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
@@ -147,6 +154,55 @@ jobs:
         run: cargo test -p rustify-redis --all-features
       - name: Redis store clippy
         run: cargo clippy -p rustify-redis --all-targets --all-features -- -D warnings
+
+  databases:
+    name: SQLx database drivers
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: rustify
+          POSTGRES_PASSWORD: rustify
+          POSTGRES_DB: rustify
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rustify -d rustify"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: rustify-root
+          MYSQL_DATABASE: rustify
+          MYSQL_USER: rustify
+          MYSQL_PASSWORD: rustify
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -prustify-root"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: PostgreSQL session tests
+        env:
+          RUSTIFY_TEST_POSTGRES_URL: postgres://rustify:rustify@127.0.0.1:5432/rustify
+        run: cargo test -p rustify-sqlx --features sessions,postgres --test drivers
+      - name: MySQL session tests
+        env:
+          RUSTIFY_TEST_MYSQL_URL: mysql://rustify:rustify@127.0.0.1:3306/rustify
+        run: cargo test -p rustify-sqlx --features sessions,mysql --test drivers
+      - name: Driver feature clippy
+        run: cargo clippy -p rustify-sqlx --all-targets --features sessions,sqlite,postgres,mysql -- -D warnings
 
   client:
     name: TypeScript client

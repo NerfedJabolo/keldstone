@@ -3,8 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustify::{App, BodyLimit, ConcurrencyLimit, Ctx, Text, Timeout};
+use rustify::{
+    App, BodyLimit, ConcurrencyLimit, Ctx, RawCtx, RequestBodyError, ServerConfig, Text, Timeout,
+};
 use support::{TestServer, send};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
@@ -30,6 +34,27 @@ async fn slow(_ctx: Ctx<(), ()>) -> Text<String> {
 
 async fn echo(_ctx: Ctx<(), ()>) -> Text<String> {
     Text("ok".to_owned())
+}
+
+async fn stream_length(ctx: RawCtx<()>) -> Result<Text<String>, RequestBodyError> {
+    let body = ctx
+        .request
+        .body_stream
+        .clone()
+        .ok_or(RequestBodyError::Malformed)?;
+    let bytes = body.read_to_end().await?;
+    Ok(Text(bytes.len().to_string()))
+}
+
+async fn chunked_response(addr: std::net::SocketAddr, request: &[u8]) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request).await.unwrap();
+    let mut response = Vec::new();
+    timeout(IO_TIMEOUT, stream.read_to_end(&mut response))
+        .await
+        .expect("chunked response timed out")
+        .expect("chunked response read failed");
+    String::from_utf8_lossy(&response).into_owned()
 }
 
 #[tokio::test]
@@ -105,5 +130,39 @@ async fn body_limit_checks_declared_and_buffered_lengths() {
 
     let response = send(server.addr, "POST", "/echo", &[], b"").await;
     assert_eq!(response.status, 200);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn body_limit_budgets_unbounded_streaming_request_bodies() {
+    let mut app = App::new(()).layer(BodyLimit::new(4));
+    app.post("/stream")
+        .stream_request_body()
+        .handle_raw(stream_length)
+        .unwrap();
+    let server =
+        TestServer::start_with_config(app, ServerConfig::default().with_streaming_request_bodies())
+            .await;
+
+    let response = chunked_response(
+        server.addr,
+        b"POST /stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nhell\r\n0\r\n\r\n",
+    )
+    .await;
+    assert!(
+        response.starts_with("HTTP/1.1 200"),
+        "response was {response:?}"
+    );
+    assert!(response.ends_with("\r\n\r\n4"), "response was {response:?}");
+
+    let response = chunked_response(
+        server.addr,
+        b"POST /stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+    )
+    .await;
+    assert!(
+        response.starts_with("HTTP/1.1 413"),
+        "response was {response:?}"
+    );
     server.stop().await;
 }

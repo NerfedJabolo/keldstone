@@ -643,8 +643,13 @@ let app = App::new(())
   headers. `Accepted::best_of(&[MediaType])` evaluates q-values, wildcards, and
   specificity and returns the preferred available type; `vary_accept` adds
   `Vary: Accept`, and `not_acceptable()` builds a 406 Problem Details response.
-  This feature is opt-in and route-level produces/consumes declarations remain
-  application-owned.
+  Route builders add `.produces(...)` and `.consumes(...)` for route-scoped
+  constraints: incompatible `Accept` values receive 406, body-bearing requests
+  with an incompatible or missing `Content-Type` receive 415, matching routes
+  add `Vary: Accept`, and the route-scoped `Accepted` extension is inserted even
+  without app-wide negotiation. Handlers remain responsible for selecting the
+  actual representation from `Accepted`; multiple response variants are not
+  generated automatically.
 
 With all built-ins disabled, the default typed path remains allocation-free
 apart from the erased handler future. Enabling a built-in opts into the
@@ -679,11 +684,13 @@ app.get("/slow")
   middleware. It implements both middleware tiers.
 - `BodyLimit` rejects requests whose declared `Content-Length` or buffered body
   exceeds the byte limit with 413 Problem Details. It implements app/group
-  middleware (typed route layers no longer carry the full request body).
-  This is a post-buffer check; the engine's global
-  `ServerConfig::limits.max_body_bytes` remains the pre-read guard, and
-  unbounded streaming bodies without `Content-Length` are not bounded by
-  `BodyLimit`.
+  middleware (typed route layers no longer carry the full request body). For
+  streamed request bodies it installs a per-body byte budget, so a chunked or
+  HTTP/2/HTTP/3 stream without `Content-Length` fails with
+  `RequestBodyError::TooLarge` once the budget is crossed; propagate that error
+  from the raw handler and it becomes a 413 Problem Details response. The engine's
+  global `ServerConfig::limits.max_body_bytes` remains the pre-read guard and
+  hard outer bound.
 
 ## Web batteries
 
@@ -981,6 +988,11 @@ external script with a declarative element; Swagger UI loads its stylesheet and
 bundle and initializes with a small inline script. The self-contained viewer
 also uses inline styles/script. URLs embedded in HTML attributes are escaped and
 the Swagger JSON URL is escaped as a JavaScript string (`<` becomes `\u003c`).
+Use `.script_integrity(...)` / `.style_integrity(...)` on `OpenApiDocs` to add
+Subresource Integrity attributes (with `crossorigin="anonymous"`) for external
+assets, and `.nonce(...)` to add a CSP nonce to generated script/style tags. The
+deployment must supply the matching CSP source; the helper does not alter
+`SecurityHeaders`.
 
 The default `SecurityHeaders` CSP (`default-src 'none'`) blocks all of these
 viewers. Serve the docs route with a dedicated policy, or set an app policy that
@@ -1002,9 +1014,10 @@ The additive contract manifest v2 is available through
 header/cookie fields, field constraints, and route summary/description/tags.
 `App::contract_manifest()` remains manifest version 1 for compatibility.
 `rustify-client`/`rustify-client-gen` consume versions 1, 2, and 3, and current
-starters export v2 by default. `App::contract_manifest_v3()` adds multipart file
-field metadata; version 2 export rejects file-bearing routes rather than
-dropping them.
+starters export v2 by default (`--manifest`); their `--manifest-v3` flag exports
+version 3, and `rustify client --manifest-v3` requests it. `App::contract_manifest_v3()`
+adds multipart file field metadata; version 2 export rejects file-bearing routes
+rather than dropping them.
 
 ## Observability and health
 
@@ -1066,19 +1079,13 @@ Mark a raw route as accepting a streamed body:
 ```rust
 use rustify::{RawCtx, Text};
 
-async fn upload(ctx: RawCtx<()>) -> Result<Text<String>, rustify::ProblemDetails> {
+async fn upload(ctx: RawCtx<()>) -> Result<Text<String>, rustify::RequestBodyError> {
     let body = ctx
         .request
         .body_stream
         .clone()
-        .ok_or_else(|| rustify::ProblemDetails::new(
-            rustify::http::StatusCode::BAD_REQUEST,
-            "Bad Request",
-        ))?;
-    let bytes = body.read_to_end().await.map_err(|_| rustify::ProblemDetails::new(
-        rustify::http::StatusCode::BAD_REQUEST,
-        "Bad Request",
-    ))?;
+        .ok_or(rustify::RequestBodyError::Malformed)?;
+    let bytes = body.read_to_end().await?;
     Ok(Text(format!("{} bytes", bytes.len())))
 }
 
@@ -1092,7 +1099,10 @@ mode, so typed JSON handlers keep working. Streaming routes should not be
 wrapped by typed middleware that parses the body; body-consuming typed
 middleware/inputs remain buffered. Incomplete bodies close the connection
 rather than reuse it. The engine body limit/body-read timeout still apply, and
-body errors map to 413/408/400 Problem Details when the framework auto-buffers.
+`RequestBodyError` implements `IntoResponse`, mapping TooLarge/TimedOut/Incomplete
+or Malformed to 413/408/400 Problem Details; propagating it with `?` gives
+streaming handlers the same status behavior as auto-buffered routes. `BodyLimit`
+adds a route- or app-scoped byte budget to streamed bodies as chunks are read.
 
 ### HTTP trailers
 
@@ -1354,10 +1364,12 @@ let (server, handle) = app
 `App::bind` remains plain HTTP/1.1; `App::bind_transport` and
 `Server::bind_transport` select the transport. TLS connections use TLS 1.2 or
 1.3 and the existing HTTP/1.1 engine with `Scheme::Https` unless HTTP/2 is
-also configured. `TlsConfig::from_pem` accepts PEM bytes, while `from_rustls`
-is the escape hatch for an already-built `rustls::ServerConfig` (for example
-mTLS policy). Low-level engine callers can use `rustify_http::serve_transport`
-with the same `TransportConfig`.
+also configured. `TlsConfig::from_pem` accepts PEM bytes, and
+`from_pem_with_client_ca` (or `from_pem_files_with_client_ca`) requires client
+certificates signed by a supplied CA bundle. `TlsConfig::from_reloader_with_client_ca`
+combines mTLS with certificate rotation. `from_rustls` remains the escape hatch
+for an already-built `rustls::ServerConfig` with other policy. Low-level engine
+callers can use `rustify_http::serve_transport` with the same `TransportConfig`.
 
 For SNI, wildcard certificates, and certificate rotation, build a
 `CertificateReloader` and attach it with `TlsConfig::from_reloader`:
@@ -1383,8 +1395,11 @@ so concurrent handshakes see a complete old or new key pair; a failed reload
 leaves the previous certificate active. New TCP/TLS, HTTP/2, and HTTP/3
 connections pick up the current set, while established connections keep the
 certificate selected at handshake time. `remove_sni` removes a mapping. TLS
-1.0/1.1, 0-RTT, and OCSP convenience configuration remain outside the
-convenience API; use `TlsConfig::from_rustls` for other policy. The separate
+1.0/1.1, automatic OCSP fetching/refresh, 0-RTT, and a certificate file watcher
+remain outside the convenience API; use `CertificateReloader::set_default_ocsp`
+or `reload_default_pem_with_ocsp` with a DER response obtained by your
+deployment tooling, and schedule `reload_*_pem_files` as needed. Other TLS
+policy uses `TlsConfig::from_rustls`. The separate
 experimental [`rustify-acme`](integrations.md#acme-certificates) crate can
 provision HTTP-01 certificates into a `CertificateReloader`.
 
@@ -1518,8 +1533,10 @@ rustify openapi
 rustify client client.ts
 ```
 
-Starters include an exporter at `src/bin/export.rs` supporting `--manifest`
-and `--openapi`; the CLI uses that convention when no explicit file is passed.
+Starters include an exporter at `src/bin/export.rs` supporting `--manifest`,
+`--manifest-v3`, and `--openapi`; the CLI uses that convention when no explicit
+file is passed. Use `rustify client --manifest-v3` when the project has
+multipart file fields.
 See the [CLI guide](cli.md) and the [cookbook](cookbook.md).
 
 Official integration crates:
@@ -1568,8 +1585,10 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   `OpenApiInfo::security_scheme` and `TypedRouteBuilder::security`. The default
   docs viewer is self-contained; Scalar, ReDoc, and Swagger UI presets load
   configurable external assets and require matching CSP allowances.
-- Manifest v1 remains supported and manifest v2 is consumed by
-  `rustify-client`/`rustify-client-gen`; starters export v2 by default.
+- Manifest v1 and v2 remain supported, and manifest v3 is consumed by
+  `rustify-client`/`rustify-client-gen`; starters export v2 by default and v3
+  through `--manifest-v3`. XML/YAML/MessagePack clients and non-JSON response
+  wrappers remain a documented boundary.
   Metrics are in-process route-template Prometheus metrics. Health checks are
   synchronous, and the `otel` feature requires an application-configured meter
   provider. Tracing spans can be bridged with `tracing-opentelemetry`; no
@@ -1577,7 +1596,7 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 - `batteries` is opt-in and pulls the full web dependency surface. The CLI
   `dev` command runs `cargo run` rather than watching files; export commands
   use an explicit file or the starter `src/bin/export.rs` convention. Client
-  generation requires Node.js and accepts manifest v1/v2.
+  generation requires Node.js and accepts manifest v1/v2/v3.
 - `rustify-sqlx` is a pool wrapper (drivers, migrations, and transactions are
   application-owned; the full starter includes one migration example).
   `rustify-templates` wraps Askama/MiniJinja rendering; loading/reloading and

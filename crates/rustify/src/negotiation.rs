@@ -47,6 +47,23 @@ impl MediaType {
     pub fn mime(&self) -> &mime::Mime {
         &self.mime
     }
+
+    /// Whether this media type matches `actual`.
+    ///
+    /// Type and subtype wildcards are supported for route `consumes` lists;
+    /// parameters are ignored.
+    pub fn matches(&self, actual: &MediaType) -> bool {
+        let (expected_type, expected_subtype) = self
+            .essence()
+            .split_once('/')
+            .unwrap_or((self.essence(), ""));
+        let (actual_type, actual_subtype) = actual
+            .essence()
+            .split_once('/')
+            .unwrap_or((actual.essence(), ""));
+        (expected_type == "*" || expected_type.eq_ignore_ascii_case(actual_type))
+            && (expected_subtype == "*" || expected_subtype.eq_ignore_ascii_case(actual_subtype))
+    }
 }
 
 impl fmt::Display for MediaType {
@@ -198,4 +215,34 @@ pub fn not_acceptable() -> crate::Response {
         ProblemDetails::new(StatusCode::NOT_ACCEPTABLE, "Not Acceptable").into_response();
     append_vary_accept(response.headers_mut());
     response
+}
+
+pub(crate) fn apply_route_constraints(
+    request: &Request<'_>,
+    extensions: &mut crate::Extensions,
+    consumes: &[MediaType],
+    produces: &[MediaType],
+) -> Result<(), Box<crate::Response>> {
+    let accepted = Accepted::from_request(request);
+    let has_body = request.body_stream().is_some() || !request.body().is_empty();
+    if !consumes.is_empty() && has_body {
+        let Some(content_type) = accepted.content_type() else {
+            return Err(Box::new(unsupported_media_type()));
+        };
+        if !consumes.iter().any(|allowed| allowed.matches(content_type)) {
+            return Err(Box::new(unsupported_media_type()));
+        }
+    }
+    if !produces.is_empty() && accepted.best_of(produces).is_none() {
+        return Err(Box::new(not_acceptable()));
+    }
+    if !consumes.is_empty() || !produces.is_empty() {
+        extensions.insert(accepted);
+    }
+    Ok(())
+}
+
+fn unsupported_media_type() -> crate::Response {
+    ProblemDetails::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Unsupported Media Type")
+        .into_response()
 }

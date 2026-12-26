@@ -58,6 +58,18 @@ impl IntoResponse for ValidationErrors {
     }
 }
 
+impl IntoResponse for rustify_http::RequestBodyError {
+    fn into_response(self) -> Response {
+        let (status, title) = match self {
+            Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large"),
+            Self::TimedOut => (StatusCode::REQUEST_TIMEOUT, "Request Timeout"),
+            Self::Incomplete | Self::Malformed => (StatusCode::BAD_REQUEST, "Bad Request"),
+            Self::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+        };
+        problem_response(&ProblemDetails::new(status, title))
+    }
+}
+
 /// A `200 OK` JSON response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Json<T>(pub T);

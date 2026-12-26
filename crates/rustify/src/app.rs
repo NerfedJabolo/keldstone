@@ -15,9 +15,7 @@ use rustify_core::{
     RouteConflict, RouteMatch, RoutePattern, Router, ValidationErrors, ValidationIssue,
     decode_path_params, expand_allowed_methods, parse_query,
 };
-use rustify_http::{
-    Request, RequestBodyError, Response, ServerConfig, Service, TargetKind, TransportConfig,
-};
+use rustify_http::{Request, Response, ServerConfig, Service, TargetKind, TransportConfig};
 use tracing::Instrument;
 
 #[cfg(feature = "form")]
@@ -39,6 +37,8 @@ use crate::middleware::{
     AcceptedEncodings, CompressionConfig, ContentEncoding, CorsConfig, DecodedContentEncoding,
     RequestId, RequestIdConfig, TracingConfig, compress_response,
 };
+#[cfg(feature = "negotiation")]
+use crate::negotiation::MediaType;
 #[cfg(feature = "openapi")]
 use crate::openapi::{OpenApi, OpenApiError, OpenApiInfo, OpenApiSecurityRequirement};
 use crate::raw::{RawCtx, RawHandler, RawRequest};
@@ -138,6 +138,10 @@ struct TypedEndpoint<C, S, H> {
     include_raw: bool,
     #[cfg(feature = "form")]
     typed_multipart_limits: crate::MultipartLimits,
+    #[cfg(feature = "negotiation")]
+    produces: Vec<MediaType>,
+    #[cfg(feature = "negotiation")]
+    consumes: Vec<MediaType>,
 }
 
 impl<C, S, H> Endpoint for TypedEndpoint<C, S, H>
@@ -200,8 +204,20 @@ where
     H: Handler<C, S>,
 {
     async fn call_inner<'a>(&'a self, call: EndpointCall<'a>) -> Response {
+        #[cfg(feature = "negotiation")]
+        let mut call = call;
         let request = call.request;
         let body_format = C::body_format();
+
+        #[cfg(feature = "negotiation")]
+        if let Err(response) = crate::negotiation::apply_route_constraints(
+            &request,
+            &mut call.extensions,
+            &self.consumes,
+            &self.produces,
+        ) {
+            return *response;
+        }
 
         if C::HAS_BODY
             && !request
@@ -316,7 +332,7 @@ where
             raw_request,
         );
 
-        if self.layers.is_empty() {
+        let response = if self.layers.is_empty() {
             match run_guards(&self.guards, ctx).await {
                 Ok(ctx) => self.handler.call(ctx).await.into_response(),
                 Err(problem) => problem_response(&problem),
@@ -329,7 +345,16 @@ where
                 next = Next::new(move |ctx| layer.call(ctx, inner));
             }
             next.run(ctx).await
-        }
+        };
+        #[cfg(feature = "negotiation")]
+        let response = if self.produces.is_empty() {
+            response
+        } else {
+            let mut response = response;
+            crate::negotiation::append_vary_accept(response.headers_mut());
+            response
+        };
+        response
     }
 }
 
@@ -367,6 +392,10 @@ struct RawEndpoint<S, H> {
     template: String,
     name: Option<String>,
     streams_request_body: bool,
+    #[cfg(feature = "negotiation")]
+    produces: Vec<MediaType>,
+    #[cfg(feature = "negotiation")]
+    consumes: Vec<MediaType>,
 }
 
 impl<S, H> Endpoint for RawEndpoint<S, H>
@@ -431,6 +460,17 @@ where
     H: RawHandler<S>,
 {
     async fn call_inner<'a>(&'a self, call: EndpointCall<'a>) -> Response {
+        #[cfg(feature = "negotiation")]
+        let mut call = call;
+        #[cfg(feature = "negotiation")]
+        if let Err(response) = crate::negotiation::apply_route_constraints(
+            &call.request,
+            &mut call.extensions,
+            &self.consumes,
+            &self.produces,
+        ) {
+            return *response;
+        }
         let path_params = if self.path_names.is_empty() {
             PathParams::new()
         } else {
@@ -444,7 +484,16 @@ where
 
         let raw = RawRequest::snapshot(call.request, call.path, call.query, &path_params);
         let ctx = RawCtx::new(raw, Arc::clone(&self.state), call.extensions);
-        self.handler.call(ctx).await.into_response()
+        let response = self.handler.call(ctx).await.into_response();
+        #[cfg(feature = "negotiation")]
+        let response = if self.produces.is_empty() {
+            response
+        } else {
+            let mut response = response;
+            crate::negotiation::append_vary_accept(response.headers_mut());
+            response
+        };
+        response
     }
 }
 
@@ -591,7 +640,7 @@ impl<S> App<S> {
         self
     }
 
-    /// Insert a request-scoped [`Accepted`] content-negotiation extension.
+    /// Insert a request-scoped [`crate::Accepted`] content-negotiation extension.
     ///
     /// The extension exposes the parsed `Accept` and `Content-Type` headers.
     /// It is opt-in so the default request path performs no negotiation work.
@@ -842,6 +891,10 @@ impl<S> App<S> {
             description: None,
             tags: Vec::new(),
             stream_request_body: false,
+            #[cfg(feature = "negotiation")]
+            produces: Vec::new(),
+            #[cfg(feature = "negotiation")]
+            consumes: Vec::new(),
         }
     }
 
@@ -925,7 +978,7 @@ impl<S> App<S> {
                     let buffered = request.with_body(&bytes);
                     self.dispatch_buffered(buffered, decoded_encoding).await
                 }
-                Err(error) => request_body_error_response(error),
+                Err(error) => error.into_response(),
             };
         }
         self.dispatch_buffered(request, decoded_encoding).await
@@ -1284,18 +1337,6 @@ impl<S> App<S> {
     }
 }
 
-fn request_body_error_response(error: RequestBodyError) -> Response {
-    let (status, title) = match error {
-        RequestBodyError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large"),
-        RequestBodyError::TimedOut => (StatusCode::REQUEST_TIMEOUT, "Request Timeout"),
-        RequestBodyError::Incomplete | RequestBodyError::Malformed => {
-            (StatusCode::BAD_REQUEST, "Bad Request")
-        }
-        RequestBodyError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
-    };
-    problem_response(&ProblemDetails::new(status, title))
-}
-
 impl<S> Service for App<S>
 where
     S: Send + Sync + 'static,
@@ -1347,6 +1388,10 @@ pub struct RouteBuilder<'a, S> {
     description: Option<String>,
     tags: Vec<String>,
     stream_request_body: bool,
+    #[cfg(feature = "negotiation")]
+    produces: Vec<String>,
+    #[cfg(feature = "negotiation")]
+    consumes: Vec<String>,
 }
 
 impl<'a, S> RouteBuilder<'a, S> {
@@ -1384,6 +1429,29 @@ impl<'a, S> RouteBuilder<'a, S> {
         self
     }
 
+    /// Restrict acceptable response media types for this route.
+    ///
+    /// The request's `Accept` header is negotiated against the list. Requests
+    /// with no acceptable type receive 406 Problem Details, matching responses
+    /// receive `Vary: Accept`, and the route-scoped `Accepted` extension is
+    /// available to the handler.
+    #[cfg(feature = "negotiation")]
+    pub fn produces(mut self, media_type: impl Into<String>) -> Self {
+        self.produces.push(media_type.into());
+        self
+    }
+
+    /// Restrict acceptable request body media types for this route.
+    ///
+    /// When a body is present, its `Content-Type` must match one of the listed
+    /// media types (parameters are ignored; wildcard subtypes are supported).
+    /// Other requests receive 415 Problem Details.
+    #[cfg(feature = "negotiation")]
+    pub fn consumes(mut self, media_type: impl Into<String>) -> Self {
+        self.consumes.push(media_type.into());
+        self
+    }
+
     /// Mark this raw route as accepting a streamed request body.
     ///
     /// The handler reads [`RawRequest::body_stream`](crate::RawRequest). The
@@ -1412,6 +1480,10 @@ impl<'a, S> RouteBuilder<'a, S> {
             operation_id: None,
             #[cfg(feature = "openapi")]
             explicit_security: Vec::new(),
+            #[cfg(feature = "negotiation")]
+            produces: self.produces,
+            #[cfg(feature = "negotiation")]
+            consumes: self.consumes,
         }
     }
 
@@ -1427,6 +1499,10 @@ impl<'a, S> RouteBuilder<'a, S> {
     {
         let pattern = RoutePattern::parse(&self.path).map_err(RouteError::Pattern)?;
         let path_names = pattern.params().to_vec();
+        #[cfg(feature = "negotiation")]
+        let produces = parse_route_media_types(&self.produces)?;
+        #[cfg(feature = "negotiation")]
+        let consumes = parse_route_media_types(&self.consumes)?;
         let endpoint: Arc<dyn Endpoint> = Arc::new(RawEndpoint::<S, H> {
             handler,
             state: Arc::clone(&self.app.state),
@@ -1435,6 +1511,10 @@ impl<'a, S> RouteBuilder<'a, S> {
             template: self.path.clone(),
             name: self.name.clone(),
             streams_request_body: self.stream_request_body,
+            #[cfg(feature = "negotiation")]
+            produces,
+            #[cfg(feature = "negotiation")]
+            consumes,
         });
 
         self.app
@@ -1471,6 +1551,10 @@ pub struct TypedRouteBuilder<'a, S, C> {
     operation_id: Option<String>,
     #[cfg(feature = "openapi")]
     explicit_security: Vec<OpenApiSecurityRequirement>,
+    #[cfg(feature = "negotiation")]
+    produces: Vec<String>,
+    #[cfg(feature = "negotiation")]
+    consumes: Vec<String>,
 }
 
 impl<'a, S, C> TypedRouteBuilder<'a, S, C>
@@ -1547,6 +1631,29 @@ where
         self
     }
 
+    /// Restrict acceptable response media types for this route.
+    ///
+    /// The request's `Accept` header is negotiated against the list. Requests
+    /// with no acceptable type receive 406 Problem Details, matching responses
+    /// receive `Vary: Accept`, and the route-scoped `Accepted` extension is
+    /// available to the handler.
+    #[cfg(feature = "negotiation")]
+    pub fn produces(mut self, media_type: impl Into<String>) -> Self {
+        self.produces.push(media_type.into());
+        self
+    }
+
+    /// Restrict acceptable request body media types for this route.
+    ///
+    /// When a body is present, its `Content-Type` must match one of the listed
+    /// media types (parameters are ignored; wildcard subtypes are supported).
+    /// Other requests receive 415 Problem Details.
+    #[cfg(feature = "negotiation")]
+    pub fn consumes(mut self, media_type: impl Into<String>) -> Self {
+        self.consumes.push(media_type.into());
+        self
+    }
+
     /// Set the generated client's operation id for this route.
     ///
     /// A deterministic id is derived from the method and path when this is not
@@ -1593,6 +1700,10 @@ where
             operation_id,
             #[cfg(feature = "openapi")]
             explicit_security,
+            #[cfg(feature = "negotiation")]
+            produces,
+            #[cfg(feature = "negotiation")]
+            consumes,
         } = self;
 
         let pattern = RoutePattern::parse(&path).map_err(RouteError::Pattern)?;
@@ -1630,6 +1741,10 @@ where
                 None => None,
             }
         };
+        #[cfg(feature = "negotiation")]
+        let produces = parse_route_media_types(&produces)?;
+        #[cfg(feature = "negotiation")]
+        let consumes = parse_route_media_types(&consumes)?;
         let endpoint: Arc<dyn Endpoint> = Arc::new(TypedEndpoint::<C, S, H> {
             handler,
             state: Arc::clone(&app.state),
@@ -1642,6 +1757,10 @@ where
             include_raw,
             #[cfg(feature = "form")]
             typed_multipart_limits: app.typed_multipart_limits.clone(),
+            #[cfg(feature = "negotiation")]
+            produces,
+            #[cfg(feature = "negotiation")]
+            consumes,
         });
 
         app.router
@@ -1768,6 +1887,10 @@ impl<S> Group<'_, S> {
             description: None,
             tags: self.tags.clone(),
             stream_request_body: false,
+            #[cfg(feature = "negotiation")]
+            produces: Vec::new(),
+            #[cfg(feature = "negotiation")]
+            consumes: Vec::new(),
         }
     }
 
@@ -1897,6 +2020,8 @@ pub enum RouteError {
     InvalidOperationId(String),
     /// A route already exists for this method at the same structural path.
     Conflict(RouteConflict),
+    /// A route media type could not be parsed.
+    InvalidMediaType(String),
 }
 
 impl fmt::Display for RouteError {
@@ -1920,11 +2045,24 @@ impl fmt::Display for RouteError {
                 write!(f, "invalid client operation id: {message}")
             }
             Self::Conflict(error) => write!(f, "route conflict: {error}"),
+            Self::InvalidMediaType(media_type) => {
+                write!(f, "invalid route media type {media_type:?}")
+            }
         }
     }
 }
 
 impl std::error::Error for RouteError {}
+
+#[cfg(feature = "negotiation")]
+fn parse_route_media_types(values: &[String]) -> Result<Vec<MediaType>, RouteError> {
+    values
+        .iter()
+        .map(|value| {
+            MediaType::parse(value).map_err(|_| RouteError::InvalidMediaType(value.clone()))
+        })
+        .collect()
+}
 
 fn no_content_with_allow(allowed: &[Method]) -> Response {
     let mut response = Response::empty(StatusCode::NO_CONTENT);

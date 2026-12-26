@@ -2,6 +2,9 @@
 name = "rustify"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
 description = "Rust-first backend HTTP framework"
 
 [lints]
@@ -100,9 +103,9 @@ negotiator = { workspace = true, optional = true }
 multer = { version = "3", optional = true }
 opentelemetry = { version = "0.31", optional = true }
 regex = { workspace = true, optional = true }
-rustify-core = { path = "../rustify-core" }
-rustify-derive = { path = "../rustify-derive" }
-rustify-http = { path = "../rustify-http" }
+rustify-core = { version = "1.0.0", path = "../rustify-core" }
+rustify-derive = { version = "1.0.0", path = "../rustify-derive" }
+rustify-http = { version = "1.0.0", path = "../rustify-http" }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

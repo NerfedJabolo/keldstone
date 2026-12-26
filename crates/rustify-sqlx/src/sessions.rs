@@ -80,6 +80,33 @@ where
     }
 }
 
+impl<DB> SqlxSessionStore<DB>
+where
+    DB: SqlxDatabase + Send + Sync + 'static,
+    for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
+    for<'q> <DB as SqlxDatabase>::Arguments<'q>: sqlx::IntoArguments<'q, DB>,
+    for<'q> &'q str: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    for<'q> i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    for<'r> String: sqlx::Decode<'r, DB> + sqlx::Type<DB>,
+    for<'r> i64: sqlx::Decode<'r, DB> + sqlx::Type<DB>,
+    usize: sqlx::ColumnIndex<<DB as SqlxDatabase>::Row>,
+{
+    /// Delete every session whose expiry has passed.
+    ///
+    /// Expired rows are already invisible to `load`, but periodic deletion keeps
+    /// the table and its expiry index small.
+    pub async fn purge_expired(&self) -> Result<(), SessionStoreError> {
+        let pool = self.database.pool().clone();
+        let now = unix_millis(SystemTime::now());
+        sqlx::query::<DB>(delete_expired_sql::<DB>())
+            .bind(now)
+            .execute(&pool)
+            .await
+            .map_err(|error| store_error("purge", error))?;
+        Ok(())
+    }
+}
+
 fn load_sql<DB: SqlxDatabase>() -> &'static str {
     if DB::NAME == "PostgreSQL" {
         "SELECT data, expires_at FROM rustify_sessions WHERE id = $1"
@@ -93,6 +120,14 @@ fn delete_sql<DB: SqlxDatabase>() -> &'static str {
         "DELETE FROM rustify_sessions WHERE id = $1"
     } else {
         "DELETE FROM rustify_sessions WHERE id = ?"
+    }
+}
+
+fn delete_expired_sql<DB: SqlxDatabase>() -> &'static str {
+    if DB::NAME == "PostgreSQL" {
+        "DELETE FROM rustify_sessions WHERE expires_at <= $1"
+    } else {
+        "DELETE FROM rustify_sessions WHERE expires_at <= ?"
     }
 }
 
@@ -277,6 +312,12 @@ mod tests {
             .await
             .unwrap();
         assert!(store.load("expired").await.unwrap().is_none());
+        store.purge_expired().await.unwrap();
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rustify_sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 1);
 
         store.delete("session-a").await.unwrap();
         assert!(store.load("session-a").await.unwrap().is_none());

@@ -45,3 +45,5 @@ where a body limit can meaningfully run.
   limits express semantic bounds, and streaming enforcement remains the
   application's responsibility.
 - The feature is additive and opt-in; default request paths are unchanged.
+
+> Update: [ADR 0034](0034-release-followup-hardening.md) adds a streamed-body byte budget to `BodyLimit`, so unbounded streams are now bounded as they are read.

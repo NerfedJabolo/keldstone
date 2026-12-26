@@ -121,6 +121,13 @@ available through `websocket-deflate`; safe-method HTTP/3 0-RTT and an
 HTTP trailers across HTTP/1.1, HTTP/2, and HTTP/3. See
 [ADR 0021](docs/adr/0021-batteries-completion-and-auth-hardening.md).
 
+The post-1.0 release follow-up adds MIT/Apache licensing and package metadata,
+manifest v3 starter/CLI export, streaming `BodyLimit` budgets, route-level
+`produces`/`consumes` constraints, mTLS convenience constructors, OpenAPI SRI
+and nonce helpers, SQLx expired-session cleanup with PostgreSQL/MySQL test
+features, and an ACME custom-root/Pebble harness. See
+[ADR 0034](docs/adr/0034-release-followup-hardening.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -164,10 +171,25 @@ HTTP trailers across HTTP/1.1, HTTP/2, and HTTP/3. See
 - [ADR 0018: Wave 5 batteries, CLI, and official integrations](docs/adr/0018-wave5-batteries-cli-and-integrations.md)
 - [ADR 0019: Post-Wave 5 follow-up hardening](docs/adr/0019-wave5-follow-up-hardening.md)
 - [ADR 0020: Opt-in HTTP/3 over QUIC](docs/adr/0020-http3-over-quic.md)
+- [ADR 0021: Batteries completion and auth hardening](docs/adr/0021-batteries-completion-and-auth-hardening.md)
+- [ADR 0022: Typed multipart file fields](docs/adr/0022-typed-multipart-file-fields.md)
+- [ADR 0023: Private cookies](docs/adr/0023-private-cookies.md)
+- [ADR 0024: WebSockets over HTTP/2](docs/adr/0024-websockets-over-http2.md)
+- [ADR 0025: Content negotiation helpers](docs/adr/0025-content-negotiation.md)
+- [ADR 0026: Static-file RFC completeness](docs/adr/0026-static-file-rfc-completeness.md)
+- [ADR 0027: Request-limit middleware](docs/adr/0027-request-limit-middleware.md)
+- [ADR 0028: SQLx-backed session store](docs/adr/0028-sqlx-session-store.md)
+- [ADR 0029: Flash messages](docs/adr/0029-flash-messages.md)
+- [ADR 0030: TLS SNI and certificate reload](docs/adr/0030-tls-sni-and-certificate-reload.md)
+- [ADR 0031: Optional ACME companion crate](docs/adr/0031-optional-acme-companion.md)
+- [ADR 0032: OpenAPI UI presets](docs/adr/0032-openapi-ui-presets.md)
+- [ADR 0033: XML, YAML, and MessagePack bodies](docs/adr/0033-xml-yaml-messagepack-bodies.md)
+- [ADR 0034: Post-1.0 release follow-up and protocol hardening](docs/adr/0034-release-followup-hardening.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)
 - [Deployment guide](docs/deployment.md)
+- [Release checklist](docs/release.md)
 - [Post-M6 roadmap](docs/post-m6-roadmap.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [HTTP/2 requirements matrix](docs/http2-requirements.md)
@@ -206,6 +228,17 @@ HTTP trailers across HTTP/1.1, HTTP/2, and HTTP/3. See
 | `benchmarks` | Baseline servers and benchmark tooling |
 | `fuzz` | Coverage-guided targets for H1 parsing, bodies, queries/routes, H2 semantics, and WebSocket handshakes |
 | `docs` | ADRs, protocol scope, and recorded results |
+
+## License
+
+Rustify is licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you shall be dual licensed as above, without any additional terms or
+conditions.
 
 ## Development
 

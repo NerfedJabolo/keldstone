@@ -2,11 +2,14 @@
 name = "rustify-authz-casbin"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
 description = "Apache Casbin authorization adapter for Rustify"
 
 [dependencies]
 casbin = { version = "3", default-features = false, features = ["runtime-tokio"] }
-rustify = { path = "../rustify", default-features = false, features = ["authorization"] }
+rustify = { version = "1.0.0", path = "../rustify", default-features = false, features = ["authorization"] }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]

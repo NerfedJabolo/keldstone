@@ -2,8 +2,11 @@
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = sqlx::sqlite::SqlitePoolOptions::new().connect_lazy("sqlite::memory:")?;
     let app = __CRATE__::app(rustify_sqlx::Database::new(pool));
-    if std::env::args().any(|arg| arg == "--openapi") {
+    let args = std::env::args().collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--openapi") {
         print!("{}", app.openapi_json()?);
+    } else if args.iter().any(|arg| arg == "--manifest-v3") {
+        print!("{}", app.contract_manifest_v3_json()?);
     } else {
         print!("{}", app.contract_manifest_v2_json()?);
     }

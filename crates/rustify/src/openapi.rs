@@ -383,7 +383,11 @@ impl OpenApiUi {
 /// `SecurityHeaders` CSP (or a docs-only app/route policy).
 #[derive(Debug, Clone)]
 pub struct OpenApiDocs {
-    html: String,
+    json_url: String,
+    ui: OpenApiUi,
+    script_integrity: Option<String>,
+    style_integrity: Option<String>,
+    nonce: Option<String>,
 }
 
 impl OpenApiDocs {
@@ -394,10 +398,38 @@ impl OpenApiDocs {
 
     /// Create a docs page with an explicit viewer preset and asset URLs.
     pub fn with_ui(json_url: impl Into<String>, ui: OpenApiUi) -> Self {
-        let json_url = json_url.into();
         Self {
-            html: docs_html_for(&json_url, &ui),
+            json_url: json_url.into(),
+            ui,
+            script_integrity: None,
+            style_integrity: None,
+            nonce: None,
         }
+    }
+
+    /// Add a Subresource Integrity value for the external script, if any.
+    ///
+    /// The generated tag includes `crossorigin="anonymous"` alongside the
+    /// integrity value, as required by browsers. The viewer stylesheet, when
+    /// present, uses [`Self::style_integrity`].
+    pub fn script_integrity(mut self, integrity: impl Into<String>) -> Self {
+        self.script_integrity = Some(integrity.into());
+        self
+    }
+
+    /// Add a Subresource Integrity value for the external stylesheet, if any.
+    pub fn style_integrity(mut self, integrity: impl Into<String>) -> Self {
+        self.style_integrity = Some(integrity.into());
+        self
+    }
+
+    /// Add a CSP nonce to generated script and style tags.
+    ///
+    /// The deployment must also include the matching `nonce-...` source in its
+    /// CSP; this method only adds the HTML attributes.
+    pub fn nonce(mut self, nonce: impl Into<String>) -> Self {
+        self.nonce = Some(nonce.into());
+        self
     }
 
     /// Create a docs page using Scalar with the default CDN script.
@@ -452,7 +484,14 @@ where
     type Future = Pin<Box<dyn Future<Output = Response> + Send + 'static>>;
 
     fn call(&self, _ctx: RawCtx<S>) -> Self::Future {
-        let body = self.html.clone().into_bytes();
+        let body = docs_html_for(
+            &self.json_url,
+            &self.ui,
+            self.script_integrity.as_deref(),
+            self.style_integrity.as_deref(),
+            self.nonce.as_deref(),
+        )
+        .into_bytes();
         Box::pin(async move {
             let mut response = Response::full(StatusCode::OK, body);
             response.headers_mut().insert(
@@ -1021,28 +1060,42 @@ fn sanitize_component(value: &str) -> String {
     }
 }
 
-fn docs_html_for(json_url: &str, ui: &OpenApiUi) -> String {
+fn docs_html_for(
+    json_url: &str,
+    ui: &OpenApiUi,
+    script_integrity: Option<&str>,
+    style_integrity: Option<&str>,
+    nonce: Option<&str>,
+) -> String {
+    let nonce = nonce_attr(nonce);
+    let script_sri = integrity_attr(script_integrity);
+    let style_sri = integrity_attr(style_integrity);
     match ui {
-        OpenApiUi::SelfContained => docs_html(json_url),
+        OpenApiUi::SelfContained => docs_html(json_url, &nonce),
         OpenApiUi::Scalar { script_url } => format!(
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
 <title>API docs</title></head><body>\
-<script id=\"api-reference\" data-url=\"{}\"></script>\
-<script src=\"{}\"></script>\
+<script id=\"api-reference\" data-url=\"{}\"{}></script>\
+<script src=\"{}\"{}{}></script>\
 </body></html>",
             html_escape(json_url),
+            nonce,
             html_escape(script_url),
+            script_sri,
+            nonce,
         ),
         OpenApiUi::Redoc { script_url } => format!(
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
 <title>API docs</title></head><body>\
 <redoc spec-url=\"{}\"></redoc>\
-<script src=\"{}\"></script>\
+<script src=\"{}\"{}{}></script>\
 </body></html>",
             html_escape(json_url),
             html_escape(script_url),
+            script_sri,
+            nonce,
         ),
         OpenApiUi::SwaggerUi {
             css_url,
@@ -1051,16 +1104,37 @@ fn docs_html_for(json_url: &str, ui: &OpenApiUi) -> String {
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
 <title>API docs</title>\
-<link rel=\"stylesheet\" href=\"{}\"></head><body>\
+<link rel=\"stylesheet\" href=\"{}\"{}></head><body>\
 <div id=\"swagger-ui\"></div>\
-<script src=\"{}\"></script>\
-<script>window.ui = SwaggerUIBundle({{ url: {}, dom_id: \"#swagger-ui\" }});</script>\
+<script src=\"{}\"{}{}></script>\
+<script{}>window.ui = SwaggerUIBundle({{ url: {}, dom_id: \"#swagger-ui\" }});</script>\
 </body></html>",
             html_escape(css_url),
+            style_sri,
             html_escape(script_url),
+            script_sri,
+            nonce,
+            nonce,
             js_string(json_url),
         ),
     }
+}
+
+fn integrity_attr(integrity: Option<&str>) -> String {
+    integrity
+        .map(|integrity| {
+            format!(
+                " integrity=\"{}\" crossorigin=\"anonymous\"",
+                html_escape(integrity)
+            )
+        })
+        .unwrap_or_default()
+}
+
+fn nonce_attr(nonce: Option<&str>) -> String {
+    nonce
+        .map(|nonce| format!(" nonce=\"{}\"", html_escape(nonce)))
+        .unwrap_or_default()
 }
 
 fn html_escape(value: &str) -> String {
@@ -1084,14 +1158,14 @@ fn js_string(value: &str) -> String {
         .replace('<', "\\u003c")
 }
 
-fn docs_html(json_url: &str) -> String {
+fn docs_html(json_url: &str, nonce: &str) -> String {
     let url = serde_json::to_string(json_url)
         .unwrap_or_else(|_| "\"/openapi.json\"".to_owned())
         .replace('<', "\\u003c");
     let mut html = String::from(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>API docs</title><style>\
+<title>API docs</title><style__RUSTIFY_NONCE__>\
 body{font-family:system-ui,sans-serif;margin:0;background:#f7f8fa;color:#17202a}\
 main{max-width:1000px;margin:0 auto;padding:2rem 1rem}h1{margin:0 0 .25rem}\
 #meta{color:#566573;margin-top:0}section{background:#fff;border:1px solid #d5dbdb;\
@@ -1103,9 +1177,10 @@ padding:.15rem .4rem;margin-right:.5rem;color:#fff;font-size:.8rem;text-transfor
 .meta{color:#566573;font-size:.9rem}details{margin:.5rem 0}pre{overflow:auto;\
 background:#f4f6f7;padding:.75rem;border-radius:4px;font-size:.8rem}\
 </style></head><body><main><h1 id=\"title\">API docs</h1>\
-<p id=\"meta\">Loading OpenAPI document…</p><div id=\"operations\"></div></main><script>\n\
+<p id=\"meta\">Loading OpenAPI document…</p><div id=\"operations\"></div></main><script__RUSTIFY_NONCE__>\n\
 const specUrl = ",
     );
+    html = html.replace("__RUSTIFY_NONCE__", nonce);
     html.push_str(&url);
     html.push_str(
         ";\n\

@@ -41,3 +41,5 @@ self-hosting.
   operators must configure CSP and asset hosting appropriately.
 - Future work could add SRI, vendored assets, or nonce-based initialization
   without changing the `OpenApiUi` selection surface.
+
+> Update: [ADR 0034](0034-release-followup-hardening.md) adds optional script/style integrity and CSP nonce attributes through `OpenApiDocs`.

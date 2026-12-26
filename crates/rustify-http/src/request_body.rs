@@ -51,6 +51,14 @@ impl std::error::Error for RequestBodyError {
 #[derive(Clone)]
 pub struct RequestBody {
     receiver: Arc<Mutex<mpsc::Receiver<Result<Bytes, RequestBodyError>>>>,
+    limit: Arc<Mutex<BodyLimitState>>,
+}
+
+#[derive(Default)]
+struct BodyLimitState {
+    max: Option<u64>,
+    consumed: u64,
+    exceeded: bool,
 }
 
 impl fmt::Debug for RequestBody {
@@ -67,12 +75,47 @@ impl RequestBody {
     pub fn from_receiver(receiver: mpsc::Receiver<Result<Bytes, RequestBodyError>>) -> Self {
         Self {
             receiver: Arc::new(Mutex::new(receiver)),
+            limit: Arc::new(Mutex::new(BodyLimitState::default())),
+        }
+    }
+
+    /// Apply a byte budget to this stream.
+    ///
+    /// The limit covers chunks read after this call. Repeated calls keep the
+    /// smallest configured limit. When a chunk would exceed the budget,
+    /// [`Self::next_chunk`] returns [`RequestBodyError::TooLarge`] and the
+    /// stream remains exhausted. Clones share the same budget.
+    pub async fn set_byte_limit(&self, max_bytes: u64) {
+        let mut state = self.limit.lock().await;
+        state.max = Some(
+            state
+                .max
+                .map_or(max_bytes, |current| current.min(max_bytes)),
+        );
+        if state.max.is_some_and(|max| state.consumed > max) {
+            state.exceeded = true;
         }
     }
 
     /// Read the next decoded chunk, or `None` at the end of the body.
     pub async fn next_chunk(&self) -> Result<Option<Bytes>, RequestBodyError> {
-        self.receiver.lock().await.recv().await.transpose()
+        if self.limit.lock().await.exceeded {
+            return Err(RequestBodyError::TooLarge);
+        }
+        let chunk = self.receiver.lock().await.recv().await.transpose()?;
+        let Some(chunk) = chunk else {
+            return Ok(None);
+        };
+        let mut state = self.limit.lock().await;
+        if let Some(max) = state.max {
+            let next = state.consumed.saturating_add(chunk.len() as u64);
+            if next > max {
+                state.exceeded = true;
+                return Err(RequestBodyError::TooLarge);
+            }
+            state.consumed = next;
+        }
+        Ok(Some(chunk))
     }
 
     /// Read the complete remaining body into memory.

@@ -135,6 +135,86 @@ async fn content_negotiation_extension_selects_and_varies() {
     server.stop().await;
 }
 
+async fn constrained(ctx: Ctx<(), ()>) -> Text<String> {
+    let accepted = ctx.extensions().get::<Accepted>().unwrap();
+    Text(accepted.accept().raw().unwrap_or("none").to_owned())
+}
+
+#[test]
+fn invalid_route_media_type_is_rejected_at_registration() {
+    let mut app = App::new(());
+    let error = app
+        .get("/bad")
+        .produces("not a media type")
+        .input::<()>()
+        .handle(constrained)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        rustify::RouteError::InvalidMediaType(value) if value == "not a media type"
+    ));
+}
+
+#[tokio::test]
+async fn route_constraints_negotiate_accept_and_content_type_and_insert_the_extension() {
+    let mut app = App::new(());
+    app.post("/constrained")
+        .produces("application/json")
+        .produces("text/plain")
+        .consumes("application/json")
+        .input::<()>()
+        .handle(constrained)
+        .unwrap();
+    let server = TestServer::start(app).await;
+
+    let response = send(
+        server.addr,
+        "POST",
+        "/constrained",
+        &[
+            ("Accept", "text/plain"),
+            ("Content-Type", "application/json"),
+        ],
+        b"{}",
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.text().unwrap(), "text/plain");
+    assert!(
+        response
+            .header_values("vary")
+            .iter()
+            .any(|value| value.contains("Accept"))
+    );
+
+    let response = send(
+        server.addr,
+        "POST",
+        "/constrained",
+        &[
+            ("Accept", "image/png"),
+            ("Content-Type", "application/json"),
+        ],
+        b"{}",
+    )
+    .await;
+    assert_eq!(response.status, 406);
+
+    let response = send(
+        server.addr,
+        "POST",
+        "/constrained",
+        &[
+            ("Accept", "application/json"),
+            ("Content-Type", "text/plain"),
+        ],
+        b"{}",
+    )
+    .await;
+    assert_eq!(response.status, 415);
+    server.stop().await;
+}
+
 #[test]
 fn vary_helper_does_not_duplicate_an_existing_accept_entry() {
     let mut response = Response::empty(http::StatusCode::OK);

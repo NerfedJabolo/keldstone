@@ -140,6 +140,66 @@ impl CertificateReloader {
         self.reload_default_pem(cert_pem, key_pem)
     }
 
+    /// Reload the default certificate and attach a DER-encoded OCSP response.
+    ///
+    /// The caller obtains and refreshes the OCSP response; Rustify does not
+    /// fetch or validate it. A plain reload clears any previously attached OCSP
+    /// response because it belongs to the replaced certificate.
+    pub fn reload_default_pem_with_ocsp(
+        &self,
+        cert_pem: impl AsRef<[u8]>,
+        key_pem: impl AsRef<[u8]>,
+        ocsp_response: Vec<u8>,
+    ) -> io::Result<()> {
+        let key = parse_certified_key_with_ocsp(
+            cert_pem.as_ref(),
+            key_pem.as_ref(),
+            Some(ocsp_response),
+        )?;
+        self.set_default(key)
+    }
+
+    /// Attach a DER-encoded OCSP response to the current default certificate.
+    ///
+    /// This updates the certificate resolver atomically for new handshakes. It
+    /// does not fetch, validate, or schedule OCSP refreshes; deployment tooling
+    /// remains responsible for supplying fresh responses. Returns an error when
+    /// no default certificate is configured.
+    pub fn set_default_ocsp(&self, ocsp_response: impl Into<Vec<u8>>) -> io::Result<()> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| invalid("certificate reloader lock poisoned"))?;
+        let current = state
+            .default
+            .as_ref()
+            .ok_or_else(|| invalid("no default certificate is configured"))?;
+        state.default = Some(Arc::new(CertifiedKey {
+            cert: current.cert.clone(),
+            key: Arc::clone(&current.key),
+            ocsp: Some(ocsp_response.into()),
+        }));
+        Ok(())
+    }
+
+    /// Remove the OCSP response attached to the current default certificate.
+    pub fn clear_default_ocsp(&self) -> io::Result<()> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| invalid("certificate reloader lock poisoned"))?;
+        let current = state
+            .default
+            .as_ref()
+            .ok_or_else(|| invalid("no default certificate is configured"))?;
+        state.default = Some(Arc::new(CertifiedKey {
+            cert: current.cert.clone(),
+            key: Arc::clone(&current.key),
+            ocsp: None,
+        }));
+        Ok(())
+    }
+
     /// Add or atomically replace an exact or wildcard SNI certificate from PEM
     /// bytes.
     pub fn reload_sni_pem(
@@ -222,7 +282,36 @@ impl ResolvesServerCert for CertificateReloader {
     }
 }
 
+fn client_cert_verifier(
+    client_ca_pem: &[u8],
+) -> io::Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
+    let certs = CertificateDer::pem_slice_iter(client_ca_pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| invalid("invalid client CA certificate PEM"))?;
+    if certs.is_empty() {
+        return Err(invalid("client CA PEM contains no certificates"));
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in certs {
+        roots
+            .add(cert)
+            .map_err(|_| invalid("invalid client CA certificate"))?;
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+        .build()
+        .map_err(|_| invalid("invalid client CA verification policy"))
+}
+
 fn parse_certified_key(cert_pem: &[u8], key_pem: &[u8]) -> io::Result<Arc<CertifiedKey>> {
+    parse_certified_key_with_ocsp(cert_pem, key_pem, None)
+}
+
+fn parse_certified_key_with_ocsp(
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    ocsp: Option<Vec<u8>>,
+) -> io::Result<Arc<CertifiedKey>> {
     let certs = CertificateDer::pem_slice_iter(cert_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| invalid("invalid TLS certificate chain PEM"))?;
@@ -234,9 +323,10 @@ fn parse_certified_key(cert_pem: &[u8], key_pem: &[u8]) -> io::Result<Arc<Certif
     let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_slice(key_pem)
         .map_err(|_| invalid("invalid TLS private key PEM"))?;
     let provider = rustls::crypto::aws_lc_rs::default_provider();
-    CertifiedKey::from_der(certs, key, &provider)
-        .map(Arc::new)
-        .map_err(|_| invalid("invalid TLS certificate chain or private key"))
+    let mut key = CertifiedKey::from_der(certs, key, &provider)
+        .map_err(|_| invalid("invalid TLS certificate chain or private key"))?;
+    key.ocsp = ocsp;
+    Ok(Arc::new(key))
 }
 
 fn normalize_sni_pattern(name: &str) -> io::Result<String> {
@@ -272,8 +362,9 @@ fn wildcard_matches(server_name: &str, suffix: &str) -> bool {
 ///
 /// The transport owns ALPN negotiation and ignores any ALPN list already set
 /// in the rustls configuration. Use [`TlsConfig::from_reloader`] for SNI and
-/// certificate rotation, or [`TlsConfig::from_rustls`] for other advanced
-/// policy such as mTLS.
+/// certificate rotation, [`TlsConfig::from_pem_with_client_ca`] or
+/// [`TlsConfig::from_reloader_with_client_ca`] for required client
+/// authentication, or [`TlsConfig::from_rustls`] for other advanced policy.
 #[derive(Clone)]
 pub struct TlsConfig {
     inner: Arc<RustlsServerConfig>,
@@ -308,6 +399,27 @@ impl TlsConfig {
         })
     }
 
+    /// Build a reloadable SNI resolver that also requires client certificates.
+    ///
+    /// This combines certificate rotation with the same client-CA verification
+    /// policy as [`TlsConfig::from_pem_with_client_ca`].
+    pub fn from_reloader_with_client_ca(
+        reloader: CertificateReloader,
+        client_ca_pem: impl AsRef<[u8]>,
+    ) -> io::Result<Self> {
+        let verifier = client_cert_verifier(client_ca_pem.as_ref())?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let builder = RustlsServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| invalid("unsupported TLS protocol configuration"))?;
+        let config = builder
+            .with_client_cert_verifier(verifier)
+            .with_cert_resolver(Arc::new(reloader));
+        Ok(Self {
+            inner: Arc::new(config),
+        })
+    }
+
     /// Load a certificate chain and private key from PEM files.
     pub fn from_pem_files(
         cert_path: impl AsRef<Path>,
@@ -316,6 +428,32 @@ impl TlsConfig {
         let cert_pem = std::fs::read(cert_path)?;
         let key_pem = std::fs::read(key_path)?;
         Self::from_pem(cert_pem, key_pem)
+    }
+
+    /// Load a server certificate and require client certificates signed by a CA.
+    ///
+    /// This is the convenience path for mutual TLS. The client CA bundle may
+    /// contain one or more PEM certificates. Advanced verification policies
+    /// remain available through [`TlsConfig::from_rustls`].
+    pub fn from_pem_with_client_ca(
+        cert_pem: impl AsRef<[u8]>,
+        key_pem: impl AsRef<[u8]>,
+        client_ca_pem: impl AsRef<[u8]>,
+    ) -> io::Result<Self> {
+        let verifier = client_cert_verifier(client_ca_pem.as_ref())?;
+        Self::from_pem_with_verifier(cert_pem.as_ref(), key_pem.as_ref(), verifier)
+    }
+
+    /// Load a server certificate and client CA bundle from PEM files.
+    pub fn from_pem_files_with_client_ca(
+        cert_path: impl AsRef<Path>,
+        key_path: impl AsRef<Path>,
+        client_ca_path: impl AsRef<Path>,
+    ) -> io::Result<Self> {
+        let cert_pem = std::fs::read(cert_path)?;
+        let key_pem = std::fs::read(key_path)?;
+        let client_ca_pem = std::fs::read(client_ca_path)?;
+        Self::from_pem_with_client_ca(cert_pem, key_pem, client_ca_pem)
     }
 
     /// Build a configuration from PEM-encoded certificate-chain and key bytes.
@@ -343,6 +481,34 @@ impl TlsConfig {
             .with_single_cert(certs, key)
             .map_err(|_| invalid("invalid TLS certificate chain or private key"))?;
 
+        Ok(Self {
+            inner: Arc::new(config),
+        })
+    }
+
+    fn from_pem_with_verifier(
+        cert_pem: &[u8],
+        key_pem: &[u8],
+        verifier: Arc<dyn rustls::server::danger::ClientCertVerifier>,
+    ) -> io::Result<Self> {
+        let certs = CertificateDer::pem_slice_iter(cert_pem)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid("invalid TLS certificate chain PEM"))?;
+        if certs.is_empty() {
+            return Err(invalid(
+                "TLS certificate chain PEM contains no certificates",
+            ));
+        }
+        let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_slice(key_pem)
+            .map_err(|_| invalid("invalid TLS private key PEM"))?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let builder = RustlsServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| invalid("unsupported TLS protocol configuration"))?;
+        let config = builder
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(certs, key)
+            .map_err(|_| invalid("invalid TLS certificate chain or private key"))?;
         Ok(Self {
             inner: Arc::new(config),
         })
@@ -381,4 +547,83 @@ impl TlsConfig {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rcgen::generate_simple_self_signed;
+
+    #[test]
+    fn ocsp_response_can_be_attached_and_cleared_on_the_default_certificate() {
+        let certified = generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let reloader = CertificateReloader::from_pem(
+            certified.cert.pem().as_bytes(),
+            certified.signing_key.serialize_pem().as_bytes(),
+        )
+        .unwrap();
+        reloader.set_default_ocsp(vec![1, 2, 3]).unwrap();
+        assert_eq!(
+            reloader
+                .state
+                .read()
+                .unwrap()
+                .default
+                .as_ref()
+                .unwrap()
+                .ocsp
+                .as_deref(),
+            Some(&[1, 2, 3][..])
+        );
+        reloader.clear_default_ocsp().unwrap();
+        assert!(
+            reloader
+                .state
+                .read()
+                .unwrap()
+                .default
+                .as_ref()
+                .unwrap()
+                .ocsp
+                .is_none()
+        );
+
+        reloader
+            .reload_default_pem_with_ocsp(
+                certified.cert.pem().as_bytes(),
+                certified.signing_key.serialize_pem().as_bytes(),
+                vec![4, 5],
+            )
+            .unwrap();
+        assert_eq!(
+            reloader
+                .state
+                .read()
+                .unwrap()
+                .default
+                .as_ref()
+                .unwrap()
+                .ocsp
+                .as_deref(),
+            Some(&[4, 5][..])
+        );
+
+        reloader
+            .reload_default_pem(
+                certified.cert.pem().as_bytes(),
+                certified.signing_key.serialize_pem().as_bytes(),
+            )
+            .unwrap();
+        assert!(
+            reloader
+                .state
+                .read()
+                .unwrap()
+                .default
+                .as_ref()
+                .unwrap()
+                .ocsp
+                .is_none()
+        );
+    }
 }

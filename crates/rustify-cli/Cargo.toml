@@ -2,6 +2,9 @@
 name = "rustify-cli"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
 description = "Project scaffolding and developer commands for Rustify"
 
 [[bin]]

@@ -2,6 +2,9 @@
 name = "rustify-auth-password"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
 description = "Argon2id password hashing for Rustify authentication"
 
 [dependencies]

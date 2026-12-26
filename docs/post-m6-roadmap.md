@@ -135,6 +135,11 @@ A follow-up closed the framework feature gaps beyond the post-M6 roadmap:
   ([ADR 0032](adr/0032-openapi-ui-presets.md)).
 - **L8** optional XML, YAML, and MessagePack body formats
   ([ADR 0033](adr/0033-xml-yaml-messagepack-bodies.md)).
+- **Post-1.0 follow-up** licensing/package metadata, starter/CLI manifest v3
+  export, streaming body budgets, route produces/consumes constraints, mTLS
+  helpers, OpenAPI SRI/nonce helpers, SQLx cleanup and driver tests, and ACME
+  custom-root/Pebble coverage
+  ([ADR 0034](adr/0034-release-followup-hardening.md)).
 
 Deliberately deferred edges are recorded in the ADRs and
 [limitations](limitations.md); they are not unfinished roadmap items.

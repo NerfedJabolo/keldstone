@@ -2,17 +2,22 @@
 name = "rustify-sqlx"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
 description = "Official SQLx integration helpers for Rustify"
 
 [features]
 default = []
 sqlite = ["sqlx/sqlite"]
+postgres = ["sqlx/postgres"]
+mysql = ["sqlx/mysql"]
 sessions = ["rustify/sessions", "dep:serde_json"]
 
 [dependencies]
 http.workspace = true
 serde_json = { workspace = true, optional = true }
-rustify = { path = "../rustify", default-features = false }
+rustify = { version = "1.0.0", path = "../rustify", default-features = false }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"] }
 
 [dev-dependencies]

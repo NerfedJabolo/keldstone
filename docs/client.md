@@ -149,8 +149,9 @@ Version 2 keeps the version-1 fields and adds:
   `minimum`, `maximum`, `min_length`, `max_length`, `pattern`, `format`, and
   `in`.
 
-The generator accepts both versions. Starter exporters and `rustify client`
-use version 2 by default; version 1 remains supported for existing
+The generator accepts versions 1, 2, and 3. Starter exporters and
+`rustify client` use version 2 by default; pass `--manifest-v3` to request the
+v3 multipart file metadata. Versions 1 and 2 remain supported for existing
 manifests. Generated input types include header/cookie properties, and v2
 constraints are checked client-side before the request is sent.
 

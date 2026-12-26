@@ -1,3 +1,40 @@
+## Unreleased — post-1.0 release follow-up
+
+### Added
+
+- MIT OR Apache-2.0 licensing, LICENSE files, workspace/package metadata,
+  README inheritance, Rust 1.89 MSRV metadata, versioned internal path
+  dependencies, and a [release checklist](docs/release.md).
+- `--manifest-v3` export support in all starter exporters and
+  `rustify client --manifest-v3`.
+- Streaming `BodyLimit` byte budgets on `RequestBody`; `RequestBodyError`
+  implements `IntoResponse` for 413/408/400 Problem Details.
+- Route-level `.produces(...)` and `.consumes(...)` constraints for typed and
+  raw routes, 406/415 responses, route-scoped `Accepted` insertion, and
+  `Vary: Accept`.
+- `TlsConfig::from_pem_with_client_ca`, `from_pem_files_with_client_ca`, and
+  `from_reloader_with_client_ca` mTLS convenience constructors.
+- `OpenApiDocs::script_integrity`, `style_integrity`, and `nonce` attributes.
+- `CertificateReloader::set_default_ocsp`, `clear_default_ocsp`, and
+  `reload_default_pem_with_ocsp` for caller-supplied DER OCSP responses.
+- `SqlxSessionStore::purge_expired` and optional `postgres`/`mysql` SQLx driver
+  features with env-gated integration tests.
+- `AcmeConfig::root_certificate_file`, an env-gated Pebble integration test, and
+  combined HTTP/2 WebSocket permessage-deflate coverage.
+- [ADR 0034](docs/adr/0034-release-followup-hardening.md).
+
+### Changed
+
+- Request-limit documentation, the streaming upload example, TCP/TLS docs, and
+  the limitations list now reflect the new convenience surfaces.
+
+### Not changed
+
+- Automatic selection among multiple response representations, generated-client
+  support for XML/YAML/MessagePack, automatic ACME renewal/account storage,
+  OCSP/file watching, external HTTP/3 conformance, and dedicated-host
+  performance evidence remain explicitly out of scope.
+
 ## Unreleased — framework gap closure
 
 ### Added

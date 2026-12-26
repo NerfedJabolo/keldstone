@@ -384,6 +384,21 @@ mod openapi_tests {
         app.get("/escaped")
             .handle_raw(OpenApiDocs::swagger_ui("/spec?x=</script>"))
             .unwrap();
+        app.get("/hardened")
+            .handle_raw(
+                OpenApiDocs::swagger_ui_with_assets(
+                    "/openapi.json",
+                    "https://assets.example/swagger.css",
+                    "https://assets.example/swagger.js",
+                )
+                .style_integrity("sha384-style")
+                .script_integrity("sha384-script")
+                .nonce("nonce-123"),
+            )
+            .unwrap();
+        app.get("/hardened-self")
+            .handle_raw(OpenApiDocs::new("/openapi.json").nonce("nonce-456"))
+            .unwrap();
         let server = TestServer::start(app).await;
 
         let response = support::send(server.addr, "GET", "/scalar", &[], b"").await;
@@ -410,6 +425,21 @@ mod openapi_tests {
         let response = support::send(server.addr, "GET", "/escaped", &[], b"").await;
         let html = String::from_utf8(response.body).unwrap();
         assert!(html.contains("url: \"/spec?x=\\u003c/script>\""));
+
+        let response = support::send(server.addr, "GET", "/hardened", &[], b"").await;
+        let html = String::from_utf8(response.body).unwrap();
+        assert!(html.contains(
+            "href=\"https://assets.example/swagger.css\" integrity=\"sha384-style\" crossorigin=\"anonymous\""
+        ));
+        assert!(html.contains(
+            "src=\"https://assets.example/swagger.js\" integrity=\"sha384-script\" crossorigin=\"anonymous\" nonce=\"nonce-123\""
+        ));
+        assert!(html.contains("<script nonce=\"nonce-123\">window.ui = SwaggerUIBundle"));
+
+        let response = support::send(server.addr, "GET", "/hardened-self", &[], b"").await;
+        let html = String::from_utf8(response.body).unwrap();
+        assert!(html.contains("<style nonce=\"nonce-456\">"));
+        assert!(html.contains("<script nonce=\"nonce-456\">"));
         server.stop().await;
     }
 

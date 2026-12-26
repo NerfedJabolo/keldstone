@@ -14,7 +14,7 @@ Usage:
   rustify dev [--bin <name>] [-- <app args...>]
   rustify routes [manifest.json]
   rustify openapi [input.json] [--out openapi.json]
-  rustify client [manifest.json] [output.ts]
+  rustify client [--manifest-v3] [manifest.json] [output.ts]
 
 Commands:
   new       Create a starter project (api, web, or full template)
@@ -24,8 +24,10 @@ Commands:
   client    Generate a TypeScript client with `rustify-client-gen`
 
 When a manifest/OpenAPI input is omitted, the CLI checks for a project
-`src/bin/export.rs` exporter (it must support `--manifest` and `--openapi`) and
-then for `contract-manifest.json` / `openapi.json` in the current directory.
+`src/bin/export.rs` exporter (it must support `--manifest`, `--manifest-v3`, and
+`--openapi`) and then for `contract-manifest.json` / `openapi.json` in the
+current directory. `client --manifest-v3` asks the exporter for the v3 manifest
+with multipart file fields; the default remains v2.
 ";
 
 const API_FILES: &[(&str, &str)] = &[
@@ -355,26 +357,46 @@ fn cmd_openapi(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_client(args: &[String]) -> Result<(), String> {
-    if args
+fn parse_client_args(args: &[String]) -> Result<(bool, Option<String>, Option<String>), String> {
+    let manifest_v3 = args.iter().any(|argument| argument == "--manifest-v3");
+    let positional = args
+        .iter()
+        .filter(|argument| argument.as_str() != "--manifest-v3")
+        .cloned()
+        .collect::<Vec<_>>();
+    if positional
         .iter()
         .any(|argument| argument == "-h" || argument == "--help")
     {
-        return Err("usage: rustify client [manifest.json] [output.ts]".to_owned());
+        return Err("usage: rustify client [--manifest-v3] [manifest.json] [output.ts]".to_owned());
     }
-    let (manifest, output) = match args {
+    let (manifest, output) = match positional.as_slice() {
         [] => (None, None),
         [one] if one.ends_with(".ts") => (None, Some(one.clone())),
         [one] => (Some(one.clone()), None),
         [manifest, output] => (Some(manifest.clone()), Some(output.clone())),
-        _ => return Err("usage: rustify client [manifest.json] [output.ts]".to_owned()),
+        _ => {
+            return Err(
+                "usage: rustify client [--manifest-v3] [manifest.json] [output.ts]".to_owned(),
+            );
+        }
     };
+    Ok((manifest_v3, manifest, output))
+}
+
+fn cmd_client(args: &[String]) -> Result<(), String> {
+    let (manifest_v3, manifest, output) = parse_client_args(args)?;
 
     let mut temporary = None;
     let manifest = match manifest {
         Some(path) => PathBuf::from(path),
         None if has_export_bin() => {
-            let bytes = run_export("--manifest")?;
+            let flag = if manifest_v3 {
+                "--manifest-v3"
+            } else {
+                "--manifest"
+            };
+            let bytes = run_export(flag)?;
             let temp = TemporaryFile::write(&bytes)?;
             let path = temp.path.clone();
             temporary = Some(temp);
@@ -632,7 +654,9 @@ mod tests {
         assert!(lib.contains("pub fn app() -> App<()>"));
         let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
         assert!(main.contains("demo_api::app()"));
+        let export = fs::read_to_string(target.join("src/bin/export.rs")).unwrap();
         assert!(target.join("src/bin/export.rs").exists());
+        assert!(export.contains("--manifest-v3"));
         fs::remove_dir_all(target).unwrap();
     }
 
@@ -667,6 +691,22 @@ mod tests {
         assert!(validate_package_name("1bad").is_err());
         assert!(validate_package_name("bad name").is_err());
         assert!(validate_package_name("good-name").is_ok());
+    }
+
+    #[test]
+    fn client_flag_parses_manifest_v3_and_positional_arguments() {
+        let (v3, manifest, output) =
+            parse_client_args(&["--manifest-v3".to_owned(), "out.ts".to_owned()]).unwrap();
+        assert!(v3);
+        assert_eq!(manifest, None);
+        assert_eq!(output.as_deref(), Some("out.ts"));
+
+        let (v3, manifest, output) =
+            parse_client_args(&["manifest.json".to_owned(), "client.ts".to_owned()]).unwrap();
+        assert!(!v3);
+        assert_eq!(manifest.as_deref(), Some("manifest.json"));
+        assert_eq!(output.as_deref(), Some("client.ts"));
+        assert!(parse_client_args(&["--help".to_owned()]).is_err());
     }
 
     #[test]

@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
@@ -37,6 +38,7 @@ pub struct AcmeConfig {
     contacts: Vec<String>,
     terms_of_service_agreed: bool,
     account_credentials_json: Option<String>,
+    root_certificate_file: Option<PathBuf>,
 }
 
 impl fmt::Debug for AcmeConfig {
@@ -51,6 +53,7 @@ impl fmt::Debug for AcmeConfig {
                 "account_credentials_json",
                 &self.account_credentials_json.as_ref().map(|_| "<redacted>"),
             )
+            .field("root_certificate_file", &self.root_certificate_file)
             .finish()
     }
 }
@@ -72,6 +75,7 @@ impl AcmeConfig {
             contacts: Vec::new(),
             terms_of_service_agreed: false,
             account_credentials_json: None,
+            root_certificate_file: None,
         }
     }
 
@@ -95,6 +99,15 @@ impl AcmeConfig {
     /// Record whether the application accepts the ACME provider's terms.
     pub fn terms_of_service_agreed(mut self, agreed: bool) -> Self {
         self.terms_of_service_agreed = agreed;
+        self
+    }
+
+    /// Trust a custom ACME directory root certificate from a PEM file.
+    ///
+    /// This is useful for private ACME deployments and the Pebble test CA.
+    /// Public ACME providers should use the platform trust store instead.
+    pub fn root_certificate_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.root_certificate_file = Some(path.into());
         self
     }
 
@@ -331,8 +344,12 @@ impl Acme {
         if let Some(json) = &self.config.account_credentials_json {
             let credentials: AccountCredentials = serde_json::from_str(json)
                 .map_err(|error| AcmeError::Credentials(error.to_string()))?;
-            let account = Account::builder()
-                .map_err(AcmeError::Client)?
+            let builder = match &self.config.root_certificate_file {
+                Some(path) => Account::builder_with_root(path),
+                None => Account::builder(),
+            }
+            .map_err(AcmeError::Client)?;
+            let account = builder
                 .from_credentials(credentials)
                 .await
                 .map_err(AcmeError::Client)?;
@@ -349,8 +366,12 @@ impl Acme {
             terms_of_service_agreed: true,
             only_return_existing: false,
         };
-        let (account, credentials) = Account::builder()
-            .map_err(AcmeError::Client)?
+        let builder = match &self.config.root_certificate_file {
+            Some(path) => Account::builder_with_root(path),
+            None => Account::builder(),
+        }
+        .map_err(AcmeError::Client)?;
+        let (account, credentials) = builder
             .create(&new_account, self.config.directory_url.clone(), None)
             .await
             .map_err(AcmeError::Client)?;

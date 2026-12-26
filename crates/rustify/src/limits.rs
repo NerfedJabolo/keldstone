@@ -218,6 +218,9 @@ where
                     "request body exceeds the configured limit",
                 );
             }
+            if let Some(stream) = request.body_stream() {
+                stream.set_byte_limit(self.max_bytes).await;
+            }
             next.run(ctx).await
         })
     }

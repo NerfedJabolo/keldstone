@@ -4,9 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::StatusCode;
-use rcgen::{CertifiedKey, generate_simple_self_signed};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, CertifiedKey, ExtendedKeyUsagePurpose,
+    IsCa, KeyPair, KeyUsagePurpose, generate_simple_self_signed,
+};
 use rustify::{App, Ctx, Input, RawCtx, Response, ServerConfig, TlsConfig, TransportConfig};
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -48,6 +51,64 @@ fn client_config(cert_der: CertificateDer<'static>) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(cert_der).expect("trust test certificate");
     let mut config = builder.with_root_certificates(roots).with_no_client_auth();
+    config.alpn_protocols = vec![ALPN_H1.to_vec()];
+    Arc::new(config)
+}
+
+fn mtls_pki() -> (
+    String,
+    String,
+    String,
+    CertificateDer<'static>,
+    CertificateDer<'static>,
+    PrivateKeyDer<'static>,
+) {
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    let ca = CertifiedIssuer::self_signed(ca_params, KeyPair::generate().unwrap()).unwrap();
+
+    let mut server_params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    server_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let server_key = KeyPair::generate().unwrap();
+    let server_cert = server_params.signed_by(&server_key, &ca).unwrap();
+
+    let mut client_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    let client_key = KeyPair::generate().unwrap();
+    let client_cert = client_params.signed_by(&client_key, &ca).unwrap();
+
+    (
+        server_cert.pem(),
+        server_key.serialize_pem(),
+        ca.as_ref().pem(),
+        ca.as_ref().der().clone(),
+        client_cert.der().clone(),
+        PrivateKeyDer::Pkcs8(client_key.serialize_der().into()),
+    )
+}
+
+fn client_config_with_ca(
+    ca: CertificateDer<'static>,
+    client_identity: Option<(CertificateDer<'static>, PrivateKeyDer<'static>)>,
+) -> Arc<ClientConfig> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("rustls client protocol versions");
+    let mut roots = RootCertStore::empty();
+    roots.add(ca).expect("trust test CA");
+    let mut config = match client_identity {
+        Some((cert, key)) => builder
+            .with_root_certificates(roots)
+            .with_client_auth_cert(vec![cert], key)
+            .expect("valid client identity"),
+        None => builder.with_root_certificates(roots).with_no_client_auth(),
+    };
     config.alpn_protocols = vec![ALPN_H1.to_vec()];
     Arc::new(config)
 }
@@ -204,4 +265,56 @@ mod websocket_tls_tests {
             .expect("server task panicked");
         result.expect("server returned an io error");
     }
+}
+
+#[tokio::test]
+async fn mtls_requires_a_client_certificate_and_accepts_the_trusted_ca() {
+    let (cert_pem, key_pem, ca_pem, ca_der, client_cert, client_key) = mtls_pki();
+    let tls = TlsConfig::from_pem_with_client_ca(
+        cert_pem.as_bytes(),
+        key_pem.as_bytes(),
+        ca_pem.as_bytes(),
+    )
+    .expect("load mTLS configuration");
+    let transport = TransportConfig::new().tls(tls);
+    let mut app = App::new(());
+    app.get("/scheme").handle_raw(scheme).unwrap();
+    let (server, handle) = app
+        .bind_transport("127.0.0.1:0", ServerConfig::default(), transport)
+        .await
+        .unwrap();
+    let addr = handle.local_addr();
+    let server_task = tokio::spawn(server.serve());
+
+    let unauthenticated = client_config_with_ca(ca_der.clone(), None);
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let connector = TlsConnector::from(unauthenticated);
+    let server_name = ServerName::try_from("localhost").unwrap();
+    let attempt = timeout(IO_TIMEOUT, connector.connect(server_name, tcp))
+        .await
+        .expect("mTLS rejection timed out");
+    if let Ok(mut stream) = attempt {
+        stream
+            .write_all(b"GET /scheme HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        let read = timeout(IO_TIMEOUT, stream.read_to_end(&mut response)).await;
+        assert!(
+            read.is_err() || !String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"),
+            "server accepted a client without a certificate"
+        );
+    }
+
+    let authenticated = client_config_with_ca(ca_der, Some((client_cert, client_key)));
+    let mut tls = connect_tls(addr, authenticated).await;
+    tls.write_all(b"GET /scheme HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, body) = read_response(&mut tls).await;
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head:?}");
+    assert_eq!(body, b"https");
+    drop(tls);
+    handle.shutdown();
+    let _ = timeout(IO_TIMEOUT, server_task).await;
 }
