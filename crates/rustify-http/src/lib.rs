@@ -41,7 +41,7 @@ mod upgrade;
 pub use bytes::Bytes;
 pub use config::{Limits, ServerConfig, Timeouts};
 pub use error::{ProtocolError, ProtocolErrorKind};
-pub use headers::{Header, RequestHeaders, RequestHeadersIter};
+pub use headers::{Header, RequestHeaderBuffer, RequestHeaders, RequestHeadersIter};
 #[cfg(feature = "http2")]
 pub use http2::Http2Config;
 #[cfg(feature = "http3")]

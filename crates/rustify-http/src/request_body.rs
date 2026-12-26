@@ -60,7 +60,11 @@ impl fmt::Debug for RequestBody {
 }
 
 impl RequestBody {
-    pub(crate) fn from_receiver(receiver: mpsc::Receiver<Result<Bytes, RequestBodyError>>) -> Self {
+    /// Create a body handle from a bounded engine channel.
+    ///
+    /// This is used by transports and opt-in body transformations that already
+    /// own a streaming source. Clones share the same chunk sequence.
+    pub fn from_receiver(receiver: mpsc::Receiver<Result<Bytes, RequestBodyError>>) -> Self {
         Self {
             receiver: Arc::new(Mutex::new(receiver)),
         }

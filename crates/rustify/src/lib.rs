@@ -66,6 +66,8 @@ mod contract;
 pub mod cookies;
 #[cfg(feature = "csrf")]
 pub mod csrf;
+#[cfg(feature = "request-decompression")]
+mod decompression;
 pub mod error;
 pub mod extensions;
 mod fields;
@@ -116,6 +118,8 @@ pub use context::Ctx;
 pub use cookies::{CookieJar, CookieJarError, CookieManager};
 #[cfg(feature = "csrf")]
 pub use csrf::{Csrf, CsrfToken};
+#[cfg(feature = "request-decompression")]
+pub use decompression::RequestDecompressionConfig;
 pub use error::{ErrorContext, ErrorHook};
 pub use extensions::Extensions;
 pub use guard::{Guard, GuardFuture, GuardResult};
@@ -131,7 +135,10 @@ pub use manifest::{
 };
 #[cfg(feature = "metrics")]
 pub use metrics::Metrics;
-pub use middleware::{CompressionConfig, CorsConfig, RequestId, RequestIdConfig, TracingConfig};
+pub use middleware::{
+    CompressionConfig, ContentEncoding, CorsConfig, DecodedContentEncoding, RequestId,
+    RequestIdConfig, TracingConfig,
+};
 #[cfg(feature = "multipart")]
 pub use multipart::{
     MultipartError, MultipartField, MultipartForm, MultipartLimits, Upload, UploadData,

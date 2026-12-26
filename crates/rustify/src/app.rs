@@ -21,6 +21,8 @@ use rustify_http::{
 use tracing::Instrument;
 
 use crate::cancellation::{CancellationToken, cancel_streaming_response_on_drop};
+#[cfg(feature = "request-decompression")]
+use crate::decompression::RequestDecompressionConfig;
 use crate::error::{ErrorContext, ErrorHook};
 use crate::fields::RequestFieldSource;
 use crate::layer::{Middleware, NextHttp, RequestContext, RouteInfo};
@@ -31,8 +33,8 @@ use crate::manifest::{
 #[cfg(feature = "metrics")]
 use crate::metrics::Metrics;
 use crate::middleware::{
-    CompressionConfig, CorsConfig, RequestId, RequestIdConfig, TracingConfig, compress_response,
-    request_accepts_gzip,
+    AcceptedEncodings, CompressionConfig, ContentEncoding, CorsConfig, DecodedContentEncoding,
+    RequestId, RequestIdConfig, TracingConfig, compress_response,
 };
 #[cfg(feature = "openapi")]
 use crate::openapi::{OpenApi, OpenApiError, OpenApiInfo};
@@ -397,6 +399,8 @@ pub struct App<S> {
     request_id: Option<RequestIdConfig>,
     cors: Option<CorsConfig>,
     compression: Option<CompressionConfig>,
+    #[cfg(feature = "request-decompression")]
+    request_decompression: Option<RequestDecompressionConfig>,
     tracing: Option<TracingConfig>,
     cancellation: bool,
     #[cfg(feature = "metrics")]
@@ -418,6 +422,8 @@ impl<S> App<S> {
             request_id: None,
             cors: None,
             compression: None,
+            #[cfg(feature = "request-decompression")]
+            request_decompression: None,
             tracing: None,
             cancellation: false,
             #[cfg(feature = "metrics")]
@@ -460,6 +466,13 @@ impl<S> App<S> {
     /// Enable gzip compression for complete buffered responses.
     pub fn with_compression(mut self, config: CompressionConfig) -> Self {
         self.compression = Some(config);
+        self
+    }
+
+    /// Decode request bodies carrying a configured `Content-Encoding`.
+    #[cfg(feature = "request-decompression")]
+    pub fn with_request_decompression(mut self, config: RequestDecompressionConfig) -> Self {
+        self.request_decompression = Some(config);
         self
     }
 
@@ -684,18 +697,76 @@ impl<S> App<S> {
     where
         S: Send + Sync + 'static,
     {
+        #[cfg(feature = "request-decompression")]
+        if let Some(config) = &self.request_decompression {
+            return self.dispatch_decompressed(request, config).await;
+        }
+        self.dispatch_inner(request, None).await
+    }
+
+    #[cfg(feature = "request-decompression")]
+    async fn dispatch_decompressed<'a>(
+        &'a self,
+        request: Request<'a>,
+        config: &RequestDecompressionConfig,
+    ) -> Response
+    where
+        S: Send + Sync + 'static,
+    {
+        let encoding = match crate::decompression::resolve_encoding(&request, config) {
+            Ok(Some(encoding)) => encoding,
+            Ok(None) => return self.dispatch_inner(request, None).await,
+            Err(error) => return error.into_response(),
+        };
+        let headers = crate::decompression::filtered_headers(&request);
+        if let Some(source) = request.body_stream().cloned() {
+            let (body, task) = crate::decompression::spawn_stream_decode(
+                source,
+                encoding,
+                config.max_body_bytes_limit(),
+            );
+            let response = {
+                let decoded = request.with_body_stream_and_headers(&body, &headers);
+                self.dispatch_inner(decoded, Some(encoding)).await
+            };
+            task.abort();
+            response
+        } else {
+            let body = match crate::decompression::decode_buffered(
+                request.body(),
+                encoding,
+                config.max_body_bytes_limit(),
+            )
+            .await
+            {
+                Ok(body) => body,
+                Err(error) => return error.into_response(),
+            };
+            let decoded = request.with_body_and_headers(&body, &headers);
+            self.dispatch_inner(decoded, Some(encoding)).await
+        }
+    }
+
+    async fn dispatch_inner<'a>(
+        &'a self,
+        request: Request<'a>,
+        decoded_encoding: Option<ContentEncoding>,
+    ) -> Response
+    where
+        S: Send + Sync + 'static,
+    {
         if let Some(body) = request.body_stream()
             && !self.endpoint_streams_request_body(request)
         {
             return match body.read_to_end().await {
                 Ok(bytes) => {
                     let buffered = request.with_body(&bytes);
-                    self.dispatch_buffered(buffered).await
+                    self.dispatch_buffered(buffered, decoded_encoding).await
                 }
                 Err(error) => request_body_error_response(error),
             };
         }
-        self.dispatch_buffered(request).await
+        self.dispatch_buffered(request, decoded_encoding).await
     }
 
     fn endpoint_streams_request_body(&self, request: Request<'_>) -> bool {
@@ -716,7 +787,11 @@ impl<S> App<S> {
         )
     }
 
-    async fn dispatch_buffered<'a>(&'a self, request: Request<'a>) -> Response
+    async fn dispatch_buffered<'a>(
+        &'a self,
+        request: Request<'a>,
+        decoded_encoding: Option<ContentEncoding>,
+    ) -> Response
     where
         S: Send + Sync + 'static,
     {
@@ -757,6 +832,9 @@ impl<S> App<S> {
         if let Some(request_id) = &request_id {
             extensions.insert(RequestId::new(request_id.clone()));
         }
+        if let Some(encoding) = decoded_encoding {
+            extensions.insert(DecodedContentEncoding(encoding));
+        }
 
         let request_snapshot = request;
         let preflight = self
@@ -770,11 +848,13 @@ impl<S> App<S> {
                 .as_ref()
                 .and_then(|cors| cors.actual_plan(&request))
         };
-        let accepts_gzip = preflight.is_none()
-            && self
-                .compression
+        let accepted_encodings = if preflight.is_none() {
+            self.compression
                 .as_ref()
-                .is_some_and(|_| request_accepts_gzip(&request));
+                .map(|_| AcceptedEncodings::from_request(&request))
+        } else {
+            None
+        };
 
         let trace_span = trace.as_ref().map(|trace| trace.span.clone());
         let pipeline = AssertUnwindSafe(async move {
@@ -829,7 +909,7 @@ impl<S> App<S> {
             plan.apply(&mut response);
         }
         if let Some(compression) = &self.compression {
-            compress_response(&mut response, accepts_gzip, compression);
+            compress_response(&mut response, accepted_encodings.as_ref(), compression).await;
         }
         self.apply_request_id(&mut response, request_id.as_deref());
         if let Some(token) = cancellation {

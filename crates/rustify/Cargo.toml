@@ -13,6 +13,9 @@ http2 = ["rustify-http/http2"]
 http3 = ["tls", "http2", "rustify-http/http3"]
 testing = ["rustify-http/testing"]
 validation = ["dep:garde", "dep:regex"]
+compression-brotli = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/brotli"]
+compression-zstd = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/zstd"]
+request-decompression = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/gzip", "async-compression/zlib"]
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
 cookies = ["cookie/signed"]
 sessions = ["cookies"]
@@ -46,11 +49,15 @@ batteries = [
     "http2",
     "http3",
     "validation",
+    "compression-brotli",
+    "compression-zstd",
+    "request-decompression",
     "testing",
 ]
 
 [dependencies]
 base64 = { workspace = true, optional = true }
+async-compression = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 cookie.workspace = true
 flate2.workspace = true
@@ -71,10 +78,12 @@ serde_json.workspace = true
 subtle = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.28", optional = true }
+tokio-util = { workspace = true, optional = true, features = ["io"] }
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+brotli = "9"
 bytes.workspace = true
 h3.workspace = true
 h3-quinn.workspace = true
@@ -84,6 +93,7 @@ rcgen.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+zstd = { version = "0.14", default-features = false }
 
 [[example]]
 name = "tls_http2"

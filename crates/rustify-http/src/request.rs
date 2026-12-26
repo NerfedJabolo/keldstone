@@ -253,6 +253,62 @@ impl<'a> Request<'a> {
         }
     }
 
+    /// Return a request with a replaced buffered body and owned header view.
+    pub fn with_body_and_headers<'b>(
+        &self,
+        body: &'b [u8],
+        headers: &'b crate::headers::RequestHeaderBuffer,
+    ) -> Request<'b>
+    where
+        'a: 'b,
+    {
+        Request {
+            head: RequestHead::new(
+                self.head.method,
+                self.head.version,
+                self.head.scheme,
+                self.head.target_kind,
+                headers.buffer(),
+                headers.spans(),
+                self.head.raw_target,
+                self.head.path,
+                self.head.query,
+                self.head.authority,
+            ),
+            body,
+            body_stream: None,
+            peer_addr: self.peer_addr,
+        }
+    }
+
+    /// Return a request with a replaced streamed body and owned header view.
+    pub fn with_body_stream_and_headers<'b>(
+        &self,
+        body_stream: &'b RequestBody,
+        headers: &'b crate::headers::RequestHeaderBuffer,
+    ) -> Request<'b>
+    where
+        'a: 'b,
+    {
+        Request {
+            head: RequestHead::new(
+                self.head.method,
+                self.head.version,
+                self.head.scheme,
+                self.head.target_kind,
+                headers.buffer(),
+                headers.spans(),
+                self.head.raw_target,
+                self.head.path,
+                self.head.query,
+                self.head.authority,
+            ),
+            body: &[],
+            body_stream: Some(body_stream),
+            peer_addr: self.peer_addr,
+        }
+    }
+
     /// The peer address of the connection, when it has one.
     pub fn peer_addr(&self) -> Option<SocketAddr> {
         self.peer_addr

@@ -2,6 +2,8 @@
 
 use std::net::Ipv6Addr;
 
+use http::HeaderMap;
+
 /// A byte range inside either the current request buffer or the parser's
 /// response-header scratch space.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42,6 +44,46 @@ impl Span {
 pub(crate) struct HeaderSpan {
     pub(crate) name: Span,
     pub(crate) value: Span,
+}
+
+/// Owned request-header storage used when the semantic request is transformed.
+///
+/// The default request path borrows headers from the connection buffer. This
+/// type provides the same header view from an owned byte buffer for opt-in
+/// transformations such as request decompression.
+#[derive(Debug, Clone, Default)]
+pub struct RequestHeaderBuffer {
+    buffer: Vec<u8>,
+    spans: Vec<HeaderSpan>,
+}
+
+impl RequestHeaderBuffer {
+    /// Build a header view from a validated header map.
+    pub fn from_header_map(headers: &HeaderMap) -> Self {
+        let mut buffer = Vec::new();
+        let mut spans = Vec::with_capacity(headers.len());
+        for (name, value) in headers {
+            let name_start = buffer.len();
+            buffer.extend_from_slice(name.as_str().as_bytes());
+            let name_end = buffer.len();
+            let value_start = buffer.len();
+            buffer.extend_from_slice(value.as_bytes());
+            let value_end = buffer.len();
+            spans.push(HeaderSpan {
+                name: Span::new(name_start, name_end),
+                value: Span::new(value_start, value_end),
+            });
+        }
+        Self { buffer, spans }
+    }
+
+    pub(crate) fn buffer(&self) -> &[u8] {
+        &self.buffer
+    }
+
+    pub(crate) fn spans(&self) -> &[HeaderSpan] {
+        &self.spans
+    }
 }
 
 /// A borrowed request header.

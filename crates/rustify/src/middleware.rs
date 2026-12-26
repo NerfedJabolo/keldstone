@@ -10,12 +10,16 @@ use std::io::Write;
 use std::time::Duration;
 
 use flate2::Compression as GzipLevel;
-use flate2::write::GzEncoder;
+use flate2::write::{GzEncoder, ZlibEncoder};
 use futures_util::StreamExt;
 use futures_util::stream;
 use http::header::{self, HeaderName, HeaderValue};
 use http::{Method, StatusCode};
 use rustify_http::{Request, Response, ResponseBody};
+#[cfg(any(feature = "compression-brotli", feature = "compression-zstd"))]
+use tokio::io::AsyncReadExt;
+#[cfg(any(feature = "compression-brotli", feature = "compression-zstd"))]
+use tokio_util::io::{ReaderStream, StreamReader};
 use uuid::Uuid;
 
 const DEFAULT_REQUEST_ID_HEADER: &str = "x-request-id";
@@ -39,6 +43,44 @@ const VARY_PREFLIGHT: HeaderValue = HeaderValue::from_static(
 );
 const WILDCARD_VALUE: HeaderValue = HeaderValue::from_static("*");
 const VALUE_TRUE: HeaderValue = HeaderValue::from_static("true");
+
+/// HTTP content-coding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentEncoding {
+    /// gzip coding.
+    Gzip,
+    /// zlib-wrapped "deflate" coding.
+    Deflate,
+    /// Brotli coding.
+    Brotli,
+    /// Zstandard coding.
+    Zstd,
+}
+
+impl ContentEncoding {
+    /// The wire token for this content coding.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Gzip => "gzip",
+            Self::Deflate => "deflate",
+            Self::Brotli => "br",
+            Self::Zstd => "zstd",
+        }
+    }
+
+    /// Whether this build includes the codec for this content coding.
+    pub const fn is_available(self) -> bool {
+        match self {
+            Self::Gzip | Self::Deflate => true,
+            Self::Brotli => cfg!(feature = "compression-brotli"),
+            Self::Zstd => cfg!(feature = "compression-zstd"),
+        }
+    }
+}
+
+/// Records that the framework decoded a request body before dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecodedContentEncoding(pub ContentEncoding);
 
 /// Request-id generation and response-header configuration.
 ///
@@ -470,7 +512,11 @@ fn is_visible_ascii(value: &[u8]) -> bool {
 #[derive(Debug, Clone)]
 pub struct CompressionConfig {
     min_size: usize,
-    level: u32,
+    gzip_level: u32,
+    deflate_level: u32,
+    brotli_quality: u32,
+    zstd_level: i32,
+    encodings: Vec<ContentEncoding>,
     streaming: bool,
 }
 
@@ -485,7 +531,11 @@ impl CompressionConfig {
     pub fn new() -> Self {
         Self {
             min_size: 1024,
-            level: 6,
+            gzip_level: 6,
+            deflate_level: 6,
+            brotli_quality: 4,
+            zstd_level: 3,
+            encodings: vec![ContentEncoding::Gzip],
             streaming: false,
         }
     }
@@ -498,7 +548,48 @@ impl CompressionConfig {
 
     /// Set the gzip level, clamped to 0–9.
     pub fn level(mut self, level: u32) -> Self {
-        self.level = level.min(9);
+        self.gzip_level = level.min(9);
+        self
+    }
+
+    /// Set the gzip level, clamped to 0–9.
+    pub fn gzip_level(mut self, level: u32) -> Self {
+        self.gzip_level = level.min(9);
+        self
+    }
+
+    /// Set the deflate/zlib level, clamped to 0–9.
+    pub fn deflate_level(mut self, level: u32) -> Self {
+        self.deflate_level = level.min(9);
+        self
+    }
+
+    /// Set the Brotli quality, clamped to 0–11.
+    pub fn brotli_quality(mut self, quality: u32) -> Self {
+        self.brotli_quality = quality.min(11);
+        self
+    }
+
+    /// Set the Zstandard compression level.
+    pub fn zstd_level(mut self, level: i32) -> Self {
+        self.zstd_level = level.clamp(-7, 22);
+        self
+    }
+
+    /// Select response content codings in server preference order.
+    ///
+    /// An empty list disables response compression. Codecs not compiled into
+    /// this build are skipped for negotiation.
+    pub fn encodings<I>(mut self, encodings: I) -> Self
+    where
+        I: IntoIterator<Item = ContentEncoding>,
+    {
+        self.encodings.clear();
+        for encoding in encodings {
+            if !self.encodings.contains(&encoding) {
+                self.encodings.push(encoding);
+            }
+        }
         self
     }
 
@@ -526,53 +617,86 @@ impl TracingConfig {
     }
 }
 
-pub(crate) fn request_accepts_gzip(request: &Request<'_>) -> bool {
-    let mut gzip = None;
-    let mut wildcard = None;
-    for header in request
-        .headers()
-        .iter()
-        .filter(|header| header.name_eq_ignore_ascii_case("accept-encoding"))
-    {
-        let Ok(text) = std::str::from_utf8(header.value) else {
-            continue;
-        };
-        for item in text.split(',') {
-            let mut parts = item.split(';');
-            let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-            if coding.is_empty() {
-                continue;
-            }
-            let mut quality = 1.0_f32;
-            for parameter in parts {
-                let parameter = parameter.trim();
-                if let Some(value) = parameter
-                    .strip_prefix("q=")
-                    .or_else(|| parameter.strip_prefix("Q="))
-                {
-                    quality = value
-                        .trim()
-                        .parse::<f32>()
-                        .ok()
-                        .filter(|quality| quality.is_finite())
-                        .unwrap_or(0.0)
-                        .clamp(0.0, 1.0);
-                }
-            }
-            let accepted = quality > 0.0;
-            match coding.as_str() {
-                "gzip" => gzip = Some(gzip.unwrap_or(false) || accepted),
-                "*" => wildcard = Some(wildcard.unwrap_or(false) || accepted),
-                _ => {}
-            }
-        }
-    }
-    gzip.unwrap_or_else(|| wildcard.unwrap_or(false))
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct AcceptedEncodings {
+    gzip: Option<f32>,
+    deflate: Option<f32>,
+    brotli: Option<f32>,
+    zstd: Option<f32>,
+    wildcard: Option<f32>,
 }
 
-pub(crate) fn compress_response(
+impl AcceptedEncodings {
+    pub(crate) fn from_request(request: &Request<'_>) -> Self {
+        let mut accepted = Self::default();
+        for header in request
+            .headers()
+            .iter()
+            .filter(|header| header.name_eq_ignore_ascii_case("accept-encoding"))
+        {
+            let Ok(text) = std::str::from_utf8(header.value) else {
+                continue;
+            };
+            for item in text.split(',') {
+                let mut parts = item.split(';');
+                let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+                if coding.is_empty() {
+                    continue;
+                }
+                let mut quality = 1.0_f32;
+                for parameter in parts {
+                    let parameter = parameter.trim();
+                    if let Some(value) = parameter
+                        .strip_prefix("q=")
+                        .or_else(|| parameter.strip_prefix("Q="))
+                    {
+                        quality = value
+                            .trim()
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|quality| quality.is_finite())
+                            .unwrap_or(0.0)
+                            .clamp(0.0, 1.0);
+                    }
+                }
+                let slot = match coding.as_str() {
+                    "gzip" => Some(&mut accepted.gzip),
+                    "deflate" => Some(&mut accepted.deflate),
+                    "br" => Some(&mut accepted.brotli),
+                    "zstd" => Some(&mut accepted.zstd),
+                    "*" => Some(&mut accepted.wildcard),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    *slot = Some(slot.map_or(quality, |previous| previous.max(quality)));
+                }
+            }
+        }
+        accepted
+    }
+
+    fn quality(&self, encoding: ContentEncoding) -> f32 {
+        let explicit = match encoding {
+            ContentEncoding::Gzip => self.gzip,
+            ContentEncoding::Deflate => self.deflate,
+            ContentEncoding::Brotli => self.brotli,
+            ContentEncoding::Zstd => self.zstd,
+        };
+        explicit.or(self.wildcard).unwrap_or(0.0)
+    }
+
+    fn select(&self, config: &CompressionConfig) -> Option<ContentEncoding> {
+        config
+            .encodings
+            .iter()
+            .copied()
+            .find(|encoding| encoding.is_available() && self.quality(*encoding) > 0.0)
+    }
+}
+
+pub(crate) async fn compress_response(
     response: &mut Response,
-    accepts_gzip: bool,
+    accepted: Option<&AcceptedEncodings>,
     config: &CompressionConfig,
 ) {
     if response.status().is_informational()
@@ -589,6 +713,10 @@ pub(crate) fn compress_response(
     if !content_type_compressible(response.headers().get(&header::CONTENT_TYPE)) {
         return;
     }
+    if config.encodings.is_empty() {
+        return;
+    }
+    let encoding = accepted.and_then(|accepted| accepted.select(config));
     let ResponseBody::Full(body) = response.body() else {
         if config.streaming
             && matches!(response.body(), ResponseBody::Stream(_))
@@ -597,9 +725,9 @@ pub(crate) fn compress_response(
             response
                 .headers_mut()
                 .append(header::VARY, VARY_COMPRESSION);
-            if !accepts_gzip {
+            let Some(encoding) = encoding else {
                 return;
-            }
+            };
             let ResponseBody::Stream(stream_body) =
                 std::mem::replace(response.body_mut(), ResponseBody::Empty)
             else {
@@ -609,8 +737,9 @@ pub(crate) fn compress_response(
             response.clear_content_length_hint();
             response
                 .headers_mut()
-                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-            *response.body_mut() = ResponseBody::stream(gzip_stream(stream_body, config.level));
+                .insert(header::CONTENT_ENCODING, encoding_header(encoding));
+            *response.body_mut() =
+                ResponseBody::stream(compressed_stream(stream_body, encoding, config));
         }
         return;
     };
@@ -624,15 +753,15 @@ pub(crate) fn compress_response(
     response
         .headers_mut()
         .append(header::VARY, VARY_COMPRESSION);
-    if !accepts_gzip {
+    let Some(encoding) = encoding else {
         return;
-    }
+    };
 
     let compressed = {
         let ResponseBody::Full(body) = response.body() else {
             return;
         };
-        let Ok(compressed) = gzip(body.as_ref(), config.level) else {
+        let Ok(compressed) = compress_bytes(body.as_ref(), encoding, config).await else {
             return;
         };
         if compressed.len() >= original_len {
@@ -643,8 +772,30 @@ pub(crate) fn compress_response(
     response.headers_mut().remove(&header::CONTENT_LENGTH);
     response
         .headers_mut()
-        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        .insert(header::CONTENT_ENCODING, encoding_header(encoding));
     *response.body_mut() = ResponseBody::full(compressed);
+}
+
+fn encoding_header(encoding: ContentEncoding) -> HeaderValue {
+    match encoding {
+        ContentEncoding::Gzip => HeaderValue::from_static("gzip"),
+        ContentEncoding::Deflate => HeaderValue::from_static("deflate"),
+        ContentEncoding::Brotli => HeaderValue::from_static("br"),
+        ContentEncoding::Zstd => HeaderValue::from_static("zstd"),
+    }
+}
+
+async fn compress_bytes(
+    body: &[u8],
+    encoding: ContentEncoding,
+    config: &CompressionConfig,
+) -> std::io::Result<Vec<u8>> {
+    match encoding {
+        ContentEncoding::Gzip => gzip(body, config.gzip_level),
+        ContentEncoding::Deflate => deflate(body, config.deflate_level),
+        ContentEncoding::Brotli => compress_brotli(body, config.brotli_quality).await,
+        ContentEncoding::Zstd => compress_zstd(body, config.zstd_level).await,
+    }
 }
 
 fn gzip(body: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
@@ -653,16 +804,113 @@ fn gzip(body: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
     encoder.finish()
 }
 
-fn gzip_stream(
+fn deflate(body: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), GzipLevel::new(level));
+    encoder.write_all(body)?;
+    encoder.finish()
+}
+
+#[cfg(feature = "compression-brotli")]
+async fn compress_brotli(body: &[u8], quality: u32) -> std::io::Result<Vec<u8>> {
+    let reader = tokio::io::BufReader::new(body);
+    let mut encoder = async_compression::tokio::bufread::BrotliEncoder::with_quality(
+        reader,
+        async_compression::Level::Precise(quality as i32),
+    );
+    let mut output = Vec::new();
+    encoder.read_to_end(&mut output).await?;
+    Ok(output)
+}
+
+#[cfg(not(feature = "compression-brotli"))]
+async fn compress_brotli(_body: &[u8], _quality: u32) -> std::io::Result<Vec<u8>> {
+    Err(unsupported_compression(ContentEncoding::Brotli))
+}
+
+#[cfg(feature = "compression-zstd")]
+async fn compress_zstd(body: &[u8], level: i32) -> std::io::Result<Vec<u8>> {
+    let reader = tokio::io::BufReader::new(body);
+    let mut encoder = async_compression::tokio::bufread::ZstdEncoder::with_quality(
+        reader,
+        async_compression::Level::Precise(level),
+    );
+    let mut output = Vec::new();
+    encoder.read_to_end(&mut output).await?;
+    Ok(output)
+}
+
+#[cfg(not(feature = "compression-zstd"))]
+async fn compress_zstd(_body: &[u8], _level: i32) -> std::io::Result<Vec<u8>> {
+    Err(unsupported_compression(ContentEncoding::Zstd))
+}
+
+fn compressed_stream(
     stream_body: rustify_http::ResponseStream,
-    level: u32,
+    encoding: ContentEncoding,
+    config: &CompressionConfig,
+) -> rustify_http::ResponseStream {
+    match encoding {
+        ContentEncoding::Gzip => {
+            sync_stream(stream_body, SyncStreamEncoder::gzip(config.gzip_level))
+        }
+        ContentEncoding::Deflate => sync_stream(
+            stream_body,
+            SyncStreamEncoder::deflate(config.deflate_level),
+        ),
+        ContentEncoding::Brotli => compressed_brotli_stream(stream_body, config.brotli_quality),
+        ContentEncoding::Zstd => compressed_zstd_stream(stream_body, config.zstd_level),
+    }
+}
+
+enum SyncStreamEncoder {
+    Gzip(GzEncoder<Vec<u8>>),
+    Deflate(ZlibEncoder<Vec<u8>>),
+}
+
+impl SyncStreamEncoder {
+    fn gzip(level: u32) -> Self {
+        Self::Gzip(GzEncoder::new(Vec::new(), GzipLevel::new(level)))
+    }
+
+    fn deflate(level: u32) -> Self {
+        Self::Deflate(ZlibEncoder::new(Vec::new(), GzipLevel::new(level)))
+    }
+
+    fn write_all(&mut self, chunk: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Gzip(encoder) => encoder.write_all(chunk),
+            Self::Deflate(encoder) => encoder.write_all(chunk),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Gzip(encoder) => encoder.flush(),
+            Self::Deflate(encoder) => encoder.flush(),
+        }
+    }
+
+    fn try_finish(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Gzip(encoder) => encoder.try_finish(),
+            Self::Deflate(encoder) => encoder.try_finish(),
+        }
+    }
+
+    fn take_output(&mut self) -> Vec<u8> {
+        match self {
+            Self::Gzip(encoder) => std::mem::take(encoder.get_mut()),
+            Self::Deflate(encoder) => std::mem::take(encoder.get_mut()),
+        }
+    }
+}
+
+fn sync_stream(
+    stream_body: rustify_http::ResponseStream,
+    encoder: SyncStreamEncoder,
 ) -> rustify_http::ResponseStream {
     Box::pin(stream::unfold(
-        (
-            stream_body,
-            GzEncoder::new(Vec::new(), GzipLevel::new(level)),
-            false,
-        ),
+        (stream_body, Some(encoder), false),
         |(mut stream_body, mut encoder, ended)| async move {
             if ended {
                 return None;
@@ -673,23 +921,32 @@ fn gzip_stream(
                         if chunk.is_empty() {
                             continue;
                         }
-                        if let Err(error) = encoder.write_all(&chunk) {
-                            return Some((Err(error), (stream_body, encoder, true)));
+                        let Some(active) = encoder.as_mut() else {
+                            return Some((
+                                Err(std::io::Error::other("compression stream missing encoder")),
+                                (stream_body, encoder, true),
+                            ));
+                        };
+                        if let Err(error) = active.write_all(&chunk) {
+                            return Some((Err(error), (stream_body, None, true)));
                         }
-                        if let Err(error) = encoder.flush() {
-                            return Some((Err(error), (stream_body, encoder, true)));
+                        if let Err(error) = active.flush() {
+                            return Some((Err(error), (stream_body, None, true)));
                         }
-                        let output = std::mem::take(encoder.get_mut());
+                        let output = active.take_output();
                         return Some((Ok(output.into()), (stream_body, encoder, false)));
                     }
                     Some(Err(error)) => {
-                        return Some((Err(error), (stream_body, encoder, true)));
+                        return Some((Err(error), (stream_body, None, true)));
                     }
                     None => {
-                        if let Err(error) = encoder.try_finish() {
+                        let Some(active) = encoder.as_mut() else {
+                            return None;
+                        };
+                        if let Err(error) = active.try_finish() {
                             return Some((Err(error), (stream_body, encoder, true)));
                         }
-                        let output = std::mem::take(encoder.get_mut());
+                        let output = active.take_output();
                         if output.is_empty() {
                             return None;
                         }
@@ -699,6 +956,66 @@ fn gzip_stream(
             }
         },
     ))
+}
+
+#[cfg(feature = "compression-brotli")]
+fn compressed_brotli_stream(
+    stream_body: rustify_http::ResponseStream,
+    quality: u32,
+) -> rustify_http::ResponseStream {
+    let reader = StreamReader::new(stream_body);
+    let encoder = async_compression::tokio::bufread::BrotliEncoder::with_quality(
+        reader,
+        async_compression::Level::Precise(quality as i32),
+    );
+    Box::pin(ReaderStream::new(encoder))
+}
+
+#[cfg(not(feature = "compression-brotli"))]
+fn compressed_brotli_stream(
+    _stream_body: rustify_http::ResponseStream,
+    _quality: u32,
+) -> rustify_http::ResponseStream {
+    unsupported_stream(ContentEncoding::Brotli)
+}
+
+#[cfg(feature = "compression-zstd")]
+fn compressed_zstd_stream(
+    stream_body: rustify_http::ResponseStream,
+    level: i32,
+) -> rustify_http::ResponseStream {
+    let reader = StreamReader::new(stream_body);
+    let encoder = async_compression::tokio::bufread::ZstdEncoder::with_quality(
+        reader,
+        async_compression::Level::Precise(level),
+    );
+    Box::pin(ReaderStream::new(encoder))
+}
+
+#[cfg(not(feature = "compression-zstd"))]
+fn compressed_zstd_stream(
+    _stream_body: rustify_http::ResponseStream,
+    _level: i32,
+) -> rustify_http::ResponseStream {
+    unsupported_stream(ContentEncoding::Zstd)
+}
+
+#[cfg(any(not(feature = "compression-brotli"), not(feature = "compression-zstd")))]
+fn unsupported_compression(encoding: ContentEncoding) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!(
+            "{} compression is not enabled in this build",
+            encoding.as_str()
+        ),
+    )
+}
+
+#[cfg(any(not(feature = "compression-brotli"), not(feature = "compression-zstd")))]
+fn unsupported_stream(encoding: ContentEncoding) -> rustify_http::ResponseStream {
+    Box::pin(stream::once(async move {
+        Err(unsupported_compression(encoding))
+    }))
 }
 
 fn is_event_stream(header: Option<&HeaderValue>) -> bool {
