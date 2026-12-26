@@ -60,6 +60,17 @@ export type {
   SessionStore,
 } from "./sessions.js";
 export {
+  CREATE_SESSIONS_TABLE_SQL,
+  SQL_SESSIONS_TABLE,
+  SqlSessionStore,
+} from "./sql_store.js";
+export type {
+  SqlSessionClient,
+  SqlSessionDialect,
+  SqlSessionQueryResult,
+  SqlSessionStoreOptions,
+} from "./sql_store.js";
+export {
   FlashError,
   FlashMessages,
   FLASH_SESSION_KEY,

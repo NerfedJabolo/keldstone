@@ -37,6 +37,9 @@ import {
   concurrencyLimit,
   createServer,
   createSniCallback,
+  CREATE_SESSIONS_TABLE_SQL,
+  SQL_SESSIONS_TABLE,
+  SqlSessionStore,
   formatRequestTrace,
   Health,
   HttpError,
@@ -7322,4 +7325,84 @@ test("HTTP/2 carries request and response trailers", { timeout: 20_000 }, async 
     client.close();
     await server.close();
   }
+});
+
+test("SQL session stores use dialect placeholders, expiry checks, and transactions", { timeout: 15_000 }, async () => {
+  const rows = new Map();
+  const calls = [];
+  let transactionCalls = 0;
+  const client = {
+    async query(sql, params) {
+      calls.push({ sql, params });
+      if (sql.startsWith("SELECT data, expires_at")) {
+        const row = rows.get(params[0]);
+        return { rows: row === undefined ? [] : [row] };
+      }
+      if (sql.startsWith("DELETE FROM rustify_sessions WHERE expires_at <= ")) {
+        for (const [id, row] of rows) {
+          if (row.expires_at <= params[0]) {
+            rows.delete(id);
+          }
+        }
+        return { rows: [] };
+      }
+      if (sql.startsWith("DELETE FROM rustify_sessions WHERE id = ")) {
+        rows.delete(params[0]);
+        return { rows: [] };
+      }
+      if (sql.startsWith("INSERT INTO rustify_sessions")) {
+        rows.set(params[0], { data: params[1], expires_at: params[2] });
+        return { rows: [] };
+      }
+      throw new Error(`unexpected SQL: ${sql}`);
+    },
+    async transaction(callback) {
+      transactionCalls += 1;
+      return callback(client);
+    },
+  };
+
+  const store = new SqlSessionStore({ client, dialect: "postgres" });
+  const expiresAt = Date.now() + 60_000;
+  await store.save("session-1", {
+    data: { user: "Ada", roles: ["admin"] },
+    expiresAt,
+  });
+  assert.equal(transactionCalls, 1);
+  assert.equal(rows.get("session-1").data, '{"user":"Ada","roles":["admin"]}');
+  assert.deepEqual(await store.load("session-1"), {
+    data: { user: "Ada", roles: ["admin"] },
+    expiresAt,
+  });
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.sql ===
+          "SELECT data, expires_at FROM rustify_sessions WHERE id = $1" &&
+        call.params[0] === "session-1",
+    ),
+  );
+
+  await store.save("expired", { data: { user: "Grace" }, expiresAt: 1 });
+  assert.equal(await store.load("expired"), undefined);
+  await store.purgeExpired();
+  assert.equal(rows.has("expired"), false);
+  await store.delete("session-1");
+  assert.equal(rows.has("session-1"), false);
+
+  const sqlite = new SqlSessionStore({ client, dialect: "sqlite" });
+  await sqlite.save("session-2", { data: { user: "Lin" }, expiresAt });
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.sql ===
+          "INSERT INTO rustify_sessions (id, data, expires_at) VALUES (?, ?, ?)",
+    ),
+  );
+  assert.equal(rows.get("session-2").data, '{"user":"Lin"}');
+  assert.equal(CREATE_SESSIONS_TABLE_SQL.includes(SQL_SESSIONS_TABLE), true);
+  assert.throws(
+    () => new SqlSessionStore({ client: {}, dialect: "postgres" }),
+    /must expose query/,
+  );
 });

@@ -274,7 +274,7 @@ row lands in the first commit of that release.
 | OpenTelemetry integration | Yes (optional metrics bridge and Rust-compatible request span adapter; no SDK/exporter bundled) | 0.5 | Both |
 | Testing helpers | Yes (real loopback listener across all transports; no synthetic in-process dispatcher) | 0.4 | Both |
 | Redis session/rate-limit/idempotency/cache stores | No | 0.4 | Eco |
-| SQL session stores | No | 0.4 | Eco |
+| SQL session stores | Yes (generic SQL client adapter for the Rust `rustify_sessions` table with PostgreSQL/MySQL/SQLite placeholders and optional transactions) | 0.4 | Eco |
 | JWT/JWKS/OIDC authentication adapter | No | Eco | Eco |
 | Argon2id password hashing adapter | No | Eco | Eco |
 | Casbin authorization adapter | No | Eco | Eco |

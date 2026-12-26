@@ -807,6 +807,19 @@ Rust cookie-crate signed format.
 The default store is a bounded in-memory store (4096 entries) that evicts
 expired entries and the least recently seen session at capacity. Supply a
 custom `SessionStore` with `load`, `save`, and `delete` for shared storage.
+`SqlSessionStore` implements the fixed `rustify_sessions` table used by the Rust
+SQLx store, with PostgreSQL (`$1`) and MySQL/SQLite (`?`) placeholders. Wrap an
+application SQL driver as a client exposing `query(sql, params)` returning
+`{ rows }`; supply `transaction(callback)` to keep saves atomic.
+
+```ts
+import { CREATE_SESSIONS_TABLE_SQL, SqlSessionStore } from "rustify-node";
+
+const store = new SqlSessionStore({ client: sqlClient, dialect: "postgres" });
+// Applications own migrations and run CREATE_SESSIONS_TABLE_SQL first.
+await store.purgeExpired();
+```
+
 Store failures produce a sanitized 500 response. Session cookies default to
 `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, and a 24-hour lifetime.
 Session loading runs before routing and middleware, so `ctx.session` is
