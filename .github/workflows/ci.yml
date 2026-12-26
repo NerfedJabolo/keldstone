@@ -86,14 +86,14 @@ jobs:
           cargo test -p rustify-templates --all-features
       - name: Batteries follow-up matrix
         run: |
-          for feature in compression-brotli compression-zstd request-decompression form response-cache authorization idempotency websocket-deflate private-cookies; do
+          for feature in compression-brotli compression-zstd request-decompression form response-cache authorization idempotency websocket-deflate private-cookies websocket-http2; do
             cargo clippy -p rustify --all-targets --features "$feature" -- -D warnings
           done
           cargo test -p rustify --features batteries \
             --test compression_suite --test form --test cache --test proxy \
             --test sessions_rotation --test sse_replay --test idempotency \
             --test authorization --test openapi_security --test websocket_deflate \
-            --test alt_svc --test trailers --test trailers_http2 --test fallback_status --test multipart_files --test private_cookies
+            --test alt_svc --test trailers --test trailers_http2 --test fallback_status --test multipart_files --test private_cookies --test websocket_http2
           cargo test -p rustify-auth-jwt
           cargo test -p rustify-auth-jwt --features oidc
           cargo clippy -p rustify-auth-jwt --all-targets --features oidc -- -D warnings

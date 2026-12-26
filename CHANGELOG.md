@@ -11,6 +11,10 @@
   `Option<Upload>`, `Vec<Upload>`, and `Option<Vec<Upload>>`, with bounded
   spooling, duplicate/missing handling, clone-safe temporary-file cleanup, and
   `App::with_multipart_limits`.
+- HTTP/2 WebSockets over RFC 8441 extended CONNECT through the
+  `websocket-http2` feature, including `App::connect`/`Group::connect`, the h2
+  stream tunnel adapter, 200 handshake responses, subprotocols, and existing
+  WebSocket/deflate handlers.
 - Manifest v3 with a `file` schema kind and per-route `files` metadata; v1/v2
   export rejects file-bearing routes. OpenAPI merges file fields as binary
   request properties, and TypeScript v3 clients accept `Blob` values and

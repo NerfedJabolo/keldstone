@@ -1037,6 +1037,37 @@ through `accept_deflate_with_options` and `DeflateWebSocket`, using Soketto
 framing with `ws-pmd` negotiation/codecs. The original `ManagedWebSocket`
 Tungstenite path does not negotiate extensions.
 
+Enable `websocket-http2` to accept RFC 8441 extended CONNECT WebSockets over
+HTTP/2. Register the WebSocket handler for CONNECT (and GET as well if the same
+endpoint must serve HTTP/1.1):
+
+```rust
+use rustify::{Method, RawCtx, Response, WebSocketError};
+
+async fn websocket(ctx: RawCtx<()>) -> Result<Response, WebSocketError> {
+    rustify::websocket::accept(&ctx.request, |mut socket| async move {
+        while let Some(Ok(message)) = futures_util::StreamExt::next(&mut socket).await {
+            if let rustify::Message::Text(text) = message {
+                let _ = futures_util::SinkExt::send(
+                    &mut socket,
+                    rustify::Message::text(text),
+                ).await;
+            }
+        }
+    })
+}
+
+let mut app = rustify::App::new(());
+app.connect("/ws").handle_raw(websocket)?;
+app.get("/ws").handle_raw(websocket)?;
+```
+
+HTTP/2 WebSockets use a 200 response (not 101), omit Upgrade/Connection
+headers, and do not require `Sec-WebSocket-Key`; subprotocol and
+`permessage-deflate` negotiation are shared with HTTP/1.1. Plain CONNECT
+without an extended protocol remains rejected, and HTTP/3 WebSockets remain
+unsupported.
+
 ### Cooperative cancellation
 
 Enable cooperative cancellation with `.with_cancellation()`; every request then
@@ -1171,7 +1202,9 @@ both builder methods validate before returning the configuration.
 `TransportConfig::http2` is set. Request bodies are buffered under the existing
 `Limits.max_body_bytes`; response bodies can stream with h2 send-window
 backpressure. HTTP/2 uses `Version::Http2` and `Scheme::Https` over TLS or
-`Scheme::Http` for h2c.
+`Scheme::Http` for h2c. The server advertises RFC 8441 extended CONNECT for
+WebSockets when the `websocket-http2` feature is enabled; plain CONNECT remains
+rejected.
 
 ### HTTP/3 transport
 

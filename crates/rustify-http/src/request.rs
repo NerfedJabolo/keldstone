@@ -196,6 +196,7 @@ pub struct Request<'a> {
     peer_addr: Option<SocketAddr>,
     early_data: bool,
     trailers: Option<&'a HeaderMap>,
+    protocol: Option<&'a str>,
 }
 
 impl<'a> Request<'a> {
@@ -211,6 +212,7 @@ impl<'a> Request<'a> {
             peer_addr,
             early_data: false,
             trailers: None,
+            protocol: None,
         }
     }
 
@@ -227,6 +229,7 @@ impl<'a> Request<'a> {
             peer_addr,
             early_data: false,
             trailers: None,
+            protocol: None,
         }
     }
 
@@ -258,6 +261,7 @@ impl<'a> Request<'a> {
             peer_addr: self.peer_addr,
             early_data: self.early_data,
             trailers: self.trailers,
+            protocol: self.protocol,
         }
     }
 
@@ -288,6 +292,7 @@ impl<'a> Request<'a> {
             peer_addr: self.peer_addr,
             early_data: self.early_data,
             trailers: self.trailers,
+            protocol: self.protocol,
         }
     }
 
@@ -318,6 +323,7 @@ impl<'a> Request<'a> {
             peer_addr: self.peer_addr,
             early_data: self.early_data,
             trailers: self.trailers,
+            protocol: self.protocol,
         }
     }
 
@@ -329,6 +335,20 @@ impl<'a> Request<'a> {
     /// Whether this request arrived in QUIC 0-RTT early data.
     pub fn is_early_data(&self) -> bool {
         self.early_data
+    }
+
+    /// The extended-connect protocol name, when the request used one.
+    ///
+    /// HTTP/2 requests can carry `:protocol` on an extended CONNECT request;
+    /// HTTP/1.1 and HTTP/3 requests currently return `None`.
+    pub fn protocol(&self) -> Option<&'a str> {
+        self.protocol
+    }
+
+    #[cfg(feature = "http2")]
+    pub(crate) fn with_protocol(mut self, protocol: Option<&'a str>) -> Self {
+        self.protocol = protocol;
+        self
     }
 
     /// Trailer fields received after the buffered request body, when present.

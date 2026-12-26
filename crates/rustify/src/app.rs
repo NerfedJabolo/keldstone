@@ -811,6 +811,11 @@ impl<S> App<S> {
         self.route(Method::OPTIONS, path)
     }
 
+    /// Begin a CONNECT route.
+    pub fn connect(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::CONNECT, path)
+    }
+
     /// Begin a route for an arbitrary method.
     pub fn route(&mut self, method: Method, path: &str) -> RouteBuilder<'_, S> {
         RouteBuilder {
@@ -1718,6 +1723,11 @@ impl<S> Group<'_, S> {
     /// Begin an explicit OPTIONS route in this group.
     pub fn options(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::OPTIONS, path)
+    }
+
+    /// Begin a CONNECT route in this group.
+    pub fn connect(&mut self, path: &str) -> RouteBuilder<'_, S> {
+        self.route(Method::CONNECT, path)
     }
 
     /// Begin a route for an arbitrary method in this group.

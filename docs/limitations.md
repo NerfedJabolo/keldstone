@@ -27,12 +27,14 @@ follow-up is covered by
 - HTTP/2 is available over TLS with ALPN `h2`/`http/1.1` fallback, or as a
   prior-knowledge h2c listener. There is no protocol sniffing and no HTTP/1.1
   `Upgrade: h2c`.
-- Server push, priority scheduling, CONNECT and extended CONNECT, HTTP/2
-  WebSockets, and HTTP/2 request-trailer visibility for streaming bodies are
-  outside the current surface. Buffered request trailers and response trailers
-  are supported through the trailer APIs; streaming request trailers are not
-  exposed. HTTP/1.1 WebSocket upgrades and opt-in streaming request bodies are
-  Wave 4 features; opt-in request-body streaming also works on HTTP/2.
+- Server push, priority scheduling, plain CONNECT, and HTTP/2 request-trailer
+  visibility for streaming bodies are outside the current surface. Buffered
+  request trailers and response trailers are supported through the trailer
+  APIs; streaming request trailers are not exposed. Extended CONNECT is used
+  for HTTP/2 WebSockets when the `websocket-http2` feature is enabled; HTTP/3
+  WebSockets remain unsupported. HTTP/1.1 WebSocket upgrades and opt-in
+  streaming request bodies are Wave 4 features; opt-in request-body streaming
+  also works on HTTP/2.
 - A per-stream `header_read` timeout has no direct h2 equivalent. M6 accepts
   the slow-HEADERS gap with header-list, stream, connection, idle, and
   handshake limits; see [the accepted limitation](http2-requirements.md#accepted-limitation-slow-headers).
@@ -71,9 +73,11 @@ follow-up is covered by
   zero-copy view.
 - Request bodies are buffered by default. Streaming request bodies require
   `ServerConfig` opt-in and an explicit streaming raw route; typed/JSON bodies
-  remain buffered. WebSockets are HTTP/1.1/TLS only (no HTTP/2 extended
-  CONNECT; the original managed API has no extension negotiation); subprotocol selection and managed
-  idle-timeout/heartbeat sessions are available. Streamed multipart files use
+  remain buffered. WebSockets are available over HTTP/1.1/TLS and, with
+  `websocket-http2`, over HTTP/2 extended CONNECT; HTTP/3 WebSockets are not
+  supported, and the original managed API has no extension negotiation.
+  Subprotocol selection and managed idle-timeout/heartbeat sessions are
+  available. Streamed multipart files use
   bounded memory/temp-file spooling with named accessors and async reader
   access. Typed URL-encoded and multipart form bodies cover text fields;
   typed multipart inputs also support top-level file fields (`#[input(file)]`)

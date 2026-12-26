@@ -169,7 +169,9 @@ later exposes a header-phase hook.
 
 - HTTP/3/QUIC.
 - Server push and priority scheduling.
-- CONNECT and extended CONNECT, HTTP/2 WebSockets, and HTTP/1.1 Upgrade.
+- Plain CONNECT and arbitrary extended CONNECT protocols; HTTP/2 WebSockets are
+  supported through RFC 8441 when `websocket-http2` is enabled. HTTP/1.1
+  Upgrade to h2c remains unsupported.
 - Per-stream TLS/HTTP2 metrics and performance parity claims.
 - Handler cancellation on peer reset beyond existing framework timeout behavior.
 - Node adapter TLS/HTTP2 (outside M6; the follow-up is recorded in ADR 0013).

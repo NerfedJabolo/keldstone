@@ -616,7 +616,8 @@ where
 }
 
 struct SelectedHandshake {
-    accept: String,
+    accept: Option<String>,
+    h2: bool,
     protocol: Option<String>,
     extension: Option<String>,
 }
@@ -625,18 +626,28 @@ fn validate_handshake(
     request: &RawRequest,
     protocols: &[String],
 ) -> Result<SelectedHandshake, WebSocketError> {
-    if request.method != http::Method::GET {
-        return Err(WebSocketError::MethodNotAllowed);
-    }
-    if request.version != Version::Http11 {
-        return Err(WebSocketError::UnsupportedVersion);
+    let h2 = cfg!(feature = "websocket-http2") && request.version == Version::Http2;
+    if h2 {
+        if request.method != http::Method::CONNECT {
+            return Err(WebSocketError::MethodNotAllowed);
+        }
+        if request.protocol.as_deref() != Some("websocket") {
+            return Err(WebSocketError::InvalidHandshake);
+        }
+    } else {
+        if request.method != http::Method::GET {
+            return Err(WebSocketError::MethodNotAllowed);
+        }
+        if request.version != Version::Http11 {
+            return Err(WebSocketError::UnsupportedVersion);
+        }
+        if !header_contains_token(&request.headers, "connection", "upgrade")
+            || !header_contains_token(&request.headers, "upgrade", "websocket")
+        {
+            return Err(WebSocketError::InvalidHandshake);
+        }
     }
     if request.body_stream.is_some() || !request.body.is_empty() {
-        return Err(WebSocketError::InvalidHandshake);
-    }
-    if !header_contains_token(&request.headers, "connection", "upgrade")
-        || !header_contains_token(&request.headers, "upgrade", "websocket")
-    {
         return Err(WebSocketError::InvalidHandshake);
     }
     let version = request
@@ -647,15 +658,20 @@ fn validate_handshake(
     if version != Some("13") {
         return Err(WebSocketError::UnsupportedWebSocketVersion);
     }
-    let key = request
-        .headers
-        .get_all("sec-websocket-key")
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .collect::<Vec<_>>();
-    if key.len() != 1 || !valid_websocket_key(key[0]) {
-        return Err(WebSocketError::InvalidHandshake);
-    }
+    let accept = if h2 {
+        None
+    } else {
+        let key = request
+            .headers
+            .get_all("sec-websocket-key")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>();
+        if key.len() != 1 || !valid_websocket_key(key[0]) {
+            return Err(WebSocketError::InvalidHandshake);
+        }
+        Some(derive_accept_key(key[0].as_bytes()))
+    };
     let accepted_protocol = if protocols.is_empty() {
         None
     } else {
@@ -667,7 +683,8 @@ fn validate_handshake(
     };
 
     Ok(SelectedHandshake {
-        accept: derive_accept_key(key[0].as_bytes()),
+        accept,
+        h2,
         protocol: accepted_protocol,
         extension: None,
     })
@@ -677,15 +694,23 @@ fn switching_response(
     handshake: SelectedHandshake,
     upgrade: Upgrade,
 ) -> Result<Response, WebSocketError> {
-    let mut response = Response::empty(StatusCode::SWITCHING_PROTOCOLS)
-        .with_header(header::CONNECTION, HeaderValue::from_static("Upgrade"))
-        .with_header(header::UPGRADE, HeaderValue::from_static("websocket"))
-        .with_header(
-            header::HeaderName::from_static("sec-websocket-accept"),
-            HeaderValue::from_str(&handshake.accept)
-                .map_err(|_| WebSocketError::InvalidHandshake)?,
-        )
-        .with_upgrade(upgrade);
+    let mut response = Response::empty(if handshake.h2 {
+        StatusCode::OK
+    } else {
+        StatusCode::SWITCHING_PROTOCOLS
+    })
+    .with_upgrade(upgrade);
+    if !handshake.h2 {
+        response = response
+            .with_header(header::CONNECTION, HeaderValue::from_static("Upgrade"))
+            .with_header(header::UPGRADE, HeaderValue::from_static("websocket"));
+        if let Some(accept) = &handshake.accept {
+            response.headers_mut().insert(
+                header::HeaderName::from_static("sec-websocket-accept"),
+                HeaderValue::from_str(accept).map_err(|_| WebSocketError::InvalidHandshake)?,
+            );
+        }
+    }
     if let Some(protocol) = handshake.protocol {
         response.headers_mut().insert(
             header::HeaderName::from_static("sec-websocket-protocol"),

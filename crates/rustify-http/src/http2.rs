@@ -28,6 +28,7 @@ use crate::request::{Request, RequestHead, Scheme, TargetKind, Version};
 use crate::request_body::{RequestBody, RequestBodyError};
 use crate::response::{Response, ResponseBody, ResponseHeaders, error_response};
 use crate::service::Service;
+use crate::upgrade::UpgradedStream;
 
 const DEFAULT_MAX_CONCURRENT_STREAMS: u32 = 32;
 const DEFAULT_MAX_IN_FLIGHT_REQUESTS: usize = 256;
@@ -125,6 +126,7 @@ where
     builder
         .max_concurrent_streams(http2.max_concurrent_streams)
         .max_header_list_size(header_list_size);
+    builder.enable_connect_protocol();
 
     let mut preface = [0u8; 24];
     let preface_read = tokio::select! {
@@ -373,14 +375,23 @@ async fn handle_h2_stream<V>(
     let write_timeout = config.timeouts.write;
     let body_deadline = Instant::now() + config.timeouts.body_read;
     let (parts, mut recv) = request.into_parts();
+    let upgrade_protocol = parts
+        .extensions
+        .get::<h2::ext::Protocol>()
+        .map(|protocol| protocol.as_str().to_owned());
     let method = parts.method;
     let uri = parts.uri;
     let headers = parts.headers;
     let is_head = method == Method::HEAD;
-    let has_body = !recv.is_end_stream();
+    let has_body = !recv.is_end_stream() && upgrade_protocol.is_none();
 
     if method == Method::CONNECT {
-        reject_h2_stream(respond, StatusCode::NOT_IMPLEMENTED, is_head, write_timeout).await;
+        if upgrade_protocol.is_none() {
+            reject_h2_stream(respond, StatusCode::NOT_IMPLEMENTED, is_head, write_timeout).await;
+            return;
+        }
+    } else if upgrade_protocol.is_some() {
+        reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
         return;
     }
 
@@ -471,6 +482,35 @@ async fn handle_h2_stream<V>(
             }
         }
         ExpectState::None | ExpectState::Continue => {}
+    }
+
+    if let Some(protocol) = upgrade_protocol {
+        let (header_buffer, header_spans) = copy_request_headers(&headers);
+        let (path_end, query) = match target.iter().position(|&byte| byte == b'?') {
+            Some(index) => (&target[..index], Some(&target[index + 1..])),
+            None => (target.as_slice(), None),
+        };
+        let path = if target_kind == TargetKind::Asterisk {
+            target.as_slice()
+        } else {
+            path_end
+        };
+        let head = RequestHead::new(
+            &method,
+            Version::Http2,
+            listener_scheme,
+            target_kind,
+            &header_buffer,
+            &header_spans,
+            &target,
+            path,
+            query,
+            Some(authority.as_slice()),
+        );
+        let request = Request::new(head, &[], peer_addr).with_protocol(Some(protocol.as_str()));
+        let response = service.call(request).await;
+        let _ = send_h2_upgrade_response(response, respond, recv, write_timeout).await;
+        return;
     }
 
     if config.stream_request_bodies && has_body {
@@ -722,6 +762,179 @@ async fn read_h2_body(recv: &mut RecvStream, deadline: Instant, max_body_bytes: 
         Err(_) => BodyRead::TimedOut,
         Ok(Err(_)) => BodyRead::Error,
         Ok(Ok(trailers)) => BodyRead::Complete(body, trailers.unwrap_or_default()),
+    }
+}
+
+async fn send_h2_upgrade_response(
+    mut response: Response,
+    mut respond: SendResponse<Bytes>,
+    recv: RecvStream,
+    write_timeout: Duration,
+) -> Result<(), H2SendError> {
+    if response.status().is_informational() {
+        response = error_response(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let upgraded = response.status() == StatusCode::OK
+        && response.has_upgrade()
+        && matches!(response.body(), ResponseBody::Empty);
+    if response.has_upgrade() && !upgraded {
+        response = error_response(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    if upgraded {
+        let upgrade = response.take_upgrade().ok_or(H2SendError::H2)?;
+        let response_headers = response.headers().clone();
+        let mut http_response = HttpResponse::new(());
+        *http_response.status_mut() = StatusCode::OK;
+        copy_h2_response_headers(&response_headers, http_response.headers_mut());
+        let date = format_http_date(SystemTime::now());
+        let date = HeaderValue::from_bytes(&date).map_err(|_| H2SendError::InvalidHeader)?;
+        http_response.headers_mut().insert(header::DATE, date);
+        let send = match respond.send_response(http_response, false) {
+            Ok(send) => send,
+            Err(_) => {
+                respond.send_reset(Reason::INTERNAL_ERROR);
+                return Err(H2SendError::H2);
+            }
+        };
+        let stream = H2TunnelStream::new(recv, send);
+        upgrade.run(UpgradedStream::new(stream, Vec::new())).await;
+        Ok(())
+    } else {
+        send_h2_response(response, respond, false, write_timeout).await
+    }
+}
+
+struct H2TunnelStream {
+    recv: RecvStream,
+    send: SendStream<Bytes>,
+    read_buf: Option<Bytes>,
+    read_eof: bool,
+    write_closed: bool,
+}
+
+impl H2TunnelStream {
+    fn new(recv: RecvStream, send: SendStream<Bytes>) -> Self {
+        Self {
+            recv,
+            send,
+            read_buf: None,
+            read_eof: false,
+            write_closed: false,
+        }
+    }
+}
+
+impl Unpin for H2TunnelStream {}
+
+impl AsyncRead for H2TunnelStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        loop {
+            if buf.remaining() == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            if let Some(pending) = this.read_buf.take() {
+                let take = pending.len().min(buf.remaining());
+                buf.put_slice(&pending[..take]);
+                if take < pending.len() {
+                    this.read_buf = Some(pending.slice(take..));
+                }
+                return Poll::Ready(Ok(()));
+            }
+            if this.read_eof {
+                return Poll::Ready(Ok(()));
+            }
+            match this.recv.poll_data(cx) {
+                Poll::Ready(Some(Ok(data))) => {
+                    let len = data.len();
+                    let _ = this.recv.flow_control().release_capacity(len);
+                    if len == 0 {
+                        continue;
+                    }
+                    this.read_buf = Some(data);
+                }
+                Poll::Ready(Some(Err(error))) => {
+                    return Poll::Ready(Err(io::Error::other(error)));
+                }
+                Poll::Ready(None) => {
+                    this.read_eof = true;
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+impl AsyncWrite for H2TunnelStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        let this = self.get_mut();
+        if this.write_closed {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "HTTP/2 tunnel is closed",
+            )));
+        }
+        this.send
+            .reserve_capacity(buf.len().min(MAX_CAPACITY_RESERVE));
+        if this.send.capacity() == 0 {
+            match this.send.poll_capacity(cx) {
+                Poll::Ready(Some(Ok(_))) => {}
+                Poll::Ready(Some(Err(error))) => {
+                    return Poll::Ready(Err(io::Error::other(error)));
+                }
+                Poll::Ready(None) => {
+                    this.write_closed = true;
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "HTTP/2 tunnel is closed",
+                    )));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        let capacity = this.send.capacity();
+        if capacity == 0 {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let take = capacity.min(buf.len());
+        if let Err(error) = this
+            .send
+            .send_data(Bytes::copy_from_slice(&buf[..take]), false)
+        {
+            this.write_closed = true;
+            return Poll::Ready(Err(io::Error::other(error)));
+        }
+        Poll::Ready(Ok(take))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.write_closed {
+            return Poll::Ready(Ok(()));
+        }
+        this.write_closed = true;
+        match this.send.send_data(Bytes::new(), true) {
+            Ok(()) => Poll::Ready(Ok(())),
+            Err(error) => Poll::Ready(Err(io::Error::other(error))),
+        }
     }
 }
 

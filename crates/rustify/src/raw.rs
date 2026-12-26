@@ -33,6 +33,8 @@ pub struct RawRequest {
     pub headers: HeaderMap,
     /// Trailer fields received after the buffered request body.
     pub trailers: HeaderMap,
+    /// The extended-connect protocol name, when present.
+    pub protocol: Option<String>,
     /// The buffered request body.
     pub body: Vec<u8>,
     /// The streamed request body for explicitly streaming raw routes.
@@ -78,6 +80,7 @@ impl RawRequest {
             query: query.map(str::to_owned),
             headers,
             trailers: request.trailers().cloned().unwrap_or_default(),
+            protocol: request.protocol().map(str::to_owned),
             body: request.body().to_vec(),
             body_stream: request.body_stream().cloned(),
             peer_addr: request.peer_addr(),
