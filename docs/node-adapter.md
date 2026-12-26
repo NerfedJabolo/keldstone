@@ -379,6 +379,32 @@ the same Problem Details shape as Rust:
 }
 ```
 
+### Content negotiation
+
+Routes can constrain their accepted request media types and acceptable response
+media types with `consumes` and `produces`:
+
+```ts
+const server = createServer();
+server.post("/users", {
+  consumes: "application/json",
+  produces: ["application/json", "text/plain"],
+  body: z.object({ name: z.string() }),
+  handler: (ctx) => {
+    const best = ctx.accepted.bestOf(["application/json", "text/plain"]);
+    return best === "text/plain" ? text("plain") : json({ name: ctx.body.name });
+  },
+});
+```
+
+A route whose `consumes` list does not match the request `Content-Type` returns
+`415 Unsupported Media Type`; a `produces` list with no acceptable `Accept`
+match returns `406 Not Acceptable`. Routes with `produces` set `Vary: Accept` on
+their responses. The `Accepted` value on handler, raw, and middleware contexts
+is created lazily and exposes `accept`, `contentType`, `bestOf(available)`, and
+`accepts(mediaType)`. Raw routes accept the same options. Invalid configured
+media types fail route registration.
+
 The adapter maps validator issue paths into `#/params`, `#/query`, `#/body`,
 `#/headers`, or `#/cookies`; validator-specific issue codes are not preserved,
 so every issue uses the stable code `invalid`. Validator output replaces the
@@ -583,8 +609,8 @@ These describe `rustify-node` 0.2.0. The
 
 - Request bodies are buffered by default. Raw routes can opt into streaming
   request bodies; typed routes and multipart forms remain buffered. Streaming
-  responses and SSE are available, but response trailers and negotiated
-  response variants are still pending.
+  responses, SSE, and content negotiation are available, but response trailers
+  and streaming compression/decompression are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

@@ -31,13 +31,22 @@ importers:
       busboy:
         specifier: ^1.6.0
         version: 1.6.0
+      content-type:
+        specifier: ^2.1.0
+        version: 2.1.0
       cookie:
         specifier: ^2.0.2
         version: 2.0.2
+      negotiator:
+        specifier: ^1.1.0
+        version: 1.1.0
     devDependencies:
       '@types/busboy':
         specifier: ^1.5.5
         version: 1.5.5
+      '@types/negotiator':
+        specifier: ^0.6.5
+        version: 0.6.5
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.5
@@ -79,6 +88,9 @@ packages:
 
   '@types/busboy@1.5.5':
     resolution: {integrity: sha512-IwqrfVFxWa23c4WeE7uZswssCqGfvnl5Q7b1pdshbT3HaQDa3UIbJx5BAxtcj9nZYX9tVDArM9TUv9SpvORbpQ==}
+
+  '@types/negotiator@0.6.5':
+    resolution: {integrity: sha512-MPOlB48mfWhoUlynY0ga7CFsXIPcH6vGPkjzXMn2p+4PH1QUyn2KPtw0hrLLmO6SaX4zse3X6h2x/083vveAlA==}
 
   '@types/node@24.19.5':
     resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
@@ -229,6 +241,10 @@ packages:
     resolution: {integrity: sha512-8SFQbg/0hQ9xy3UNTB0YEnsNBbWfhf7RtnzpL7TkBiTBRfrQ9Fxcnz7VJsleJpyp6rVLvXiuORqjlHi5q+PYuA==}
     engines: {node: '>=10.16.0'}
 
+  content-type@2.1.0:
+    resolution: {integrity: sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag==}
+    engines: {node: '>=18'}
+
   cookie@2.0.2:
     resolution: {integrity: sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw==}
     engines: {node: '>=22'}
@@ -277,6 +293,10 @@ packages:
 
   light-my-request@6.8.4:
     resolution: {integrity: sha512-As7TK6TLedSWqXyRhISJw2BHXYFsxI7CzmuX2nyJYsh3S7GRoVg/zXpAMbl4SY3Masq8wE/Y0n7a5SSpiNqFAQ==}
+
+  negotiator@1.1.0:
+    resolution: {integrity: sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg==}
+    engines: {node: '>=18'}
 
   on-exit-leak-free@2.1.2:
     resolution: {integrity: sha512-0eJJY6hXLGf1udHwfNftBqH+g73EU4B504nZeKpz1sYRKafAghwxEJunB2O7rDZkL4PGfsMVnTXZ2EjibbqcsA==}
@@ -400,6 +420,8 @@ snapshots:
     dependencies:
       '@types/node': 24.19.5
 
+  '@types/negotiator@0.6.5': {}
+
   '@types/node@24.19.5':
     dependencies:
       undici-types: 7.24.6
@@ -491,6 +513,8 @@ snapshots:
     dependencies:
       streamsearch: 1.1.0
 
+  content-type@2.1.0: {}
+
   cookie@2.0.2: {}
 
   dequal@2.0.3: {}
@@ -558,6 +582,10 @@ snapshots:
       cookie: 2.0.2
       process-warning: 5.1.1
       set-cookie-parser: 4.1.1
+
+  negotiator@1.1.0:
+    dependencies:
+      content-type: 2.1.0
 
   on-exit-leak-free@2.1.2: {}
 

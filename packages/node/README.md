@@ -43,7 +43,9 @@ Multipart text fields become `ctx.body` and file parts are exposed as
 Raw routes can opt into `ctx.bodyStream` with server and route
 `streamRequestBodies: true`; typed routes remain buffered. `stream(asyncIterable)`
 returns a backpressured streaming response over HTTP/1.1 and HTTP/2; `sse(events)`
-adds framing, headers, optional keep-alives, and replay-log helpers.
+adds framing, headers, optional keep-alives, and replay-log helpers. Routes can
+declare `consumes`/`produces` media constraints; `ctx.accepted` provides lazy
+Accept negotiation and produces add `Vary: Accept`.
 
 ## TLS and HTTP/2
 

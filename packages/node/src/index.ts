@@ -30,6 +30,7 @@ export type {
   RawMultipartFiles,
 } from "./multipart.js";
 export { RequestBody, RequestBodyTooLargeError } from "./request_body.js";
+export { Accepted } from "./negotiation.js";
 export {
   lastEventId,
   sse,

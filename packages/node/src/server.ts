@@ -75,6 +75,12 @@ import {
   RequestBodyTooLargeError,
 } from "./request_body.js";
 import {
+  Accepted,
+  mediaTypeMatches,
+  parseRouteMediaTypes,
+  type MediaType,
+} from "./negotiation.js";
+import {
   MultipartError,
   parseMultipart,
   resolveMultipartLimits,
@@ -153,6 +159,8 @@ interface InternalRoute extends SchemaSet {
   handler: InternalHandler | RawHandler;
   raw: boolean;
   streamRequestBodies: boolean;
+  produces: readonly MediaType[];
+  consumes: readonly MediaType[];
   hasSchemas: boolean;
   middleware: readonly Middleware[];
   guards: readonly RouteGuard[];
@@ -169,6 +177,8 @@ interface RequestState {
   requestId?: string;
   request: AdapterRequest;
   tempDirectories: string[];
+  accepted?: Accepted;
+  varyAccept: boolean;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -463,14 +473,14 @@ export class Server {
       throw new TypeError("group configure callback must be a function");
     }
     const group = new RouteGroup(
-      (method, path, target, middleware, raw, streamRequestBodies) => {
+      (method, path, target, middleware, raw, rawOptions) => {
         if (raw) {
           this.#registerRaw(
             method,
             path,
             target,
             middleware,
-            streamRequestBodies,
+            rawOptions,
           );
         } else {
           this.#register(method, path, target, middleware);
@@ -503,7 +513,7 @@ export class Server {
       path,
       handler,
       [],
-      routeOptions.streamRequestBodies,
+      routeOptions,
     );
     return this;
   }
@@ -761,6 +771,8 @@ export class Server {
     let bodySchema: StandardSchemaV1 | undefined;
     let headersSchema: StandardSchemaV1 | undefined;
     let cookiesSchema: StandardSchemaV1 | undefined;
+    let produces: MediaType[] = [];
+    let consumes: MediaType[] = [];
     let routeMiddleware: readonly Middleware[] = [];
     let guards: readonly RouteGuard[] = [];
 
@@ -778,6 +790,8 @@ export class Server {
         body?: unknown;
         headers?: unknown;
         cookies?: unknown;
+        produces?: unknown;
+        consumes?: unknown;
         middleware?: unknown;
         guards?: unknown;
       };
@@ -786,6 +800,14 @@ export class Server {
       bodySchema = schemaOrUndefined(options.body, "body", method, path);
       headersSchema = schemaOrUndefined(options.headers, "headers", method, path);
       cookiesSchema = schemaOrUndefined(options.cookies, "cookies", method, path);
+      produces = parseRouteMediaTypes(
+        options.produces as string | readonly string[] | undefined,
+        "produces",
+      );
+      consumes = parseRouteMediaTypes(
+        options.consumes as string | readonly string[] | undefined,
+        "consumes",
+      );
       routeMiddleware = middlewareList(
         options.middleware,
         method,
@@ -817,6 +839,8 @@ export class Server {
         cookiesSchema !== undefined,
       raw: false,
       streamRequestBodies: false,
+      produces,
+      consumes,
       middleware: [...groupMiddleware, ...routeMiddleware],
       guards,
     });
@@ -828,7 +852,7 @@ export class Server {
     path: string,
     handler: unknown,
     groupMiddleware: readonly Middleware[] = [],
-    streamRequestBodies = false,
+    rawOptions: NormalizedRawRouteOptions = EMPTY_RAW_ROUTE_OPTIONS,
   ): this {
     if (this.#frozen) {
       throw new Error("the route table is frozen after listen()");
@@ -850,7 +874,9 @@ export class Server {
       paramNames: [],
       handler: handler as RawHandler,
       raw: true,
-      streamRequestBodies,
+      streamRequestBodies: rawOptions.streamRequestBodies,
+      produces: rawOptions.produces,
+      consumes: rawOptions.consumes,
       hasSchemas: false,
       middleware: [...groupMiddleware],
       guards: [],
@@ -1051,6 +1077,8 @@ export class Server {
       !route.raw &&
       route.guards.length === 0 &&
       !route.hasSchemas &&
+      route.produces.length === 0 &&
+      route.consumes.length === 0 &&
       !requestHasBody(request)
     ) {
       this.#startBodylessRequest(
@@ -1090,6 +1118,7 @@ export class Server {
       requestId: this.#requestMeta.get(response)?.requestId,
       request,
       tempDirectories: [],
+      varyAccept: false,
     };
   }
 
@@ -1458,6 +1487,7 @@ export class Server {
       result,
       state.locals,
       () => this.#cleanupState(state),
+      state.varyAccept,
     );
   }
 
@@ -1473,9 +1503,10 @@ export class Server {
     result: RouteResponse,
     locals: RequestLocals,
     cleanup?: () => Promise<void>,
+    varyAccept = false,
   ): void {
     const write = (final: RouteResponse) => {
-      this.#writeResponse(response, method, final);
+      this.#writeResponse(response, method, final, varyAccept);
       if (cleanup !== undefined) {
         void cleanup();
       }
@@ -1551,6 +1582,29 @@ export class Server {
   ): Promise<RouteResponse | undefined> {
     if (state.finished) {
       return undefined;
+    }
+    state.varyAccept = route.produces.length > 0;
+    if (route.consumes.length > 0 && requestHasBody(request)) {
+      const accepted = requestAccepted(state, request);
+      if (
+        accepted.contentType === undefined ||
+        !route.consumes.some((pattern) =>
+          mediaTypeMatches(pattern, accepted.contentType as string),
+        )
+      ) {
+        this.#discardBody(request);
+        return problem(415, "Unsupported Media Type");
+      }
+    }
+    if (route.produces.length > 0) {
+      const accepted = requestAccepted(state, request);
+      if (
+        accepted.bestOf(route.produces.map((mediaType) => mediaType.value)) ===
+        undefined
+      ) {
+        this.#discardBody(request);
+        return problem(406, "Not Acceptable");
+      }
     }
     let params: unknown;
     if (route.paramNames.length === 0) {
@@ -1743,6 +1797,7 @@ export class Server {
     response: AdapterResponse,
     method: string,
     result: RouteResponse,
+    varyAccept = false,
   ): void {
     if (response.writableEnded || response.destroyed) {
       return;
@@ -1764,6 +1819,9 @@ export class Server {
         writeHeaders[this.#requestId.header] === undefined
       ) {
         writeHeaders[this.#requestId.header] = requestId;
+      }
+      if (varyAccept) {
+        appendVaryAccept(writeHeaders);
       }
       if (this.#transport === "http2" || this.#transport === "h2c") {
         writeHeaders = filterHttp2ResponseHeaders(writeHeaders);
@@ -2225,6 +2283,10 @@ class RequestContext
     return this.#state.requestId;
   }
 
+  get accepted(): Accepted {
+    return requestAccepted(this.#state, this.#request);
+  }
+
   get signal(): AbortSignal {
     return requestSignal(this.#state, this.#request);
   }
@@ -2270,6 +2332,10 @@ class MiddlewareRequestContext implements MiddlewareContext {
 
   get requestId(): string | undefined {
     return this.#state.requestId;
+  }
+
+  get accepted(): Accepted {
+    return requestAccepted(this.#state, this.#request);
   }
 
   get signal(): AbortSignal {
@@ -2329,6 +2395,10 @@ class RawRequestContext implements RawContext {
     return this.#state.requestId;
   }
 
+  get accepted(): Accepted {
+    return requestAccepted(this.#state, this.#request);
+  }
+
   get signal(): AbortSignal {
     return requestSignal(this.#state, this.#request);
   }
@@ -2365,6 +2435,39 @@ function waitForDrain(response: AdapterResponse): Promise<void> {
 
 async function removeTempDirectory(path: string): Promise<void> {
   await rm(path, { recursive: true, force: true }).catch(() => {});
+}
+
+function requestAccepted(
+  state: RequestState,
+  request: AdapterRequest,
+): Accepted {
+  if (state.accepted === undefined) {
+    state.accepted = Accepted.fromHeaders(
+      buildHeaders(request.rawHeaders),
+    );
+  }
+  return state.accepted;
+}
+
+function appendVaryAccept(
+  headers: Record<string, string | string[]>,
+): void {
+  const current = headers.vary;
+  const values = (Array.isArray(current) ? current : current === undefined ? [] : [current])
+    .flatMap((value) => value.split(","))
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+  if (
+    values.includes("*") ||
+    values.some((value) => value.toLowerCase() === "accept")
+  ) {
+    return;
+  }
+  if (current === undefined) {
+    headers.vary = "Accept";
+  } else {
+    headers.vary = `${Array.isArray(current) ? current.join(", ") : current}, Accept`;
+  }
 }
 
 function requestSignal(
@@ -2414,11 +2517,23 @@ async function runMiddlewareChain(
   return dispatch(0);
 }
 
+interface NormalizedRawRouteOptions {
+  streamRequestBodies: boolean;
+  produces: MediaType[];
+  consumes: MediaType[];
+}
+
+const EMPTY_RAW_ROUTE_OPTIONS: NormalizedRawRouteOptions = {
+  streamRequestBodies: false,
+  produces: [],
+  consumes: [],
+};
+
 function rawRouteOptions(
   value: RawRouteOptions | undefined,
-): { streamRequestBodies: boolean } {
+): NormalizedRawRouteOptions {
   if (value === undefined) {
-    return { streamRequestBodies: false };
+    return EMPTY_RAW_ROUTE_OPTIONS;
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new TypeError("raw route options must be an object");
@@ -2433,6 +2548,8 @@ function rawRouteOptions(
   }
   return {
     streamRequestBodies: value.streamRequestBodies ?? false,
+    produces: parseRouteMediaTypes(value.produces, "produces"),
+    consumes: parseRouteMediaTypes(value.consumes, "consumes"),
   };
 }
 
@@ -2567,7 +2684,7 @@ type RegisterGroupRoute = (
   target: unknown,
   middleware: readonly Middleware[],
   raw: boolean,
-  streamRequestBodies: boolean,
+  rawOptions: NormalizedRawRouteOptions | undefined,
 ) => void;
 
 /** A route group with a shared prefix and middleware chain. */
@@ -2757,7 +2874,7 @@ export class RouteGroup {
       handler,
       this.#middleware,
       true,
-      routeOptions.streamRequestBodies,
+      routeOptions,
     );
     return this;
   }
@@ -2773,7 +2890,7 @@ export class RouteGroup {
       target,
       this.#middleware,
       false,
-      false,
+      undefined,
     );
   }
 }

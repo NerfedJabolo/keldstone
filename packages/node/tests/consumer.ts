@@ -90,6 +90,18 @@ server.methodNotAllowed((ctx) => {
 server.group("/raw-group", (api) => {
   api.raw("GET", "/ping", () => "pong");
 });
+server.post("/negotiated", {
+  consumes: "application/json",
+  produces: ["application/json", "text/plain"],
+  body: z.object({ name: z.string() }),
+  handler: (ctx) => {
+    const accepted: string | undefined = ctx.accepted.bestOf([
+      "application/json",
+      "text/plain",
+    ]);
+    return json({ name: ctx.body.name, accepted });
+  },
+});
 server.post("/upload", {
   body: z.object({ note: z.string() }),
   handler: (ctx) => {

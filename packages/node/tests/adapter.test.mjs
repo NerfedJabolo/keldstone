@@ -19,6 +19,7 @@ import {
   SseEventLog,
   SseReplayError,
   stream,
+  text,
   withHeaders,
 } from "../dist/index.js";
 
@@ -1603,4 +1604,104 @@ test("SSE replay logs assign ids and report evicted cursors", () => {
   assert.equal(lastEventId({ "last-event-id": " custom " }), "custom");
   assert.equal(lastEventId({ "last-event-id": ["custom", "old"] }), "custom");
   assert.equal(lastEventId({}), undefined);
+});
+
+test("routes enforce consumes, produces, Vary, and Accepted helpers", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.post("/submit", {
+    consumes: "application/json",
+    produces: ["application/json", "text/plain"],
+    body: z.object({ name: z.string() }),
+    handler: (ctx) => {
+      if (ctx.accepted.bestOf(["application/json", "text/plain"]) === "text/plain") {
+        return text(`plain ${ctx.body.name}`);
+      }
+      return json({ name: ctx.body.name, contentType: ctx.accepted.contentType });
+    },
+  });
+  server.get("/fast", {
+    produces: "application/json",
+    handler: () => text("fast"),
+  });
+  server.group("/api", (group) => {
+    group.raw(
+      "POST",
+      "/raw",
+      (ctx) => json({ contentType: ctx.accepted.contentType }),
+      { consumes: "application/json", produces: "application/json" },
+    );
+  });
+  assert.throws(
+    () =>
+      server.get("/bad-media", {
+        produces: "not-a-media-type",
+        handler: () => text("bad"),
+      }),
+    /invalid produces media type/,
+  );
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/submit`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json;q=0.1, text/plain;q=0.9",
+      },
+      body: JSON.stringify({ name: "Ada" }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("vary"), "Accept");
+    assert.equal(await response.text(), "plain Ada");
+
+    response = await fetch(`${base}/submit`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "text/html",
+      },
+      body: JSON.stringify({ name: "Ada" }),
+    });
+    assert.equal(response.status, 406);
+    assert.equal((await response.json()).title, "Not Acceptable");
+
+    response = await fetch(`${base}/submit`, {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        accept: "application/json",
+      },
+      body: "{\"name\":\"Ada\"}",
+    });
+    assert.equal(response.status, 415);
+    assert.equal((await response.json()).title, "Unsupported Media Type");
+
+    response = await fetch(`${base}/submit`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Ada" }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("vary"), "Accept");
+    assert.equal(response.headers.get("content-type"), "application/json");
+    assert.equal((await response.json()).contentType, "application/json");
+
+    response = await fetch(`${base}/fast`, {
+      headers: { accept: "text/html" },
+    });
+    assert.equal(response.status, 406);
+    response = await fetch(`${base}/fast`, {
+      headers: { accept: "application/json" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("vary"), "Accept");
+
+    response = await fetch(`${base}/api/raw`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("vary"), "Accept");
+    assert.equal((await response.json()).contentType, "application/json");
+  });
 });

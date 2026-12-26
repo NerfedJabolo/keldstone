@@ -2,6 +2,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Buffer } from "node:buffer";
 
 import type { RawMultipartFiles } from "./multipart.js";
+import type { Accepted } from "./negotiation.js";
 import type { RequestBody } from "./request_body.js";
 import type { RouteResponse } from "./response.js";
 
@@ -53,6 +54,8 @@ export interface RouteContext<
   readonly cookies: Cookies;
   /** Uploaded files for multipart form bodies; empty for other content types. */
   readonly files: RawMultipartFiles;
+  /** Lazy Accept and Content-Type negotiation for this request. */
+  readonly accepted: Accepted;
   /** Request-scoped values shared by middleware, guards, and the handler. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -74,6 +77,8 @@ export interface MiddlewareContext {
   readonly headers: IncomingHeaders;
   /** Parsed request cookies. */
   readonly cookies: RawCookies;
+  /** Lazy Accept and Content-Type negotiation for this request. */
+  readonly accepted: Accepted;
   /** Request-scoped values shared with downstream middleware and handlers. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -108,6 +113,8 @@ export interface RawContext {
   readonly bodyStream?: RequestBody;
   /** The computed method list for a method-not-allowed handler. */
   readonly allowed?: readonly string[];
+  /** Lazy Accept and Content-Type negotiation for this request. */
+  readonly accepted: Accepted;
   /** Request-scoped values shared by middleware, guards, and handlers. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -125,6 +132,10 @@ export type RawHandler = (
 export interface RawRouteOptions {
   /** Leave the body unread until the handler consumes `ctx.bodyStream`. */
   streamRequestBodies?: boolean;
+  /** Media types this route can produce, checked against `Accept`. */
+  produces?: string | readonly string[];
+  /** Media types this route accepts, checked against `Content-Type`. */
+  consumes?: string | readonly string[];
 }
 
 /** Context passed to a custom status handler. */
@@ -188,6 +199,10 @@ export interface RouteOptions<
   headers?: HeadersSchema;
   /** Validator for parsed request cookies. */
   cookies?: CookiesSchema;
+  /** Media types this route can produce, checked against `Accept`. */
+  produces?: string | readonly string[];
+  /** Media types this route accepts, checked against `Content-Type`. */
+  consumes?: string | readonly string[];
   /** Route-level middleware, applied after group middleware and before handlers. */
   middleware?: readonly Middleware[];
   /** Guards run after validation and before the handler in registration order. */

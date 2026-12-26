@@ -241,7 +241,7 @@ row lands in the first commit of that release.
 | Streaming responses | Yes | 0.3 | Both |
 | SSE | Yes | 0.3 | Both |
 | Response trailers | No | 0.5 | Both |
-| Content negotiation and `Vary: Accept` | No | 0.3 | Both |
+| Content negotiation and `Vary: Accept` | Yes | 0.3 | Both |
 | Response compression | No | 0.3 | Both |
 | Streaming compression | No | 0.5 | Both |
 | Request decompression | No | 0.3 | Both |
