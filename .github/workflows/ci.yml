@@ -83,6 +83,8 @@ jobs:
           cargo clippy -p rustify --all-targets --features batteries -- -D warnings
           cargo test -p rustify-cli
           cargo test -p rustify-sqlx --features sqlite
+          cargo test -p rustify-sqlx --features sqlite,sessions
+          cargo clippy -p rustify-sqlx --all-targets --features sqlite,sessions -- -D warnings
           cargo test -p rustify-templates --all-features
       - name: Batteries follow-up matrix
         run: |

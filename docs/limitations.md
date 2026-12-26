@@ -166,8 +166,10 @@ follow-up is covered by
   `src/bin/export.rs` convention. Client generation requires Node.js and the
   `rustify-client` CLI; starters export manifest v2 by default, while v1
   manifests remain accepted.
-- `rustify-sqlx` is a thin pool wrapper; drivers and transaction policy remain
-  application-owned (the full starter provides one migration example).
+- `rustify-sqlx` is a thin pool wrapper with an optional SQL-backed session
+  store (`sessions` feature, fixed `rustify_sessions` table); drivers,
+  migrations, and transaction policy remain application-owned (the full starter
+  provides one migration example).
   `rustify-templates` is a thin response layer; template loading/reloading and
   asset pipelines remain application or reverse-proxy concerns.
 - Peer-FIN cancellation of an already-running handler is not implemented;

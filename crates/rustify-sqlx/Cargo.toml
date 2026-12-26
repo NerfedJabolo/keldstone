@@ -7,9 +7,11 @@ description = "Official SQLx integration helpers for Rustify"
 [features]
 default = []
 sqlite = ["sqlx/sqlite"]
+sessions = ["rustify/sessions", "dep:serde_json"]
 
 [dependencies]
 http.workspace = true
+serde_json = { workspace = true, optional = true }
 rustify = { path = "../rustify", default-features = false }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"] }
 

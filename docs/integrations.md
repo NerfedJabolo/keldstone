@@ -42,6 +42,49 @@ application's normal SQLx dependency; the optional `sqlite` Cargo feature is
 available for the example and tests. Migrations, pool sizing, and transaction
 policy remain application-owned.
 
+### Sessions
+
+Enable the optional `sessions` feature to use `SqlxSessionStore`. It stores
+sessions in the fixed `rustify_sessions` table and supports SQLite, PostgreSQL,
+and MySQL placeholder styles:
+
+```toml
+rustify-sqlx = { version = "1.0.0", features = ["sessions"] }
+```
+
+Create the table during application migration (applications own the schema):
+
+```sql
+CREATE TABLE IF NOT EXISTS rustify_sessions (
+  id VARCHAR(255) PRIMARY KEY NOT NULL,
+  data TEXT NOT NULL,
+  expires_at BIGINT NOT NULL
+);
+-- Optional for cleanup/index scans:
+CREATE INDEX IF NOT EXISTS rustify_sessions_expires_at
+  ON rustify_sessions (expires_at);
+```
+
+`rustify_sqlx::CREATE_SESSIONS_TABLE_SQL` carries the table DDL for use in a
+migration or test. Then wire the store into sessions:
+
+```rust
+use rustify::sessions::{Key, Sessions};
+use rustify_sqlx::SqlxSessionStore;
+
+let sessions = Sessions::new(
+    SqlxSessionStore::new(db.clone()),
+    Key::from(&[7u8; 64]),
+);
+```
+
+`SqlxSessionStore::from_pool(pool)` is also available. Saving runs a transaction
+that deletes the old row and inserts the new row (no dialect-specific upsert),
+`load` returns `None` for expired rows, and `data` is stored as JSON text.
+`delete` is a single delete. Database errors surface as session-store errors,
+which the sessions layer maps to a safe 500 response; SQL details are never sent
+to clients.
+
 ```sh
 cargo run -p rustify-sqlx --example sqlite --features sqlite
 ```

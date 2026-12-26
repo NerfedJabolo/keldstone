@@ -12,6 +12,11 @@ use std::ops::Deref;
 use rustify::{IntoResponse, ProblemDetails, Response};
 use sqlx::{Database as SqlxDatabase, Pool, Transaction};
 
+#[cfg(feature = "sessions")]
+mod sessions;
+#[cfg(feature = "sessions")]
+pub use sessions::{CREATE_SESSIONS_TABLE_SQL, SESSIONS_TABLE, SqlxSessionStore};
+
 /// A SQLx error mapped for Rustify handlers.
 #[derive(Debug)]
 pub struct DbError(sqlx::Error);

@@ -23,6 +23,9 @@
   with optional queue timeout), `Timeout` (504 request timeout with
   cancellation), and `BodyLimit` (declared and buffered body checks), usable at
   app/group level and, for concurrency/timeout, as typed route layers.
+- Optional `rustify-sqlx` `sessions` feature with a fixed `rustify_sessions`
+  table, transactional delete+insert saves, SQLite/PostgreSQL/MySQL placeholder
+  handling, expired-row filtering, and exported `CREATE_SESSIONS_TABLE_SQL`.
 - Manifest v3 with a `file` schema kind and per-route `files` metadata; v1/v2
   export rejects file-bearing routes. OpenAPI merges file fields as binary
   request properties, and TypeScript v3 clients accept `Blob` values and

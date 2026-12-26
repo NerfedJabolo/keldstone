@@ -704,7 +704,8 @@ Handlers read the request-scoped `Session` extension and use typed `get`/`set`,
 `remove`, `clear`, or `destroy`. Sessions are lazy: a new cookie and store
 record are written only when data is changed. The memory store is bounded and
 evicts expired/oldest entries; implement `SessionStore` for shared stores or
-use the opt-in `rustify-redis` crate's `RedisSessionStore`.
+use the opt-in `rustify-redis` crate's `RedisSessionStore` or `rustify-sqlx`'s
+`SqlxSessionStore` (fixed `rustify_sessions` table, transactional save).
 Session cookies default to `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure`, and
 a 24-hour absolute TTL, all configurable on `Sessions`.
 
