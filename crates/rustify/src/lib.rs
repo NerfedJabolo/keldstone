@@ -85,6 +85,8 @@ pub mod health;
 #[cfg(feature = "idempotency")]
 pub mod idempotency;
 pub mod layer;
+#[cfg(feature = "request-limits")]
+pub mod limits;
 pub mod manifest;
 #[cfg(feature = "metrics")]
 pub mod metrics;
@@ -158,6 +160,8 @@ pub use idempotency::{
     IdempotencyStore, IdempotencyStoreError, MemoryIdempotencyStore,
 };
 pub use layer::{Layer, Middleware, Next, NextHttp, RequestContext, ResponseFuture, RouteInfo};
+#[cfg(feature = "request-limits")]
+pub use limits::{BodyLimit, ConcurrencyLimit, Timeout};
 pub use manifest::{
     ContractManifest, ContractManifestV2, ContractManifestV3, MANIFEST_VERSION,
     MANIFEST_VERSION_V2, MANIFEST_VERSION_V3, ManifestBody, ManifestBodyV2, ManifestConstraint,

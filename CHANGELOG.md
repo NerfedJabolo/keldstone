@@ -19,6 +19,10 @@
   unsatisfiable ranges, range-count bounds, and opt-in escaped
   `StaticFiles::directory_listing` with trailing-slash redirects and root
   confinement.
+- Optional `request-limits` middleware: `ConcurrencyLimit` (503 load shedding
+  with optional queue timeout), `Timeout` (504 request timeout with
+  cancellation), and `BodyLimit` (declared and buffered body checks), usable at
+  app/group level and, for concurrency/timeout, as typed route layers.
 - Manifest v3 with a `file` schema kind and per-route `files` metadata; v1/v2
   export rejects file-bearing routes. OpenAPI merges file fields as binary
   request properties, and TypeScript v3 clients accept `Blob` values and

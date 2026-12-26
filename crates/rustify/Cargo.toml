@@ -16,6 +16,7 @@ validation = ["dep:garde", "dep:regex"]
 compression-brotli = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/brotli"]
 compression-zstd = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/zstd"]
 request-decompression = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/gzip", "async-compression/zlib"]
+request-limits = []
 form = ["dep:serde_html_form", "dep:form_urlencoded", "multipart"]
 negotiation = ["dep:mime", "dep:negotiator"]
 response-cache = ["dep:sha2"]
@@ -64,6 +65,7 @@ batteries = [
     "compression-brotli",
     "compression-zstd",
     "request-decompression",
+    "request-limits",
     "form",
     "negotiation",
     "response-cache",

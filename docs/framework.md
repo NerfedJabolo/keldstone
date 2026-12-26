@@ -580,6 +580,39 @@ allocations and CPU work it needs. Built-ins run at the application boundary
 around the route pipeline. User-defined app middleware wraps CORS preflight
 and route dispatch but runs inside the built-in response shaping stage.
 
+### Request limits
+
+Enable `request-limits` to use the opt-in load-shedding wrappers:
+
+```rust
+use std::time::Duration;
+use rustify::{App, BodyLimit, ConcurrencyLimit, Timeout};
+
+let mut app = App::new(())
+    .layer(ConcurrencyLimit::new(64).queue_timeout(Duration::from_millis(50)))
+    .layer(BodyLimit::new(2 * 1024 * 1024));
+app.get("/slow")
+    .input::<()>()
+    .layer(Timeout::new(Duration::from_secs(5)))
+    .handle(slow)?;
+```
+
+- `ConcurrencyLimit` acquires a shared permit around the inner pipeline and
+  returns 503 Problem Details with `Retry-After: 1` when none is available.
+  `queue_timeout` waits briefly for a permit instead of rejecting immediately.
+  It implements both app/group `Middleware` and route `Layer`.
+- `Timeout` wraps the inner pipeline in a request timeout, returns 504 Problem
+  Details, and cancels a cooperative `CancellationToken` extension when
+  present. The app's global handler budget still applies outside route
+  middleware. It implements both middleware tiers.
+- `BodyLimit` rejects requests whose declared `Content-Length` or buffered body
+  exceeds the byte limit with 413 Problem Details. It implements app/group
+  middleware (typed route layers no longer carry the full request body).
+  This is a post-buffer check; the engine's global
+  `ServerConfig::limits.max_body_bytes` remains the pre-read guard, and
+  unbounded streaming bodies without `Content-Length` are not bounded by
+  `BodyLimit`.
+
 ## Web batteries
 
 ### Static files

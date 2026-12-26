@@ -138,6 +138,11 @@ follow-up is covered by
   included. The idempotency middleware uses buffered responses and supports
   memory or Redis stores; streaming responses and oversized responses are
   rejected rather than silently replayed.
+- Request-limit middleware (`request-limits`) applies at the request pipeline;
+  `BodyLimit` checks declared and buffered lengths after the transport has
+  buffered, so `ServerConfig::limits.max_body_bytes` remains the global pre-read
+  guard. Unbounded streaming bodies without `Content-Length` need an
+  application/engine strategy.
 - Content negotiation is an opt-in helper extension (`negotiation` feature);
   route-level `produces`/`consumes` constraints and automatic content-type
   selection for handlers are not part of the current API.
