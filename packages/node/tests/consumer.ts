@@ -14,6 +14,7 @@ import {
 
 const server = createServer({
   bodyLimitBytes: 1024,
+  streamRequestBodies: true,
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {
@@ -40,6 +41,16 @@ server.group("/api", (api) => {
       }),
   });
 });
+server.raw("POST", "/streamed", async (ctx) => {
+  const stream = ctx.bodyStream;
+  if (stream === undefined) {
+    return json({ bytes: 0 });
+  }
+  for await (const _chunk of stream) {
+    // consume
+  }
+  return json({ bytes: stream.bytesRead });
+}, { streamRequestBodies: true });
 server.raw("GET", "/raw/{id}", (ctx) => {
   const id: string = ctx.params.id;
   const rawQuery: string | undefined = ctx.rawQuery;

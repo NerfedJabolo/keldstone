@@ -24,6 +24,7 @@ export type {
   RawMultipartFields,
   RawMultipartFiles,
 } from "./multipart.js";
+export { RequestBody, RequestBodyTooLargeError } from "./request_body.js";
 export type {
   HeaderEntry,
   HeaderValue,
@@ -44,6 +45,7 @@ export type {
   RawCookies,
   RawContext,
   RawHandler,
+  RawRouteOptions,
   RequestLocals,
   RouteContext,
   RouteGuard,

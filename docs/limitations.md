@@ -216,7 +216,9 @@ Full parity is now a committed program; the
 define the architecture and release gates. The items below are current
 `rustify-node` 0.2.0 limitations, not the final target.
 
-- Request and response bodies are buffered; streaming is deferred.
+- Request bodies are buffered by default; raw routes can opt into streaming
+  request bodies (`bodyStream`). Typed and multipart request bodies remain
+  buffered, and streaming responses are deferred.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
   parser error codes, and HTTP/1.0 edge behavior do not carry over.
 - TLS and HTTP/2 use Node's built-in servers and OpenSSL/HTTP/2 stack.

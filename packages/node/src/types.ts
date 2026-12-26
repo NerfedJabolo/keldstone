@@ -2,6 +2,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Buffer } from "node:buffer";
 
 import type { RawMultipartFiles } from "./multipart.js";
+import type { RequestBody } from "./request_body.js";
 import type { RouteResponse } from "./response.js";
 
 /** Request-scoped values shared by middleware, guards, and handlers. */
@@ -103,6 +104,8 @@ export interface RawContext {
   readonly headers: IncomingHeaders;
   /** The buffered request body without JSON or form parsing. */
   readonly body: Buffer | undefined;
+  /** The streamed body when the server and route opt into streaming. */
+  readonly bodyStream?: RequestBody;
   /** The computed method list for a method-not-allowed handler. */
   readonly allowed?: readonly string[];
   /** Request-scoped values shared by middleware, guards, and handlers. */
@@ -117,6 +120,12 @@ export interface RawContext {
 export type RawHandler = (
   context: RawContext,
 ) => HandlerResult | Promise<HandlerResult>;
+
+/** Options for a raw route. */
+export interface RawRouteOptions {
+  /** Leave the body unread until the handler consumes `ctx.bodyStream`. */
+  streamRequestBodies?: boolean;
+}
 
 /** Context passed to a custom status handler. */
 export interface StatusContext {

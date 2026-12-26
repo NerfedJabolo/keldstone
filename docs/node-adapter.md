@@ -85,13 +85,15 @@ Server options:
 | `onError` | none | Receives unexpected handler/validation failures. Responses stay sanitized. |
 | `bodyLimitBytes` | 16 MiB | Maximum buffered request-body size. |
 | `multipartLimits` | derived | Limits for multipart text/file parsing and file spooling. |
+| `streamRequestBodies` | `false` | Allows marked raw routes to consume the request body as a stream. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
 
 Request bodies are buffered up to `bodyLimitBytes` (16 MiB by default); a
 larger request receives 413 Problem Details. The limit applies to both
-`Content-Length` and chunked bodies.
+`Content-Length` and chunked bodies. Raw routes can opt into streaming as
+described below; typed routes remain buffered.
 
 ## TLS and HTTP/2
 
@@ -269,6 +271,40 @@ unsupported methods on matched paths. Their raw contexts include the request
 body (where present), and method-not-allowed contexts include `allowed`. The
 computed `Allow` header is preserved on 405 responses unless the handler sets
 its own. Fallback and method-not-allowed handlers are app-wide.
+
+#### Streaming request bodies
+
+Set `streamRequestBodies: true` on the server and on a raw route to expose
+`ctx.bodyStream` instead of buffering `ctx.body`:
+
+```ts
+import { createServer, HttpError, json } from "rustify-node";
+
+const server = createServer({ streamRequestBodies: true });
+server.raw(
+  "POST",
+  "/stream",
+  async (ctx) => {
+    const stream = ctx.bodyStream;
+    if (stream === undefined) {
+      throw new HttpError(400, "Bad Request", "a body is required");
+    }
+    let total = 0;
+    for await (const chunk of stream) {
+      total += chunk.length;
+    }
+    return json({ total });
+  },
+  { streamRequestBodies: true },
+);
+```
+
+`ctx.body` is `undefined` for a streaming route and `ctx.bodyStream` is a
+`RequestBody` with `nextChunk()`, `readToEnd()`, `bytesRead`, and async
+iteration. The byte limit is applied as chunks are read; an uncaught
+`RequestBodyTooLargeError` becomes a 413 Problem Details response. Route opt-in
+without both server and route flags keeps buffered behavior. Typed routes and
+multipart forms remain buffered.
 
 ### Custom status handlers
 
@@ -517,7 +553,9 @@ prebuilt-binary requirement; see ADR 0010.
 These describe `rustify-node` 0.2.0. The
 [parity roadmap](node-parity-roadmap.md) targets closing them for 1.0.
 
-- Request and response bodies are buffered; streaming responses are deferred.
+- Request bodies are buffered by default. Raw routes can opt into streaming
+  request bodies; typed routes and multipart forms remain buffered, and
+  streaming responses are deferred.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

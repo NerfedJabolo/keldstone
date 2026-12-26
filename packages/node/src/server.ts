@@ -57,6 +57,7 @@ import type {
   RawHandler,
   RawParams,
   RawQuery,
+  RawRouteOptions,
   RequestLocals,
   RouteContext,
   RouteGuard,
@@ -69,6 +70,10 @@ import {
   validateRouteInputs,
   type SchemaSet,
 } from "./validation.js";
+import {
+  RequestBody,
+  RequestBodyTooLargeError,
+} from "./request_body.js";
 import {
   MultipartError,
   parseMultipart,
@@ -90,6 +95,8 @@ export interface ServerOptions {
   bodyLimitBytes?: number;
   /** Limits for multipart file and field parsing. */
   multipartLimits?: MultipartLimits;
+  /** Allow raw routes to opt into streaming request bodies. */
+  streamRequestBodies?: boolean;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -145,6 +152,7 @@ interface InternalRoute extends SchemaSet {
   paramNames: string[];
   handler: InternalHandler | RawHandler;
   raw: boolean;
+  streamRequestBodies: boolean;
   hasSchemas: boolean;
   middleware: readonly Middleware[];
   guards: readonly RouteGuard[];
@@ -241,6 +249,7 @@ export class Server {
   readonly #onError: ((error: unknown) => void) | undefined;
   readonly #bodyLimitBytes: number;
   readonly #multipartLimits: ResolvedMultipartLimits;
+  readonly #streamRequestBodies: boolean;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -271,6 +280,13 @@ export class Server {
       options.multipartLimits,
       this.#bodyLimitBytes,
     );
+    if (
+      options.streamRequestBodies !== undefined &&
+      typeof options.streamRequestBodies !== "boolean"
+    ) {
+      throw new TypeError("streamRequestBodies must be a boolean");
+    }
+    this.#streamRequestBodies = options.streamRequestBodies ?? false;
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -443,9 +459,15 @@ export class Server {
       throw new TypeError("group configure callback must be a function");
     }
     const group = new RouteGroup(
-      (method, path, target, middleware, raw) => {
+      (method, path, target, middleware, raw, streamRequestBodies) => {
         if (raw) {
-          this.#registerRaw(method, path, target, middleware);
+          this.#registerRaw(
+            method,
+            path,
+            target,
+            middleware,
+            streamRequestBodies,
+          );
         } else {
           this.#register(method, path, target, middleware);
         }
@@ -459,14 +481,26 @@ export class Server {
   }
 
   /** Register a raw route that receives buffered bytes without JSON parsing. */
-  raw(method: string, path: string, handler: RawHandler): this {
+  raw(
+    method: string,
+    path: string,
+    handler: RawHandler,
+    options?: RawRouteOptions,
+  ): this {
     if (this.#frozen) {
       throw new Error("the route table is frozen after listen()");
     }
     if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
       throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
     }
-    this.#registerRaw(method.toUpperCase(), path, handler, []);
+    const routeOptions = rawRouteOptions(options);
+    this.#registerRaw(
+      method.toUpperCase(),
+      path,
+      handler,
+      [],
+      routeOptions.streamRequestBodies,
+    );
     return this;
   }
 
@@ -778,6 +812,7 @@ export class Server {
         headersSchema !== undefined ||
         cookiesSchema !== undefined,
       raw: false,
+      streamRequestBodies: false,
       middleware: [...groupMiddleware, ...routeMiddleware],
       guards,
     });
@@ -789,6 +824,7 @@ export class Server {
     path: string,
     handler: unknown,
     groupMiddleware: readonly Middleware[] = [],
+    streamRequestBodies = false,
   ): this {
     if (this.#frozen) {
       throw new Error("the route table is frozen after listen()");
@@ -810,6 +846,7 @@ export class Server {
       paramNames: [],
       handler: handler as RawHandler,
       raw: true,
+      streamRequestBodies,
       hasSchemas: false,
       middleware: [...groupMiddleware],
       guards: [],
@@ -1226,6 +1263,7 @@ export class Server {
       {},
       query,
       bodyBuffer,
+      undefined,
       allowed,
       handler,
     );
@@ -1240,6 +1278,7 @@ export class Server {
     params: RawParams,
     query: RawQuery,
     body: Buffer | undefined,
+    bodyStream: RequestBody | undefined,
     allowed: readonly string[] | undefined,
     handler: RawHandler,
   ): Promise<RouteResponse | undefined> {
@@ -1252,6 +1291,7 @@ export class Server {
       params,
       query,
       body,
+      bodyStream,
       allowed,
     );
     const result = await handler(context);
@@ -1532,7 +1572,19 @@ export class Server {
     }
 
     let bodyBuffer: Buffer | undefined;
-    if (requestHasBody(request)) {
+    let bodyStream: RequestBody | undefined;
+    const streamRaw =
+      route.raw &&
+      route.streamRequestBodies &&
+      this.#streamRequestBodies;
+    if (streamRaw) {
+      if (requestHasBody(request)) {
+        bodyStream = new RequestBody(
+          request as unknown as AsyncIterable<Buffer>,
+          this.#bodyLimitBytes,
+        );
+      }
+    } else if (requestHasBody(request)) {
       try {
         bodyBuffer = await readRequestBody(request, this.#bodyLimitBytes);
       } catch (error) {
@@ -1547,18 +1599,23 @@ export class Server {
       return undefined;
     }
     if (route.raw) {
-      return this.#callRawHandler(
-        request,
-        state,
-        request.method ?? route.method,
-        path,
-        rawQuery,
-        params as RawParams,
-        query as RawQuery,
-        bodyBuffer,
-        undefined,
-        route.handler as RawHandler,
-      );
+      try {
+        return await this.#callRawHandler(
+          request,
+          state,
+          request.method ?? route.method,
+          path,
+          rawQuery,
+          params as RawParams,
+          query as RawQuery,
+          bodyBuffer,
+          bodyStream,
+          undefined,
+          route.handler as RawHandler,
+        );
+      } finally {
+        this.#discardBody(request);
+      }
     }
     let body: unknown;
     let files: RawMultipartFiles = EMPTY_FILES;
@@ -1719,6 +1776,13 @@ export class Server {
   }
 
   #handleError(error: unknown): RouteResponse {
+    if (error instanceof RequestBodyTooLargeError) {
+      return problem(
+        413,
+        "Payload Too Large",
+        "request body exceeds the configured limit",
+      );
+    }
     if (!(error instanceof HttpError)) {
       this.#reportError(error);
     }
@@ -2182,6 +2246,7 @@ class RawRequestContext implements RawContext {
   readonly query: RawQuery;
   readonly rawQuery?: string;
   readonly body: Buffer | undefined;
+  readonly bodyStream?: RequestBody;
   readonly allowed?: readonly string[];
   readonly #state: RequestState;
   readonly #request: AdapterRequest;
@@ -2196,6 +2261,7 @@ class RawRequestContext implements RawContext {
     params: RawParams,
     query: RawQuery,
     body: Buffer | undefined,
+    bodyStream: RequestBody | undefined,
     allowed: readonly string[] | undefined,
   ) {
     this.#state = state;
@@ -2206,6 +2272,7 @@ class RawRequestContext implements RawContext {
     this.query = query;
     this.rawQuery = rawQuery;
     this.body = body;
+    this.bodyStream = bodyStream;
     this.allowed = allowed;
   }
 
@@ -2278,6 +2345,28 @@ async function runMiddlewareChain(
     return toRouteResponse(result);
   };
   return dispatch(0);
+}
+
+function rawRouteOptions(
+  value: RawRouteOptions | undefined,
+): { streamRequestBodies: boolean } {
+  if (value === undefined) {
+    return { streamRequestBodies: false };
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("raw route options must be an object");
+  }
+  if (
+    value.streamRequestBodies !== undefined &&
+    typeof value.streamRequestBodies !== "boolean"
+  ) {
+    throw new TypeError(
+      "raw route streamRequestBodies must be a boolean",
+    );
+  }
+  return {
+    streamRequestBodies: value.streamRequestBodies ?? false,
+  };
 }
 
 function normalizeBodyLimit(value: number | undefined): number {
@@ -2411,6 +2500,7 @@ type RegisterGroupRoute = (
   target: unknown,
   middleware: readonly Middleware[],
   raw: boolean,
+  streamRequestBodies: boolean,
 ) => void;
 
 /** A route group with a shared prefix and middleware chain. */
@@ -2575,7 +2665,12 @@ export class RouteGroup {
   }
 
   /** Register a raw route inside this group. */
-  raw(method: string, path: string, handler: RawHandler): this {
+  raw(
+    method: string,
+    path: string,
+    handler: RawHandler,
+    options?: RawRouteOptions,
+  ): this {
     this.#assertOpen();
     if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
       throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
@@ -2588,12 +2683,14 @@ export class RouteGroup {
         `raw route ${method} ${path} needs a handler function`,
       );
     }
+    const routeOptions = rawRouteOptions(options);
     this.#register(
       method.toUpperCase(),
       joinRoutePath(this.#prefix, path),
       handler,
       this.#middleware,
       true,
+      routeOptions.streamRequestBodies,
     );
     return this;
   }
@@ -2608,6 +2705,7 @@ export class RouteGroup {
       joinRoutePath(this.#prefix, path),
       target,
       this.#middleware,
+      false,
       false,
     );
   }

@@ -216,14 +216,14 @@ row lands in the first commit of that release.
 | --- | --- | --- | --- |
 | JSON and `+json` body parsing | Yes | — | Both |
 | URL-encoded form bodies | Yes | 0.3 | Both |
-| Multipart text/file bodies with bounded spooling | Partial (buffered request; file parts spooled; streaming uploads pending) | 0.3 | Both |
+| Multipart text/file bodies with bounded spooling | Partial (buffered request; file parts spooled; streaming multipart pending) | 0.3 | Both |
 | XML, YAML, and MessagePack bodies | No | 0.4 | Both |
 | Params/query/body Standard Schema validation | Yes | — | Both |
 | Header/cookie input schemas | Yes | 0.3 | Both |
 | Constraint metadata for contract emission | Partial | 0.4 | Both |
 | Normalized validation issue codes | Partial | 0.4 | Both |
 | Configurable server/route body limits | Yes (server-wide; route limits pending) | 0.3 | Both |
-| Streaming request bodies | No | 0.3 | Both |
+| Streaming request bodies | Yes (raw routes; typed/multipart remain buffered) | 0.3 | Both |
 | Request trailers | No | 0.5 | Both |
 | Raw request-body access | Partial | 0.3 | Both |
 | Request-scoped state/extensions | Yes | 0.3 | Both |

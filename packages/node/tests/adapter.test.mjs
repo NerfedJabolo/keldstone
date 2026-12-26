@@ -1359,3 +1359,113 @@ test("multipart forms decode fields and spool large files", { timeout: 15_000 },
     assert.equal(response.status, 413);
   });
 });
+
+test("raw routes can stream request bodies when opted in", { timeout: 15_000 }, async () => {
+  const server = createServer({ streamRequestBodies: true });
+  server.raw(
+    "POST",
+    "/stream",
+    async (ctx) => {
+      assert.equal(ctx.body, undefined);
+      assert.ok(ctx.bodyStream);
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of ctx.bodyStream) {
+        chunks.push(chunk);
+        total += chunk.length;
+      }
+      return json({
+        total,
+        bytesRead: ctx.bodyStream.bytesRead,
+        text: Buffer.concat(chunks).toString("utf8"),
+      });
+    },
+    { streamRequestBodies: true },
+  );
+  server.raw(
+    "POST",
+    "/next-chunk",
+    async (ctx) => {
+      let total = 0;
+      let chunks = 0;
+      for (;;) {
+        const chunk = await ctx.bodyStream?.nextChunk();
+        if (chunk === undefined) {
+          break;
+        }
+        total += chunk.length;
+        chunks += 1;
+      }
+      return json({ total, chunks });
+    },
+    { streamRequestBodies: true },
+  );
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/stream`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "streamed request body",
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      total: 21,
+      bytesRead: 21,
+      text: "streamed request body",
+    });
+
+    response = await fetch(`${base}/next-chunk`, {
+      method: "POST",
+      body: "chunked",
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.total, 7);
+    assert.ok(body.chunks >= 1);
+  });
+
+  const buffered = createServer();
+  buffered.raw(
+    "POST",
+    "/buffered",
+    (ctx) =>
+      json({
+        hasStream: ctx.bodyStream !== undefined,
+        body: ctx.body?.toString("utf8") ?? null,
+      }),
+    { streamRequestBodies: true },
+  );
+  await withServer(buffered, async (base) => {
+    const response = await fetch(`${base}/buffered`, {
+      method: "POST",
+      body: "still buffered",
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      hasStream: false,
+      body: "still buffered",
+    });
+  });
+
+  const limited = createServer({
+    streamRequestBodies: true,
+    bodyLimitBytes: 4,
+  });
+  limited.raw(
+    "POST",
+    "/limited",
+    async (ctx) => {
+      await ctx.bodyStream.readToEnd();
+      return json({ ok: true });
+    },
+    { streamRequestBodies: true },
+  );
+  await withServer(limited, async (base) => {
+    const response = await fetch(`${base}/limited`, {
+      method: "POST",
+      body: "hello",
+    });
+    assert.equal(response.status, 413);
+    assert.equal((await response.json()).title, "Payload Too Large");
+  });
+});
