@@ -19,8 +19,11 @@ import {
 
 import type { Duplex } from "node:stream";
 
+import { decode as decodeMessagePack } from "@msgpack/msgpack";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { parseCookie } from "cookie";
+import { XMLParser } from "fast-xml-parser";
+import { parse as parseYaml } from "yaml";
 
 import {
   empty,
@@ -3793,6 +3796,44 @@ function containsJsonSubtype(contentType: string | undefined): boolean {
   return slash !== -1 && mediaType.slice(slash + 1).endsWith("+json");
 }
 
+function isXmlMediaType(contentType: string | undefined): boolean {
+  if (contentType === undefined) {
+    return false;
+  }
+  const mediaType = mediaTypeEssence(contentType);
+  if (mediaType === "application/xml" || mediaType === "text/xml") {
+    return true;
+  }
+  const slash = mediaType.indexOf("/");
+  return slash !== -1 && mediaType.slice(slash + 1).endsWith("+xml");
+}
+
+function isYamlMediaType(contentType: string | undefined): boolean {
+  const mediaType = mediaTypeEssence(contentType);
+  return (
+    mediaType === "application/yaml" ||
+    mediaType === "text/yaml" ||
+    mediaType === "application/x-yaml"
+  );
+}
+
+function isMessagePackMediaType(contentType: string | undefined): boolean {
+  const mediaType = mediaTypeEssence(contentType);
+  return mediaType === "application/msgpack" || mediaType === "application/x-msgpack";
+}
+
+function bodyFormatProblem(message: string): ParsedBody {
+  return {
+    error: validationProblem([
+      {
+        pointer: "#/body",
+        code: "invalid_body",
+        message,
+      },
+    ]),
+  };
+}
+
 function parseBody(
   body: Buffer | undefined,
   contentType: string | undefined,
@@ -3825,6 +3866,58 @@ function parseBody(
       };
     }
     return { value: parsed.query };
+  }
+  if (isXmlMediaType(contentType)) {
+    if (!isUtf8(body)) {
+      return bodyFormatProblem("XML body is not valid UTF-8");
+    }
+    const text = body.toString("utf8").replace(/^\uFEFF/, "");
+    const lower = text.toLowerCase();
+    if (lower.includes("<!doctype") || lower.includes("<!entity")) {
+      return bodyFormatProblem("XML DTD and entity declarations are not allowed");
+    }
+    try {
+      const parsed = new XMLParser({
+        ignoreAttributes: false,
+        attributeNamePrefix: "@_",
+        textNodeName: "#text",
+        parseTagValue: true,
+        parseAttributeValue: true,
+        trimValues: true,
+        processEntities: false,
+      }).parse(text) as Record<string, unknown>;
+      const keys = Object.keys(parsed);
+      return {
+        value: keys.length === 1 ? parsed[keys[0]] : parsed,
+      };
+    } catch (error) {
+      return bodyFormatProblem(
+        `request body is not valid XML${error instanceof Error ? `: ${error.message}` : ""}`,
+      );
+    }
+  }
+  if (isYamlMediaType(contentType)) {
+    if (!isUtf8(body)) {
+      return bodyFormatProblem("YAML body is not valid UTF-8");
+    }
+    try {
+      return {
+        value: parseYaml(body.toString("utf8").replace(/^\uFEFF/, "")),
+      };
+    } catch (error) {
+      return bodyFormatProblem(
+        `request body is not valid YAML${error instanceof Error ? `: ${error.message}` : ""}`,
+      );
+    }
+  }
+  if (isMessagePackMediaType(contentType)) {
+    try {
+      return { value: decodeMessagePack(body) };
+    } catch (error) {
+      return bodyFormatProblem(
+        `request body is not valid MessagePack${error instanceof Error ? `: ${error.message}` : ""}`,
+      );
+    }
   }
   if (!containsJsonSubtype(contentType)) {
     return { value: body };

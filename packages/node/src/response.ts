@@ -1,5 +1,9 @@
 import { Buffer } from "node:buffer";
 
+import { encode as encodeMessagePack } from "@msgpack/msgpack";
+import { XMLBuilder } from "fast-xml-parser";
+import { stringify as stringifyYaml } from "yaml";
+
 declare const responseBrand: unique symbol;
 
 /** One response header field. */
@@ -30,6 +34,12 @@ export interface ResponseOptions {
 export interface StreamOptions extends ResponseOptions {
   /** Advertise a known byte length with `Content-Length`. */
   contentLength?: number;
+}
+
+/** Options for an XML response with an optional root element. */
+export interface XmlOptions extends ResponseOptions {
+  /** Root wrapper element. Defaults to `root`. */
+  root?: string;
 }
 
 /** One validation issue in a Problem Details `errors` array. */
@@ -218,6 +228,88 @@ export function raw(
     { "content-type": "application/octet-stream" },
   );
 }
+
+/** Return a YAML response. The default status is 200. */
+export function yaml(
+  value: unknown,
+  options: ResponseOptions = {},
+): RouteResponse {
+  if (value === undefined) {
+    throw new TypeError("YAML response value is not serializable");
+  }
+  let body: string;
+  try {
+    body = stringifyYaml(value);
+  } catch {
+    throw new TypeError("YAML response value is not serializable");
+  }
+  if (typeof body !== "string") {
+    throw new TypeError("YAML response value is not serializable");
+  }
+  return makeResponse(
+    options.status ?? 200,
+    normalizeHeaders(options.headers),
+    Buffer.from(body, "utf8"),
+    { "content-type": "application/yaml" },
+  );
+}
+
+/** Return an XML response wrapped in a root element. The default status is 200. */
+export function xml(
+  value: unknown,
+  options: XmlOptions = {},
+): RouteResponse {
+  const root = options.root ?? "root";
+  if (
+    typeof root !== "string" ||
+    !/^[A-Za-z_][A-Za-z0-9._-]*$/.test(root)
+  ) {
+    throw new RangeError("XML root name must be a valid element name");
+  }
+  let body: string;
+  try {
+    body = new XMLBuilder({
+      ignoreAttributes: false,
+      attributeNamePrefix: "@_",
+      textNodeName: "#text",
+      format: true,
+      suppressEmptyNode: true,
+    }).build({ [root]: value });
+  } catch {
+    throw new TypeError("XML response value is not serializable");
+  }
+  if (typeof body !== "string") {
+    throw new TypeError("XML response value is not serializable");
+  }
+  return makeResponse(
+    options.status ?? 200,
+    normalizeHeaders(options.headers),
+    Buffer.from(body, "utf8"),
+    { "content-type": "application/xml" },
+  );
+}
+
+/** Return a MessagePack response. The default status is 200. */
+export function msgpack(
+  value: unknown,
+  options: ResponseOptions = {},
+): RouteResponse {
+  let body: Buffer;
+  try {
+    body = Buffer.from(encodeMessagePack(value));
+  } catch {
+    throw new TypeError("MessagePack response value is not serializable");
+  }
+  return makeResponse(
+    options.status ?? 200,
+    normalizeHeaders(options.headers),
+    body,
+    { "content-type": "application/msgpack" },
+  );
+}
+
+/** Alias for {@link msgpack} using the Rust helper spelling. */
+export const messagePack = msgpack;
 
 /** Return a streaming response. The default status is 200. */
 export function stream(

@@ -22,6 +22,10 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import * as zlib from "node:zlib";
 
+import {
+  decode as decodeMessagePack,
+  encode as encodeMessagePack,
+} from "@msgpack/msgpack";
 import { z } from "zod";
 import WebSocketClient from "ws";
 
@@ -37,7 +41,9 @@ import {
   requireRole,
   requireScope,
   json,
+  messagePack,
   Metrics,
+  msgpack,
   OpenApiDocs,
   OpenApiInfo,
   OpenApiSecurityScheme,
@@ -61,6 +67,8 @@ import {
   TestServer,
   text,
   withHeaders,
+  xml,
+  yaml,
 } from "../dist/index.js";
 
 const TLS_OPTIONS = {
@@ -5724,4 +5732,82 @@ test("native streaming hooks pause and drain when their buffer is full", { timeo
   } finally {
     await server.close();
   }
+});
+
+test("structured XML, YAML, and MessagePack bodies round-trip", { timeout: 15_000 }, async () => {
+  const schema = z.object({ name: z.string(), count: z.number() });
+  const server = createServer();
+  server.post("/xml", {
+    body: schema,
+    handler: (ctx) => xml(ctx.body, { root: "Payload" }),
+  });
+  server.post("/yaml", {
+    body: schema,
+    handler: (ctx) => yaml(ctx.body),
+  });
+  server.post("/msgpack", {
+    body: schema,
+    handler: (ctx) => messagePack(ctx.body),
+  });
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/xml`, {
+      method: "POST",
+      headers: { "content-type": "application/xml; charset=utf-8" },
+      body: "<Payload><name>Ada</name><count>2</count></Payload>",
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/xml");
+    assert.match(await response.text(), /<Payload>[\s\S]*<name>Ada<\/name>/);
+
+    response = await fetch(`${base}/yaml`, {
+      method: "POST",
+      headers: { "content-type": "application/yaml" },
+      body: "name: Ada\ncount: 2\n",
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/yaml");
+    assert.match(await response.text(), /name: Ada/);
+
+    response = await fetch(`${base}/msgpack`, {
+      method: "POST",
+      headers: { "content-type": "application/msgpack" },
+      body: encodeMessagePack({ name: "Ada", count: 2 }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/msgpack");
+    assert.deepEqual(decodeMessagePack(await response.arrayBuffer()), {
+      name: "Ada",
+      count: 2,
+    });
+
+    response = await fetch(`${base}/xml`, {
+      method: "POST",
+      headers: { "content-type": "application/xml" },
+      body: '<!DOCTYPE Payload [<!ENTITY x "boom">]><Payload><name>Ada</name><count>2</count></Payload>',
+    });
+    assert.equal(response.status, 400);
+    let problem = await response.json();
+    assert.equal(problem.errors[0].pointer, "#/body");
+    assert.equal(problem.errors[0].code, "invalid_body");
+    assert.match(problem.errors[0].message, /DTD/);
+
+    response = await fetch(`${base}/yaml`, {
+      method: "POST",
+      headers: { "content-type": "text/yaml" },
+      body: "name: [",
+    });
+    assert.equal(response.status, 400);
+    problem = await response.json();
+    assert.equal(problem.errors[0].code, "invalid_body");
+
+    const encoded = encodeMessagePack({ name: "Ada", count: 2 });
+    response = await fetch(`${base}/msgpack`, {
+      method: "POST",
+      headers: { "content-type": "application/x-msgpack" },
+      body: Buffer.concat([Buffer.from(encoded), Buffer.from([0])]),
+    });
+    assert.equal(response.status, 400);
+    problem = await response.json();
+    assert.equal(problem.errors[0].code, "invalid_body");
+  });
 });

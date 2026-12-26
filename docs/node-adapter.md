@@ -161,8 +161,11 @@ A handler is a function `(ctx) => result`, or an object with `params`,
 - `params`: decoded path values in route-pattern order;
 - `query`: decoded query values; repeated keys become arrays;
 - `body`: parsed JSON for `application/json` and `+json` content types,
-  parsed form fields for `application/x-www-form-urlencoded`, otherwise a
-  `Buffer`; an empty body is `undefined`;
+  parsed form fields for `application/x-www-form-urlencoded`, parsed XML for
+  `application/xml`, `text/xml`, and `+xml` types (single-root wrapper
+  stripped), parsed YAML for `application/yaml`, `text/yaml`, and
+  `application/x-yaml`, parsed MessagePack for `application/msgpack` and
+  `application/x-msgpack`, otherwise a `Buffer`; an empty body is `undefined`;
 - `headers`: lower-case request headers built from Node's raw header pairs
   (repeated fields become arrays), or the validator output when a `headers`
   schema is configured;
@@ -187,8 +190,10 @@ Path and query decoding uses the same percent-decoding and form-query rules as
 the Rust framework, implemented in TypeScript. Handler code receives
 already-decoded strings. JSON and URL-encoded form parsing also happen in
 TypeScript; malformed JSON produces a 400 Problem Details response with pointer
-`#/body` and code `invalid_json`, while malformed form encoding uses pointer
-`#/body` and code `invalid_encoding`. Repeated form fields become arrays.
+`#/body` and code `invalid_json`, malformed form encoding uses pointer
+`#/body` and code `invalid_encoding`, and malformed XML, YAML, or MessagePack
+uses pointer `#/body` and code `invalid_body`. XML DTD and entity declarations
+are rejected without entity expansion. Repeated form fields become arrays.
 
 `headers`, `cookies`, and `signal` are materialized lazily. A handler that does
 not read them does not pay for building them. Middleware always receives raw
@@ -496,8 +501,11 @@ A handler may return:
 - a string: UTF-8 `text/plain`;
 - a `Buffer` or `Uint8Array`: `application/octet-stream`;
 - any other JSON-serializable value: `application/json`;
-- a helper result from `json`, `text`, `raw`, `stream`, `empty`, `redirect`, or
-  `problem`.
+- structured format helpers: `xml(value, { root })` for `application/xml`
+  (root defaults to `root`), `yaml(value)` for `application/yaml`, and
+  `msgpack(value)`/`messagePack(value)` for `application/msgpack`;
+- a helper result from `json`, `xml`, `yaml`, `msgpack`/`messagePack`, `text`,
+  `raw`, `stream`, `empty`, `redirect`, or `problem`.
 
 The helpers accept a status and headers where applicable:
 

@@ -13,11 +13,15 @@ export {
   empty,
   HttpError,
   json,
+  messagePack,
   problem,
   raw,
   redirect,
+  msgpack,
   stream,
   text,
+  xml,
+  yaml,
   withHeaders,
 } from "./response.js";
 export type {
@@ -227,6 +231,7 @@ export type {
   HeaderValue,
   ResponseHeaders,
   ResponseOptions,
+  XmlOptions,
   RouteResponse,
   ValidationIssue,
 } from "./response.js";

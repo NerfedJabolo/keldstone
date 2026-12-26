@@ -1,7 +1,8 @@
 # rustify-node
 
 Node.js adapter for Rustify. TypeScript-only applications get Rustify's route
-patterns, Standard Schema validation, response helpers, and Problem Details
+patterns, Standard Schema validation, JSON/XML/YAML/MessagePack body support,
+response helpers, and Problem Details
 conventions on Node's built-in HTTP, HTTPS, and HTTP/2 servers. The shipped
 adapter is pure
 TypeScript/JavaScript and does not load a native addon or the Rust engine.
