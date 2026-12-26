@@ -14,6 +14,11 @@ export class ContractError extends Error {
 }
 
 /** Explicit narrow schema model consumed by manifests and client generation. */
+export type ContractJsonSchema = Readonly<Record<string, unknown>>;
+
+/** Explicit narrow schema or a raw JSON Schema document. */
+export type ContractSchemaInput = ContractSchema | ContractJsonSchema;
+
 export type ContractSchema =
   | { kind: "string" }
   | { kind: "integer"; format: string }
@@ -73,13 +78,13 @@ export type ContractBodyFormat =
 export interface ContractBody {
   name?: string;
   format?: ContractBodyFormat;
-  schema: ContractSchema;
+  schema: ContractSchemaInput;
 }
 
 /** The declared success response. */
 export interface ContractResponse {
   status: number;
-  body?: ContractSchema | null;
+  body?: ContractSchemaInput | null;
   /** Response media type; generated manifests require application/json. */
   mediaType?: string;
 }
@@ -119,12 +124,16 @@ export interface NormalizedContractField {
   repeated: boolean;
   schema: ContractSchema;
   constraints: ContractConstraint[];
+  /** Original raw JSON Schema, when supplied, preserved for OpenAPI. */
+  jsonSchema?: ContractJsonSchema;
 }
 
 export interface NormalizedContractBody {
   name: string;
   format: ContractBodyFormat;
   schema: ContractSchema;
+  /** Original raw JSON Schema, when supplied, preserved for OpenAPI. */
+  jsonSchema?: ContractJsonSchema;
 }
 
 export interface NormalizedRouteContract {
@@ -146,6 +155,7 @@ export interface NormalizedRouteContract {
   response: {
     status: number;
     body?: ContractSchema;
+    jsonSchema?: ContractJsonSchema;
     mediaType: string;
   };
   security: ContractSecurityRequirement[];
@@ -351,9 +361,27 @@ function normalizeConstraint(
   }
 }
 
+interface NormalizedSchemaSource {
+  schema: ContractSchema;
+  rawSchema?: ContractJsonSchema;
+}
+
 function normalizeSchema(value: unknown, location: string): ContractSchema {
+  return normalizeSchemaSource(value, location).schema;
+}
+
+function normalizeSchemaSource(
+  value: unknown,
+  location: string,
+): NormalizedSchemaSource {
   if (!isRecord(value)) {
     fail(location, "schema must be an object");
+  }
+  if (value.kind === undefined) {
+    return {
+      schema: lowerJsonSchema(value, value, [], location),
+      rawSchema: value,
+    };
   }
   const kind = requireString(value.kind, `${location}.kind`);
   switch (kind) {
@@ -362,11 +390,13 @@ function normalizeSchema(value: unknown, location: string): ContractSchema {
     case "boolean":
     case "file":
     case "null":
-      return { kind };
+      return { schema: { kind } };
     case "integer":
       return {
-        kind,
-        format: requireString(value.format, `${location}.format`),
+        schema: {
+          kind,
+          format: requireString(value.format, `${location}.format`),
+        },
       };
     case "enum": {
       if (
@@ -375,12 +405,14 @@ function normalizeSchema(value: unknown, location: string): ContractSchema {
       ) {
         fail(`${location}.values`, "must be an array of strings");
       }
-      return { kind, values: [...value.values] as string[] };
+      return { schema: { kind, values: [...value.values] as string[] } };
     }
     case "array":
       return {
-        kind,
-        items: normalizeSchema(value.items, `${location}.items`),
+        schema: {
+          kind,
+          items: normalizeSchema(value.items, `${location}.items`),
+        },
       };
     case "object": {
       if (!Array.isArray(value.fields)) {
@@ -417,32 +449,467 @@ function normalizeSchema(value: unknown, location: string): ContractSchema {
       fields.sort((left, right) =>
         left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
       );
-      return { kind, fields };
+      return { schema: { kind, fields } };
     }
     case "map":
       return {
-        kind,
-        values: normalizeSchema(value.values, `${location}.values`),
+        schema: {
+          kind,
+          values: normalizeSchema(value.values, `${location}.values`),
+        },
       };
     case "union": {
       if (!Array.isArray(value.variants)) {
         fail(`${location}.variants`, "must be an array");
       }
       return {
-        kind,
-        variants: value.variants.map((variant, index) =>
-          normalizeSchema(variant, `${location}.variants[${index}]`),
-        ),
+        schema: {
+          kind,
+          variants: value.variants.map((variant, index) =>
+            normalizeSchema(variant, `${location}.variants[${index}]`),
+          ),
+        },
       };
     }
     case "nullable":
       return {
-        kind,
-        schema: normalizeSchema(value.schema, `${location}.schema`),
+        schema: {
+          kind,
+          schema: normalizeSchema(value.schema, `${location}.schema`),
+        },
       };
     default:
       fail(`${location}.kind`, `unsupported schema kind \`${kind}\``);
   }
+}
+
+const RAW_SCHEMA_KEYWORDS = new Set([
+  "$schema",
+  "$id",
+  "$defs",
+  "definitions",
+  "$comment",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  "$ref",
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "anyOf",
+  "oneOf",
+  "const",
+  "enum",
+  "format",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  "minLength",
+  "maxLength",
+  "pattern",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+  "minProperties",
+  "maxProperties",
+  "contentEncoding",
+  "contentMediaType",
+]);
+
+const RAW_STRUCTURAL_KEYWORDS = [
+  "$ref",
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "anyOf",
+  "oneOf",
+  "const",
+  "enum",
+  "format",
+];
+
+function lowerJsonSchema(
+  node: unknown,
+  root: ContractJsonSchema,
+  references: string[],
+  location: string,
+): ContractSchema {
+  if (!isRecord(node)) {
+    fail(location, "schemas of any value (boolean schemas) are not supported");
+  }
+  for (const key of Object.keys(node)) {
+    if (!RAW_SCHEMA_KEYWORDS.has(key)) {
+      fail(location, `unsupported schema keyword \`${key}\``);
+    }
+  }
+  if (node.$ref !== undefined) {
+    ensureRawStructural(node, "$ref", ["$ref"], location);
+    if (typeof node.$ref !== "string") {
+      fail(location, "`$ref` must be a string");
+    }
+    if (references.includes(node.$ref)) {
+      fail(location, `recursive schema reference \`${node.$ref}\` is not supported`);
+    }
+    const target = resolveRawReference(root, node.$ref, location);
+    return lowerJsonSchema(
+      target,
+      root,
+      [...references, node.$ref],
+      location,
+    );
+  }
+  if (node.anyOf !== undefined) {
+    ensureRawStructural(node, "anyOf", ["anyOf"], location);
+    return lowerRawAnyOf(node, root, references, location);
+  }
+  if (node.oneOf !== undefined) {
+    ensureRawStructural(node, "oneOf", ["oneOf"], location);
+    return lowerRawOneOf(node, root, references, location);
+  }
+  if (node.type === undefined) {
+    fail(location, "schema has no supported `type`");
+  }
+  const { typeName, nullable } = parseRawType(node.type, location);
+  const schema = lowerRawTyped(node, typeName, root, references, location);
+  return nullable ? { kind: "nullable", schema } : schema;
+}
+
+function ensureRawStructural(
+  object: Record<string, unknown>,
+  form: string,
+  allowed: readonly string[],
+  location: string,
+): void {
+  for (const key of RAW_STRUCTURAL_KEYWORDS) {
+    if (object[key] !== undefined && !allowed.includes(key)) {
+      fail(location, `\`${key}\` is not supported alongside \`${form}\``);
+    }
+  }
+}
+
+function resolveRawReference(
+  root: ContractJsonSchema,
+  reference: string,
+  location: string,
+): unknown {
+  if (!reference.startsWith("#")) {
+    fail(location, `external schema reference \`${reference}\` is not supported`);
+  }
+  const fragment = reference.slice(1);
+  if (fragment.length === 0) {
+    return root;
+  }
+  if (!fragment.startsWith("/")) {
+    fail(location, `schema reference \`${reference}\` must be a local JSON Pointer`);
+  }
+  let current: unknown = root;
+  for (const rawPart of fragment.slice(1).split("/")) {
+    const part = rawPart.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (Array.isArray(current)) {
+      const index = Number(part);
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) {
+        fail(location, `schema reference \`${reference}\` cannot be resolved`);
+      }
+      current = current[index];
+    } else if (isRecord(current)) {
+      if (!(part in current)) {
+        fail(location, `schema reference \`${reference}\` cannot be resolved`);
+      }
+      current = current[part];
+    } else {
+      fail(location, `schema reference \`${reference}\` cannot be resolved`);
+    }
+  }
+  return current;
+}
+
+function lowerRawAnyOf(
+  node: Record<string, unknown>,
+  root: ContractJsonSchema,
+  references: string[],
+  location: string,
+): ContractSchema {
+  if (!Array.isArray(node.anyOf) || node.anyOf.length === 0) {
+    fail(location, "`anyOf` must be a non-empty array");
+  }
+  const variants = node.anyOf.map((variant) =>
+    lowerJsonSchema(variant, root, references, location),
+  );
+  const nonNull = variants.filter((variant) => variant.kind !== "null");
+  const nullCount = variants.length - nonNull.length;
+  if (nullCount === 1 && nonNull.length === 1) {
+    return { kind: "nullable", schema: nonNull[0] };
+  }
+  if (nullCount === 0 && nonNull.length > 0) {
+    fail(
+      location,
+      "untagged unions (anyOf) are not supported; use a tagged enum",
+    );
+  }
+  fail(location, "`anyOf` is supported only as a nullable wrapper around one schema");
+}
+
+function lowerRawOneOf(
+  node: Record<string, unknown>,
+  root: ContractJsonSchema,
+  references: string[],
+  location: string,
+): ContractSchema {
+  if (!Array.isArray(node.oneOf) || node.oneOf.length === 0) {
+    fail(location, "`oneOf` must be a non-empty array");
+  }
+  const variants = node.oneOf.map((variant) =>
+    lowerJsonSchema(variant, root, references, location),
+  );
+  const nonNull = variants.filter((variant) => variant.kind !== "null");
+  const nullCount = variants.length - nonNull.length;
+  if (nullCount === 0) {
+    return { kind: "union", variants: nonNull };
+  }
+  if (nullCount === 1 && nonNull.length === 1) {
+    return { kind: "nullable", schema: nonNull[0] };
+  }
+  fail(location, "`oneOf` with null is supported only around one non-null variant");
+}
+
+function parseRawType(
+  value: unknown,
+  location: string,
+): { typeName: string; nullable: boolean } {
+  if (typeof value === "string") {
+    return { typeName: value, nullable: false };
+  }
+  if (!Array.isArray(value) || value.length === 0) {
+    fail(location, "`type` must be a string or a non-empty array of strings");
+  }
+  if (value.some((item) => typeof item !== "string")) {
+    fail(location, "`type` array entries must be strings");
+  }
+  const names = value as string[];
+  const nullable = names.includes("null");
+  const nonNull = names.filter((name) => name !== "null");
+  if (nonNull.length === 1) {
+    return { typeName: nonNull[0], nullable };
+  }
+  if (nonNull.length === 0 && nullable) {
+    return { typeName: "null", nullable: false };
+  }
+  fail(location, "unions of JSON Schema types are not supported; use a tagged enum");
+}
+
+function lowerRawTyped(
+  node: Record<string, unknown>,
+  typeName: string,
+  root: ContractJsonSchema,
+  references: string[],
+  location: string,
+): ContractSchema {
+  switch (typeName) {
+    case "object":
+      return lowerRawObject(node, root, references, location);
+    case "array":
+      return lowerRawArray(node, root, references, location);
+    case "string":
+      return lowerRawString(node, location);
+    case "integer":
+      return lowerRawInteger(node, location);
+    case "number":
+    case "boolean":
+    case "null": {
+      ensureRawScalarShape(node, typeName, location);
+      if (node.enum !== undefined || node.const !== undefined) {
+        fail(location, `literal values are not supported for \`${typeName}\` schemas`);
+      }
+      return { kind: typeName };
+    }
+    default:
+      fail(location, `unsupported JSON Schema type \`${typeName}\``);
+  }
+}
+
+function ensureRawScalarShape(
+  node: Record<string, unknown>,
+  typeName: string,
+  location: string,
+): void {
+  if (
+    node.properties !== undefined ||
+    node.required !== undefined ||
+    node.additionalProperties !== undefined ||
+    node.items !== undefined
+  ) {
+    fail(location, `object/array keywords are not supported on a \`${typeName}\` schema`);
+  }
+}
+
+function lowerRawObject(
+  node: Record<string, unknown>,
+  root: ContractJsonSchema,
+  references: string[],
+  location: string,
+): ContractSchema {
+  if (node.items !== undefined) {
+    fail(location, "`items` is not supported on an object schema");
+  }
+  if (node.enum !== undefined || node.const !== undefined) {
+    fail(location, "`enum` and `const` object schemas are not supported");
+  }
+  if (node.format !== undefined) {
+    fail(location, "`format` is not supported on an object schema");
+  }
+  if (node.patternProperties !== undefined || node.propertyNames !== undefined) {
+    fail(location, "map keys other than JSON strings are not supported");
+  }
+  const properties = node.properties;
+  if (properties !== undefined && !isRecord(properties)) {
+    fail(location, "`properties` must be an object");
+  }
+  const propertyMap = (properties ?? {}) as Record<string, unknown>;
+  if (node.required !== undefined && !Array.isArray(node.required)) {
+    fail(location, "`required` must be an array");
+  }
+  const required = new Set<string>();
+  for (const name of (node.required ?? []) as unknown[]) {
+    if (typeof name !== "string") {
+      fail(location, "`required` entries must be strings");
+    }
+    required.add(name);
+  }
+  for (const name of required) {
+    if (!(name in propertyMap)) {
+      fail(location, `required property \`${name}\` has no property schema`);
+    }
+  }
+  if (Object.keys(propertyMap).length === 0) {
+    const additional = node.additionalProperties;
+    if (additional === undefined || additional === false) {
+      return { kind: "object", fields: [] };
+    }
+    if (additional === true) {
+      fail(location, "untyped additional properties are not supported; use a typed map or object schema");
+    }
+    if (isRecord(additional)) {
+      return {
+        kind: "map",
+        values: lowerJsonSchema(additional, root, references, location),
+      };
+    }
+    fail(location, "`additionalProperties` must be a boolean or schema");
+  }
+  if (node.additionalProperties !== undefined && node.additionalProperties !== false) {
+    fail(
+      location,
+      "objects with both named properties and an additional-properties schema are not supported",
+    );
+  }
+  const names = Object.keys(propertyMap).sort();
+  return {
+    kind: "object",
+    fields: names.map((name) => ({
+      name,
+      optional: !required.has(name),
+      schema: lowerJsonSchema(propertyMap[name], root, references, location),
+    })),
+  };
+}
+
+function lowerRawArray(
+  node: Record<string, unknown>,
+  root: ContractJsonSchema,
+  references: string[],
+  location: string,
+): ContractSchema {
+  if (
+    node.properties !== undefined ||
+    node.required !== undefined ||
+    node.additionalProperties !== undefined
+  ) {
+    fail(location, "object keywords are not supported on an `array` schema");
+  }
+  if (node.enum !== undefined || node.const !== undefined) {
+    fail(location, "`enum` and `const` array schemas are not supported");
+  }
+  if (node.format !== undefined) {
+    fail(location, "`format` is not supported on an array schema");
+  }
+  if (!isRecord(node.items)) {
+    fail(location, "array schemas must declare typed `items`");
+  }
+  return {
+    kind: "array",
+    items: lowerJsonSchema(node.items, root, references, location),
+  };
+}
+
+function lowerRawString(
+  node: Record<string, unknown>,
+  location: string,
+): ContractSchema {
+  ensureRawScalarShape(node, "string", location);
+  if (node.const !== undefined && node.enum !== undefined) {
+    fail(location, "`const` and `enum` cannot both be used on a string schema");
+  }
+  if (node.const !== undefined) {
+    if (typeof node.const !== "string") {
+      fail(location, "only string literal constants are supported");
+    }
+    return { kind: "enum", values: [node.const] };
+  }
+  if (node.enum !== undefined) {
+    if (!Array.isArray(node.enum) || node.enum.length === 0) {
+      fail(location, "`enum` must be a non-empty array");
+    }
+    const values: string[] = [];
+    let nullable = false;
+    for (const value of node.enum) {
+      if (typeof value === "string") {
+        if (!values.includes(value)) {
+          values.push(value);
+        }
+      } else if (value === null) {
+        nullable = true;
+      } else {
+        fail(location, "string enum schemas may contain only strings or null");
+      }
+    }
+    if (values.length === 0) {
+      return { kind: "null" };
+    }
+    return nullable
+      ? { kind: "nullable", schema: { kind: "enum", values } }
+      : { kind: "enum", values };
+  }
+  return { kind: "string" };
+}
+
+function lowerRawInteger(
+  node: Record<string, unknown>,
+  location: string,
+): ContractSchema {
+  ensureRawScalarShape(node, "integer", location);
+  if (node.enum !== undefined || node.const !== undefined) {
+    fail(location, "literal values are not supported for `integer` schemas");
+  }
+  if (typeof node.format !== "string") {
+    fail(location, "integer schemas must declare a 32-bit or smaller format; larger values must be encoded as strings");
+  }
+  if (["int8", "uint8", "int16", "uint16", "int32", "uint32"].includes(node.format)) {
+    return { kind: "integer", format: node.format };
+  }
+  if (["int64", "uint64", "int", "uint"].includes(node.format)) {
+    fail(location, `integer format \`${node.format}\` is outside the JavaScript safe integer range; use a 32-bit integer or encode the value as a string`);
+  }
+  fail(location, `unsupported integer format \`${node.format}\`; use a 32-bit integer or encode larger values as strings`);
 }
 
 function normalizeFields(
@@ -503,12 +970,19 @@ function normalizeFields(
         ),
       );
     }
+    const schemaSource = normalizeSchemaSource(
+      raw.schema,
+      `${fieldLocation}.schema`,
+    );
     fields.push({
       name,
       optional: raw.optional ?? false,
       repeated: raw.repeated ?? false,
-      schema: normalizeSchema(raw.schema, `${fieldLocation}.schema`),
+      schema: schemaSource.schema,
       constraints,
+      ...(schemaSource.rawSchema === undefined
+        ? {}
+        : { jsonSchema: schemaSource.rawSchema }),
     });
   }
   return fields;
@@ -650,13 +1124,17 @@ export function normalizeRouteContract(
     if (typeof bodyName !== "string" || bodyName.length === 0) {
       fail(`${location}.input.body.name`, "must be a non-empty string");
     }
+    const bodySchema = normalizeSchemaSource(
+      input.body.schema,
+      `${location}.input.body.schema`,
+    );
     body = {
       name: bodyName,
       format: rawFormat as ContractBodyFormat,
-      schema: normalizeSchema(
-        input.body.schema,
-        `${location}.input.body.schema`,
-      ),
+      schema: bodySchema.schema,
+      ...(bodySchema.rawSchema === undefined
+        ? {}
+        : { jsonSchema: bodySchema.rawSchema }),
     };
   }
 
@@ -680,7 +1158,7 @@ export function normalizeRouteContract(
   const responseBody =
     responseRaw.body === undefined || responseRaw.body === null
       ? undefined
-      : normalizeSchema(
+      : normalizeSchemaSource(
           responseRaw.body,
           `${location}.response.body`,
         );
@@ -703,7 +1181,14 @@ export function normalizeRouteContract(
     },
     response: {
       status: responseStatus,
-      ...(responseBody === undefined ? {} : { body: responseBody }),
+      ...(responseBody === undefined
+        ? {}
+        : {
+            body: responseBody.schema,
+            ...(responseBody.rawSchema === undefined
+              ? {}
+              : { jsonSchema: responseBody.rawSchema }),
+          }),
       mediaType:
         (responseRaw.mediaType as string | undefined) ?? "application/json",
     },

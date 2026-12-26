@@ -134,10 +134,12 @@ export type {
   ContractField,
   ContractFileField,
   ContractInput,
+  ContractJsonSchema,
   ContractManifest,
   ContractResponse,
   ContractSchema,
   ContractSchemaField,
+  ContractSchemaInput,
   ContractSecurityRequirement,
   ManifestBody,
   ManifestField,
@@ -163,6 +165,11 @@ export {
 } from "./limits.js";
 export type { ConcurrencyLimitOptions } from "./limits.js";
 export type { MetricsOptions } from "./metrics.js";
+export {
+  isStandardJsonSchema,
+  standardJsonSchema,
+} from "./standard_schema.js";
+export type { StandardJsonSchemaOptions } from "./standard_schema.js";
 export { openTelemetryTracing } from "./opentelemetry.js";
 export type { OpenTelemetryTracingOptions } from "./opentelemetry.js";
 export {

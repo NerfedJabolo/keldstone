@@ -1200,7 +1200,15 @@ server.get("/things/{id}", {
 ```
 
 `contract` is explicit schema metadata because Standard Schema does not expose JSON
-Schema. The supported schema kinds are `string`, `integer` (with `format`),
+Schema by default. Body, field, and response schemas may be either the narrow
+schema model below or raw JSON Schema documents. Raw documents are preserved in
+OpenAPI and lowered into the narrow model for manifests; supported JSON Schema
+types include objects, arrays, maps, string/integer/number/boolean/null scalars,
+enums/consts, nullable unions, local `$ref`, and `oneOf`. Integer schemas still
+require a JavaScript-safe 32-bit format for generated contracts.
+`standardJsonSchema(value, { direction?, target? })` extracts a raw document
+from a Standard JSON Schema v1 validator (for example Zod) for use here.
+The supported narrow schema kinds are `string`, `integer` (with `format`),
 `number`, `boolean`, `file`, `null`, `enum`, `array`, `object`, `map`, `union`,
 and `nullable`. Fields declare `name`, `optional`, `repeated`, `schema`, and
 `constraints` (`minimum`, `maximum`, `min_length`, `max_length`, `pattern`,
@@ -1306,8 +1314,9 @@ External viewer assets require their origins in the application's CSP policy.
 
 Node manifests are consumed by `rustify-client-gen`; the Node client e2e test
 uses the same shared `complexManifest` fixture as the Rust e2e test and runs the
-generated TypeScript client against a Node contract server. Raw Standard JSON
-Schema input remains to be wired.
+generated TypeScript client against a Node contract server. Raw JSON Schema and
+`standardJsonSchema()` documents are accepted for route contracts and preserved
+in OpenAPI.
 
 ## Native-engine transport spike
 

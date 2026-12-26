@@ -202,6 +202,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function cloneJsonSchema(
+  schema: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(schema)) as Record<string, unknown>;
+}
+
 function jsonSchemaFor(schema: ContractSchema): Record<string, unknown> {
   switch (schema.kind) {
     case "string":
@@ -309,7 +315,10 @@ function buildParameter(
   required: boolean,
   routeLocation: string,
 ): Record<string, unknown> {
-  const schema = jsonSchemaFor(field.schema);
+  const schema =
+    field.jsonSchema !== undefined
+      ? cloneJsonSchema(field.jsonSchema)
+      : jsonSchemaFor(field.schema);
   applyConstraints(schema, field, `${routeLocation}: ${location} field \`${field.name}\``);
   return {
     name: field.name,
@@ -483,7 +492,9 @@ function buildOpenApiDocument(
       const textSchema =
         route.input.body === undefined
           ? undefined
-          : jsonSchemaFor(route.input.body.schema);
+          : route.input.body.jsonSchema !== undefined
+            ? cloneJsonSchema(route.input.body.jsonSchema)
+            : jsonSchemaFor(route.input.body.schema);
       const files =
         route.input.files.length === 0
           ? undefined
@@ -506,7 +517,10 @@ function buildOpenApiDocument(
     if (route.response.body !== undefined) {
       success.content = {
         [route.response.mediaType]: {
-          schema: jsonSchemaFor(route.response.body),
+          schema:
+            route.response.jsonSchema !== undefined
+              ? cloneJsonSchema(route.response.jsonSchema)
+              : jsonSchemaFor(route.response.body),
         },
       };
     }

@@ -316,7 +316,7 @@ row lands in the first commit of that release.
 | OpenAPI 3.1 generation from Node routes | Yes | 0.4 | Both |
 | OpenAPI HTML docs viewer and scalar/ReDoc/Swagger presets | Yes | 0.4 | Both |
 | Operation metadata and security schemes | Yes (explicit route metadata, schemes, and requirements) | 0.4 | Both |
-| Standard JSON Schema / explicit contract schemas | Partial (explicit narrow contract schemas and manifests; raw JSON Schema support pending) | 0.4 | Both |
+| Standard JSON Schema / explicit contract schemas | Partial (explicit narrow schemas, raw JSON Schema lowering/OpenAPI preservation, and Standard JSON Schema extraction helper; integer formats must remain JavaScript-safe 32-bit) | 0.4 | Both |
 | Generated TypeScript client from Node routes | Yes | 0.4 | Both |
 | Client generation parity tests against Node routes | Yes (shared manifest fixture e2e) | 0.4 | Both |
 | Test helpers for unit/integration parity | Yes | 0.4 | Both |

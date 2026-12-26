@@ -64,6 +64,7 @@ import {
   lastEventId,
   sse,
   SseEvent,
+  standardJsonSchema,
   SseEventLog,
   SseReplayError,
   stream,
@@ -5586,6 +5587,134 @@ test("route contracts support structured body formats and reject generated manif
         handler: () => json({ ok: true }),
       }),
     /must be json, urlencoded, multipart, xml, yaml, or messagepack/,
+  );
+});
+
+
+test("route contracts accept raw and Standard JSON Schema documents", { timeout: 15_000 }, async () => {
+  const rawBody = {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    properties: {
+      item: { $ref: "#/$defs/Item" },
+      tags: { type: "array", items: { type: "string" } },
+    },
+    required: ["item"],
+    $defs: {
+      Item: {
+        type: "object",
+        properties: { name: { type: "string", minLength: 1 } },
+        required: ["name"],
+      },
+    },
+  };
+  const rawResponse = {
+    type: "object",
+    properties: { ok: { type: "boolean" } },
+    required: ["ok"],
+  };
+  const standardSchema = z.object({ name: z.string().min(1) });
+  const standardDocument = standardJsonSchema(standardSchema);
+
+  const server = createServer();
+  server.post("/raw", {
+    contract: {
+      operationId: "rawContract",
+      input: {
+        query: [
+          {
+            name: "id",
+            schema: { type: "integer", format: "uint32" },
+          },
+        ],
+        body: { schema: rawBody },
+      },
+      response: { status: 200, body: rawResponse },
+    },
+    handler: () => json({ ok: true }),
+  });
+  server.post("/standard", {
+    contract: {
+      operationId: "standardContract",
+      input: { body: { schema: standardDocument } },
+      response: { status: 200 },
+    },
+    handler: () => json({ ok: true }),
+  });
+
+  const openapi = server.openapi().document;
+  const rawOpenApi = openapi.paths["/raw"].post;
+  assert.deepEqual(
+    rawOpenApi.requestBody.content["application/json"].schema,
+    rawBody,
+  );
+  assert.deepEqual(
+    rawOpenApi.responses["200"].content["application/json"].schema,
+    rawResponse,
+  );
+  assert.deepEqual(rawOpenApi.parameters[0].schema, {
+    type: "integer",
+    format: "uint32",
+  });
+  assert.deepEqual(
+    openapi.paths["/standard"].post.requestBody.content["application/json"].schema,
+    standardDocument,
+  );
+
+  const manifest = server.contractManifestV2();
+  const rawRoute = manifest.routes.find((route) => route.path === "/raw");
+  assert.deepEqual(rawRoute.input.body.schema, {
+    kind: "object",
+    fields: [
+      {
+        name: "item",
+        optional: false,
+        schema: {
+          kind: "object",
+          fields: [
+            { name: "name", optional: false, schema: { kind: "string" } },
+          ],
+        },
+      },
+      {
+        name: "tags",
+        optional: true,
+        schema: { kind: "array", items: { kind: "string" } },
+      },
+    ],
+  });
+  assert.deepEqual(rawRoute.input.query[0].schema, {
+    kind: "integer",
+    format: "uint32",
+  });
+  assert.deepEqual(rawRoute.response.body, {
+    kind: "object",
+    fields: [{ name: "ok", optional: false, schema: { kind: "boolean" } }],
+  });
+
+  const standardRoute = manifest.routes.find(
+    (route) => route.path === "/standard",
+  );
+  assert.deepEqual(standardRoute.input.body.schema, {
+    kind: "object",
+    fields: [{ name: "name", optional: false, schema: { kind: "string" } }],
+  });
+
+  const invalid = createServer();
+  assert.throws(
+    () =>
+      invalid.post("/bad", {
+        contract: {
+          input: { body: { schema: { type: "integer" } } },
+          response: { status: 200 },
+        },
+        handler: () => json({ ok: true }),
+      }),
+    /integer schemas must declare a 32-bit or smaller format/,
+  );
+  assert.throws(
+    () => standardJsonSchema({ type: "string" }),
+    /Standard JSON Schema v1/,
   );
 });
 
