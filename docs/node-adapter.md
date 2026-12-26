@@ -1270,8 +1270,12 @@ pnpm --filter rustify-node test:native
 The native transport is not shipped or loaded by default. Streaming
 request/response handoff, cancellation and backpressure across the bridge,
 HTTP/3, optional prebuilt packaging, protocol suites, and dedicated-host
-performance gates are still pending for the 0.5 spike. The pure-TypeScript
-runtime remains the default and portable fallback.
+performance gates are still pending for the 0.5 spike. A shared-host smoke
+measurement is recorded in
+[the native-engine spike report](../benchmarks/results/2026-12-26-native-engine-spike-smoke.md);
+the prototype currently trails the Node-native and Fastify `/json` baselines on
+that shared host. The pure-TypeScript runtime remains the default and portable
+fallback.
 
 ## Testing helpers
 

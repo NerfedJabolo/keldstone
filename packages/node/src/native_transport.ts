@@ -23,4 +23,6 @@ export interface NativeTransportResponse {
 /** Dispatch one native request through the shared TypeScript application layer. */
 export type NativeTransportDispatcher = (
   request: NativeTransportRequest,
-) => Promise<NativeTransportResponse>;
+) =>
+  | NativeTransportResponse
+  | Promise<NativeTransportResponse>;

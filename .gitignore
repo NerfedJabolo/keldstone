@@ -6,3 +6,4 @@
 .DS_Store
 /benchmarks/results/raw/
 /benchmarks/node/.bridge/
+/benchmarks/node/.native/

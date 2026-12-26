@@ -245,7 +245,8 @@ define the architecture and release gates. The items below are current
 - The experimental N-API bridge under `crates/rustify-node` is not a supported
   shipping surface. The fresh 0.5 native-engine spike lives in
   `crates/rustify-node-native`; it is an opt-in prototype, not a shipped or
-  prebuilt package.
+  prebuilt package. Its shared-host `/json` smoke currently trails the
+  Node-native and Fastify baselines; the 0.5 gate remains pending.
 - TLS/HTTP2 performance gates are pre-registered, but no dedicated-host result
   or parity claim has been recorded.
 - The Node adapter does not expose an HTTP/3/QUIC transport.

@@ -627,9 +627,9 @@ export class Server {
     this.#schemeOverride = options.scheme ?? "http";
     this.#frozen = true;
     this.#startTimeoutSweep();
-    return async (
+    return (
       request: NativeTransportRequest,
-    ): Promise<NativeTransportResponse> => {
+    ): NativeTransportResponse | Promise<NativeTransportResponse> => {
       const body =
         request.body === undefined
           ? undefined
@@ -657,15 +657,25 @@ export class Server {
           ),
         };
       }
-      const result = await syntheticResponse.result;
-      const headers: string[] = [];
-      for (const [name, value] of Object.entries(result.headers)) {
-        const values = Array.isArray(value) ? value : [value];
-        for (const entry of values) {
-          headers.push(name, String(entry));
+      const toNative = (result: {
+        status: number;
+        headers: Record<string, string | string[]>;
+        body: Buffer;
+      }): NativeTransportResponse => {
+        const headers: string[] = [];
+        for (const [name, value] of Object.entries(result.headers)) {
+          const values = Array.isArray(value) ? value : [value];
+          for (const entry of values) {
+            headers.push(name, String(entry));
+          }
         }
+        return { status: result.status, headers, body: result.body };
+      };
+      const settled = syntheticResponse.snapshot();
+      if (settled !== undefined) {
+        return toNative(settled);
       }
-      return { status: result.status, headers, body: result.body };
+      return syntheticResponse.result.then(toNative);
     };
   }
 
@@ -3287,6 +3297,13 @@ class SyntheticResponse extends EventEmitter {
   #status = 500;
   #headers: Record<string, string | string[]> = {};
   readonly #chunks: Buffer[] = [];
+  #settled:
+    | {
+        status: number;
+        headers: Record<string, string | string[]>;
+        body: Buffer;
+      }
+    | undefined;
   readonly result: Promise<{
     status: number;
     headers: Record<string, string | string[]>;
@@ -3309,6 +3326,26 @@ class SyntheticResponse extends EventEmitter {
       resolve = resolvePromise;
     });
     this.#resolve = resolve;
+  }
+
+  snapshot(): {
+    status: number;
+    headers: Record<string, string | string[]>;
+    body: Buffer;
+  } | undefined {
+    return this.#settled;
+  }
+
+  #settle(): void {
+    if (this.#settled !== undefined) {
+      return;
+    }
+    this.#settled = {
+      status: this.#status,
+      headers: this.#headers,
+      body: Buffer.concat(this.#chunks),
+    };
+    this.#resolve(this.#settled);
   }
 
   writeHead(
@@ -3342,11 +3379,7 @@ class SyntheticResponse extends EventEmitter {
       this.#chunks.push(body);
     }
     this.writableEnded = true;
-    this.#resolve({
-      status: this.#status,
-      headers: this.#headers,
-      body: Buffer.concat(this.#chunks),
-    });
+    this.#settle();
     this.emit("close");
     return this;
   }
@@ -3358,11 +3391,7 @@ class SyntheticResponse extends EventEmitter {
     this.destroyed = true;
     if (!this.writableEnded) {
       this.writableEnded = true;
-      this.#resolve({
-        status: this.#status,
-        headers: this.#headers,
-        body: Buffer.concat(this.#chunks),
-      });
+      this.#settle();
     }
     this.emit("close");
     return this;
