@@ -25,8 +25,8 @@ use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Env, Result, Status, Task};
 use napi_derive::napi;
 use rustify_http::{
-    Http2Config, Request, RequestBody, Response, ResponseBody, ServerConfig, Service, TlsConfig,
-    TransportConfig, serve_transport,
+    Http2Config, Http3Config, Request, RequestBody, Response, ResponseBody, ServerConfig, Service,
+    TlsConfig, TransportConfig, serve_transport,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -63,6 +63,10 @@ pub struct ListenOptions {
     pub key: Option<String>,
     /// Enable HTTP/2: ALPN with TLS, or prior-knowledge h2c without TLS.
     pub http2: Option<bool>,
+    /// Enable HTTP/3 over QUIC. Requires a native TLS configuration.
+    pub http3: Option<bool>,
+    /// Allow QUIC 0-RTT early data when HTTP/3 is enabled.
+    pub early_data: Option<bool>,
     /// Enables streamed response handoff through `streamChunk`/`streamEnd`.
     pub streaming: Option<bool>,
     /// Bounded per-stream buffer capacity. Defaults to 32.
@@ -272,6 +276,25 @@ pub fn listen(
         .unwrap_or(false)
     {
         transport = transport.http2(Http2Config::new());
+    }
+    let http3 = options
+        .as_ref()
+        .and_then(|options| options.http3)
+        .unwrap_or(false);
+    let early_data = options
+        .as_ref()
+        .and_then(|options| options.early_data)
+        .unwrap_or(false);
+    if early_data && !http3 {
+        return Err(napi::Error::from_reason(
+            "native early data requires HTTP/3",
+        ));
+    }
+    if http3 {
+        let config = Http3Config::new().allow_early_data(early_data);
+        transport = transport
+            .http3(config)
+            .map_err(|error| napi::Error::from_reason(format!("configure HTTP/3: {error}")))?;
     }
 
     let tsfn: DispatchTsfn = dispatch

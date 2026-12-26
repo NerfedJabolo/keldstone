@@ -448,3 +448,40 @@ test("native addon streams request chunks before the client finishes", { timeout
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("native addon wires HTTP/3 options and validates their TLS requirement", { timeout: 120_000 }, async () => {
+  const { path, directory } = buildAddon();
+  const addon = require(path);
+  const server = createServer();
+  server.get("/json", () => json({ ok: true }));
+  const dispatch = server.createNativeDispatcher({ scheme: "https" });
+  try {
+    assert.throws(
+      () => addon.listen("127.0.0.1", 0, dispatch, { http3: true }),
+      /HTTP\/3 requires a TLS configuration/,
+    );
+    assert.throws(
+      () => addon.listen("127.0.0.1", 0, dispatch, { earlyData: true }),
+      /early data requires HTTP\/3/,
+    );
+  } finally {
+    await server.close();
+  }
+
+  const h3Server = createServer();
+  h3Server.get("/json", () => json({ ok: true }));
+  const h3Dispatch = h3Server.createNativeDispatcher({ scheme: "https" });
+  const info = addon.listen("127.0.0.1", 0, h3Dispatch, {
+    timeout: 30_000,
+    ...TLS_OPTIONS,
+    http2: true,
+    http3: true,
+  });
+  try {
+    assert.ok(info.port > 0);
+  } finally {
+    await addon.close(info.server);
+    await h3Server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

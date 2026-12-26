@@ -285,11 +285,11 @@ row lands in the first commit of that release.
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | HTTP/1.1 cleartext | Yes | — | Both |
-| Native-engine N-API transport | Partial (HTTP/1.1, native TLS, h2c, secure HTTP/2, streamed request handoff, and bounded streamed response handoff through the shared TypeScript dispatcher; shared-host smoke recorded; cancellation/packaging/gates pending) | 0.5 | Native |
+| Native-engine N-API transport | Partial (HTTP/1.1, native TLS, h2c, secure HTTP/2, streamed request handoff, bounded streamed response handoff, and HTTP/3 option through the shared TypeScript dispatcher; shared-host smoke recorded; cancellation/packaging/gates pending) | 0.5 | Native |
 | HTTPS with Node TLS options | Yes | 0.5 (native mapping) | Both / Native |
 | HTTP/2 secure and prior-knowledge h2c | Yes | — | Both |
 | HTTP/1.1 `Upgrade: h2c` | No in Rustify | N/A | N/A |
-| HTTP/3 over QUIC | No | 1.0 | Native |
+| HTTP/3 over QUIC | Partial (native listener option wired; Node HTTP/3 client/e2e coverage pending) | 1.0 | Native |
 | WebTransport and HTTP/3 extended CONNECT | No in Rustify | N/A | N/A |
 | HTTP/1.1 WebSockets | Partial (dedicated routes; HTTP middleware/session integration pending) | 0.3 | Both |
 | WebSocket `permessage-deflate` | Yes | 0.3 | Both |
@@ -299,7 +299,7 @@ row lands in the first commit of that release.
 | Request/response trailers | No | 0.5 | Native |
 | Engine header limits, parser behavior, and timeout phases | No | 1.0 | Native |
 | h2spec and engine protocol requirements parity | No | 1.0 | Native |
-| HTTP/3 0-RTT for safe methods and Alt-Svc | No | 1.0 | Native |
+| HTTP/3 0-RTT for safe methods and Alt-Svc | Partial (native early-data option wired; Node e2e pending) | 1.0 | Native |
 | TLS SNI and wildcard convenience | Partial (Node options) | 0.5 | Both |
 | Certificate reload | No | 0.5 | Both |
 | mTLS | No | 0.5 | Both |

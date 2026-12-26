@@ -1259,7 +1259,12 @@ dispatcher opt in. Native TLS takes separate `cert` and `key` PEM strings in the
 native listen options, not Node `https` options; pass `scheme: "https"` to
 `createNativeDispatcher` for TLS and secure HTTP/2 so contexts, security
 headers, and cookies see the correct scheme. `http2: true` enables ALPN HTTP/2
-with TLS or prior-knowledge h2c without TLS.
+with TLS or prior-knowledge h2c without TLS. `http3: true` requires a native TLS
+configuration and enables HTTP/3 over QUIC on the same address; `earlyData: true`
+allows safe-method 0-RTT early data when HTTP/3 is enabled. There is no
+Node-built-in HTTP/3 client in the test environment, so the addon option and
+listener startup are covered by tests while end-to-end HTTP/3 request coverage
+remains on the 1.0 native certification list.
 
 Request streaming uses `requestStreaming: true` on the native listener and a
 `requestStreaming.readChunk(id)` dispatcher hook; the addon exports the
@@ -1286,9 +1291,9 @@ pnpm --filter rustify-node test:native
 ```
 
 The native transport is not shipped or loaded by default. Client-disconnect
-cancellation, combined streaming lifecycle cleanup, HTTP/3, optional prebuilt
-packaging, protocol suites, and dedicated-host performance gates are still
-pending for the 0.5 spike. A shared-host smoke
+cancellation, combined streaming lifecycle cleanup, Node-side HTTP/3 request
+coverage, optional prebuilt packaging, protocol suites, and dedicated-host
+performance gates are still pending for the 0.5 spike. A shared-host smoke
 measurement is recorded in
 [the native-engine spike report](../benchmarks/results/2026-12-26-native-engine-spike-smoke.md);
 the prototype currently trails the Node-native and Fastify `/json` baselines on
