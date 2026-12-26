@@ -15,6 +15,7 @@ import {
 import {
   createServer as createHttp2Server,
   createSecureServer as createSecureHttp2Server,
+  type ServerHttp2Session,
   type ServerHttp2Stream,
 } from "node:http2";
 
@@ -496,6 +497,7 @@ export class Server {
   #listening = false;
   #frozen = false;
   #httpServer: AdapterServer | undefined;
+  #h2Sessions = new Set<ServerHttp2Session>();
   #router: Router<number> | undefined;
   #webSocketRouter: Router<number> | undefined;
   #allowedMethods: string[] = [];
@@ -1331,6 +1333,20 @@ export class Server {
         });
       }
     }
+    if (this.#transport === "h2c" || this.#transport === "http2") {
+      const serverWithSessions = server as unknown as {
+        on(
+          event: "session",
+          listener: (session: ServerHttp2Session) => void,
+        ): unknown;
+      };
+      serverWithSessions.on("session", (session) => {
+        this.#h2Sessions.add(session);
+        session.once("close", () => {
+          this.#h2Sessions.delete(session);
+        });
+      });
+    }
     if (this.#ocspResponse !== undefined) {
       const serverWithOcsp = server as unknown as {
         on(
@@ -1437,6 +1453,13 @@ export class Server {
       try {
         for (const route of this.#webSocketRoutes) {
           route.endpoint.closeAll();
+        }
+        for (const session of this.#h2Sessions) {
+          try {
+            session.close();
+          } catch {
+            // The session may already be closing.
+          }
         }
         const closed = new Promise<void>((resolve, reject) => {
           server.close((error) => {

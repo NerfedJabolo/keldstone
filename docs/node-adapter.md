@@ -42,6 +42,9 @@ console.log(info.address);
 await server.close();
 ```
 
+`close()` stops accepting connections, terminates active WebSocket endpoints,
+closes tracked HTTP/2 sessions, and waits for the listener to finish closing.
+
 Routes use Rustify's pattern syntax: `{name}` captures one path segment and
 `{*name}` is a trailing catch-all. Express-style `:name` parameters are not
 recognized. Register routes before `listen()`; registration after the server

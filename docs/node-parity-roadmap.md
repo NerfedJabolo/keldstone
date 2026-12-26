@@ -305,7 +305,7 @@ row lands in the first commit of that release.
 | mTLS | Yes (native addon client-CA and Node-native `ca`/`requestCert` options; tested) | 0.5 | Both |
 | OCSP response attachment | Yes (native addon DER/reload APIs and Node-native `ocspResponse`; stapling verified with `openssl s_client -status`) | 0.5 | Both |
 | ACME certificate provisioning | Yes (HTTP-01 provisioner with JWS/CSR, account credential reuse, challenge route, order polling, install callback; mock-CA e2e and CSR verification) | 0.5 | Both |
-| Graceful shutdown | Yes | — | Both |
+| Graceful shutdown | Yes (stops listener, closes WebSocket endpoints and tracked HTTP/2 sessions; verified with open HTTP/2 clients) | — | Both |
 | Node TLS/HTTP limits and timeout-phase parity | Partial (documented ADR 0036 native preview exception) | 1.0 | Native |
 
 ### 5.6 Contracts, code generation, and tests

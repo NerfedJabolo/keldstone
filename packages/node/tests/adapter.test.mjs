@@ -4169,6 +4169,48 @@ test("middleware, stream, and WebSocket failures are isolated per request", { ti
 });
 
 
+
+test("HTTP/2 server close shuts down open client sessions", { timeout: 15_000 }, async () => {
+  const server = createServer({ http2: true });
+  server.get("/ok", () => json({ ok: true }));
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  const client = http2.connect(`http://127.0.0.1:${info.port}`);
+  try {
+    await new Promise((resolve, reject) => {
+      client.once("connect", resolve);
+      client.once("error", reject);
+    });
+    const request = client.request({ ":path": "/ok" });
+    const body = await new Promise((resolve, reject) => {
+      const chunks = [];
+      request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      request.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      request.once("error", reject);
+      request.end();
+    });
+    assert.deepEqual(JSON.parse(body), { ok: true });
+    // Keep the client session open and verify server shutdown closes it.
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("server close timed out")),
+        3_000,
+      );
+      server.close().then(
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+  } finally {
+    client.destroy();
+  }
+});
+
 test("HTTP/2 extended CONNECT WebSockets carry middleware context and frames", { timeout: 20_000 }, async () => {
   const server = createServer({ http2: true });
   server.use(async (ctx, next) => {
