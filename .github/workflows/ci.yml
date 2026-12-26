@@ -262,3 +262,5 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Node adapter tests
         run: pnpm --filter rustify-node test
+      - name: Node parity matrix audit
+        run: node scripts/check-node-parity.mjs
