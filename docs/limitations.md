@@ -238,7 +238,8 @@ define the architecture and release gates. The items below are current
   separate, intentionally narrower surface and does not automatically gain new
   Rust-server features.
 - Node routes export contract manifests explicitly; client generation remains in
-  `rustify-client-gen`. Node-specific client e2e parity is still being added.
+  `rustify-client-gen`. The Node e2e test runs generated TypeScript clients
+  against the Node contract fixture using the shared Rust/Node manifest fixture.
 - Validator-specific issue codes and formats are normalized to `invalid`, with
   messages and pointers preserved.
 - The experimental N-API bridge under `crates/rustify-node` is not a supported

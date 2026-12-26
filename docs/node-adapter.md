@@ -1236,8 +1236,10 @@ style tags. URLs are HTML-escaped and JSON-encoded safely for inline scripts.
 External viewer assets require their origins in the application's CSP policy.
 `OpenApiDocs` also exposes `html()`, `response()`, and `handler()`.
 
-Raw Standard JSON Schema input and the Node client e2e fixture remain to be
-wired.
+Node manifests are consumed by `rustify-client-gen`; the Node client e2e test
+uses the same shared `complexManifest` fixture as the Rust e2e test and runs the
+generated TypeScript client against a Node contract server. Raw Standard JSON
+Schema input remains to be wired.
 
 ## Testing helpers
 
