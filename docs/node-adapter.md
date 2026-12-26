@@ -1205,9 +1205,13 @@ Schema. The supported schema kinds are `string`, `integer` (with `format`),
 and `nullable`. Fields declare `name`, `optional`, `repeated`, `schema`, and
 `constraints` (`minimum`, `maximum`, `min_length`, `max_length`, `pattern`,
 `format`, and `in`). The body declares an optional name (default `body`), format
-(`json`, `urlencoded`, or `multipart`), and schema; multipart file fields are
-declared separately. Response metadata declares a 2xx status, optional body
-schema, and media type (default `application/json`). Path field names must match
+(`json`, `urlencoded`, `multipart`, `xml`, `yaml`, or `messagepack`), and schema;
+multipart file fields are declared separately. Response metadata declares a 2xx
+status, optional body schema, and media type (default `application/json`).
+OpenAPI maps structured formats to `application/xml`, `application/yaml`, and
+`application/msgpack`; generated manifests reject these formats because
+generated clients do not support them, matching the Rust client pipeline. Path
+field names must match
 the route pattern parameters exactly, operation ids must be valid TypeScript
 identifiers, and invalid contracts fail at route registration with
 `ContractError`.
@@ -1222,7 +1226,8 @@ and method, fields and object properties by name; operation ids derive
 deterministically from method and path when omitted. Only typed routes with
 explicit contracts are exported; raw routes and `HEAD`/`OPTIONS` routes are
 excluded. `GET` body contracts, non-2xx success statuses, non-JSON response media
-types, files before v3, and duplicate operation ids or input field names are
+types, structured body formats in generated manifests, files before v3, and
+duplicate operation ids or input field names are
 reported as `ContractError`. `Server.routeMetadata()` exposes the declared
 method, path, operation id, name, summary, description, and tags for contract
 routes. OpenAPI generation, security scheme export, and raw Standard JSON Schema

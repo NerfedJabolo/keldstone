@@ -5478,6 +5478,109 @@ test("route contracts export v3 files and reject invalid manifest shapes", { tim
   );
 });
 
+
+test("route contracts support structured body formats and reject generated manifests", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  for (const [path, format, mediaType] of [
+    ["/xml", "xml", "application/xml"],
+    ["/yaml", "yaml", "application/yaml"],
+    ["/msgpack", "messagepack", "application/msgpack"],
+  ]) {
+    server.post(path, {
+      contract: {
+        operationId: `echo${format}`,
+        input: {
+          body: {
+            format,
+            schema: {
+              kind: "object",
+              fields: [
+                { name: "name", schema: { kind: "string" } },
+              ],
+            },
+          },
+        },
+        response: {
+          status: 200,
+          body: {
+            kind: "object",
+            fields: [
+              { name: "name", schema: { kind: "string" } },
+            ],
+          },
+          mediaType,
+        },
+      },
+      handler: () => json({ ok: true }),
+    });
+  }
+  const openapi = server.openapi().document;
+  for (const [path, mediaType] of [
+    ["/xml", "application/xml"],
+    ["/yaml", "application/yaml"],
+    ["/msgpack", "application/msgpack"],
+  ]) {
+    const operation = openapi.paths[path].post;
+    assert.equal(
+      typeof operation.requestBody.content[mediaType],
+      "object",
+    );
+    assert.equal(
+      typeof operation.responses["200"].content[mediaType],
+      "object",
+    );
+  }
+  for (const method of [
+    "contractManifest",
+    "contractManifestV2",
+    "contractManifestV3",
+  ]) {
+    assert.throws(
+      () => server[method](),
+      /not supported by generated clients/,
+    );
+  }
+
+  const bodyOnly = createServer();
+  bodyOnly.post("/xml", {
+    contract: {
+      input: {
+        body: { format: "xml", schema: { kind: "string" } },
+      },
+      response: { status: 200 },
+    },
+    handler: () => json({ ok: true }),
+  });
+  for (const method of [
+    "contractManifest",
+    "contractManifestV2",
+    "contractManifestV3",
+  ]) {
+    assert.throws(
+      () => bodyOnly[method](),
+      /request body format .* is not supported by generated clients/,
+    );
+  }
+
+  const invalid = createServer();
+  assert.throws(
+    () =>
+      invalid.post("/bad", {
+        contract: {
+          input: {
+            body: {
+              format: "protobuf",
+              schema: { kind: "string" },
+            },
+          },
+          response: { status: 200 },
+        },
+        handler: () => json({ ok: true }),
+      }),
+    /must be json, urlencoded, multipart, xml, yaml, or messagepack/,
+  );
+});
+
 test("route contracts generate OpenAPI 3.1 with parameters, bodies, and security", { timeout: 15_000 }, async () => {
   const server = createServer();
   server.get("/things/{id}", {

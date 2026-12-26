@@ -356,13 +356,20 @@ function fileSchema(
 }
 
 function mediaTypeForBody(format: string): string {
-  if (format === "urlencoded") {
-    return "application/x-www-form-urlencoded";
+  switch (format) {
+    case "urlencoded":
+      return "application/x-www-form-urlencoded";
+    case "multipart":
+      return "multipart/form-data";
+    case "xml":
+      return "application/xml";
+    case "yaml":
+      return "application/yaml";
+    case "messagepack":
+      return "application/msgpack";
+    default:
+      return "application/json";
   }
-  if (format === "multipart") {
-    return "multipart/form-data";
-  }
-  return "application/json";
 }
 
 function buildOpenApiDocument(

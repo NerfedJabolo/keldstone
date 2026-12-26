@@ -61,7 +61,13 @@ export interface ContractFileField {
   repeated?: boolean;
 }
 
-export type ContractBodyFormat = "json" | "urlencoded" | "multipart";
+export type ContractBodyFormat =
+  | "json"
+  | "urlencoded"
+  | "multipart"
+  | "xml"
+  | "yaml"
+  | "messagepack";
 
 /** The declared request body. */
 export interface ContractBody {
@@ -203,7 +209,16 @@ export interface ContractManifest {
 }
 
 const OPERATION_ID = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const BODY_FORMATS = new Set(["json", "urlencoded", "multipart"]);
+const BODY_FORMATS = new Set([
+  "json",
+  "urlencoded",
+  "multipart",
+  "xml",
+  "yaml",
+  "messagepack",
+]);
+const FORM_BODY_FORMATS = new Set(["urlencoded", "multipart"]);
+const CLIENT_BODY_FORMATS = new Set(["json", "urlencoded", "multipart"]);
 const SCALAR_SCHEMAS = new Set([
   "string",
   "integer",
@@ -626,7 +641,10 @@ export function normalizeRouteContract(
       typeof rawFormat !== "string" ||
       !BODY_FORMATS.has(rawFormat)
     ) {
-      fail(`${location}.input.body.format`, "must be json, urlencoded, or multipart");
+      fail(
+        `${location}.input.body.format`,
+        "must be json, urlencoded, multipart, xml, yaml, or messagepack",
+      );
     }
     const bodyName = input.body.name ?? "body";
     if (typeof bodyName !== "string" || bodyName.length === 0) {
@@ -770,7 +788,7 @@ function validateFormBody(
   route: NormalizedRouteContract,
   schema: ContractSchema,
 ): void {
-  if (route.input.body?.format === "json") {
+  if (!FORM_BODY_FORMATS.has(route.input.body?.format ?? "json")) {
     return;
   }
   if (schema.kind !== "object") {
@@ -970,6 +988,14 @@ function buildManifest(
   const manifestRoutes: ManifestRoute[] = [];
   for (const route of ordered) {
     validateManifestRoute(route, operationIds);
+    if (
+      route.input.body !== undefined &&
+      !CLIENT_BODY_FORMATS.has(route.input.body.format)
+    ) {
+      throw new ContractError(
+        `${route.method} ${route.path}: request body format \`${route.input.body.format}\` is not supported by generated clients`,
+      );
+    }
     if (version !== 3 && route.input.files.length > 0) {
       throw new ContractError(
         `${route.method} ${route.path}: multipart file fields require manifest version 3`,
