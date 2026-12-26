@@ -260,6 +260,11 @@ export interface ServerOptions {
    */
   https?: HttpsOptions;
   /**
+   * DER OCSP response stapled by a Node-native HTTPS/secure HTTP/2 listener.
+   * Requires `https`.
+   */
+  ocspResponse?: Buffer | Uint8Array;
+  /**
    * Enable HTTP/2. With `https` the listener is secure HTTP/2; without it the
    * listener is prior-knowledge h2c (no HTTP/1.1 fallback).
    */
@@ -476,6 +481,7 @@ export class Server {
   readonly #transport: ServerTransport;
   #schemeOverride: RequestScheme | undefined;
   readonly #https: HttpsOptions | undefined;
+  readonly #ocspResponse: Buffer | undefined;
   readonly #middleware: Middleware[] = [];
   readonly #routes: InternalRoute[] = [];
   readonly #webSocketRoutes: WebSocketRoute[] = [];
@@ -592,8 +598,23 @@ export class Server {
     if (options.http2 !== undefined && typeof options.http2 !== "boolean") {
       throw new TypeError("http2 must be a boolean");
     }
+    if (options.ocspResponse !== undefined) {
+      if (
+        !Buffer.isBuffer(options.ocspResponse) &&
+        !(options.ocspResponse instanceof Uint8Array)
+      ) {
+        throw new TypeError("ocspResponse must be a Buffer or Uint8Array");
+      }
+      if (options.https === undefined) {
+        throw new TypeError("ocspResponse requires https TLS options");
+      }
+    }
     this.#onError = options.onError;
     this.#https = options.https;
+    this.#ocspResponse =
+      options.ocspResponse === undefined
+        ? undefined
+        : Buffer.from(options.ocspResponse);
     this.#transport =
       options.http2 === true
         ? options.https === undefined
@@ -1254,6 +1275,22 @@ export class Server {
           listener,
         ) as unknown as AdapterServer;
         break;
+    }
+    if (this.#ocspResponse !== undefined) {
+      const serverWithOcsp = server as unknown as {
+        on(
+          event: "OCSPRequest",
+          listener: (
+            certificate: Buffer,
+            issuer: Buffer,
+            callback: (error: Error | null, response: Buffer | null) => void,
+          ) => void,
+        ): unknown;
+      };
+      const response = this.#ocspResponse;
+      serverWithOcsp.on("OCSPRequest", (_certificate, _issuer, callback) => {
+        callback(null, response);
+      });
     }
     if (this.#webSocketRoutes.length > 0) {
       server.on(

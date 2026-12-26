@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -20,6 +21,7 @@ import {
 } from "node:crypto";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import * as zlib from "node:zlib";
 
 import {
@@ -103,6 +105,38 @@ const CLIENT_TLS_OPTIONS = {
   key: readFileSync(new URL("./fixtures/client-key.pem", import.meta.url)),
   cert: readFileSync(new URL("./fixtures/client-cert.pem", import.meta.url)),
 };
+
+function opensslStapling(port, certPath) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "openssl",
+      [
+        "s_client",
+        "-connect",
+        `127.0.0.1:${port}`,
+        "-servername",
+        "localhost",
+        "-status",
+        "-CAfile",
+        certPath,
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(
+      "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+  });
+}
 
 function http2Request(client, options = {}) {
   const method = options.method ?? "GET";
@@ -6861,5 +6895,33 @@ test("Node-native TLS supports SNI, wildcard, mTLS, and certificate rotation", {
       tls: { servername: "localhost" },
     });
     assert.equal(response.commonName, "api.example.test");
+  });
+});
+
+test("Node-native TLS staples an attached OCSP response", { timeout: 20_000 }, async (context) => {
+  const ocsp = readFileSync(
+    new URL("./fixtures/localhost-ocsp.der", import.meta.url),
+  );
+  assert.throws(
+    () => createServer({ ocspResponse: ocsp }),
+    /ocspResponse requires https TLS options/,
+  );
+  const server = createServer({
+    https: TLS_OPTIONS,
+    ocspResponse: ocsp,
+  });
+  server.get("/json", () => json({ ok: true }));
+  await withServer(server, async (_base, info) => {
+    const result = await opensslStapling(
+      info.port,
+      fileURLToPath(new URL("./fixtures/localhost-cert.pem", import.meta.url)),
+    );
+    if (result.code === 127 || /ENOENT/.test(result.stderr)) {
+      context.skip("openssl s_client is not available");
+      return;
+    }
+    assert.equal(result.code, 0);
+    assert.match(result.stdout, /OCSP Response Status: successful \(0x0\)/);
+    assert.match(result.stdout, /Cert Status: good/);
   });
 });

@@ -153,9 +153,10 @@ certificates })` builds a Node `SNICallback` with exact names, the longest
 single-label wildcard, and an optional default. mTLS uses Node's `ca`,
 `requestCert`, and `rejectUnauthorized` HTTPS options, and
 `server.setSecureContext(options)` rotates the Node-native TLS context for new
-connections without restarting the listener. The native addon exposes the
-equivalent `sni`, `clientCa`, and reload APIs described in the native transport
-section.
+connections without restarting the listener. Pass `ocspResponse` as a DER
+`Buffer` to staple an OCSP response on Node-native secure listeners; the native
+addon exposes the equivalent `sni`, `clientCa`, `ocsp`, and reload APIs described
+in the native transport section.
 
 The same transport API is used by the pre-registered
 [TLS/HTTP2 performance gates](../benchmarks/tls-http2-performance-protocol.md).
@@ -1360,8 +1361,8 @@ addon exposes `reloadCertificate(server, cert, key, ocsp?)`,
 `setOcspResponse`, and `clearOcspResponse` for rotation without restarting the
 listener. Rustify does not fetch or validate OCSP responses; the caller supplies
 DER bytes. The native addon test verifies stapling with `openssl s_client
--status` (`Cert Status: good`). Node-native OCSP attachment beyond Node TLS
-options and ACME provisioning remain pending.
+-status` (`Cert Status: good`); Node-native listeners staple the same fixture
+through the `ocspResponse` server option. ACME provisioning remains pending.
 
 Request streaming uses `requestStreaming: true` on the native listener and a
 `requestStreaming.readChunk(id)` dispatcher hook; the addon exports the
