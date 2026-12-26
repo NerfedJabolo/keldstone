@@ -34,8 +34,9 @@ import {
   toRouteResponse,
   validationProblem,
   withHeaders,
+  withResponseHeaders,
 } from "./response.js";
-import type { RouteResponse } from "./response.js";
+import type { ResponseHeaders, RouteResponse } from "./response.js";
 import {
   expandAllowedMethods,
   parsePattern,
@@ -120,6 +121,11 @@ import {
 } from "./flash.js";
 import { CancellationToken } from "./cancellation.js";
 import {
+  RateLimiter,
+  RateLimitStoreError,
+  type RateLimitOptions,
+} from "./rate_limit.js";
+import {
   createWebSocketEndpoint,
   resolveWebSocketOptions,
   type ResolvedWebSocketOptions,
@@ -198,6 +204,8 @@ export interface ServerOptions {
   flash?: FlashSetting;
   /** Enable cooperative cancellation tokens on request contexts. */
   cancellation?: boolean;
+  /** Apply one or more rate-limit policies before routing. */
+  rateLimit?: RateLimitOptions | readonly RateLimitOptions[];
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -362,6 +370,7 @@ interface RequestMeta {
   session?: Session;
   csrfToken?: string;
   flash?: FlashMessages;
+  rateLimitHeaders?: ResponseHeaders;
 }
 
 interface NormalizedRequestId {
@@ -402,6 +411,7 @@ export class Server {
   readonly #csrfOptions: ResolvedCsrfOptions | undefined;
   readonly #flashManager: FlashManager | undefined;
   readonly #cancellation: boolean;
+  readonly #rateLimiters: readonly RateLimiter[];
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -488,6 +498,16 @@ export class Server {
       throw new TypeError("cancellation must be a boolean");
     }
     this.#cancellation = options.cancellation ?? false;
+    if (options.rateLimit === undefined) {
+      this.#rateLimiters = [];
+    } else {
+      const rateLimitOptions = Array.isArray(options.rateLimit)
+        ? options.rateLimit
+        : [options.rateLimit];
+      this.#rateLimiters = rateLimitOptions.map(
+        (limit) => new RateLimiter(limit as RateLimitOptions),
+      );
+    }
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -1190,7 +1210,8 @@ export class Server {
       if (
         this.#sessionManager !== undefined ||
         this.#csrfOptions !== undefined ||
-        this.#flashManager !== undefined
+        this.#flashManager !== undefined ||
+        this.#rateLimiters.length > 0
       ) {
         void this.#prepareRequestAndRoute(request, response, meta);
       } else {
@@ -1363,12 +1384,89 @@ export class Server {
     }
   }
 
+  async #rateLimitRequest(
+    request: AdapterRequest,
+    meta: RequestMeta,
+  ): Promise<RouteResponse | undefined> {
+    let headers: ResponseHeaders = {};
+    for (const limiter of this.#rateLimiters) {
+      const key = this.#rateLimitKey(request, meta, limiter.keyHeader);
+      let decision;
+      try {
+        decision = await limiter.decide(key);
+      } catch (error) {
+        if (
+          error instanceof RateLimitStoreError &&
+          error.kind === "unsupported"
+        ) {
+          meta.rateLimitHeaders = headers;
+          return problem(500, "Internal Server Error");
+        }
+        throw error;
+      }
+      if (decision === undefined) {
+        continue;
+      }
+      headers = {
+        ...headers,
+        "ratelimit-limit": String(limiter.limit),
+        "ratelimit-remaining": String(decision.remaining),
+        "ratelimit-reset": String(decision.resetSeconds),
+      };
+      if (!decision.allowed) {
+        headers["retry-after"] = String(decision.resetSeconds);
+        meta.rateLimitHeaders = headers;
+        return problem(
+          429,
+          "Too Many Requests",
+          "rate limit exceeded; retry later",
+        );
+      }
+    }
+    meta.rateLimitHeaders = headers;
+    return undefined;
+  }
+
+  #rateLimitKey(
+    request: AdapterRequest,
+    meta: RequestMeta,
+    keyHeader: string | undefined,
+  ): string {
+    if (keyHeader !== undefined) {
+      const raw = request.headers[keyHeader];
+      const value = Array.isArray(raw) ? raw[0] : raw;
+      if (value !== undefined && value.length > 0) {
+        return `header:${value}`;
+      }
+    }
+    const ip = meta.clientIp ?? meta.peerIp;
+    return ip === undefined ? "unknown" : `ip:${ip}`;
+  }
+
   async #prepareRequestAndRoute(
     request: AdapterRequest,
     response: AdapterResponse,
     meta: RequestMeta,
   ): Promise<void> {
     try {
+      const method = request.method ?? "GET";
+      if (this.#rateLimiters.length > 0) {
+        const denied = await this.#rateLimitRequest(request, meta);
+        if (request.aborted || response.destroyed) {
+          return;
+        }
+        if (denied !== undefined) {
+          this.#discardBody(request);
+          this.#finalize(
+            request,
+            response,
+            method,
+            denied,
+            new Map(),
+          );
+          return;
+        }
+      }
       if (this.#sessionManager !== undefined) {
         const session = await this.#sessionManager.open(
           buildCookies(request),
@@ -1378,7 +1476,6 @@ export class Server {
         }
         meta.session = session;
       }
-      const method = request.method ?? "GET";
       if (this.#csrfOptions !== undefined) {
         const result = checkCsrf(
           meta.session,
@@ -2176,6 +2273,9 @@ export class Server {
         final,
         cookieJar.takeSetCookieHeaders(),
       );
+    }
+    if (meta?.rateLimitHeaders !== undefined) {
+      final = withResponseHeaders(final, meta.rateLimitHeaders);
     }
     if (this.#cors !== undefined) {
       final = applyCorsHeaders(

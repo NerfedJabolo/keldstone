@@ -68,6 +68,16 @@ export type {
   CsrfSetting,
 } from "./csrf.js";
 export { CancellationToken } from "./cancellation.js";
+export {
+  RateLimiter,
+  RateLimitStoreError,
+} from "./rate_limit.js";
+export type {
+  RateLimitAlgorithm,
+  RateLimitDecision,
+  RateLimitOptions,
+  RateLimitStore,
+} from "./rate_limit.js";
 export type {
   WebSocketContext,
   WebSocketHandler,

@@ -50,6 +50,12 @@ const server = createServer({
   csrf: { headerName: "x-csrf-token" },
   flash: { maxMessages: 8, maxMessageBytes: 4096 },
   cancellation: true,
+  rateLimit: {
+    limit: 100,
+    windowMs: 60_000,
+    algorithm: "sliding-window-counter",
+    keyHeader: "x-api-key",
+  },
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {

@@ -96,6 +96,7 @@ Server options:
 | `csrf` | off | Enable session-backed CSRF protection. |
 | `flash` | off | Enable session-backed one-shot flash messages. |
 | `cancellation` | `false` | Enable cooperative cancellation tokens on contexts. |
+| `rateLimit` | off | Apply one or more rate-limit policies before routing. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -865,6 +866,46 @@ routes bypass buffered request decompression. Middleware runs before the body is
 decoded, so middleware reading headers before `next()` still sees the original
 `Content-Encoding`.
 
+## Rate limiting
+
+Rate limiting is configured app-wide with one policy or an array of policies:
+
+```ts
+const server = createServer({
+  rateLimit: [
+    {
+      limit: 100,
+      windowMs: 60_000,
+      algorithm: "sliding-window-counter",
+      keyHeader: "x-api-key",
+      maxEntries: 4096,
+    },
+    {
+      limit: 10,
+      windowMs: 1_000,
+      algorithm: "fixed-window",
+    },
+  ],
+});
+```
+
+Policies run before routing and before session loading. Keys use the configured
+`keyHeader` when present and non-empty, otherwise the effective client IP
+resolved from trusted proxies. The default algorithm is `fixed-window`;
+`sliding-window-counter` and `token-bucket` are also available. The memory
+backend remembers at most `maxEntries` keys (default 4096), expires buckets
+after their window, and evicts the oldest key at capacity. An optional custom
+`RateLimitStore` receives `decide(key, algorithm, limit, windowMs)`. Store
+unavailable errors fail open without rate-limit headers; unsupported-algorithm
+errors return a sanitized 500 response.
+
+Allowed responses carry `RateLimit-Limit`, `RateLimit-Remaining`, and
+`RateLimit-Reset`. Rejected requests receive 429 Problem Details with detail
+`rate limit exceeded; retry later`, the same headers, and `Retry-After` set to
+the reset seconds. Multiple policies are evaluated in order, and the last
+evaluated policy's headers are reported. Rate limiting does not currently apply
+to WebSocket upgrade requests.
+
 ## WebSockets
 
 Register HTTP/1.1 WebSocket routes separately from the HTTP route table:
@@ -994,8 +1035,9 @@ These describe `rustify-node` 0.2.0. The
   request bodies; typed routes and multipart forms remain buffered. Streaming
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
   resolution, static files, cookie jars, sessions, CSRF, flash messages,
-  cooperative cancellation tokens, HTTP/1.1 WebSocket routes, buffered response
-  compression, and buffered request decompression are available. Streaming
+  cooperative cancellation tokens, rate limiting, HTTP/1.1 WebSocket routes,
+  buffered response compression, and buffered request decompression are
+  available. Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header

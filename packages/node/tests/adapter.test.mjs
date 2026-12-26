@@ -31,6 +31,7 @@ import {
   json,
   problem,
   MemorySessionStore,
+  RateLimitStoreError,
   raw,
   redirect,
   lastEventId,
@@ -3650,4 +3651,131 @@ test("cooperative cancellation tokens observe timeouts and disconnects", { timeo
   } finally {
     await disconnectServer.close();
   }
+});
+
+test("rate limits enforce windows, key headers, and response headers", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    rateLimit: { limit: 2, windowMs: 1000, algorithm: "fixed-window" },
+  });
+  server.get("/data", () => json({ ok: true }));
+  await withServer(server, async (_base, info) => {
+    const request = (headers = {}) =>
+      httpRequest({ port: info.port, path: "/data", headers });
+
+    let response = await request();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["ratelimit-limit"], "2");
+    assert.equal(response.headers["ratelimit-remaining"], "1");
+    assert.equal(response.headers["ratelimit-reset"], "1");
+
+    response = await request();
+    assert.equal(response.headers["ratelimit-remaining"], "0");
+    response = await request();
+    assert.equal(response.status, 429);
+    assert.equal(response.headers["ratelimit-limit"], "2");
+    assert.equal(response.headers["ratelimit-remaining"], "0");
+    assert.equal(response.headers["ratelimit-reset"], "1");
+    assert.equal(response.headers["retry-after"], "1");
+    assert.equal(
+      JSON.parse(response.body.toString()).detail,
+      "rate limit exceeded; retry later",
+    );
+  });
+
+  const keyed = createServer({
+    rateLimit: {
+      limit: 1,
+      windowMs: 10_000,
+      keyHeader: "x-api-key",
+    },
+  });
+  keyed.get("/data", () => json({ ok: true }));
+  await withServer(keyed, async (_base, info) => {
+    const request = (key) =>
+      httpRequest({
+        port: info.port,
+        path: "/data",
+        headers: { "x-api-key": key },
+      });
+    assert.equal((await request("a")).status, 200);
+    assert.equal((await request("a")).status, 429);
+    assert.equal((await request("b")).status, 200);
+  });
+});
+
+test("rate limits support sliding windows, token buckets, and custom stores", { timeout: 15_000 }, async () => {
+  const sliding = createServer({
+    rateLimit: {
+      limit: 2,
+      windowMs: 120,
+      algorithm: "sliding-window-counter",
+    },
+  });
+  sliding.get("/data", () => json({ ok: true }));
+  await withServer(sliding, async (_base, info) => {
+    const request = () => httpRequest({ port: info.port, path: "/data" });
+    assert.equal((await request()).status, 200);
+    assert.equal((await request()).status, 200);
+    assert.equal((await request()).status, 429);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal((await request()).status, 200);
+  });
+
+  const token = createServer({
+    rateLimit: {
+      limit: 2,
+      windowMs: 200,
+      algorithm: "token-bucket",
+    },
+  });
+  token.get("/data", () => json({ ok: true }));
+  await withServer(token, async (_base, info) => {
+    const request = () => httpRequest({ port: info.port, path: "/data" });
+    assert.equal((await request()).status, 200);
+    assert.equal((await request()).status, 200);
+    assert.equal((await request()).status, 429);
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    assert.equal((await request()).status, 200);
+  });
+
+  const failingStore = createServer({
+    rateLimit: {
+      limit: 1,
+      windowMs: 1000,
+      store: {
+        decide() {
+          throw new Error("store unavailable");
+        },
+      },
+    },
+  });
+  failingStore.get("/data", () => json({ ok: true }));
+  await withServer(failingStore, async (_base, info) => {
+    const response = await httpRequest({
+      port: info.port,
+      path: "/data",
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["ratelimit-limit"], undefined);
+  });
+
+  const unsupportedStore = createServer({
+    rateLimit: {
+      limit: 1,
+      windowMs: 1000,
+      store: {
+        decide() {
+          throw new RateLimitStoreError("unsupported", "unsupported");
+        },
+      },
+    },
+  });
+  unsupportedStore.get("/data", () => json({ ok: true }));
+  await withServer(unsupportedStore, async (_base, info) => {
+    const response = await httpRequest({
+      port: info.port,
+      path: "/data",
+    });
+    assert.equal(response.status, 500);
+  });
 });
