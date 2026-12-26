@@ -4,7 +4,9 @@ import { rm } from "node:fs/promises";
 import type { EventEmitter } from "node:events";
 import {
   createServer as createHttpServer,
+  STATUS_CODES,
   type IncomingHttpHeaders,
+  type IncomingMessage,
 } from "node:http";
 import {
   createServer as createHttpsServer,
@@ -14,6 +16,8 @@ import {
   createServer as createHttp2Server,
   createSecureServer as createSecureHttp2Server,
 } from "node:http2";
+
+import type { Duplex } from "node:stream";
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { parseCookie } from "cookie";
@@ -114,6 +118,15 @@ import {
   type FlashMessages,
   type FlashSetting,
 } from "./flash.js";
+import {
+  createWebSocketEndpoint,
+  resolveWebSocketOptions,
+  type ResolvedWebSocketOptions,
+  type WebSocketContext,
+  type WebSocketEndpoint,
+  type WebSocketHandler,
+  type WebSocketOptions,
+} from "./websocket.js";
 import {
   applyCorsHeaders,
   corsPreflightResponse,
@@ -245,6 +258,12 @@ interface InternalRoute extends SchemaSet {
   guards: readonly RouteGuard[];
 }
 
+interface WebSocketRoute {
+  path: string;
+  paramNames: string[];
+  endpoint: WebSocketEndpoint;
+}
+
 interface RequestState {
   aborted: boolean;
   controller?: AbortController;
@@ -274,6 +293,7 @@ type Transport = "http" | "https" | "h2c" | "http2";
 interface AdapterRequest {
   readonly method?: string;
   readonly url?: string;
+  readonly httpVersion?: string;
   readonly headers: IncomingHttpHeaders;
   readonly rawHeaders: readonly string[];
   readonly socket?: {
@@ -381,6 +401,7 @@ export class Server {
   readonly #https: HttpsOptions | undefined;
   readonly #middleware: Middleware[] = [];
   readonly #routes: InternalRoute[] = [];
+  readonly #webSocketRoutes: WebSocketRoute[] = [];
   readonly #requestMeta = new WeakMap<AdapterResponse, RequestMeta>();
   readonly #statusHandlers = new Map<number, StatusHandler>();
   #fallback: RawHandler | undefined;
@@ -389,6 +410,7 @@ export class Server {
   #frozen = false;
   #httpServer: AdapterServer | undefined;
   #router: Router<number> | undefined;
+  #webSocketRouter: Router<number> | undefined;
   #allowedMethods: string[] = [];
   #inFlight = 0;
   #active = new Set<RequestState>();
@@ -638,6 +660,8 @@ export class Server {
           this.#register(method, path, target, middleware);
         }
       },
+      (path, handler, options) =>
+        this.#registerWebSocket(path, handler, options),
       validateGroupPrefix(prefix),
       [],
       () => this.#assertOpen(),
@@ -684,6 +708,16 @@ export class Server {
     parsePattern(catchAll);
     this.#registerRaw("GET", exact, mount.handler, []);
     this.#registerRaw("GET", catchAll, mount.handler, []);
+    return this;
+  }
+
+  /** Register an HTTP/1.1 WebSocket route. */
+  websocket(
+    path: string,
+    handler: WebSocketHandler,
+    options?: WebSocketOptions,
+  ): this {
+    this.#registerWebSocket(path, handler, options);
     return this;
   }
 
@@ -781,6 +815,33 @@ export class Server {
       compiledParams.push(pattern.params);
     }
 
+    const webSocketRouter = new Router<number>();
+    const compiledWebSocketParams: string[][] = [];
+    for (const [index, route] of this.#webSocketRoutes.entries()) {
+      let pattern: ParsedPattern;
+      try {
+        pattern = parsePattern(route.path);
+      } catch (error) {
+        if (error instanceof RoutePatternError) {
+          throw new Error(
+            `invalid WebSocket route pattern ${JSON.stringify(route.path)}: ${error.message}`,
+          );
+        }
+        throw error;
+      }
+      try {
+        webSocketRouter.insert("GET", pattern, index);
+      } catch (error) {
+        if (error instanceof RouteConflictError) {
+          throw new Error(
+            `WebSocket route conflict at ${JSON.stringify(route.path)}: ${error.message}`,
+          );
+        }
+        throw error;
+      }
+      compiledWebSocketParams.push(pattern.params);
+    }
+
     const listener = (request: unknown, response: unknown) => {
       this.#handleRequest(
         request as AdapterRequest,
@@ -811,13 +872,29 @@ export class Server {
         ) as unknown as AdapterServer;
         break;
     }
+    if (this.#webSocketRoutes.length > 0) {
+      server.on(
+        "upgrade",
+        (request: unknown, socket: unknown, head: Buffer) => {
+          this.#handleUpgrade(
+            request as AdapterRequest,
+            socket as Duplex,
+            head,
+          );
+        },
+      );
+    }
     this.#httpServer = server;
     this.#router = router;
+    this.#webSocketRouter = webSocketRouter;
     this.#allowedMethods = expandAllowedMethods(
       this.#routes.map((route) => route.method),
     );
     this.#routes.forEach((route, index) => {
       route.paramNames = compiledParams[index];
+    });
+    this.#webSocketRoutes.forEach((route, index) => {
+      route.paramNames = compiledWebSocketParams[index];
     });
 
     try {
@@ -837,6 +914,7 @@ export class Server {
     } catch (error) {
       this.#httpServer = undefined;
       this.#router = undefined;
+      this.#webSocketRouter = undefined;
       this.#allowedMethods = [];
       try {
         server.close();
@@ -850,6 +928,7 @@ export class Server {
     if (address === null || typeof address === "string") {
       this.#httpServer = undefined;
       this.#router = undefined;
+      this.#webSocketRouter = undefined;
       this.#allowedMethods = [];
       await new Promise<void>((resolve) => server.close(() => resolve()));
       throw new Error("the server did not bind a TCP address");
@@ -889,6 +968,9 @@ export class Server {
     this.#httpServer = undefined;
     this.#closing = (async () => {
       try {
+        for (const route of this.#webSocketRoutes) {
+          route.endpoint.closeAll();
+        }
         const closed = new Promise<void>((resolve, reject) => {
           server.close((error) => {
             if (error !== undefined) {
@@ -1016,6 +1098,29 @@ export class Server {
     return this;
   }
 
+  #registerWebSocket(
+    path: string,
+    handler: WebSocketHandler,
+    options: WebSocketOptions | undefined,
+  ): void {
+    if (this.#frozen) {
+      throw new Error("the route table is frozen after listen()");
+    }
+    if (typeof path !== "string") {
+      throw new TypeError("WebSocket path must be a string");
+    }
+    parsePattern(path);
+    if (typeof handler !== "function") {
+      throw new TypeError("WebSocket route needs a handler function");
+    }
+    const resolved = resolveWebSocketOptions(options);
+    this.#webSocketRoutes.push({
+      path,
+      paramNames: [],
+      endpoint: createWebSocketEndpoint(handler, resolved),
+    });
+  }
+
   #registerRaw(
     method: string,
     path: string,
@@ -1083,6 +1188,160 @@ export class Server {
         this.#handleError(error),
         new Map(),
       );
+    }
+  }
+
+  #handleUpgrade(
+    request: AdapterRequest,
+    socket: Duplex,
+    head: Buffer,
+  ): void {
+    try {
+      const target = parseTarget(request.url ?? "");
+      if (
+        target === undefined ||
+        target.asterisk ||
+        this.#webSocketRouter === undefined
+      ) {
+        rejectUpgrade(socket, problem(400, "Bad Request"));
+        return;
+      }
+      const match = this.#webSocketRouter.match("GET", target.path);
+      if (match.kind !== "found") {
+        rejectUpgrade(socket, problem(404, "Not Found"));
+        return;
+      }
+      const route = this.#webSocketRoutes[match.endpoint];
+      if (route === undefined) {
+        rejectUpgrade(socket, problem(404, "Not Found"));
+        return;
+      }
+      if ((request.method ?? "GET") !== "GET") {
+        rejectUpgrade(
+          socket,
+          problemWithHeaders(
+            405,
+            "Method Not Allowed",
+            "WebSocket upgrade requires GET",
+            { Allow: "GET" },
+          ),
+        );
+        return;
+      }
+      if (request.httpVersion !== "1.1") {
+        rejectUpgrade(
+          socket,
+          problem(
+            400,
+            "Bad Request",
+            "WebSocket upgrade requires HTTP/1.1; HTTP/2 extended CONNECT is not enabled",
+          ),
+        );
+        return;
+      }
+      if (
+        !headerContainsToken(request.rawHeaders, "connection", "upgrade") ||
+        !headerContainsToken(request.rawHeaders, "upgrade", "websocket")
+      ) {
+        rejectUpgrade(
+          socket,
+          problem(400, "Bad Request", "invalid WebSocket upgrade request"),
+        );
+        return;
+      }
+      const contentLength = rawHeaderValues(
+        request.rawHeaders,
+        "content-length",
+      );
+      if (
+        contentLength.some((value) => value.trim() !== "0") ||
+        rawHeaderValues(request.rawHeaders, "transfer-encoding").length > 0
+      ) {
+        rejectUpgrade(
+          socket,
+          problem(400, "Bad Request", "invalid WebSocket upgrade request"),
+        );
+        return;
+      }
+      const version = rawHeaderValues(
+        request.rawHeaders,
+        "sec-websocket-version",
+      )[0]
+        ?.trim();
+      if (version !== "13") {
+        rejectUpgrade(
+          socket,
+          problemWithHeaders(
+            426,
+            "Upgrade Required",
+            "WebSocket version 13 is required",
+            { "sec-websocket-version": "13" },
+          ),
+        );
+        return;
+      }
+      const keys = rawHeaderValues(
+        request.rawHeaders,
+        "sec-websocket-key",
+      );
+      if (keys.length !== 1 || !validWebSocketKey(keys[0])) {
+        rejectUpgrade(
+          socket,
+          problem(400, "Bad Request", "invalid WebSocket upgrade request"),
+        );
+        return;
+      }
+      const paramsResult = decodePathParams(route.paramNames, match.captures);
+      if (paramsResult.issue !== undefined) {
+        rejectUpgrade(socket, problem(400, "Bad Request"));
+        return;
+      }
+      let query: RawQuery = {};
+      if (target.query !== undefined && target.query.length > 0) {
+        const queryResult = parseQuery(target.query);
+        if (queryResult.issue !== undefined) {
+          rejectUpgrade(socket, problem(400, "Bad Request"));
+          return;
+        }
+        query = queryResult.query;
+      }
+      const controller = new AbortController();
+      socket.once("close", () => controller.abort());
+      const headers = buildHeaders(request.rawHeaders);
+      const network = resolveRequestNetwork(
+        request.rawHeaders,
+        request.socket?.remoteAddress,
+        this.#directScheme(),
+        this.#trustedProxies,
+      );
+      const context: WebSocketContext = {
+        method: "GET",
+        path: target.path,
+        params: paramsResult.params,
+        query,
+        rawQuery: target.query,
+        headers,
+        cookies: buildCookies(request),
+        accepted: Accepted.fromHeaders(headers),
+        locals: new Map(),
+        requestId: this.#resolveRequestId(request),
+        clientIp: network.clientIp,
+        peerIp: network.peerIp,
+        scheme: network.scheme,
+        signal: controller.signal,
+      };
+      route.endpoint.accept(
+        request as unknown as IncomingMessage,
+        socket,
+        head,
+        context,
+        (error) => this.#reportError(error),
+      );
+    } catch (error) {
+      this.#reportError(error);
+      if (socket.writable) {
+        socket.destroy();
+      }
     }
   }
 
@@ -3001,6 +3260,71 @@ function appendVaryAccept(
   }
 }
 
+function rawHeaderValues(
+  rawHeaders: readonly string[],
+  name: string,
+): string[] {
+  const lower = name.toLowerCase();
+  const values: string[] = [];
+  for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
+    if (rawHeaders[index]?.toLowerCase() === lower) {
+      values.push(rawHeaders[index + 1] ?? "");
+    }
+  }
+  return values;
+}
+
+function headerContainsToken(
+  rawHeaders: readonly string[],
+  name: string,
+  token: string,
+): boolean {
+  const expected = token.toLowerCase();
+  return rawHeaderValues(rawHeaders, name).some((value) =>
+    value
+      .split(",")
+      .some((part) => part.trim().toLowerCase() === expected),
+  );
+}
+
+function validWebSocketKey(value: string): boolean {
+  const key = value.trim();
+  if (!/^[A-Za-z0-9+/]{22}==$/.test(key)) {
+    return false;
+  }
+  return Buffer.from(key, "base64").length === 16;
+}
+
+function rejectUpgrade(socket: Duplex, response: RouteResponse): void {
+  if (!socket.writable) {
+    socket.destroy();
+    return;
+  }
+  try {
+    const parts = responseParts(response);
+    const reason = STATUS_CODES[parts.status] ?? "";
+    let head = `HTTP/1.1 ${parts.status} ${reason}\r\n`;
+    for (const [name, value] of Object.entries(parts.writeHeaders)) {
+      if (Array.isArray(value)) {
+        for (const entry of value) {
+          head += `${name}: ${entry}\r\n`;
+        }
+      } else {
+        head += `${name}: ${value}\r\n`;
+      }
+    }
+    head += "Connection: close\r\n\r\n";
+    socket.on("error", () => socket.destroy());
+    socket.write(head);
+    if (parts.body !== undefined) {
+      socket.write(parts.body);
+    }
+    socket.end();
+  } catch {
+    socket.destroy();
+  }
+}
+
 function requestSignal(
   state: RequestState,
   request: AdapterRequest,
@@ -3219,6 +3543,12 @@ function joinRoutePath(prefix: string, path: string): string {
   return prefix === "/" ? path : `${prefix}${path}`;
 }
 
+type RegisterGroupWebSocket = (
+  path: string,
+  handler: WebSocketHandler,
+  options?: WebSocketOptions,
+) => void;
+
 type RegisterGroupRoute = (
   method: string,
   path: string,
@@ -3231,17 +3561,20 @@ type RegisterGroupRoute = (
 /** A route group with a shared prefix and middleware chain. */
 export class RouteGroup {
   readonly #register: RegisterGroupRoute;
+  readonly #registerWebSocket: RegisterGroupWebSocket;
   readonly #prefix: string;
   readonly #assertOpen: () => void;
   #middleware: readonly Middleware[];
 
   constructor(
     register: RegisterGroupRoute,
+    registerWebSocket: RegisterGroupWebSocket,
     prefix: string,
     middleware: readonly Middleware[],
     assertOpen: () => void,
   ) {
     this.#register = register;
+    this.#registerWebSocket = registerWebSocket;
     this.#prefix = prefix;
     this.#middleware = middleware;
     this.#assertOpen = assertOpen;
@@ -3265,6 +3598,7 @@ export class RouteGroup {
     }
     const child = new RouteGroup(
       this.#register,
+      this.#registerWebSocket,
       joinGroupPrefix(this.#prefix, prefix),
       [...this.#middleware],
       this.#assertOpen,
@@ -3416,6 +3750,24 @@ export class RouteGroup {
       this.#middleware,
       true,
       routeOptions,
+    );
+    return this;
+  }
+
+  /** Register an HTTP/1.1 WebSocket route under this group's prefix. */
+  websocket(
+    path: string,
+    handler: WebSocketHandler,
+    options?: WebSocketOptions,
+  ): this {
+    this.#assertOpen();
+    if (typeof path !== "string") {
+      throw new TypeError("WebSocket path must be a string");
+    }
+    this.#registerWebSocket(
+      joinRoutePath(this.#prefix, path),
+      handler,
+      options,
     );
     return this;
   }

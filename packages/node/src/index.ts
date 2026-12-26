@@ -67,6 +67,11 @@ export type {
   CsrfOptions,
   CsrfSetting,
 } from "./csrf.js";
+export type {
+  WebSocketContext,
+  WebSocketHandler,
+  WebSocketOptions,
+} from "./websocket.js";
 export {
   RequestDecompressionError,
   resolveCompressionOptions,

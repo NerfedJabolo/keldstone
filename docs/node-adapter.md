@@ -861,6 +861,52 @@ routes bypass buffered request decompression. Middleware runs before the body is
 decoded, so middleware reading headers before `next()` still sees the original
 `Content-Encoding`.
 
+## WebSockets
+
+Register HTTP/1.1 WebSocket routes separately from the HTTP route table:
+
+```ts
+const server = createServer();
+server.websocket(
+  "/ws/{id}",
+  (socket, ctx) => {
+    socket.on("message", (data) => {
+      socket.send(`${ctx.params.id}:${data.toString()}`);
+    });
+  },
+  {
+    protocols: ["chat", "superchat"],
+    perMessageDeflate: true,
+    maxPayloadBytes: 16 * 1024 * 1024,
+    idleTimeoutMs: 60_000,
+    heartbeatIntervalMs: 20_000,
+  },
+);
+```
+
+The handler receives the `ws` WebSocket instance and a context with `method`,
+`path`, `params`, `query`, `rawQuery`, `headers`, `cookies`, `accepted`,
+`locals`, `requestId`, `clientIp`, `peerIp`, `scheme`, and `signal`. Routes can
+be mounted under groups with `group.websocket(...)`; the same path may serve
+both HTTP and WebSocket requests. WebSocket registrations use a separate route
+table and are validated at listen time.
+
+Subprotocols are selected in server preference order from the client's offered
+list. `perMessageDeflate` is off by default and enables RFC 7692 negotiation
+with default message limits. `maxPayloadBytes` defaults to 16 MiB.
+`heartbeatIntervalMs` sends periodic pings, and `idleTimeoutMs` closes the
+connection with code 1001 when no frame arrives within the interval. Server
+shutdown terminates active WebSocket connections.
+
+Handshakes require GET over HTTP/1.1, `Connection: Upgrade`, `Upgrade:
+websocket`, WebSocket version 13, one valid 16-byte `Sec-WebSocket-Key`, and no
+body. Rejections use Problem Details: 405 with `Allow: GET` for wrong methods,
+426 with `Sec-WebSocket-Version: 13` for wrong versions, and 400 for invalid
+handshakes. WebSocket routes currently do not run HTTP middleware, sessions,
+CSRF, flash, or cookie-jar layers; use the exposed request metadata and the
+`ws` API directly. HTTP/2 extended-CONNECT WebSockets remain on the 0.5
+roadmap.
+
 ## Timeouts, cancellation, and backpressure
 
 A matched request receives a deadline from `requestTimeoutMs`. When it expires,
@@ -943,10 +989,11 @@ These describe `rustify-node` 0.2.0. The
 - Request bodies are buffered by default. Raw routes can opt into streaming
   request bodies; typed routes and multipart forms remain buffered. Streaming
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
-  resolution, static files, cookie jars, sessions, CSRF, flash messages, buffered
-  response compression, and buffered request decompression are available.
-  Streaming compression, streaming request decompression, response trailers, and
-  WebSockets are still pending.
+  resolution, static files, cookie jars, sessions, CSRF, flash messages,
+  HTTP/1.1 WebSocket routes, buffered response compression, and buffered request
+  decompression are available. Streaming compression, streaming request
+  decompression, response trailers, WebSocket middleware/session integration,
+  and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

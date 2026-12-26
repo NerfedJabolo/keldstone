@@ -56,7 +56,8 @@ variants, SPA fallback, and optional directory listings. The `cookies` option
 enables `ctx.cookieJar` with plain, signed, and AES-GCM private cookies and key
 rotation. The `sessions` option adds lazy server-side sessions with an in-memory
 store, sliding TTLs, and signing-key rotation; `csrf` and `flash` build on those
-sessions.
+sessions. `websocket(path, handler, options)` adds HTTP/1.1 WebSocket routes with
+subprotocol selection, permessage-deflate, heartbeats, and idle timeouts.
 
 ## TLS and HTTP/2
 

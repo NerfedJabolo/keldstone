@@ -23,6 +23,7 @@ import * as path from "node:path";
 import * as zlib from "node:zlib";
 
 import { z } from "zod";
+import WebSocketClient from "ws";
 
 import {
   createServer,
@@ -156,6 +157,48 @@ function decryptPrivateCookie(key, name, sealed) {
     decipher.update(data.subarray(12, data.length - 16)),
     decipher.final(),
   ]).toString("utf8");
+}
+
+function openWebSocket(url, options = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocketClient(url, options);
+    const onOpen = () => {
+      socket.off("error", onError);
+      resolve(socket);
+    };
+    const onError = (error) => {
+      socket.off("open", onOpen);
+      reject(error);
+    };
+    socket.once("open", onOpen);
+    socket.once("error", onError);
+  });
+}
+
+function closeWebSocket(socket) {
+  return new Promise((resolve) => {
+    if (socket.readyState === WebSocketClient.CLOSED) {
+      resolve();
+      return;
+    }
+    socket.once("close", () => resolve());
+    socket.close();
+  });
+}
+
+function nextWebSocketMessage(socket) {
+  return new Promise((resolve, reject) => {
+    const onMessage = (data, isBinary) => {
+      socket.off("error", onError);
+      resolve({ data, isBinary });
+    };
+    const onError = (error) => {
+      socket.off("message", onMessage);
+      reject(error);
+    };
+    socket.once("message", onMessage);
+    socket.once("error", onError);
+  });
 }
 
 function staticFixture() {
@@ -3304,5 +3347,201 @@ test("flash messages are one-shot, bounded, and require sessions", { timeout: 20
       JSON.parse(response.body.toString()).detail,
       "flash middleware requires sessions middleware outside it",
     );
+  });
+});
+
+test("HTTP/1.1 WebSocket routes carry context, subprotocols, and deflate", { timeout: 20_000 }, async () => {
+  const server = createServer();
+  server.get("/ws/{id}", (ctx) => json({ http: ctx.params.id }));
+  server.websocket(
+    "/ws/{id}",
+    (socket, ctx) => {
+      socket.on("message", (data, isBinary) => {
+        socket.send(
+          JSON.stringify({
+            id: ctx.params.id,
+            mode: ctx.query.mode ?? null,
+            cookie: ctx.cookies.flavor ?? null,
+            header: ctx.headers["x-test"] ?? null,
+            protocol: socket.protocol,
+            binary: isBinary,
+            text: Buffer.from(data).toString("utf8"),
+          }),
+        );
+      });
+    },
+    {
+      protocols: ["chat", "superchat"],
+      perMessageDeflate: true,
+    },
+  );
+  server.group("/v1", (group) => {
+    group.websocket("/ws", (socket) => {
+      socket.on("message", (data) => {
+        socket.send(`group:${Buffer.from(data).toString("utf8")}`);
+      });
+    });
+  });
+
+  await withServer(server, async (base, info) => {
+    const http = await fetch(`${base}/ws/42`);
+    assert.equal(http.status, 200);
+    assert.deepEqual(await http.json(), { http: "42" });
+
+    const client = await openWebSocket(
+      `ws://127.0.0.1:${info.port}/ws/42?mode=echo`,
+      {
+        protocols: ["other", "superchat", "chat"],
+        perMessageDeflate: true,
+        headers: { cookie: "flavor=vanilla", "x-test": "yes" },
+      },
+    );
+    try {
+      assert.equal(client.protocol, "chat");
+      assert.match(client.extensions, /permessage-deflate/);
+      const large = "x".repeat(8192);
+      const reply = nextWebSocketMessage(client);
+      client.send(large);
+      const message = await reply;
+      assert.equal(message.isBinary, false);
+      assert.deepEqual(JSON.parse(message.data.toString()), {
+        id: "42",
+        mode: "echo",
+        cookie: "vanilla",
+        header: "yes",
+        protocol: "chat",
+        binary: false,
+        text: large,
+      });
+    } finally {
+      await closeWebSocket(client);
+    }
+
+    const grouped = await openWebSocket(
+      `ws://127.0.0.1:${info.port}/v1/ws`,
+    );
+    try {
+      const reply = nextWebSocketMessage(grouped);
+      grouped.send("hi");
+      const message = await reply;
+      assert.equal(message.data.toString(), "group:hi");
+    } finally {
+      await closeWebSocket(grouped);
+    }
+
+    await assert.rejects(
+      openWebSocket(`ws://127.0.0.1:${info.port}/missing`),
+      /Unexpected server response: 404/,
+    );
+  });
+});
+
+test("WebSocket heartbeat and idle timeout options manage connections", { timeout: 20_000 }, async () => {
+  const server = createServer();
+  server.websocket(
+    "/heartbeat",
+    () => {
+      // Keep the connection open; timers manage heartbeat and idle behavior.
+    },
+    { heartbeatIntervalMs: 10, idleTimeoutMs: 100 },
+  );
+  server.websocket(
+    "/idle",
+    () => {
+      // The connection should be closed by the idle timeout.
+    },
+    { idleTimeoutMs: 30 },
+  );
+
+  await withServer(server, async (_base, info) => {
+    const heartbeat = await openWebSocket(
+      `ws://127.0.0.1:${info.port}/heartbeat`,
+    );
+    try {
+      let pings = 0;
+      heartbeat.on("ping", () => {
+        pings += 1;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      assert.ok(pings > 0);
+      assert.equal(heartbeat.readyState, WebSocketClient.OPEN);
+    } finally {
+      await closeWebSocket(heartbeat);
+    }
+
+    const idle = await openWebSocket(`ws://127.0.0.1:${info.port}/idle`);
+    const closeCode = await new Promise((resolve, reject) => {
+      idle.once("close", (code) => resolve(code));
+      idle.once("error", reject);
+    });
+    assert.equal(closeCode, 1001);
+  });
+});
+
+test("WebSocket handshake validation returns Problem Details", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.websocket("/ws", () => {
+    // Handshake validation is exercised before this handler.
+  });
+  const key = Buffer.alloc(16, 1).toString("base64");
+  await withServer(server, async (_base, info) => {
+    const request = (method, headers) =>
+      httpRequest({
+        port: info.port,
+        path: "/ws",
+        method,
+        headers,
+      });
+
+    let response = await request("GET", {
+      connection: "Upgrade",
+      upgrade: "websocket",
+      "sec-websocket-version": "8",
+      "sec-websocket-key": key,
+    });
+    assert.equal(response.status, 426);
+    assert.equal(response.headers["sec-websocket-version"], "13");
+    assert.equal(
+      response.headers["content-type"],
+      "application/problem+json",
+    );
+    assert.equal(
+      JSON.parse(response.body.toString()).detail,
+      "WebSocket version 13 is required",
+    );
+
+    response = await request("GET", {
+      connection: "Upgrade",
+      upgrade: "websocket",
+      "sec-websocket-version": "13",
+      "sec-websocket-key": "not-a-key",
+    });
+    assert.equal(response.status, 400);
+    assert.equal(
+      JSON.parse(response.body.toString()).detail,
+      "invalid WebSocket upgrade request",
+    );
+
+    response = await request("POST", {
+      connection: "Upgrade",
+      upgrade: "websocket",
+      "sec-websocket-version": "13",
+      "sec-websocket-key": key,
+    });
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.allow, "GET");
+    assert.equal(
+      JSON.parse(response.body.toString()).detail,
+      "WebSocket upgrade requires GET",
+    );
+
+    response = await request("GET", {
+      connection: "Upgrade",
+      upgrade: "websocket",
+      "sec-websocket-version": "13",
+      "sec-websocket-key": key,
+      "content-length": "1",
+    });
+    assert.equal(response.status, 400);
   });
 });

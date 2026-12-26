@@ -85,6 +85,23 @@ server.raw("POST", "/streamed", async (ctx) => {
   }
   return json({ bytes: stream.bytesRead });
 }, { streamRequestBodies: true });
+server.websocket("/ws/{id}", (socket, ctx) => {
+  const id: string = ctx.params.id;
+  socket.on("message", (data) => {
+    socket.send(`${id}:${data.toString()}`);
+  });
+}, {
+  protocols: ["chat"],
+  perMessageDeflate: true,
+  maxPayloadBytes: 1024,
+  idleTimeoutMs: 60_000,
+  heartbeatIntervalMs: 20_000,
+});
+server.group("/v1", (group) => {
+  group.websocket("/events", (socket) => {
+    socket.send("ok");
+  });
+});
 server.serveStatic("/assets", {
   root: ".",
   index: ["index.html"],
