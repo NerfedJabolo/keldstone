@@ -600,16 +600,25 @@ app.serve_static(
 `serve_static` registers an exact-prefix route and a `{*path}` catch-all
 route. More specific API routes retain router priority over a root static
 mount. The handler supports GET/HEAD, strong ETags, Last-Modified,
-`If-None-Match`, `If-Modified-Since`, single byte ranges (`206`/`416`),
-index files, SPA fallback, `.br`/`.gz` precompressed siblings selected by
-`Accept-Encoding`, cache headers, MIME types, and `nosniff`. Path traversal,
-parent components, root escapes, and symlinks resolving outside the configured
-root are rejected.
+`If-None-Match`, `If-Modified-Since`, single and multiple byte ranges
+(`206`/`416`), `If-Range`, index files, SPA fallback, `.br`/`.gz` precompressed
+siblings selected by `Accept-Encoding`, cache headers, MIME types, and
+`nosniff`. Path traversal, parent components, root escapes, and symlinks
+resolving outside the configured root are rejected.
 
 The service sets a default `Cache-Control: public, max-age=0, must-revalidate`;
 use `StaticFiles::cache_control(...)`, `precompressed(...)`, and
-`index(...)` to customize it. Multiple ranges are served as a full response;
-`If-Range` is not implemented.
+`index(...)` to customize it. Multiple satisfiable ranges produce a
+`multipart/byteranges` response, coalescing unsatisfiable ranges; a header with
+more than 16 ranges or malformed syntax is ignored as a full response.
+`If-Range` honors a matching strong ETag or Last-Modified date and otherwise
+serves the full representation.
+
+`StaticFiles::directory_listing(true)` enables an escaped HTML listing when no
+index file exists. Listing URLs redirect (`308`) to a trailing slash, entries
+that resolve outside the root (including symlinks) are omitted, names are
+percent-encoded in links and HTML-escaped in text, and `HEAD` returns headers
+only.
 
 ### Cookies and sessions
 
@@ -1333,8 +1342,8 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   and in generated v2 clients; manifest v1 omits them, and the Rust server
   remains authoritative.
 - `TestClient` and `TestServer` require the optional `testing` feature.
-- Static files support single byte ranges; multiple ranges are served in full,
-  `If-Range` is not implemented, and directory listings are not provided.
+- Static files support single and multipart byte ranges and `If-Range`; at most
+  16 ranges are honored, and directory listings are opt-in.
 - Sessions support absolute or sliding TTLs and previous-key rotation; the
   bundled store is in-process and bounded by entry count. `rustify-redis`
   provides opt-in shared session, rate-limit, idempotency, and response-cache

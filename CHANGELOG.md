@@ -15,6 +15,10 @@
   `websocket-http2` feature, including `App::connect`/`Group::connect`, the h2
   stream tunnel adapter, 200 handshake responses, subprotocols, and existing
   WebSocket/deflate handlers.
+- Static-file completion: multipart byte ranges, `If-Range`, coalesced
+  unsatisfiable ranges, range-count bounds, and opt-in escaped
+  `StaticFiles::directory_listing` with trailing-slash redirects and root
+  confinement.
 - Manifest v3 with a `file` schema kind and per-route `files` metadata; v1/v2
   export rejects file-bearing routes. OpenAPI merges file fields as binary
   request properties, and TypeScript v3 clients accept `Blob` values and

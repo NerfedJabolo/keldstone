@@ -93,7 +93,7 @@ jobs:
             --test compression_suite --test form --test cache --test proxy \
             --test sessions_rotation --test sse_replay --test idempotency \
             --test authorization --test openapi_security --test websocket_deflate \
-            --test alt_svc --test trailers --test trailers_http2 --test fallback_status --test multipart_files --test private_cookies --test websocket_http2 --test negotiation
+            --test alt_svc --test trailers --test trailers_http2 --test fallback_status --test multipart_files --test private_cookies --test websocket_http2 --test negotiation --test static_files_extras
           cargo test -p rustify-auth-jwt
           cargo test -p rustify-auth-jwt --features oidc
           cargo clippy -p rustify-auth-jwt --all-targets --features oidc -- -D warnings

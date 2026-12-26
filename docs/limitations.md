@@ -100,9 +100,11 @@ follow-up is covered by
   streaming compression and skipped SSE. Request decompression
   (`request-decompression`) is bounded and removes `Content-Encoding` from the
   semantic request headers. The default compression policy remains gzip-only.
-- Static files support single byte ranges; multiple ranges are served in full,
-  `If-Range` is not implemented, and directory listings are not provided.
-  Precompressed siblings are assumed to be valid `.br`/`.gz` content.
+- Static files support single and multipart byte ranges and `If-Range`; at most
+  16 ranges are honored (larger or malformed headers are ignored as a full
+  response), and unsatisfiable ranges are coalesced when at least one range is
+  satisfiable. Directory listings are opt-in, root-confined, and HTML/URL
+  escaped. Precompressed siblings are assumed to be valid `.br`/`.gz` content.
 - Sessions support absolute or sliding TTLs and a previous-key verification
   ring that re-signs old cookies with the current key. `MemorySessionStore` is
   in-process and bounded by entry count, while the opt-in `rustify-redis`

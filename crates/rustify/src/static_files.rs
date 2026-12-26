@@ -10,6 +10,7 @@ use std::future::Future;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -25,6 +26,14 @@ use crate::{ProblemDetails, RawCtx, RawHandler};
 const STREAM_CHUNK: usize = 64 * 1024;
 const DEFAULT_CACHE_CONTROL: &str = "public, max-age=0, must-revalidate";
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
+const MAX_RANGES: usize = 16;
+const LISTING_CONTENT_TYPE: &str = "text/html; charset=utf-8";
+static NEXT_BOUNDARY: AtomicU64 = AtomicU64::new(0);
+
+enum Resolved {
+    File(PathBuf),
+    Directory(PathBuf),
+}
 
 /// A static-file service configuration error.
 #[derive(Debug)]
@@ -56,6 +65,7 @@ pub struct StaticFiles {
     path_parameter: String,
     spa_fallback: bool,
     precompressed: bool,
+    directory_listing: bool,
     cache_control: String,
 }
 
@@ -81,6 +91,7 @@ impl StaticFiles {
             path_parameter: "path".to_owned(),
             spa_fallback: false,
             precompressed: true,
+            directory_listing: false,
             cache_control: DEFAULT_CACHE_CONTROL.to_owned(),
         })
     }
@@ -112,6 +123,16 @@ impl StaticFiles {
     /// Enable or disable `.br`/`.gz` sibling precompressed variants.
     pub fn precompressed(mut self, enabled: bool) -> Self {
         self.precompressed = enabled;
+        self
+    }
+
+    /// Enable an escaped HTML directory listing when no index file exists.
+    ///
+    /// Listings are disabled by default. Entries that resolve outside the
+    /// configured root are omitted, and directory URLs are redirected to a
+    /// trailing slash so relative links resolve correctly.
+    pub fn directory_listing(mut self, enabled: bool) -> Self {
+        self.directory_listing = enabled;
         self
     }
 
@@ -165,16 +186,26 @@ impl StaticFiles {
         };
 
         let resolved = match self.resolve(&relative, trailing_slash).await {
-            Ok(Some(path)) => Some(path),
+            Ok(Some(target)) => Some(target),
             Ok(None) if self.spa_fallback => match self.resolve_index(&self.root).await {
-                Ok(path) => path,
+                Ok(Some(path)) => Some(Resolved::File(path)),
+                Ok(None) => None,
                 Err(_) => return internal_server_error(),
             },
             Ok(None) => None,
             Err(_) => return internal_server_error(),
         };
-        let Some(path) = resolved else {
-            return problem_response(&ProblemDetails::new(StatusCode::NOT_FOUND, "Not Found"));
+        let target = match resolved {
+            Some(target) => target,
+            None => {
+                return problem_response(&ProblemDetails::new(StatusCode::NOT_FOUND, "Not Found"));
+            }
+        };
+        let path = match target {
+            Resolved::File(path) => path,
+            Resolved::Directory(directory) => {
+                return self.serve_directory(request, &directory).await;
+            }
         };
 
         let original = path;
@@ -215,16 +246,33 @@ impl StaticFiles {
             return response;
         }
 
-        let range = request
+        let range = match request
             .headers
             .get(header::RANGE)
             .and_then(|value| value.to_str().ok())
-            .map(|value| parse_range(value, length))
-            .unwrap_or(ByteRange::Full);
+        {
+            Some(value) if if_range_matches(request, &etag, modified) => parse_range(value, length),
+            _ => ByteRange::Full,
+        };
 
         let (status, start, end) = match range {
             ByteRange::Full => (StatusCode::OK, 0, length.saturating_sub(1)),
             ByteRange::Partial { start, end } => (StatusCode::PARTIAL_CONTENT, start, end),
+            ByteRange::Multiple { parts } => {
+                return self
+                    .serve_multipart(
+                        request,
+                        &path,
+                        &content_type,
+                        length,
+                        &etag,
+                        last_modified.as_deref(),
+                        cache_control.as_ref(),
+                        encoding,
+                        parts,
+                    )
+                    .await;
+            }
             ByteRange::Unsatisfiable => {
                 let mut response = Response::empty(StatusCode::RANGE_NOT_SATISFIABLE);
                 add_content_headers(
@@ -283,9 +331,60 @@ impl StaticFiles {
         response
     }
 
-    async fn resolve(&self, relative: &Path, trailing_slash: bool) -> io::Result<Option<PathBuf>> {
+    #[allow(clippy::too_many_arguments)]
+    async fn serve_multipart(
+        &self,
+        request: &crate::RawRequest,
+        path: &Path,
+        content_type: &str,
+        length: u64,
+        etag: &str,
+        last_modified: Option<&str>,
+        cache_control: Option<&HeaderValue>,
+        encoding: Option<&'static str>,
+        parts: Vec<ByteRangePart>,
+    ) -> Response {
+        let boundary = multipart_boundary();
+        let Some(body_length) = multipart_length(&parts, &boundary, content_type, length) else {
+            return internal_server_error();
+        };
+        let body = if request.method == Method::HEAD {
+            ResponseBody::stream(stream::empty::<io::Result<Bytes>>())
+        } else {
+            let file = match File::open(path).await {
+                Ok(file) => file,
+                Err(_) => return internal_server_error(),
+            };
+            ResponseBody::stream(multipart_body(
+                file,
+                parts,
+                boundary.clone(),
+                content_type.to_owned(),
+                length,
+            ))
+        };
+        let mut response =
+            Response::new(StatusCode::PARTIAL_CONTENT, body).with_content_length(body_length);
+        add_content_headers(
+            &mut response,
+            content_type,
+            etag,
+            last_modified,
+            cache_control,
+            encoding,
+            self.precompressed,
+        );
+        if let Ok(value) =
+            HeaderValue::from_str(&format!("multipart/byteranges; boundary={boundary}"))
+        {
+            response.headers_mut().insert(header::CONTENT_TYPE, value);
+        }
+        response
+    }
+
+    async fn resolve(&self, relative: &Path, trailing_slash: bool) -> io::Result<Option<Resolved>> {
         if relative.as_os_str().is_empty() {
-            return self.resolve_index(&self.root).await;
+            return self.resolve_directory(&self.root).await;
         }
         let candidate = self.root.join(relative);
         let path = match tokio::fs::canonicalize(&candidate).await {
@@ -305,12 +404,125 @@ impl StaticFiles {
         }
         let metadata = tokio::fs::metadata(&path).await?;
         if metadata.is_dir() {
-            return self.resolve_index(&path).await;
+            return self.resolve_directory(&path).await;
         }
         if !metadata.is_file() || trailing_slash {
             return Ok(None);
         }
-        Ok(Some(path))
+        Ok(Some(Resolved::File(path)))
+    }
+
+    async fn resolve_directory(&self, directory: &Path) -> io::Result<Option<Resolved>> {
+        if let Some(index) = self.resolve_index(directory).await? {
+            return Ok(Some(Resolved::File(index)));
+        }
+        if self.directory_listing {
+            return Ok(Some(Resolved::Directory(directory.to_owned())));
+        }
+        Ok(None)
+    }
+
+    async fn serve_directory(&self, request: &crate::RawRequest, directory: &Path) -> Response {
+        if !request.path.ends_with('/') {
+            let mut location = format!("{}/", request.path);
+            if let Some(query) = request.query.as_deref()
+                && !query.is_empty()
+            {
+                location.push('?');
+                location.push_str(query);
+            }
+            let Ok(value) = HeaderValue::from_str(&location) else {
+                return internal_server_error();
+            };
+            return Response::empty(StatusCode::PERMANENT_REDIRECT)
+                .with_header(header::LOCATION, value);
+        }
+        let Ok(html) = self.render_directory(directory).await else {
+            return internal_server_error();
+        };
+        let length = html.len();
+        let mut response = if request.method == Method::HEAD {
+            Response::empty(StatusCode::OK)
+        } else {
+            Response::full(StatusCode::OK, html)
+        };
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(LISTING_CONTENT_TYPE),
+        );
+        if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+            response.headers_mut().insert(header::CONTENT_LENGTH, value);
+        }
+        response
+            .headers_mut()
+            .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        if let Ok(value) = HeaderValue::from_str(&self.cache_control) {
+            response.headers_mut().insert(header::CACHE_CONTROL, value);
+        }
+        response
+    }
+
+    async fn render_directory(&self, directory: &Path) -> io::Result<String> {
+        let mut entries = Vec::new();
+        let mut reader = tokio::fs::read_dir(directory).await?;
+        while let Some(entry) = reader.next_entry().await? {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let canonical = match tokio::fs::canonicalize(entry.path()).await {
+                Ok(path) if path.starts_with(&self.root) => path,
+                _ => continue,
+            };
+            let metadata = match tokio::fs::metadata(&canonical).await {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            if metadata.is_dir() {
+                entries.push((name, true));
+            } else if metadata.is_file() {
+                entries.push((name, false));
+            }
+        }
+        entries.sort_by(|left, right| {
+            left.0
+                .to_lowercase()
+                .cmp(&right.0.to_lowercase())
+                .then_with(|| left.0.cmp(&right.0))
+        });
+
+        let relative = directory
+            .strip_prefix(&self.root)
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let title = if relative.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("/{relative}/")
+        };
+        let mut html = String::from("<!doctype html>\n<html>\n<head><meta charset=\"utf-8\">");
+        html.push_str(&format!(
+            "<title>Index of {}</title></head>\n<body>\n",
+            html_escape(&title)
+        ));
+        html.push_str(&format!(
+            "<h1>Index of {}</h1>\n<ul>\n",
+            html_escape(&title)
+        ));
+        if directory != self.root {
+            html.push_str("<li><a href=\"../\">../</a></li>\n");
+        }
+        for (name, is_directory) in entries {
+            let suffix = if is_directory { "/" } else { "" };
+            let href = format!("{}{}", percent_encode_segment(&name), suffix);
+            html.push_str(&format!(
+                "<li><a href=\"{}\">{}{}</a></li>\n",
+                html_escape(&href),
+                html_escape(&name),
+                suffix
+            ));
+        }
+        html.push_str("</ul>\n</body>\n</html>\n");
+        Ok(html)
     }
 
     async fn resolve_index(&self, directory: &Path) -> io::Result<Option<PathBuf>> {
@@ -465,55 +677,290 @@ fn etag_matches(candidate: &str, etag: &str) -> bool {
 enum ByteRange {
     Full,
     Partial { start: u64, end: u64 },
+    Multiple { parts: Vec<ByteRangePart> },
     Unsatisfiable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ByteRangePart {
+    start: u64,
+    end: u64,
+}
+
+impl ByteRangePart {
+    fn len(self) -> u64 {
+        self.end - self.start + 1
+    }
+}
+
+enum RangePartParse {
+    Invalid,
+    Unsatisfiable,
+    Partial(ByteRangePart),
 }
 
 fn parse_range(value: &str, length: u64) -> ByteRange {
     let Some(specification) = value.trim().strip_prefix("bytes=") else {
         return ByteRange::Full;
     };
-    if specification.contains(',') {
+    let specifications = specification.split(',').map(str::trim).collect::<Vec<_>>();
+    if specifications.is_empty() || specifications.len() > MAX_RANGES {
         return ByteRange::Full;
     }
-    let Some((start, end)) = specification.trim().split_once('-') else {
-        return ByteRange::Full;
+    let mut parts = Vec::new();
+    for specification in specifications {
+        if specification.is_empty() {
+            return ByteRange::Full;
+        }
+        match parse_range_part(specification, length) {
+            RangePartParse::Invalid => return ByteRange::Full,
+            RangePartParse::Unsatisfiable => {}
+            RangePartParse::Partial(part) => parts.push(part),
+        }
+    }
+    match parts.len() {
+        0 => ByteRange::Unsatisfiable,
+        1 => ByteRange::Partial {
+            start: parts[0].start,
+            end: parts[0].end,
+        },
+        _ => ByteRange::Multiple { parts },
+    }
+}
+
+fn parse_range_part(specification: &str, length: u64) -> RangePartParse {
+    let Some((start, end)) = specification.split_once('-') else {
+        return RangePartParse::Invalid;
     };
     let start = start.trim();
     let end = end.trim();
     if start.is_empty() {
         let Ok(suffix) = end.parse::<u64>() else {
-            return ByteRange::Unsatisfiable;
+            return RangePartParse::Invalid;
         };
         if suffix == 0 || length == 0 {
-            return ByteRange::Unsatisfiable;
+            return RangePartParse::Unsatisfiable;
         }
-        return ByteRange::Partial {
+        return RangePartParse::Partial(ByteRangePart {
             start: length.saturating_sub(suffix),
             end: length - 1,
-        };
+        });
     }
     let Ok(start) = start.parse::<u64>() else {
-        return ByteRange::Unsatisfiable;
+        return RangePartParse::Invalid;
     };
     if start >= length {
-        return ByteRange::Unsatisfiable;
+        return RangePartParse::Unsatisfiable;
     }
     if end.is_empty() {
-        return ByteRange::Partial {
+        return RangePartParse::Partial(ByteRangePart {
             start,
             end: length - 1,
-        };
+        });
     }
     let Ok(end) = end.parse::<u64>() else {
-        return ByteRange::Unsatisfiable;
+        return RangePartParse::Invalid;
     };
     if end < start {
-        return ByteRange::Unsatisfiable;
+        return RangePartParse::Unsatisfiable;
     }
-    ByteRange::Partial {
+    RangePartParse::Partial(ByteRangePart {
         start,
         end: end.min(length - 1),
+    })
+}
+
+fn if_range_matches(request: &crate::RawRequest, etag: &str, modified: Option<SystemTime>) -> bool {
+    let Some(value) = request
+        .headers
+        .get(header::IF_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+    else {
+        return true;
+    };
+    if value.starts_with("W/") || value.starts_with("w/") {
+        return false;
     }
+    if value.starts_with('"') {
+        return value == etag;
+    }
+    let Ok(date) = httpdate::parse_http_date(value) else {
+        return false;
+    };
+    let Some(modified) = modified else {
+        return false;
+    };
+    let Some(modified_seconds) = modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs())
+    else {
+        return false;
+    };
+    let Some(date_seconds) = date
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs())
+    else {
+        return false;
+    };
+    modified_seconds == date_seconds
+}
+
+fn multipart_boundary() -> String {
+    let counter = NEXT_BOUNDARY.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    format!("rustify-{nanos:x}-{counter:x}")
+}
+
+fn multipart_part_header(
+    boundary: &str,
+    content_type: &str,
+    part: ByteRangePart,
+    length: u64,
+) -> String {
+    format!(
+        "--{boundary}\r\nContent-Type: {content_type}\r\nContent-Range: bytes {}-{}/{length}\r\n\r\n",
+        part.start, part.end
+    )
+}
+
+fn multipart_length(
+    parts: &[ByteRangePart],
+    boundary: &str,
+    content_type: &str,
+    length: u64,
+) -> Option<u64> {
+    let mut total = 0u64;
+    for part in parts {
+        let header = multipart_part_header(boundary, content_type, *part, length);
+        total = total
+            .checked_add(header.len() as u64)?
+            .checked_add(part.len())?
+            .checked_add(2)?;
+    }
+    total.checked_add(format!("--{boundary}--\r\n").len() as u64)
+}
+
+struct MultipartState {
+    file: File,
+    parts: Vec<ByteRangePart>,
+    boundary: String,
+    content_type: String,
+    length: u64,
+    index: usize,
+    remaining: u64,
+    separator_pending: bool,
+    closing_sent: bool,
+    failed: bool,
+}
+
+impl MultipartState {
+    async fn next_chunk(&mut self) -> Option<io::Result<Bytes>> {
+        if self.failed {
+            return None;
+        }
+        if self.remaining > 0 {
+            let mut buffer = vec![0u8; self.remaining.min(STREAM_CHUNK as u64) as usize];
+            match self.file.read(&mut buffer).await {
+                Ok(0) => {
+                    self.failed = true;
+                    return Some(Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "static file ended before its declared length",
+                    )));
+                }
+                Ok(read) => {
+                    buffer.truncate(read);
+                    self.remaining -= read as u64;
+                    if self.remaining == 0 {
+                        self.separator_pending = true;
+                    }
+                    return Some(Ok(Bytes::from(buffer)));
+                }
+                Err(error) => {
+                    self.failed = true;
+                    return Some(Err(error));
+                }
+            }
+        }
+        if self.separator_pending {
+            self.separator_pending = false;
+            return Some(Ok(Bytes::from_static(b"\r\n")));
+        }
+        if self.index < self.parts.len() {
+            let part = self.parts[self.index];
+            self.index += 1;
+            if let Err(error) = self.file.seek(SeekFrom::Start(part.start)).await {
+                self.failed = true;
+                return Some(Err(error));
+            }
+            self.remaining = part.len();
+            let header =
+                multipart_part_header(&self.boundary, &self.content_type, part, self.length);
+            return Some(Ok(Bytes::from(header)));
+        }
+        if !self.closing_sent {
+            self.closing_sent = true;
+            return Some(Ok(Bytes::from(format!("--{}--\r\n", self.boundary))));
+        }
+        None
+    }
+}
+
+fn multipart_body(
+    file: File,
+    parts: Vec<ByteRangePart>,
+    boundary: String,
+    content_type: String,
+    length: u64,
+) -> ResponseStream {
+    let state = MultipartState {
+        file,
+        parts,
+        boundary,
+        content_type,
+        length,
+        index: 0,
+        remaining: 0,
+        separator_pending: false,
+        closing_sent: false,
+        failed: false,
+    };
+    Box::pin(stream::unfold(state, |mut state| async move {
+        let item = state.next_chunk().await?;
+        Some((item, state))
+    }))
+}
+
+fn percent_encode_segment(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(*byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+fn html_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 fn accepts_encoding(headers: &HeaderMap, encoding: &str) -> bool {
