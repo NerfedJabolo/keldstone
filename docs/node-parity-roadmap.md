@@ -220,7 +220,7 @@ row lands in the first commit of that release.
 | XML, YAML, and MessagePack bodies | No | 0.4 | Both |
 | Params/query/body Standard Schema validation | Yes | — | Both |
 | Header/cookie input schemas | Yes | 0.3 | Both |
-| Constraint metadata for contract emission | Partial | 0.4 | Both |
+| Constraint metadata for contract emission | Yes (explicit route contract constraints) | 0.4 | Both |
 | Normalized validation issue codes | Partial | 0.4 | Both |
 | Configurable server/route body limits | Yes | 0.3 | Both |
 | Streaming request bodies | Yes (raw routes; typed/multipart remain buffered) | 0.3 | Both |
@@ -311,12 +311,12 @@ row lands in the first commit of that release.
 
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
-| Manifest versions 1, 2, and 3 from Node routes | No | 0.4 | Both |
+| Manifest versions 1, 2, and 3 from Node routes | Yes | 0.4 | Both |
 | OpenAPI 3.1 generation from Node routes | No | 0.4 | Both |
 | OpenAPI HTML docs viewer and scalar/ReDoc/Swagger presets | No | 0.4 | Both |
-| Operation metadata and security schemes | No | 0.4 | Both |
-| Standard JSON Schema / explicit contract schemas | No | 0.4 | Both |
-| Generated TypeScript client from Node routes | No | 0.4 | Both |
+| Operation metadata and security schemes | Partial (route metadata and security requirements stored; OpenAPI scheme export pending) | 0.4 | Both |
+| Standard JSON Schema / explicit contract schemas | Partial (explicit narrow contract schemas and manifests; raw JSON Schema support pending) | 0.4 | Both |
+| Generated TypeScript client from Node routes | Partial (Node manifests accepted by rustify-client-gen; Node e2e fixture pending) | 0.4 | Both |
 | Client generation parity tests against Node routes | No | 0.4 | Both |
 | Test helpers for unit/integration parity | No | 0.4 | Both |
 | Shared Rust/Node fixture corpus in CI | Partial | Continuous | Both |

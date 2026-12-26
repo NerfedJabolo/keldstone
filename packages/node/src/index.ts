@@ -92,6 +92,33 @@ export {
 } from "./rate_limit.js";
 export { Health } from "./health.js";
 export {
+  autoOperationId,
+  ContractError,
+  MANIFEST_VERSION,
+  MANIFEST_VERSION_V2,
+  MANIFEST_VERSION_V3,
+} from "./contract.js";
+export type {
+  ContractBody,
+  ContractBodyFormat,
+  ContractConstraint,
+  ContractField,
+  ContractFileField,
+  ContractInput,
+  ContractManifest,
+  ContractResponse,
+  ContractSchema,
+  ContractSchemaField,
+  ContractSecurityRequirement,
+  ManifestBody,
+  ManifestField,
+  ManifestInput,
+  ManifestResponse,
+  ManifestRoute,
+  RouteContract,
+  RouteMetadata,
+} from "./contract.js";
+export {
   createTestClient,
   TestClient,
   TestRequestBuilder,

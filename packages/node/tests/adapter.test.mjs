@@ -26,6 +26,7 @@ import { z } from "zod";
 import WebSocketClient from "ws";
 
 import {
+  ContractError,
   createServer,
   formatRequestTrace,
   Health,
@@ -4792,4 +4793,339 @@ test("test clients support TLS, h2c, and secure HTTP/2 servers", { timeout: 20_0
       await client.close();
     }
   }
+});
+
+test("route contracts export deterministic v1 and v2 manifests", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.get("/things/{id}", {
+    params: z.object({ id: z.coerce.number() }),
+    contract: {
+      operationId: "getThing",
+      name: "get_thing",
+      summary: "Get one thing",
+      description: "Returns a thing.",
+      tags: ["things", "read"],
+      input: {
+        path: [
+          {
+            name: "id",
+            schema: { kind: "integer", format: "uint32" },
+            constraints: [
+              { kind: "minimum", value: 1 },
+              { kind: "maximum", value: 10 },
+            ],
+          },
+        ],
+        query: [
+          {
+            name: "q",
+            optional: true,
+            schema: { kind: "string" },
+            constraints: [
+              { kind: "min_length", value: 2 },
+              { kind: "max_length", value: 5 },
+            ],
+          },
+          {
+            name: "mode",
+            optional: true,
+            schema: { kind: "enum", values: ["fast", "slow"] },
+            constraints: [{ kind: "in", values: ["fast", "slow"] }],
+          },
+          {
+            name: "tags",
+            optional: true,
+            repeated: true,
+            schema: { kind: "array", items: { kind: "string" } },
+          },
+        ],
+        headers: [
+          {
+            name: "x-request-id",
+            schema: { kind: "string" },
+            constraints: [{ kind: "min_length", value: 2 }],
+          },
+        ],
+        cookies: [
+          {
+            name: "sid",
+            schema: { kind: "string" },
+            constraints: [{ kind: "min_length", value: 2 }],
+          },
+        ],
+      },
+      response: {
+        status: 200,
+        body: {
+          kind: "object",
+          fields: [
+            {
+              name: "roles",
+              schema: {
+                kind: "array",
+                items: { kind: "enum", values: ["Admin", "Member"] },
+              },
+            },
+            { name: "id", schema: { kind: "integer", format: "uint32" } },
+            {
+              name: "email",
+              optional: true,
+              schema: { kind: "nullable", schema: { kind: "string" } },
+            },
+          ],
+        },
+      },
+    },
+    handler: (ctx) => json({ id: ctx.params.id }),
+  });
+  server.post("/things", {
+    contract: {
+      operationId: "createThing",
+      tags: ["things"],
+      input: {
+        body: {
+          name: "draft",
+          schema: {
+            kind: "object",
+            fields: [
+              { name: "name", schema: { kind: "string" } },
+              { name: "email", optional: true, schema: { kind: "string" } },
+            ],
+          },
+        },
+      },
+      response: { status: 201, body: { kind: "string" } },
+    },
+    handler: () => json({ ok: true }),
+  });
+  server.get("/auto/{id}", {
+    contract: {
+      input: {
+        path: [{ name: "id", schema: { kind: "string" } }],
+      },
+      response: { status: 204 },
+    },
+    handler: () => empty(204),
+  });
+
+  const v1 = server.contractManifest();
+  assert.equal(v1.version, 1);
+  assert.deepEqual(
+    v1.routes.map((route) => [route.method, route.path, route.operationId]),
+    [
+      ["GET", "/auto/{id}", "getAutoById"],
+      ["POST", "/things", "createThing"],
+      ["GET", "/things/{id}", "getThing"],
+    ],
+  );
+  const getRoute = v1.routes.find((route) => route.path === "/things/{id}");
+  assert.equal(Object.hasOwn(getRoute, "summary"), false);
+  assert.equal(Object.hasOwn(getRoute.input, "headers"), false);
+  assert.equal(Object.hasOwn(getRoute.input, "cookies"), false);
+  assert.deepEqual(
+    getRoute.input.query.map((field) => field.name),
+    ["mode", "q", "tags"],
+  );
+  assert.equal(getRoute.input.query.some((field) => "constraints" in field), false);
+  const tagsField = getRoute.input.query.find((field) => field.name === "tags");
+  assert.equal(tagsField.repeated, true);
+  assert.deepEqual(tagsField.schema, { kind: "string" });
+  const getPath = getRoute.input.path[0];
+  assert.deepEqual(getPath, {
+    name: "id",
+    optional: false,
+    repeated: false,
+    schema: { kind: "integer", format: "uint32" },
+  });
+  assert.deepEqual(getRoute.response.body.fields.map((field) => field.name), [
+    "email",
+    "id",
+    "roles",
+  ]);
+  const createRoute = v1.routes.find((route) => route.path === "/things");
+  assert.equal(createRoute.input.body.name, "draft");
+  assert.equal(Object.hasOwn(createRoute.input.body, "format"), false);
+  assert.deepEqual(createRoute.input.body.schema.fields.map((field) => field.name), [
+    "email",
+    "name",
+  ]);
+  assert.equal(createRoute.response.status, 201);
+
+  const v2 = server.contractManifestV2();
+  assert.equal(v2.version, 2);
+  const getV2 = v2.routes.find((route) => route.path === "/things/{id}");
+  assert.equal(getV2.summary, "Get one thing");
+  assert.equal(getV2.description, "Returns a thing.");
+  assert.deepEqual(getV2.tags, ["things", "read"]);
+  assert.deepEqual(getV2.input.path[0].constraints, [
+    { kind: "minimum", value: 1 },
+    { kind: "maximum", value: 10 },
+  ]);
+  assert.deepEqual(getV2.input.headers.map((field) => field.name), [
+    "x-request-id",
+  ]);
+  assert.deepEqual(getV2.input.cookies.map((field) => field.name), ["sid"]);
+  assert.deepEqual(getV2.input.query.find((field) => field.name === "q").constraints, [
+    { kind: "min_length", value: 2 },
+    { kind: "max_length", value: 5 },
+  ]);
+  assert.equal(v2.routes.find((route) => route.path === "/auto/{id}").summary, null);
+  assert.deepEqual(v2.routes.find((route) => route.path === "/things").input.body.format, "json");
+
+  assert.deepEqual(server.routeMetadata().map((metadata) => metadata.path), [
+    "/things/{id}",
+    "/things",
+    "/auto/{id}",
+  ]);
+  const metadata = server.routeMetadata().find(
+    (entry) => entry.path === "/things/{id}",
+  );
+  assert.equal(metadata.name, "get_thing");
+  assert.equal(metadata.operationId, "getThing");
+  assert.deepEqual(metadata.tags, ["things", "read"]);
+
+  const json = server.contractManifestV2Json();
+  assert.ok(json.endsWith("\n"));
+  assert.deepEqual(JSON.parse(json), v2);
+  assert.equal(server.contractManifestJson(), server.contractManifestJson());
+  assert.equal(server.contractManifestV2Json(), server.contractManifestV2Json());
+  assert.equal(server.contractManifestV3Json(), server.contractManifestV3Json());
+});
+
+test("route contracts export v3 files and reject invalid manifest shapes", { timeout: 15_000 }, async () => {
+  const upload = createServer();
+  upload.post("/upload", {
+    contract: {
+      operationId: "uploadFile",
+      input: {
+        body: {
+          name: "form",
+          format: "multipart",
+          schema: {
+            kind: "object",
+            fields: [
+              { name: "caption", optional: true, schema: { kind: "string" } },
+            ],
+          },
+        },
+        files: [
+          { name: "file" },
+          { name: "preview", optional: true, repeated: true },
+        ],
+      },
+      response: { status: 201, body: { kind: "string" } },
+    },
+    handler: () => json({ ok: true }),
+  });
+  const v3 = upload.contractManifestV3();
+  assert.equal(v3.version, 3);
+  const route = v3.routes[0];
+  assert.equal(route.input.body.format, "multipart");
+  assert.deepEqual(route.input.files.map((field) => field.name), [
+    "file",
+    "preview",
+  ]);
+  assert.deepEqual(route.input.files[0], {
+    name: "file",
+    optional: false,
+    repeated: false,
+    schema: { kind: "file" },
+    constraints: [],
+  });
+  assert.throws(() => upload.contractManifestV2(), ContractError);
+  assert.throws(() => upload.contractManifest(), ContractError);
+  assert.throws(
+    () => upload.contractManifestV2(),
+    /multipart file fields require manifest version 3/,
+  );
+
+  const noFiles = createServer();
+  noFiles.post("/form", {
+    contract: {
+      input: {
+        body: {
+          format: "urlencoded",
+          schema: {
+            kind: "object",
+            fields: [
+              { name: "name", schema: { kind: "string" } },
+            ],
+          },
+        },
+      },
+      response: { status: 200 },
+    },
+    handler: () => json({ ok: true }),
+  });
+  const noFilesV3 = noFiles.contractManifestV3();
+  assert.deepEqual(noFilesV3.routes[0].input.files, []);
+  assert.equal(noFilesV3.routes[0].input.body.format, "urlencoded");
+
+  const duplicate = createServer();
+  duplicate.get("/one", {
+    contract: {
+      operationId: "sameOp",
+      response: { status: 204 },
+    },
+    handler: () => empty(204),
+  });
+  duplicate.get("/two", {
+    contract: {
+      operationId: "sameOp",
+      response: { status: 204 },
+    },
+    handler: () => empty(204),
+  });
+  assert.throws(
+    () => duplicate.contractManifest(),
+    /duplicate operation id/,
+  );
+
+  const getBody = createServer();
+  getBody.get("/with-body", {
+    contract: {
+      input: { body: { schema: { kind: "string" } } },
+      response: { status: 200 },
+    },
+    handler: () => json({ ok: true }),
+  });
+  assert.throws(
+    () => getBody.contractManifest(),
+    /GET routes with a JSON body are not supported/,
+  );
+
+  const badStatus = createServer();
+  badStatus.get("/created", {
+    contract: { response: { status: 300 } },
+    handler: () => json({ ok: true }),
+  });
+  assert.throws(
+    () => badStatus.contractManifest(),
+    /success status 300 is not a 2xx status/,
+  );
+
+  const invalidOp = createServer();
+  assert.throws(
+    () =>
+      invalidOp.get("/bad", {
+        contract: {
+          operationId: "not-valid",
+          response: { status: 204 },
+        },
+        handler: () => empty(204),
+      }),
+    /operation id/,
+  );
+  const badPath = createServer();
+  assert.throws(
+    () =>
+      badPath.get("/things/{id}", {
+        contract: {
+          input: { path: [] },
+          response: { status: 204 },
+        },
+        handler: () => empty(204),
+      }),
+    /path fields do not match route parameters/,
+  );
 });

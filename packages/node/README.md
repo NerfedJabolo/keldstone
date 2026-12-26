@@ -68,7 +68,8 @@ credentials, and `Principal` with authorization guards enforces roles/scopes.
 response caching, weak ETags, and conditional responses; `idempotency` deduplicates
 requests by `Idempotency-Key` with replay, conflict, and fingerprint checks.
 `TestClient`/`TestServer` provide request builders and responses over real
-loopback listeners for HTTP, HTTPS, h2c, and secure HTTP/2 servers.
+loopback listeners for HTTP, HTTPS, h2c, and secure HTTP/2 servers. Route
+`contract` metadata exports deterministic manifest versions 1–3.
 
 ## TLS and HTTP/2
 

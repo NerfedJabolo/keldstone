@@ -9,6 +9,7 @@ import type { Session } from "./sessions.js";
 import type { FlashMessages } from "./flash.js";
 import type { CancellationToken } from "./cancellation.js";
 import type { AuthExtractor, Principal } from "./auth.js";
+import type { RouteContract } from "./contract.js";
 import type { RequestBody } from "./request_body.js";
 import type { RouteResponse } from "./response.js";
 
@@ -275,6 +276,8 @@ export interface RouteOptions<
   consumes?: string | readonly string[];
   /** Maximum request-body size for this route. Defaults to the server limit. */
   bodyLimitBytes?: number;
+  /** Explicit contract metadata for manifests and OpenAPI generation. */
+  contract?: RouteContract;
   /** Route-level middleware, applied after group middleware and before handlers. */
   middleware?: readonly Middleware[];
   /** Guards run after validation and before the handler in registration order. */

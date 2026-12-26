@@ -135,6 +135,16 @@ import { Metrics } from "./metrics.js";
 import type { RequestTraceEvent, RequestTracer } from "./tracing.js";
 import { TestClient } from "./testing.js";
 import {
+  contractManifest as buildContractManifest,
+  contractManifestV2 as buildContractManifestV2,
+  contractManifestV3 as buildContractManifestV3,
+  manifestJson,
+  normalizeRouteContract,
+  type ContractManifest,
+  type NormalizedRouteContract,
+  type RouteMetadata,
+} from "./contract.js";
+import {
   createWebSocketEndpoint,
   resolveWebSocketOptions,
   type ResolvedWebSocketOptions,
@@ -283,6 +293,7 @@ interface InternalRoute extends SchemaSet {
   produces: readonly MediaType[];
   consumes: readonly MediaType[];
   bodyLimitBytes?: number;
+  contract?: NormalizedRouteContract;
   hasSchemas: boolean;
   middleware: readonly Middleware[];
   guards: readonly RouteGuard[];
@@ -577,6 +588,64 @@ export class Server {
   /** Create a real-listener test client for this server. */
   testClient(options: ListenOptions = {}): TestClient {
     return new TestClient(this, options);
+  }
+
+  /** Explicit contract route metadata for documentation and tooling. */
+  routeMetadata(): readonly RouteMetadata[] {
+    return this.#routes
+      .filter((route) => !route.raw && route.contract !== undefined)
+      .map((route) => {
+        const contract = route.contract as NormalizedRouteContract;
+        return {
+          method: route.method,
+          path: route.path,
+          operationId: contract.operationId,
+          ...(contract.name === undefined ? {} : { name: contract.name }),
+          ...(contract.summary === undefined
+            ? {}
+            : { summary: contract.summary }),
+          ...(contract.description === undefined
+            ? {}
+            : { description: contract.description }),
+          tags: [...contract.tags],
+        };
+      });
+  }
+
+  /** Export the version 1 client contract manifest. */
+  contractManifest(): ContractManifest {
+    return buildContractManifest(this.#contractRoutes());
+  }
+
+  /** Export deterministic version 1 manifest JSON. */
+  contractManifestJson(): string {
+    return manifestJson(this.contractManifest());
+  }
+
+  /** Export the version 2 client contract manifest. */
+  contractManifestV2(): ContractManifest {
+    return buildContractManifestV2(this.#contractRoutes());
+  }
+
+  /** Export deterministic version 2 manifest JSON. */
+  contractManifestV2Json(): string {
+    return manifestJson(this.contractManifestV2());
+  }
+
+  /** Export the version 3 client contract manifest. */
+  contractManifestV3(): ContractManifest {
+    return buildContractManifestV3(this.#contractRoutes());
+  }
+
+  /** Export deterministic version 3 manifest JSON. */
+  contractManifestV3Json(): string {
+    return manifestJson(this.contractManifestV3());
+  }
+
+  #contractRoutes(): NormalizedRouteContract[] {
+    return this.#routes
+      .filter((route) => route.contract !== undefined)
+      .map((route) => route.contract as NormalizedRouteContract);
   }
 
   /** Register a GET route. */
@@ -1113,6 +1182,7 @@ export class Server {
     let produces: MediaType[] = [];
     let consumes: MediaType[] = [];
     let bodyLimitBytes: number | undefined;
+    let contract: NormalizedRouteContract | undefined;
     let routeMiddleware: readonly Middleware[] = [];
     let guards: readonly RouteGuard[] = [];
 
@@ -1133,6 +1203,7 @@ export class Server {
         produces?: unknown;
         consumes?: unknown;
         bodyLimitBytes?: unknown;
+        contract?: unknown;
         middleware?: unknown;
         guards?: unknown;
       };
@@ -1150,6 +1221,14 @@ export class Server {
         "consumes",
       );
       bodyLimitBytes = routeBodyLimit(options.bodyLimitBytes);
+      if (options.contract !== undefined) {
+        contract = normalizeRouteContract(
+          method,
+          path,
+          options.contract,
+          parsePattern(path).params,
+        );
+      }
       routeMiddleware = middlewareList(
         options.middleware,
         method,
@@ -1184,6 +1263,7 @@ export class Server {
       produces,
       consumes,
       bodyLimitBytes,
+      ...(contract === undefined ? {} : { contract }),
       middleware: [...groupMiddleware, ...routeMiddleware],
       guards,
     });

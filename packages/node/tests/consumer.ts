@@ -192,6 +192,25 @@ server.serveReadiness(
   new Health().check("database", () => true),
 );
 server.get("/metrics", metrics.handler());
+server.get("/contract", {
+  contract: {
+    operationId: "getContract",
+    summary: "Contract route",
+    tags: ["contracts"],
+    input: {
+      query: [
+        {
+          name: "q",
+          optional: true,
+          schema: { kind: "string" },
+          constraints: [{ kind: "min_length", value: 2 }],
+        },
+      ],
+    },
+    response: { status: 200, body: { kind: "string" } },
+  },
+  handler: () => text("ok"),
+});
 server.get("/cookie", (ctx) => {
   const jar = ctx.cookieJar;
   if (jar === undefined) {

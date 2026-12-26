@@ -1091,6 +1091,80 @@ before status handlers, CORS, security headers, compression, request IDs,
 metrics, and tracing; those still run for original and replayed responses.
 Redis-backed stores remain part of the separate ecosystem tier.
 
+## Contracts and manifests
+
+Typed routes can declare explicit contract metadata for manifests, OpenAPI, and
+generated clients:
+
+```ts
+server.get("/things/{id}", {
+  params: z.object({ id: z.coerce.number() }),
+  contract: {
+    operationId: "getThing",
+    name: "get_thing",
+    summary: "Get one thing",
+    description: "Returns a thing.",
+    tags: ["things", "read"],
+    input: {
+      path: [
+        {
+          name: "id",
+          schema: { kind: "integer", format: "uint32" },
+          constraints: [{ kind: "minimum", value: 1 }],
+        },
+      ],
+      query: [
+        {
+          name: "q",
+          optional: true,
+          schema: { kind: "string" },
+          constraints: [{ kind: "min_length", value: 2 }],
+        },
+      ],
+    },
+    response: {
+      status: 200,
+      body: {
+        kind: "object",
+        fields: [
+          { name: "id", schema: { kind: "integer", format: "uint32" } },
+        ],
+      },
+    },
+  },
+  handler: (ctx) => json({ id: ctx.params.id }),
+});
+```
+
+`contract` is explicit schema metadata because Standard Schema does not expose JSON
+Schema. The supported schema kinds are `string`, `integer` (with `format`),
+`number`, `boolean`, `file`, `null`, `enum`, `array`, `object`, `map`, `union`,
+and `nullable`. Fields declare `name`, `optional`, `repeated`, `schema`, and
+`constraints` (`minimum`, `maximum`, `min_length`, `max_length`, `pattern`,
+`format`, and `in`). The body declares an optional name (default `body`), format
+(`json`, `urlencoded`, or `multipart`), and schema; multipart file fields are
+declared separately. Response metadata declares a 2xx status, optional body
+schema, and media type (default `application/json`). Path field names must match
+the route pattern parameters exactly, operation ids must be valid TypeScript
+identifiers, and invalid contracts fail at route registration with
+`ContractError`.
+
+`server.contractManifest()` exports manifest version 1 with path/query/body
+inputs and no constraints or route metadata. `contractManifestV2()` adds
+headers, cookies, constraints, body format, operation metadata, and tags.
+`contractManifestV3()` adds multipart file fields and adds cross-part duplicate
+checks and file/body collisions. The matching `...Json()` methods return
+deterministic pretty-printed JSON ending in a newline. Routes are sorted by path
+and method, fields and object properties by name; operation ids derive
+deterministically from method and path when omitted. Only typed routes with
+explicit contracts are exported; raw routes and `HEAD`/`OPTIONS` routes are
+excluded. `GET` body contracts, non-2xx success statuses, non-JSON response media
+types, files before v3, and duplicate operation ids or input field names are
+reported as `ContractError`. `Server.routeMetadata()` exposes the declared
+method, path, operation id, name, summary, description, and tags for contract
+routes. OpenAPI generation, security scheme export, and raw Standard JSON Schema
+support build on this contract model.
+
 ## Testing helpers
 
 Testing helpers drive a real loopback listener through the configured transport:
@@ -1300,9 +1374,9 @@ These describe `rustify-node` 0.2.0. The
   resolution, static files, cookie jars, sessions, CSRF, flash messages,
   cooperative cancellation tokens, rate limiting, auth extractors, principals,
   authorization guards, health checks, Prometheus metrics, request tracing,
-  response caching, idempotency, testing helpers, HTTP/1.1 WebSocket routes,
-  buffered response compression, and buffered request decompression are
-  available. Streaming
+  response caching, idempotency, explicit route contracts and manifest exports,
+  testing helpers, HTTP/1.1 WebSocket routes, buffered response compression, and
+  buffered request decompression are available. Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header

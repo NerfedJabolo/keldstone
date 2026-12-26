@@ -222,9 +222,10 @@ define the architecture and release gates. The items below are current
   headers, trusted-proxy resolution, static files, cookie jars, sessions, CSRF,
   flash messages, cooperative cancellation tokens, rate limiting, auth
   extractors, principals and authorization guards, health checks, Prometheus
-  metrics, request tracing, response caching, idempotency, testing helpers,
-  HTTP/1.1 WebSocket routes, buffered response compression, and buffered request
-  decompression are available. Streaming compression,
+  metrics, request tracing, response caching, idempotency, explicit route
+  contracts and manifest exports, testing helpers, HTTP/1.1 WebSocket routes,
+  buffered response compression, and buffered request decompression are
+  available. Streaming compression,
   streaming request decompression, response trailers, WebSocket middleware/session
   integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
@@ -236,8 +237,8 @@ define the architecture and release gates. The items below are current
   is added beyond the supplied Node TLS options. The Node adapter remains a
   separate, intentionally narrower surface and does not automatically gain new
   Rust-server features.
-- Routes are not generated into TypeScript clients from the adapter; the
-  generated client is a separate Rust-manifest surface.
+- Node routes export contract manifests explicitly; client generation remains in
+  `rustify-client-gen`. Node-specific client e2e parity is still being added.
 - Validator-specific issue codes and formats are normalized to `invalid`, with
   messages and pointers preserved.
 - The experimental N-API bridge under `crates/rustify-node` is not a supported
