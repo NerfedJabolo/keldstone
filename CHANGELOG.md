@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased — Node adapter TLS and HTTP/2
+
+### Added
+
+- `rustify-node` 0.2.0 adds `https` and `http2` server options: HTTPS
+  HTTP/1.1, secure HTTP/2 with HTTP/1.1 ALPN fallback, and prior-knowledge
+  h2c behind the existing route, validation, response-helper, deadline, and
+  cancellation API.
+- Node transport tests cover HTTPS HTTP/1.1, secure HTTP/2, h2c, request bodies
+  without `content-length`, pseudo-header filtering, response-header
+  filtering, and option validation.
+- Node HTTPS and secure HTTP/2 benchmark baselines plus pre-registered gates
+  in [the TLS/HTTP2 protocol](benchmarks/tls-http2-performance-protocol.md).
+
+### Changed
+
+- The Node adapter uses Node's built-in HTTPS/HTTP2 servers and OpenSSL stack;
+  the rejected N-API bridge remains an experimental benchmark artifact.
+- `rustify-node` is now 0.2.0. The generated TypeScript client is unchanged.
+
+### Verification
+
+- `pnpm --filter rustify-node test` passes the HTTP, HTTPS, secure HTTP/2, and
+  h2c adapter tests, including the type consumer check.
+- The new transport benchmark baselines and runner are smoke-tested; no
+  dedicated-host performance result or parity claim has been recorded.
+
 ## Unreleased — M6 native TLS and HTTP/2
 
 ### Added
@@ -23,6 +50,10 @@
   h2/rustls fuzzing.
 - Runnable TLS/HTTP2 and prior-knowledge h2c framework examples under
   `crates/rustify/examples/`, plus a consolidated limitations page.
+- M6.4 TLS/HTTP2 benchmark baselines (`hyper-http2-baseline`,
+  `rustify-http2-engine-baseline`, `rustify-http2-framework-baseline`), the
+  `run-tls-http2-baselines.sh` runner, and the pre-registered
+  [TLS/HTTP2 performance protocol](benchmarks/tls-http2-performance-protocol.md).
 
 ### Changed
 
@@ -33,7 +64,9 @@
 - CI runs the full default/`tls`/`http2`/`tls,http2`/all-features matrix,
   all-features rustdoc, fuzz-feature and fuzz-target compilation, and the
   pinned strict h2spec job.
-- The Node adapter and generated TypeScript client are unchanged.
+- For M6.0–M6.3, the Node adapter and generated TypeScript client were
+  unchanged; the TLS/HTTP2 follow-up is recorded in its own changelog section
+  above and the generated client remains unchanged.
 
 ### Verification
 
@@ -46,11 +79,14 @@
   artifact.
 - h2spec 2.6.0 strict mode reports 147 tests, 146 passed, 1 skipped (disabled
   server push), 0 failed.
+- TLS/HTTP2 benchmark tooling and the runner were smoke-tested; no
+  dedicated-host gate result is recorded, and no TLS/HTTP2 performance claim
+  is made.
 
 ### Known limitations
 
-- HTTP/2 is not exposed through the Node adapter or generated TypeScript
-  client; those packages are unchanged.
+- The Node adapter TLS/HTTP2 support is a separate follow-up recorded above;
+  the generated TypeScript client remains unchanged.
 - Server push, CONNECT/extended CONNECT, HTTP/3, request-body streaming, and
   application-visible trailers remain outside the M6 HTTP/2 surface.
 - A per-stream header-read timeout has no direct h2 equivalent; the accepted

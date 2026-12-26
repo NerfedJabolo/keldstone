@@ -1,10 +1,17 @@
 import { Buffer, isUtf8 } from "node:buffer";
+import type { EventEmitter } from "node:events";
 import {
   createServer as createHttpServer,
-  type IncomingMessage,
-  type Server as HttpServer,
-  type ServerResponse,
+  type IncomingHttpHeaders,
 } from "node:http";
+import {
+  createServer as createHttpsServer,
+  type ServerOptions as HttpsServerOptions,
+} from "node:https";
+import {
+  createServer as createHttp2Server,
+  createSecureServer as createSecureHttp2Server,
+} from "node:http2";
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 
@@ -55,7 +62,20 @@ export interface ServerOptions {
   maxInFlight?: number;
   /** Called for unexpected handler and validation failures. */
   onError?: (error: unknown) => void;
+  /**
+   * TLS listener options. Enables HTTPS. With `http2: true` it enables secure
+   * HTTP/2 with an HTTP/1.1 ALPN fallback.
+   */
+  https?: HttpsOptions;
+  /**
+   * Enable HTTP/2. With `https` the listener is secure HTTP/2; without it the
+   * listener is prior-knowledge h2c (no HTTP/1.1 fallback).
+   */
+  http2?: boolean;
 }
+
+/** TLS options passed to `node:https` or `node:http2`. */
+export type HttpsOptions = HttpsServerOptions;
 
 /** Options for `Server.listen()`. */
 export interface ListenOptions {
@@ -87,8 +107,54 @@ interface RequestState {
   controller?: AbortController;
   finished: boolean;
   method: string;
-  response: ServerResponse;
+  response: AdapterResponse;
   deadline: number;
+}
+
+type Transport = "http" | "https" | "h2c" | "http2";
+
+interface AdapterRequest {
+  readonly method?: string;
+  readonly url?: string;
+  readonly headers: IncomingHttpHeaders;
+  readonly rawHeaders: readonly string[];
+  readonly aborted: boolean;
+  readonly destroyed: boolean;
+  readonly readableEnded: boolean;
+  readonly stream?: {
+    readonly endAfterHeaders?: boolean;
+  };
+  on(event: "data", listener: (chunk: Buffer) => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  once(event: "end", listener: () => void): unknown;
+  once(event: "error", listener: (error: Error) => void): unknown;
+  once(event: "aborted", listener: () => void): unknown;
+  off(event: "data", listener: (chunk: Buffer) => void): unknown;
+  off(event: "end", listener: () => void): unknown;
+  off(event: "error", listener: (error: Error) => void): unknown;
+  off(event: "aborted", listener: () => void): unknown;
+  resume(): unknown;
+  pause(): unknown;
+}
+
+interface AdapterResponse {
+  readonly writableEnded: boolean;
+  readonly destroyed: boolean;
+  writeHead(
+    status: number,
+    headers: Record<string, string | string[]>,
+  ): unknown;
+  end(): unknown;
+  end(body: Buffer): unknown;
+  once(event: "close", listener: () => void): unknown;
+  destroy(): unknown;
+}
+
+interface AdapterServer extends EventEmitter {
+  listen(port: number, host: string): unknown;
+  address(): { address: string; port: number } | string | null;
+  close(callback?: (error?: Error) => void): unknown;
+  closeIdleConnections?: () => void;
 }
 
 interface ParsedBody {
@@ -108,10 +174,12 @@ export class Server {
   readonly #requestTimeoutMs: number;
   readonly #maxInFlight: number;
   readonly #onError: ((error: unknown) => void) | undefined;
+  readonly #transport: Transport;
+  readonly #https: HttpsOptions | undefined;
   readonly #routes: InternalRoute[] = [];
   #listening = false;
   #frozen = false;
-  #httpServer: HttpServer | undefined;
+  #httpServer: AdapterServer | undefined;
   #router: Router<number> | undefined;
   #allowedMethods: string[] = [];
   #inFlight = 0;
@@ -128,7 +196,27 @@ export class Server {
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
     }
+    if (
+      options.https !== undefined &&
+      (typeof options.https !== "object" ||
+        options.https === null ||
+        Array.isArray(options.https))
+    ) {
+      throw new TypeError("https options must be an object");
+    }
+    if (options.http2 !== undefined && typeof options.http2 !== "boolean") {
+      throw new TypeError("http2 must be a boolean");
+    }
     this.#onError = options.onError;
+    this.#https = options.https;
+    this.#transport =
+      options.http2 === true
+        ? options.https === undefined
+          ? "h2c"
+          : "http2"
+        : options.https === undefined
+          ? "http"
+          : "https";
   }
 
   /** Whether the server is currently accepting connections. */
@@ -283,9 +371,36 @@ export class Server {
       compiledParams.push(pattern.params);
     }
 
-    const server = createHttpServer((request, response) => {
-      this.#handleRequest(request, response);
-    });
+    const listener = (request: unknown, response: unknown) => {
+      this.#handleRequest(
+        request as AdapterRequest,
+        response as AdapterResponse,
+      );
+    };
+    let server: AdapterServer;
+    switch (this.#transport) {
+      case "http":
+        server = createHttpServer(listener) as unknown as AdapterServer;
+        break;
+      case "https":
+        server = createHttpsServer(
+          this.#https ?? {},
+          listener,
+        ) as unknown as AdapterServer;
+        break;
+      case "h2c":
+        server = createHttp2Server(listener) as unknown as AdapterServer;
+        break;
+      case "http2":
+        server = createSecureHttp2Server(
+          {
+            ...(this.#https ?? {}),
+            allowHTTP1: true,
+          },
+          listener,
+        ) as unknown as AdapterServer;
+        break;
+    }
     this.#httpServer = server;
     this.#router = router;
     this.#allowedMethods = expandAllowedMethods(
@@ -373,10 +488,10 @@ export class Server {
             }
           });
         });
-        server.closeIdleConnections();
+        server.closeIdleConnections?.();
         await closed;
       } finally {
-        server.closeIdleConnections();
+        server.closeIdleConnections?.();
         if (this.#timeoutSweep !== undefined) {
           clearInterval(this.#timeoutSweep);
           this.#timeoutSweep = undefined;
@@ -442,7 +557,7 @@ export class Server {
     return this;
   }
 
-  #handleRequest(request: IncomingMessage, response: ServerResponse): void {
+  #handleRequest(request: AdapterRequest, response: AdapterResponse): void {
     try {
       this.#routeRequest(request, response);
     } catch (error) {
@@ -456,7 +571,7 @@ export class Server {
     }
   }
 
-  #routeRequest(request: IncomingMessage, response: ServerResponse): void {
+  #routeRequest(request: AdapterRequest, response: AdapterResponse): void {
     const method = request.method ?? "GET";
     const rawUrl = request.url ?? "";
     const target = parseTarget(rawUrl);
@@ -577,8 +692,8 @@ export class Server {
   }
 
   #startBodylessRequest(
-    request: IncomingMessage,
-    response: ServerResponse,
+    request: AdapterRequest,
+    response: AdapterResponse,
     method: string,
     path: string,
     rawQuery: string | undefined,
@@ -680,8 +795,8 @@ export class Server {
   }
 
   #startRequest(
-    request: IncomingMessage,
-    response: ServerResponse,
+    request: AdapterRequest,
+    response: AdapterResponse,
     method: string,
     path: string,
     rawQuery: string | undefined,
@@ -759,7 +874,7 @@ export class Server {
   }
 
   async #processFound(
-    request: IncomingMessage,
+    request: AdapterRequest,
     route: InternalRoute,
     path: string,
     rawQuery: string | undefined,
@@ -859,7 +974,7 @@ export class Server {
     return toRouteResponse(result);
   }
 
-  #discardBody(request: IncomingMessage): void {
+  #discardBody(request: AdapterRequest): void {
     request.on("error", () => {});
     if (!request.readableEnded) {
       request.resume();
@@ -867,7 +982,7 @@ export class Server {
   }
 
   #writeResponse(
-    response: ServerResponse,
+    response: AdapterResponse,
     method: string,
     result: RouteResponse,
   ): void {
@@ -881,7 +996,11 @@ export class Server {
         parts.status === 204 ||
         parts.status === 205 ||
         parts.status === 304;
-      response.writeHead(parts.status, parts.writeHeaders);
+      const writeHeaders =
+        this.#transport === "http2" || this.#transport === "h2c"
+          ? filterHttp2ResponseHeaders(parts.writeHeaders)
+          : parts.writeHeaders;
+      response.writeHead(parts.status, writeHeaders);
       if (noBody || parts.body === undefined) {
         response.end();
       } else {
@@ -958,20 +1077,22 @@ function schemaOrUndefined(
 
 class BodyTooLargeError extends Error {}
 
-function requestHasBody(request: IncomingMessage): boolean {
+function requestHasBody(request: AdapterRequest): boolean {
   if (request.headers["transfer-encoding"] !== undefined) {
     return true;
   }
   const length = request.headers["content-length"];
-  if (length === undefined) {
-    return false;
+  if (length !== undefined) {
+    const parsed = Number(length);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return true;
+    }
   }
-  const parsed = Number(length);
-  return Number.isFinite(parsed) && parsed > 0;
+  return request.stream?.endAfterHeaders === false;
 }
 
 function readRequestBody(
-  request: IncomingMessage,
+  request: AdapterRequest,
   limit: number,
 ): Promise<Buffer | undefined> {
   return new Promise((resolve, reject) => {
@@ -1039,13 +1160,38 @@ function buildHeaders(rawHeaders: readonly string[]): IncomingHeaders {
   }
   const headers: Record<string, string | string[]> = {};
   for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
+    const name = rawHeaders[index];
+    if (name.startsWith(":")) {
+      continue;
+    }
     addValue(
       headers,
-      rawHeaders[index].toLowerCase(),
+      name.toLowerCase(),
       rawHeaders[index + 1],
     );
   }
   return headers;
+}
+
+const HTTP2_FORBIDDEN_RESPONSE_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "transfer-encoding",
+  "upgrade",
+  "te",
+  "trailer",
+  "http2-settings",
+]);
+
+function filterHttp2ResponseHeaders(
+  headers: Record<string, string | string[]>,
+): Record<string, string | string[]> {
+  const filtered = { ...headers };
+  for (const name of HTTP2_FORBIDDEN_RESPONSE_HEADERS) {
+    delete filtered[name];
+  }
+  return filtered;
 }
 
 function containsJsonSubtype(contentType: string | undefined): boolean {
@@ -1105,7 +1251,7 @@ class RequestContext implements RouteContext<unknown, unknown, unknown> {
   #query: unknown;
   #queryReady: boolean;
   readonly #state: RequestState;
-  readonly #request: IncomingMessage;
+  readonly #request: AdapterRequest;
   #headers: IncomingHeaders | undefined;
 
   constructor(
@@ -1117,7 +1263,7 @@ class RequestContext implements RouteContext<unknown, unknown, unknown> {
     query: unknown,
     queryReady: boolean,
     body: unknown,
-    request: IncomingMessage,
+    request: AdapterRequest,
   ) {
     this.#state = state;
     this.#request = request;

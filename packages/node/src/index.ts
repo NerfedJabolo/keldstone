@@ -1,6 +1,7 @@
 export {
   createServer,
   Server,
+  type HttpsOptions,
   type ListenOptions,
   type ListenResult,
   type ServerOptions,

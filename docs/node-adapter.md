@@ -1,10 +1,14 @@
-# Node.js adapter (M5)
+# Node.js adapter
 
 The Node.js adapter lets TypeScript-only applications use Rustify's route,
 validation, and response model. The shipped adapter runs on Node's built-in
-HTTP server (`node:http`). It is pure TypeScript/JavaScript, requires no native
-addon, and does not use the Rust engine. Rust applications continue to use the
-Rust framework and its in-house engine; the two route systems are separate.
+HTTP, HTTPS, and HTTP/2 servers (`node:http`, `node:https`, `node:http2`). It is
+pure TypeScript/JavaScript, requires no native addon, and does not use the Rust
+engine. Rust applications continue to use the Rust framework and its in-house
+engine; the two route systems are separate.
+
+The M5 foundation used `node:http`. The outside-M6 follow-up adds HTTPS and
+HTTP/2 behind the same API; see [ADR 0013](adr/0013-node-adapter-tls-http2.md).
 
 The original M5 plan used an N-API bridge. The bridge missed the Fastify parity
 gate after the bridge spike and the bounded redesign, so ADR 0004's fallback
@@ -35,7 +39,7 @@ Routes use Rustify's pattern syntax: `{name}` captures one path segment and
 recognized. Register routes before `listen()`; registration after the server
 starts throws because the route table is frozen.
 
-The package is `rustify-node` (version 0.1.0), an ESM package requiring
+The package is `rustify-node` (version 0.2.0), an ESM package requiring
 Node.js 20 or later. It is pure TypeScript and has no prebuilt native binary.
 Build and test it with:
 
@@ -74,10 +78,54 @@ Server options:
 | `requestTimeoutMs` | 30,000 | Deadline for a matched request; the server answers 504 and aborts `ctx.signal`. |
 | `maxInFlight` | 1,024 | Maximum matched requests being handled concurrently; excess requests receive 503. |
 | `onError` | none | Receives unexpected handler/validation failures. Responses stay sanitized. |
+| `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
+| `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
 
 Request bodies are buffered up to 16 MiB; a larger request receives 413
 Problem Details. The limit applies to both `Content-Length` and chunked
 bodies.
+
+## TLS and HTTP/2
+
+The adapter keeps the same API across transports:
+
+```ts
+import { readFile } from "node:fs/promises";
+import { createServer, json } from "rustify-node";
+
+const server = createServer({
+  https: {
+    key: await readFile("key.pem"),
+    cert: await readFile("cert.pem"),
+  },
+  http2: true,
+});
+server.get("/users/{id}", (ctx) => json({ id: ctx.params.id }));
+await server.listen({ host: "127.0.0.1", port: 8443 });
+```
+
+Transport selection is explicit:
+
+- no `https`, `http2` false/absent: cleartext HTTP/1.1;
+- `https` without `http2`: HTTPS HTTP/1.1;
+- `https` with `http2: true`: secure HTTP/2, ALPN `h2`, with HTTP/1.1 ALPN
+  fallback;
+- `http2: true` without `https`: prior-knowledge h2c. There is no protocol
+  sniffing and no HTTP/1.1 `Upgrade: h2c`.
+
+The `https` field uses Node's HTTPS server options (re-exported as
+`HttpsOptions`); the adapter does not load a Rust TLS configuration. The same
+router, validation, response helpers, buffered body
+limit, request deadlines, and cancellation behavior apply. HTTP/2 END_STREAM
+is used to keep the bodyless fast path for GET-style requests; request bodies
+without `content-length` are still read correctly. HTTP/2 pseudo-headers are
+filtered out of `ctx.headers`, and HTTP/2-forbidden response fields
+(`connection`, `keep-alive`, `proxy-connection`, `transfer-encoding`,
+`upgrade`, `te`, `trailer`, and `http2-settings`) are not sent.
+
+The same transport API is used by the pre-registered
+[TLS/HTTP2 performance gates](../benchmarks/tls-http2-performance-protocol.md).
+No dedicated-host comparison has been recorded yet.
 
 ## Handlers and context
 
@@ -252,9 +300,15 @@ Set `RUSTIFY_NODE_ASYNC_HANDLERS=0` to measure the synchronous handler path.
 The experimental `bridge` server uses `RUSTIFY_NODE_ASYNC_HANDOFF=1` to return
 Promises; it is not shipped with the adapter.
 
+The TLS/HTTP2 follow-up has separate pre-registered HTTPS HTTP/1.1 and secure
+HTTP/2 gates (`adapter-tls`/`fastify-tls` and `adapter-h2`/`fastify-h2`) in
+[the TLS/HTTP2 protocol](../benchmarks/tls-http2-performance-protocol.md).
+Their baselines and runner are present; dedicated-host runs are pending and
+no HTTPS/HTTP2 parity claim is made.
+
 ## Packaging
 
-`rustify-node` is an ESM package for Node.js 20 or later. Its npm payload is
+`rustify-node` 0.2.0 is an ESM package for Node.js 20 or later. Its npm payload is
 the compiled `dist` directory. There is no native binary, no N-API dependency,
 and no platform-package matrix to publish. This replaces the bridge plan's
 prebuilt-binary requirement; see ADR 0010.
@@ -265,7 +319,12 @@ prebuilt-binary requirement; see ADR 0010.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.
-- TLS and HTTP/2 are not part of M5.
+- TLS and HTTP/2 use Node's built-in servers and OpenSSL/HTTP/2 stack. Rust
+  engine limits, h2spec behavior, and timeout-phase details do not carry over.
+- Cleartext HTTP/2 is prior-knowledge h2c only; secure HTTP/2 enables HTTP/1.1
+  fallback. HTTP/2 pseudo-headers are not exposed in `ctx.headers`.
+- TLS certificate rotation requires restarting the listener; no certificate
+  reload or SNI convenience policy is added beyond Node's TLS options.
 - Routes are not generated into TypeScript clients; generated clients cover
   Rust-defined routes first.
 - Validator-specific issue codes and formats are not reinterpreted; all

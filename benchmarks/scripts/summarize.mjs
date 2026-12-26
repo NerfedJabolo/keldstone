@@ -26,6 +26,13 @@ const labelOrder = [
   "bridge",
   "rustify-node",
   "rustify-fallback",
+  "hyper-h2",
+  "rustify-h2",
+  "framework-h2",
+  "adapter-tls",
+  "fastify-tls",
+  "adapter-h2",
+  "fastify-h2",
 ];
 
 const PAIRED_COMPARISONS = [
@@ -33,6 +40,11 @@ const PAIRED_COMPARISONS = [
   ["framework", "hyper"],
   ["framework", "rustify"],
   ["adapter", "fastify"],
+  ["rustify-h2", "hyper-h2"],
+  ["framework-h2", "hyper-h2"],
+  ["framework-h2", "rustify-h2"],
+  ["adapter-tls", "fastify-tls"],
+  ["adapter-h2", "fastify-h2"],
 ];
 
 function median(values) {

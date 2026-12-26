@@ -7,8 +7,9 @@ adapter for TypeScript-only servers.
 
 The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
 the M3 generated TypeScript client, the M4 Rust v1 hardening, and the M5 Node
-adapter are implemented. The Rust crates and `rustify-client` package are at
-**1.0.0**; `rustify-node` is **0.1.0**.
+adapter are implemented, followed by the M6 native TLS/HTTP2 work and the
+Node adapter TLS/HTTP2 follow-up. The Rust crates and `rustify-client` package
+are at **1.0.0**; `rustify-node` is **0.2.0**.
 The in-house engine was retained after the bounded optimization pass: pinned
 CPU-cost probes did not establish a reliable performance miss, but the
 dedicated-host throughput/p99 parity gate could not be certified on this shared
@@ -18,7 +19,8 @@ development host. No performance-parity claim is published; see the
 The Node adapter originally targeted an N-API bridge. The bridge missed the
 Fastify parity gate after the bridge spike and the one bounded redesign, so
 the approved fallback was invoked and the shipped adapter is pure TypeScript
-on Node's built-in HTTP server. The final five-trial pinned reference JSON run
+on Node's built-in HTTP, HTTPS, and HTTP/2 servers. The final five-trial pinned
+reference JSON run
 recorded 82,607 req/s and 1.509 ms p99 for the adapter versus 69,950 req/s and
 1.749 ms p99 for Fastify, but a follow-up seven-trial run with explicit
 CPU/memory ceilings found parity: 71,832 vs 70,149 req/s and a paired median
@@ -35,13 +37,17 @@ performance gate is pre-registered in
 Phase 0 tooling is in place and smoke-tested, but the gate has not been run on
 a dedicated host; no engine optimization or fallback decision has been made.
 See the [Phase 0 readiness record](benchmarks/results/2026-12-26-performance-phase0-readiness.md).
+The separate TLS/HTTP2 protocol and Rust/Node baselines are in place in
+[benchmarks/tls-http2-performance-protocol.md](benchmarks/tls-http2-performance-protocol.md);
+those dedicated-host runs are also pending.
 
 M6.0 (native TLS/HTTP2 foundation decisions, HTTP/2 requirements, and a
-rustls+h2 protocol spike), M6.1 (feature-gated HTTP/1.1 over TLS), and M6.2
+rustls+h2 protocol spike), M6.1 (feature-gated HTTP/1.1 over TLS), M6.2
 (feature-gated HTTP/2 over TLS and prior-knowledge h2c), and M6.3 (hardening,
-documentation, fuzz coverage, and release checks) are complete. M6.4
-performance measurement remains a separate pre-registered track, and Node
-native transport is follow-up outside M6. See the
+documentation, fuzz coverage, and release checks) are complete. M6.4 adds the
+separate TLS/HTTP2 baselines and pre-registered protocol; its dedicated-host
+measurement is pending. The Node adapter TLS/HTTP2 follow-up is complete. See
+the
 [M6 plan](docs/m6-tls-http2-plan.md) and the
 [Rust framework guide](docs/framework.md).
 
@@ -79,6 +85,7 @@ native transport is follow-up outside M6. See the
 - [ADR 0010: Node adapter Node-native HTTP fallback](docs/adr/0010-node-adapter-node-native-fallback.md)
 - [ADR 0011: TLS and HTTP/2 implementation foundations](docs/adr/0011-tls-http2-foundations.md)
 - [ADR 0012: M6 transport API, limits, and compatibility](docs/adr/0012-m6-transport-api-and-limits.md)
+- [ADR 0013: Node adapter TLS and HTTP/2](docs/adr/0013-node-adapter-tls-http2.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [HTTP/2 requirements matrix](docs/http2-requirements.md)
 - [M6 TLS/HTTP2 plan](docs/m6-tls-http2-plan.md)
@@ -92,6 +99,8 @@ native transport is follow-up outside M6. See the
 - [M5 Node adapter gate report](benchmarks/results/2026-12-25-m5-node-adapter-gate.md)
 - [M5 Node adapter resource-capped recheck](benchmarks/results/2026-12-26-m5-node-adapter-resource-capped.md)
 - [Performance protocol and Phase 0 status](benchmarks/performance-protocol.md)
+- [TLS/HTTP2 performance protocol](benchmarks/tls-http2-performance-protocol.md)
+- [TLS/HTTP2 tooling readiness](benchmarks/results/2026-12-26-tls-http2-readiness.md)
 - [Performance Phase 0 readiness](benchmarks/results/2026-12-26-performance-phase0-readiness.md)
 - [Changelog](CHANGELOG.md)
 
@@ -105,7 +114,7 @@ native transport is follow-up outside M6. See the
 | `crates/rustify-derive` | Input contract decode and schema metadata derive |
 | `crates/rustify-node` | Experimental N-API bridge from the M5 Node adapter spike |
 | `packages/client` | `rustify-client` fetch runtime and `rustify-client-gen` TypeScript generator |
-| `packages/node` | `rustify-node` Node-native TypeScript adapter and Standard Schema validation |
+| `packages/node` | `rustify-node` Node-native TypeScript adapter (HTTP/HTTPS/HTTP2) and Standard Schema validation |
 | `benchmarks` | Baseline servers and benchmark tooling |
 | `fuzz` | Coverage-guided targets for H1 parsing, bodies, queries/routes, and H2 semantic conversion |
 | `docs` | ADRs, protocol scope, and recorded results |

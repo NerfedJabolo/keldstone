@@ -1,17 +1,21 @@
 # M6 plan: native TLS and HTTP/2
 
-- Status: M6.0–M6.3 complete; M6.4 deferred
+- Status: M6.0–M6.3 complete; M6.4 baselines/protocol complete and
+  dedicated-host runs pending; Node TLS/HTTP2 follow-up complete
 - Date: 2026-12-26
 - Scope: native TLS and HTTP/2 for the Rust server
 - M6.1 implements the public transport seam and HTTP/1.1 over TLS behind the
   `tls` feature; M6.2 adds feature-gated HTTP/2 over TLS and prior-knowledge
   h2c; M6.3 completes hardening, documentation, fuzz coverage, and release
-  checks
+  checks; M6.4 adds TLS/HTTP2 performance baselines and a separate
+  pre-registered protocol; the Node adapter TLS/HTTP2 follow-up is complete
 
 ## Confirmed decisions (2026-12-26)
 
 1. M6 is Rust-only. The Node adapter and generated TypeScript client do not
-   change, and their package versions are not bumped.
+   change, and their package versions are not bumped. (The separate outside-M6
+   Node TLS/HTTP2 follow-up is complete; see
+   [ADR 0013](adr/0013-node-adapter-tls-http2.md).)
 2. Prior-knowledge h2c is included; HTTP/1.1 `Upgrade: h2c` is excluded.
 3. The TLS convenience API is single-certificate, TLS 1.2/1.3, with no mTLS,
    SNI routing, or hot reload. An advanced rustls escape hatch is allowed.
@@ -122,6 +126,26 @@
 - No TLS/HTTP2 performance measurement or claim is included; M6.4 remains a
   separate deferred track.
 
+## M6.4 outcome (2026-12-26)
+
+- Added HTTP/2-over-TLS baselines for hyper and Rustify:
+  `hyper-http2-baseline`, `rustify-http2-engine-baseline`, and the diagnostic
+  `rustify-http2-framework-baseline`. They use the same reference routes and
+  ALPN `h2`.
+- Added `benchmarks/tls-http2-performance-protocol.md`, a new pre-registered
+  protocol separate from the H1 cleartext protocol. It defines the Rust
+  HTTP/2 engine gate, the framework diagnostic, and the Node HTTPS and secure
+  HTTP/2 gates.
+- Added `benchmarks/scripts/run-tls-http2-baselines.sh` with TLS certificate
+  generation/sharing, trial interleaving, warmups, CPU placement, resource
+  sampling, and the new labels; Node labels use the public adapter and
+  Fastify.
+- The H1 baselines keep their default-feature build; the Rust HTTP/2
+  baselines are behind the `benchmarks` crate's `tls-http2` feature.
+- The runner and baselines were smoke-tested. No dedicated-host gate result
+  has been recorded, no optimization/fallback pass is authorized, and no
+  TLS/HTTP2 performance claim is made.
+
 ## Summary
 
 M6 adds direct HTTPS and HTTP/2 support to the Rust server without disturbing
@@ -189,7 +213,8 @@ HTTP stack rather than the Rust engine.
   and ignored unless a later milestone adds them.
 - TLS client authentication, SNI certificate routing, certificate hot reload,
   0-RTT, and OCSP stapling in the convenience API.
-- Node adapter TLS/HTTP2 and Node-specific transport APIs.
+- Node adapter TLS/HTTP2 and Node-specific transport APIs (handled by the
+  follow-up outside M6; see [ADR 0013](adr/0013-node-adapter-tls-http2.md)).
 - TLS/HTTP/2 performance parity claims. A separate pre-registered performance
   protocol is required before those claims exist.
 
@@ -453,19 +478,26 @@ Deliverables:
 Exit criteria: documented release checks pass, H1 cleartext remains
 unchanged, and no unqualified HTTPS/HTTP2 performance claim is published.
 
-### M6.4 — Performance measurement (separate pre-registered protocol, deferred)
+### M6.4 — Performance measurement (baselines/protocol complete; dedicated-host run pending)
 
 Add hyper+rustls/h2 and Rustify+rustls/h2 benchmark baselines and a new
 pre-registered performance protocol. Do not reuse the H1 cleartext protocol
-unchanged for HTTP/2. This work is deferred while the existing dedicated-host
-gate is paused and must not block M6.0–M6.3 functional work.
+unchanged for HTTP/2. The baselines and protocol are complete; executing the
+dedicated-host gate remains pending while the existing dedicated-host gate is
+paused.
 
-### Follow-up outside M6: Node adapter transport
+### Follow-up outside M6: Node adapter transport (complete)
 
-Node TLS (`https`) and HTTP/2 (`http2`) would be separate Node-native work,
-with their own API, tests, and performance gate. The generated client already
-uses `fetch` and should work with HTTPS/HTTP2 without a new client transport
-layer.
+Node TLS (`https`) and HTTP/2 (`http2`) are Node-native work behind the
+existing TypeScript API, with their own tests and pre-registered performance
+gates. The generated client already uses `fetch` and works with HTTPS/HTTP2
+without a new client transport layer. See
+[ADR 0013](adr/0013-node-adapter-tls-http2.md).
+
+Outcome: `rustify-node` 0.2.0 exposes `https` and `http2` options for HTTPS,
+secure HTTP/2 with HTTP/1.1 fallback, and prior-knowledge h2c. Transport tests
+and HTTPS/HTTP2 benchmark baselines are in place; the dedicated-host Node
+gates are registered but not yet run.
 
 ## Verification matrix
 
@@ -546,8 +578,10 @@ unchanged. The pinned strict h2spec 2.6.0 job is part of CI.
 
   The pinned h2spec 2.6.0 job is now part of CI and passes all in-scope tests.
 
-## Next step: M6.4
+## Next step: dedicated-host performance runs
 
-M6.0–M6.3 functional and hardening scope is complete. M6.4 performance
-measurement remains deferred behind the pre-registered dedicated-host
-protocol. Node native transport is follow-up outside M6.
+M6.0–M6.3 functional and hardening scope is complete, the M6.4 baselines and
+pre-registered protocol are in place, and the Node TLS/HTTP2 follow-up is
+complete. The remaining performance work is a dedicated-host execution of the
+registered TLS/HTTP2 gates (and the still-uncertified H1 gate); no
+optimization/fallback pass is authorized until a reproducible result exists.

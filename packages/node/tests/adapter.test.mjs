@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import http2 from "node:http2";
+import https from "node:https";
 
 import { z } from "zod";
 
@@ -11,6 +14,88 @@ import {
   raw,
   redirect,
 } from "../dist/index.js";
+
+const TLS_OPTIONS = {
+  key: readFileSync(
+    new URL("./fixtures/localhost-key.pem", import.meta.url),
+  ),
+  cert: readFileSync(
+    new URL("./fixtures/localhost-cert.pem", import.meta.url),
+  ),
+};
+
+function http2Request(client, options = {}) {
+  const method = options.method ?? "GET";
+  const path = options.path ?? "/";
+  const headers = options.headers ?? {};
+  return new Promise((resolve, reject) => {
+    const request = client.request({
+      ":method": method,
+      ":path": path,
+      ...headers,
+    });
+    let responseHeaders;
+    const chunks = [];
+    request.on("response", (value) => {
+      responseHeaders = value;
+    });
+    request.on("data", (chunk) => {
+      chunks.push(Buffer.from(chunk));
+    });
+    request.on("end", () => {
+      resolve({
+        status: responseHeaders?.[":status"] ?? 0,
+        headers: responseHeaders ?? {},
+        body: Buffer.concat(chunks),
+      });
+    });
+    request.on("error", reject);
+    if (options.body !== undefined) {
+      request.write(options.body);
+    }
+    request.end();
+  });
+}
+
+function closeHttp2Session(client) {
+  return new Promise((resolve) => {
+    client.close(() => resolve());
+  });
+}
+
+function httpsRequest(options) {
+  const method = options.method ?? "GET";
+  const path = options.path ?? "/";
+  return new Promise((resolve, reject) => {
+    const request = https.request(
+      {
+        host: "127.0.0.1",
+        port: options.port,
+        path,
+        method,
+        headers: options.headers,
+        rejectUnauthorized: false,
+      },
+      (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode ?? 0,
+            headers: response.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+        response.on("error", reject);
+      },
+    );
+    request.on("error", reject);
+    if (options.body !== undefined) {
+      request.write(options.body);
+    }
+    request.end();
+  });
+}
 
 async function withServer(server, run) {
   const info = await server.listen({ host: "127.0.0.1", port: 0 });
@@ -466,6 +551,200 @@ test("a client disconnect aborts the handler signal", { timeout: 15_000 }, async
     }
     assert.equal(aborted, true);
   } finally {
+    await server.close();
+  }
+});
+
+test("HTTPS serves HTTP/1.1 and validates transport options", { timeout: 15_000 }, async () => {
+  const server = createServer({ https: TLS_OPTIONS });
+  server.get("/json", () => json({ secure: true }));
+  server.post("/echo", (ctx) => raw(ctx.body ?? Buffer.alloc(0)));
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    const jsonResponse = await httpsRequest({
+      port: info.port,
+      path: "/json",
+    });
+    assert.equal(jsonResponse.status, 200);
+    assert.deepEqual(JSON.parse(jsonResponse.body.toString("utf8")), {
+      secure: true,
+    });
+
+    const body = Buffer.from("https echo");
+    const echoResponse = await httpsRequest({
+      port: info.port,
+      path: "/echo",
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body,
+    });
+    assert.equal(echoResponse.status, 200);
+    assert.deepEqual(echoResponse.body, body);
+  } finally {
+    await server.close();
+  }
+
+  assert.throws(
+    () => createServer({ https: null }),
+    /https options must be an object/,
+  );
+  assert.throws(
+    () => createServer({ http2: "yes" }),
+    /http2 must be a boolean/,
+  );
+});
+
+test("secure HTTP/2 serves h2 with an HTTP/1.1 fallback", { timeout: 20_000 }, async () => {
+  const server = createServer({ https: TLS_OPTIONS, http2: true });
+  server.get("/json", () => json({ protocol: "h2" }));
+  server.post("/echo", (ctx) =>
+    raw(ctx.body ?? Buffer.alloc(0), {
+      headers: { "content-type": "application/octet-stream" },
+    }),
+  );
+  server.get("/headers", (ctx) => json(ctx.headers));
+  server.get("/filtered", () =>
+    json(
+      { ok: true },
+      {
+        headers: {
+          "proxy-connection": "keep-alive",
+          te: "trailers",
+          "x-kept": "yes",
+        },
+      },
+    ),
+  );
+
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  const client = http2.connect(`https://127.0.0.1:${info.port}`, {
+    rejectUnauthorized: false,
+  });
+  try {
+    const jsonResponse = await http2Request(client, { path: "/json" });
+    assert.equal(jsonResponse.status, 200);
+    assert.deepEqual(JSON.parse(jsonResponse.body.toString("utf8")), {
+      protocol: "h2",
+    });
+
+    const body = Buffer.from("h2 request body without content-length");
+    const echoResponse = await http2Request(client, {
+      path: "/echo",
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body,
+    });
+    assert.equal(echoResponse.status, 200);
+    assert.deepEqual(echoResponse.body, body);
+
+    const headersResponse = await http2Request(client, {
+      path: "/headers",
+      headers: { "x-test": "yes" },
+    });
+    const headers = JSON.parse(headersResponse.body.toString("utf8"));
+    assert.equal(headers["x-test"], "yes");
+    assert.equal(
+      Object.keys(headers).some((name) => name.startsWith(":")),
+      false,
+    );
+
+    const filteredResponse = await http2Request(client, {
+      path: "/filtered",
+    });
+    assert.equal(filteredResponse.status, 200);
+    assert.equal(filteredResponse.headers["x-kept"], "yes");
+    assert.equal(filteredResponse.headers["proxy-connection"], undefined);
+    assert.equal(filteredResponse.headers.te, undefined);
+
+    const fallback = await httpsRequest({
+      port: info.port,
+      path: "/json",
+    });
+    assert.equal(fallback.status, 200);
+    assert.deepEqual(JSON.parse(fallback.body.toString("utf8")), {
+      protocol: "h2",
+    });
+  } finally {
+    await closeHttp2Session(client);
+    await server.close();
+  }
+});
+
+test("prior-knowledge h2c serves cleartext HTTP/2", { timeout: 15_000 }, async () => {
+  const server = createServer({ http2: true });
+  server.get("/json", () => json({ protocol: "h2c" }));
+  server.post("/echo", (ctx) =>
+    raw(ctx.body ?? Buffer.alloc(0), {
+      headers: { "content-type": "application/octet-stream" },
+    }),
+  );
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  const client = http2.connect(`http://127.0.0.1:${info.port}`);
+  try {
+    const jsonResponse = await http2Request(client, { path: "/json" });
+    assert.equal(jsonResponse.status, 200);
+    assert.deepEqual(JSON.parse(jsonResponse.body.toString("utf8")), {
+      protocol: "h2c",
+    });
+
+    const body = Buffer.from("h2c echo");
+    const echoResponse = await http2Request(client, {
+      path: "/echo",
+      method: "POST",
+      body,
+    });
+    assert.equal(echoResponse.status, 200);
+    assert.deepEqual(echoResponse.body, body);
+  } finally {
+    await closeHttp2Session(client);
+    await server.close();
+  }
+});
+
+test("secure HTTP/2 client reset aborts the handler signal", { timeout: 15_000 }, async () => {
+  let aborted = false;
+  let startedHandler;
+  const started = new Promise((resolve) => {
+    startedHandler = resolve;
+  });
+  const server = createServer({
+    https: TLS_OPTIONS,
+    http2: true,
+    requestTimeoutMs: 10_000,
+  });
+  server.get("/disconnect", (ctx) =>
+    new Promise((resolve) => {
+      startedHandler();
+      ctx.signal.addEventListener(
+        "abort",
+        () => {
+          aborted = true;
+          resolve(undefined);
+        },
+        { once: true },
+      );
+    }),
+  );
+
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  const client = http2.connect(`https://127.0.0.1:${info.port}`, {
+    rejectUnauthorized: false,
+  });
+  try {
+    const request = client.request({
+      ":method": "GET",
+      ":path": "/disconnect",
+    });
+    request.on("error", () => {});
+    request.end();
+    await started;
+    request.close(http2.constants.NGHTTP2_CANCEL);
+    for (let attempt = 0; attempt < 100 && !aborted; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(aborted, true);
+  } finally {
+    await closeHttp2Session(client);
     await server.close();
   }
 });

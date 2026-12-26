@@ -20,8 +20,16 @@ configuration.
   context, timeout/panic boundary, and handler dispatch. The echo route is raw
   so it can preserve the exact octet-stream bytes; its request snapshot copies
   the body, which is part of that baseline's cost.
+- `target/release/hyper-http2-baseline`,
+  `target/release/rustify-http2-engine-baseline`, and
+  `target/release/rustify-http2-framework-baseline`: the TLS/HTTP2 baselines.
+  They are built with `--features tls-http2`; the H1 baselines keep their
+  default-feature build. They serve ALPN `h2` over TLS with the same reference
+  routes.
 - `benchmarks/node/fastify_baseline.mjs`: an idiomatic Fastify 5 server. This
-  is the baseline for the Node adapter gate.
+  is the baseline for the Node adapter gate. `FASTIFY_TRANSPORT=https|http2`
+  selects HTTPS HTTP/1.1 or secure HTTP/2 using the shared benchmark
+  certificate.
 - `benchmarks/node/rustify_node_baseline.mjs`: the experimental raw N-API
   bridge with prebuilt response objects, retained from the M5 bridge spike.
   It is not part of the shipped adapter. Build the addon with
@@ -30,6 +38,7 @@ configuration.
   TypeScript adapter on its Node-native HTTP fallback. Handlers are
   asynchronous by default to match the Fastify baseline;
   `RUSTIFY_NODE_ASYNC_HANDLERS=0` measures the synchronous handler path.
+  `RUSTIFY_NODE_TRANSPORT=https|http2|h2c` selects the adapter transport.
 
 All server baselines expose these routes and bytes:
 
@@ -66,6 +75,8 @@ Prerequisites:
 - Rust toolchain from `rust-toolchain.toml`
 - Node.js and pnpm (the workspace lockfile pins Fastify)
 - [oha](https://github.com/hatoo/oha) 1.x, for example `cargo install oha --locked`
+- OpenSSL CLI for TLS/HTTP2 runs (unless `RUSTIFY_BENCH_TLS_CERT` and
+  `RUSTIFY_BENCH_TLS_KEY` point at an existing certificate/key pair)
 
 If `oha` is not on `PATH`, set `OHA=/path/to/oha`.
 
@@ -151,6 +162,46 @@ isolation or frequency controls, so pinned/warmed runs are still not a
 substitute for a dedicated host. The pre-registered gate protocol and current
 status are in [performance-protocol.md](performance-protocol.md).
 
+## TLS/HTTP2 baselines
+
+The TLS/HTTP2 protocol is separate from the H1 cleartext protocol:
+
+```sh
+OHA=/path/to/oha PROTOCOL=h2 \
+  SERVERS="hyper-h2 rustify-h2" \
+  WARMUP=5s WARMUP_WORKLOADS=all TRIALS=7 DURATION=5s \
+  SERVER_CPUS=0-3 SERVER_WORKERS=4 LOADGEN_CPUS=4-13 OHA_WORKERS=8 \
+  benchmarks/scripts/run-tls-http2-baselines.sh
+```
+
+The default HTTP/2 shape is 8 connections times 8 parallel streams per
+connection, using the `static`, `param`, `json`, `echo-1k`, and `echo-64k`
+workloads. The typed-framework label `framework-h2` is a diagnostic contender.
+The runner generates an ephemeral self-signed localhost certificate unless
+`RUSTIFY_BENCH_TLS_CERT` and `RUSTIFY_BENCH_TLS_KEY` are both set, builds the
+Rust HTTP/2 baselines with `--features tls-http2`, and records certificate
+metadata and resource samples.
+
+The Node TLS/HTTP2 follow-up uses the same runner:
+
+```sh
+# HTTPS HTTP/1.1 gate
+PROTOCOL=tls SERVERS="adapter-tls fastify-tls" WORKLOADS=json \
+  WARMUP=5s WARMUP_WORKLOADS=all TRIALS=7 DURATION=5s \
+  benchmarks/scripts/run-tls-http2-baselines.sh
+
+# Secure HTTP/2 gate
+PROTOCOL=h2 SERVERS="adapter-h2 fastify-h2" WORKLOADS=json \
+  WARMUP=5s WARMUP_WORKLOADS=all TRIALS=7 DURATION=5s \
+  benchmarks/scripts/run-tls-http2-baselines.sh
+```
+
+The runner sets the adapter/Fastify transport modes and certificate paths.
+Cleartext prior-knowledge h2c is functional coverage, not a performance gate.
+The full pre-registered rules, worker placement, and gate criteria are in
+[tls-http2-performance-protocol.md](tls-http2-performance-protocol.md). No
+dedicated-host run has been recorded yet.
+
 Run the Node adapter gate with:
 
 ```sh
@@ -221,8 +272,9 @@ differs.
 - The harness measures the complete HTTP request/response path. It does not
   separate parsing, routing, handler, and serialization costs; the allocation
   budget tests do that for the Rust engine.
-- No compression, TLS, or HTTP/2 is involved. All traffic is cleartext
-  HTTP/1.1.
+- The H1 cleartext protocol has no compression, TLS, or HTTP/2; its baselines
+  all use cleartext HTTP/1.1. TLS/HTTP2 uses the separate protocol and runner
+  above.
 
 The performance gates and fallback rules are defined in
 [ADR 0004](../docs/adr/0004-performance-fallbacks.md). Recorded reports:
@@ -233,3 +285,5 @@ The performance gates and fallback rules are defined in
 - [2026-12-25 M5 Node adapter gate](results/2026-12-25-m5-node-adapter-gate.md)
 - [2026-12-26 M5 Node adapter, resource-capped recheck](results/2026-12-26-m5-node-adapter-resource-capped.md)
 - [2026-12-26 performance Phase 0 readiness](results/2026-12-26-performance-phase0-readiness.md)
+- [TLS/HTTP2 performance protocol](tls-http2-performance-protocol.md)
+- [TLS/HTTP2 tooling readiness](results/2026-12-26-tls-http2-readiness.md)

@@ -4,6 +4,8 @@
 - Authority: [ADR 0004](../docs/adr/0004-performance-fallbacks.md)
 - Status: protocol registered; dedicated-host execution pending
 - No production server code has been changed under this protocol.
+- TLS/HTTP2 has a separate [pre-registered protocol](tls-http2-performance-protocol.md);
+  this document remains the H1 cleartext protocol.
 
 ## Purpose
 
@@ -160,7 +162,8 @@ rejected N-API bridge without new evidence and an ADR.
 - Do not change workloads, baseline configuration, server labels, or pass
   criteria after seeing results. Re-register instead.
 - Do not use shared-host results for a fallback or performance claim.
-- Do not add TLS/HTTP/2 work to this protocol; that is separate M6 scope.
+- Do not add TLS/HTTP/2 work to this protocol; see the separate
+  [TLS/HTTP2 protocol](tls-http2-performance-protocol.md).
 
 ## Phase 0 tooling available
 

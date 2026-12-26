@@ -6,6 +6,7 @@ import {
   json,
   problem,
   text,
+  type HttpsOptions,
 } from "../dist/index.js";
 
 const server = createServer();
@@ -52,3 +53,15 @@ server.get("/http-error", () => {
 });
 const explicitProblem = problem(409, "Conflict");
 void explicitProblem;
+
+const tlsOptions: HttpsOptions = {
+  key: Buffer.alloc(0),
+  cert: Buffer.alloc(0),
+};
+const secureServer = createServer({ https: tlsOptions, http2: true });
+secureServer.get("/secure", () => text("ok"));
+
+// @ts-expect-error http2 must be a boolean
+createServer({ http2: "yes" });
+// @ts-expect-error https options must be an object
+createServer({ https: "not options" });

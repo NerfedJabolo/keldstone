@@ -98,7 +98,8 @@ outside this milestone:
 - Request-body streaming and multipart handling; request bodies remain
   buffered.
 - Node adapter TLS/HTTP2 and Node package changes. The generated TypeScript
-  client already uses `fetch` and is unchanged.
+  client already uses `fetch` and is unchanged. The Node TLS/HTTP2 follow-up
+  outside M6 is recorded in [ADR 0013](0013-node-adapter-tls-http2.md).
 - A TLS/HTTP2 parity or throughput claim. That requires a new pre-registered
   protocol.
 

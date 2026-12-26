@@ -2,7 +2,8 @@
 
 Node.js adapter for Rustify. TypeScript-only applications get Rustify's route
 patterns, Standard Schema validation, response helpers, and Problem Details
-conventions on Node's built-in HTTP server. The shipped adapter is pure
+conventions on Node's built-in HTTP, HTTPS, and HTTP/2 servers. The shipped
+adapter is pure
 TypeScript/JavaScript and does not load a native addon or the Rust engine.
 
 ```ts
@@ -19,6 +20,36 @@ Routes use Rustify patterns (`{id}` and trailing `{*path}`), not Express
 `:`-style parameters. The route table freezes once `listen()` starts. Request
 bodies are buffered (16 MiB limit); handlers receive a typed context with lazy
 `headers` and `signal` properties. Handlers may be synchronous or asynchronous.
+
+## TLS and HTTP/2
+
+Pass Node's HTTPS options and optionally enable HTTP/2 through the same server
+API:
+
+```ts
+import { readFile } from "node:fs/promises";
+import { createServer, json } from "rustify-node";
+
+const server = createServer({
+  https: {
+    key: await readFile("key.pem"),
+    cert: await readFile("cert.pem"),
+  },
+  http2: true,
+});
+server.get("/users/{id}", (ctx) => json({ id: ctx.params.id }));
+await server.listen({ port: 8443 });
+```
+
+- `https` alone serves HTTPS HTTP/1.1.
+- `https` plus `http2: true` serves secure HTTP/2 with ALPN `h2` and an
+  HTTP/1.1 fallback.
+- `http2: true` without `https` serves prior-knowledge h2c; there is no
+  HTTP/1.1 Upgrade.
+
+TLS and HTTP/2 use Node's built-in servers and OpenSSL stack. The same routes,
+validation, response helpers, deadlines, and cancellation behavior apply.
+HTTP/2 pseudo-headers are not exposed in `ctx.headers`.
 
 The original M5 design used an N-API bridge. It missed the Fastify performance
 gate after the bridge spike and bounded redesign; the shipped adapter uses the

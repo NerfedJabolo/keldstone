@@ -142,7 +142,8 @@ The semantic seam is unchanged:
   compatibility exception. A future major can make version enums
   non-exhaustive.
 - The Node adapter and generated TypeScript client keep their versions and
-  compatibility. M6 does not add Node TLS/HTTP2.
+  compatibility. M6 does not add Node TLS/HTTP2; the outside-M6 follow-up is
+  recorded in [ADR 0013](0013-node-adapter-tls-http2.md).
 
 ## Consequences
 

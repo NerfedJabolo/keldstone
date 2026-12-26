@@ -174,4 +174,4 @@ later exposes a header-phase hook.
 - Application-visible request/response trailers.
 - Per-stream TLS/HTTP2 metrics and performance parity claims.
 - Handler cancellation on peer reset beyond existing framework timeout behavior.
-- Node adapter TLS/HTTP2.
+- Node adapter TLS/HTTP2 (outside M6; the follow-up is recorded in ADR 0013).

@@ -6,11 +6,13 @@
 // real, idiomatic TypeScript/JavaScript framework baseline.
 
 import Fastify from "fastify";
+import { readFileSync } from "node:fs";
 
 const STATIC_BODY = Buffer.from("hello from rustify\n");
 const JSON_BODY = Buffer.from('{"message":"hello","items":[1,2,3]}');
 const ECHO_CONTENT_TYPE = "application/octet-stream";
 const DEFAULT_ADDR = "127.0.0.1:3002";
+const TRANSPORT = process.env.FASTIFY_TRANSPORT ?? "http";
 
 function parseAddress(argv) {
   let raw = DEFAULT_ADDR;
@@ -38,10 +40,31 @@ function parseAddress(argv) {
   return { host: raw.slice(0, separator), port: Number(raw.slice(separator + 1)) };
 }
 
-const app = Fastify({
+const fastifyOptions = {
   logger: false,
   bodyLimit: 16 * 1024 * 1024,
-});
+};
+if (TRANSPORT === "https" || TRANSPORT === "http2") {
+  const keyPath = process.env.RUSTIFY_BENCH_TLS_KEY;
+  const certPath = process.env.RUSTIFY_BENCH_TLS_CERT;
+  if (!keyPath || !certPath) {
+    throw new Error(
+      "RUSTIFY_BENCH_TLS_KEY and RUSTIFY_BENCH_TLS_CERT are required for HTTPS/HTTP2 baselines",
+    );
+  }
+  fastifyOptions.https = {
+    key: readFileSync(keyPath),
+    cert: readFileSync(certPath),
+    allowHTTP1: true,
+  };
+}
+if (TRANSPORT === "http2") {
+  fastifyOptions.http2 = true;
+}
+if (!["http", "https", "http2"].includes(TRANSPORT)) {
+  throw new Error(`invalid FASTIFY_TRANSPORT=${TRANSPORT}`);
+}
+const app = Fastify(fastifyOptions);
 
 // Echo needs raw bytes regardless of the media type chosen by the load tool.
 app.addContentTypeParser("*", { parseAs: "buffer" }, (_request, body, done) => {
@@ -69,4 +92,4 @@ app.post("/echo", async (request, reply) => {
 
 const { host, port } = parseAddress(process.argv);
 const address = await app.listen({ host, port });
-console.log(`fastify-baseline listening on ${address}`);
+console.log(`fastify-baseline listening on ${address} (${TRANSPORT})`);

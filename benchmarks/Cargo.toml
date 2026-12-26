@@ -17,6 +17,33 @@ path = "src/bin/rustify_engine_baseline.rs"
 name = "rustify-framework-baseline"
 path = "src/bin/rustify_framework_baseline.rs"
 
+[[bin]]
+name = "hyper-http2-baseline"
+path = "src/bin/hyper_http2_baseline.rs"
+required-features = ["tls-http2"]
+
+[[bin]]
+name = "rustify-http2-engine-baseline"
+path = "src/bin/rustify_http2_engine_baseline.rs"
+required-features = ["tls-http2"]
+
+[[bin]]
+name = "rustify-http2-framework-baseline"
+path = "src/bin/rustify_http2_framework_baseline.rs"
+required-features = ["tls-http2"]
+
+[features]
+default = []
+tls-http2 = [
+    "dep:rustls",
+    "dep:tokio-rustls",
+    "hyper/http2",
+    "rustify-http/tls",
+    "rustify-http/http2",
+    "rustify/tls",
+    "rustify/http2",
+]
+
 [lints]
 workspace = true
 
@@ -24,8 +51,10 @@ workspace = true
 bytes.workspace = true
 http.workspace = true
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rustify-http = { path = "../crates/rustify-http" }
 rustify = { path = "../crates/rustify" }
+rustls = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
+tokio-rustls = { workspace = true, optional = true }

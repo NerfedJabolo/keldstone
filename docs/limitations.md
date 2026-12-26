@@ -1,7 +1,8 @@
 # Limitations and non-goals
 
-This page records the known limitations of the M6 Rustify release. The
-[M6 plan](m6-tls-http2-plan.md), [framework guide](framework.md), and
+This page records the known limitations of the M6 Rustify release and the Node
+adapter TLS/HTTP2 follow-up. The [M6 plan](m6-tls-http2-plan.md),
+[framework guide](framework.md), [Node adapter guide](node-adapter.md), and
 [HTTP/2 requirements](http2-requirements.md) remain the detailed references.
 
 ## Transport and protocol
@@ -26,8 +27,9 @@ This page records the known limitations of the M6 Rustify release. The
   already-running handler remains deferred to the existing framework timeout
   behavior.
 - HTTP/3/QUIC is not implemented.
-- TLS/HTTP2 performance parity is not measured or claimed. The dedicated-host
-  performance gate remains separate and M6.4 measurement is deferred.
+- TLS/HTTP2 performance parity is not measured or claimed. The M6.4 baselines
+  and dedicated-host gate protocol are in place, but the gate has not been
+  executed and no optimization/fallback pass is authorized.
 
 ## Rust framework
 
@@ -55,13 +57,19 @@ This page records the known limitations of the M6 Rustify release. The
 - Request and response bodies are buffered; streaming is deferred.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
   parser error codes, and HTTP/1.0 edge behavior do not carry over.
-- TLS and HTTP/2 are not part of the Node adapter.
+- TLS and HTTP/2 use Node's built-in servers and OpenSSL/HTTP/2 stack.
+  Cleartext HTTP/2 is prior-knowledge h2c only; secure HTTP/2 enables HTTP/1.1
+  ALPN fallback. HTTP/2 pseudo-headers are not exposed in `ctx.headers`.
+- TLS certificate rotation requires restarting the listener; no reload policy
+  is added beyond the supplied Node TLS options.
 - Routes are not generated into TypeScript clients from the adapter; the
   generated client is a separate Rust-manifest surface.
 - Validator-specific issue codes and formats are normalized to `invalid`, with
   messages and pointers preserved.
 - The experimental N-API bridge under `crates/rustify-node` is not a supported
   shipping surface.
+- TLS/HTTP2 performance gates are pre-registered, but no dedicated-host result
+  or parity claim has been recorded.
 
 ## Generated TypeScript client
 
