@@ -86,7 +86,8 @@ in `crates/rustify-node-native` and is opt-in via `Server.createNativeDispatcher
 and the optional `rustify-node-native` addon package;
 the prototype currently covers HTTP/1.1, native TLS, h2c, secure HTTP/2, and
 opt-in streamed request and bounded streamed response handoff, with native
-TLS (including SNI/wildcard, mTLS, OCSP attachment, and certificate reload),
+TLS (including SNI/wildcard via `createSniCallback`, mTLS, OCSP attachment, and
+`setSecureContext`/addon certificate reload),
 HTTP/2, and HTTP/3 listener options.
 
 ## TLS and HTTP/2

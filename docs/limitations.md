@@ -235,8 +235,8 @@ define the architecture and release gates. The items below are current
 - TLS and HTTP/2 use Node's built-in servers and OpenSSL/HTTP/2 stack.
   Cleartext HTTP/2 is prior-knowledge h2c only; secure HTTP/2 enables HTTP/1.1
   ALPN fallback. HTTP/2 pseudo-headers are not exposed in `ctx.headers`.
-- TLS certificate rotation requires restarting the listener; no reload policy
-  is added beyond the supplied Node TLS options. The Node adapter remains a
+- Node-native TLS certificate rotation uses `setSecureContext`; the native addon
+  exposes reload APIs. The Node adapter remains a
   separate, intentionally narrower surface and does not automatically gain new
   Rust-server features.
 - Node routes export contract manifests explicitly; client generation remains in

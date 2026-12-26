@@ -34,6 +34,7 @@ import {
   ContractError,
   concurrencyLimit,
   createServer,
+  createSniCallback,
   formatRequestTrace,
   Health,
   HttpError,
@@ -84,6 +85,23 @@ const TLS_OPTIONS = {
   cert: readFileSync(
     new URL("./fixtures/localhost-cert.pem", import.meta.url),
   ),
+};
+
+const SNI_TLS_OPTIONS = {
+  key: readFileSync(new URL("./fixtures/sni-key.pem", import.meta.url)),
+  cert: readFileSync(new URL("./fixtures/sni-cert.pem", import.meta.url)),
+};
+
+const WILDCARD_TLS_OPTIONS = {
+  key: readFileSync(new URL("./fixtures/wildcard-key.pem", import.meta.url)),
+  cert: readFileSync(
+    new URL("./fixtures/wildcard-cert.pem", import.meta.url),
+  ),
+};
+
+const CLIENT_TLS_OPTIONS = {
+  key: readFileSync(new URL("./fixtures/client-key.pem", import.meta.url)),
+  cert: readFileSync(new URL("./fixtures/client-cert.pem", import.meta.url)),
 };
 
 function http2Request(client, options = {}) {
@@ -301,8 +319,15 @@ function httpsRequest(options) {
         method,
         headers: options.headers,
         rejectUnauthorized: false,
+        agent: false,
+        ...(options.tls ?? {}),
       },
       (response) => {
+        const certificate =
+          typeof response.socket?.getPeerCertificate === "function"
+            ? response.socket.getPeerCertificate()
+            : undefined;
+        const commonName = certificate?.subject?.CN;
         const chunks = [];
         response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
         response.on("end", () => {
@@ -310,6 +335,7 @@ function httpsRequest(options) {
             status: response.statusCode ?? 0,
             headers: response.headers,
             body: Buffer.concat(chunks),
+            commonName,
           });
         });
         response.on("error", reject);
@@ -6747,4 +6773,93 @@ test("OpenTelemetry adapters emit request metrics and rustify.request spans", { 
   assert.equal(spans[0].attributes.status, 200);
   assert.equal(Math.round(spans[0].attributes.latency_ms * 1000) >= 0, true);
   assert.equal(spans[0].options.startTime instanceof Date, true);
+});
+
+test("Node-native TLS supports SNI, wildcard, mTLS, and certificate rotation", { timeout: 20_000 }, async () => {
+  const sni = createServer({
+    https: {
+      ...TLS_OPTIONS,
+      SNICallback: createSniCallback({
+        defaultCertificate: TLS_OPTIONS,
+        certificates: [
+          { name: "api.example.test", ...SNI_TLS_OPTIONS },
+          { name: "*.example.test", ...WILDCARD_TLS_OPTIONS },
+        ],
+      }),
+    },
+  });
+  sni.get("/json", () => json({ ok: true }));
+  await withServer(sni, async (_base, info) => {
+    let response = await httpsRequest({
+      port: info.port,
+      path: "/json",
+      tls: { servername: "localhost" },
+    });
+    assert.equal(response.commonName, "localhost");
+    response = await httpsRequest({
+      port: info.port,
+      path: "/json",
+      tls: { servername: "api.example.test" },
+    });
+    assert.equal(response.commonName, "api.example.test");
+    response = await httpsRequest({
+      port: info.port,
+      path: "/json",
+      tls: { servername: "other.example.test" },
+    });
+    assert.equal(response.commonName, "*.example.test");
+    response = await httpsRequest({
+      port: info.port,
+      path: "/json",
+      tls: { servername: "a.b.example.test" },
+    });
+    assert.equal(response.commonName, "localhost");
+  });
+
+  const mtls = createServer({
+    https: {
+      ...TLS_OPTIONS,
+      ca: TLS_OPTIONS.cert,
+      requestCert: true,
+      rejectUnauthorized: true,
+    },
+  });
+  mtls.get("/json", () => json({ ok: true }));
+  await withServer(mtls, async (_base, info) => {
+    await assert.rejects(
+      httpsRequest({
+        port: info.port,
+        path: "/json",
+        tls: { servername: "localhost" },
+      }),
+    );
+    const response = await httpsRequest({
+      port: info.port,
+      path: "/json",
+      tls: {
+        servername: "localhost",
+        ...CLIENT_TLS_OPTIONS,
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body.toString()), { ok: true });
+  });
+
+  const rotating = createServer({ https: TLS_OPTIONS });
+  rotating.get("/json", () => json({ ok: true }));
+  await withServer(rotating, async (_base, info) => {
+    let response = await httpsRequest({
+      port: info.port,
+      path: "/json",
+      tls: { servername: "localhost" },
+    });
+    assert.equal(response.commonName, "localhost");
+    rotating.setSecureContext(SNI_TLS_OPTIONS);
+    response = await httpsRequest({
+      port: info.port,
+      path: "/json",
+      tls: { servername: "localhost" },
+    });
+    assert.equal(response.commonName, "api.example.test");
+  });
 });

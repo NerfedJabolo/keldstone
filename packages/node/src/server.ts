@@ -1369,6 +1369,30 @@ export class Server {
     return this.#closing;
   }
 
+  /**
+   * Replace the TLS context of a listening Node-native HTTPS/secure HTTP/2
+   * server. Existing connections keep their negotiated context.
+   */
+  setSecureContext(options: HttpsOptions): void {
+    if (
+      typeof options !== "object" ||
+      options === null ||
+      Array.isArray(options)
+    ) {
+      throw new TypeError("secure context options must be an object");
+    }
+    if (this.#transport !== "https" && this.#transport !== "http2") {
+      throw new Error("setSecureContext requires a TLS listener");
+    }
+    const server = this.#httpServer as unknown as
+      | { setSecureContext?: (options: HttpsOptions) => void }
+      | undefined;
+    if (server === undefined || typeof server.setSecureContext !== "function") {
+      throw new Error("the TLS listener does not support certificate rotation");
+    }
+    server.setSecureContext(options);
+  }
+
   #assertOpen(): void {
     if (this.#frozen) {
       throw new Error("the route table is frozen after listen()");

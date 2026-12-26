@@ -300,9 +300,9 @@ row lands in the first commit of that release.
 | Engine header limits, parser behavior, and timeout phases | No | 1.0 | Native |
 | h2spec and engine protocol requirements parity | No | 1.0 | Native |
 | HTTP/3 0-RTT for safe methods and Alt-Svc | Partial (native early-data option wired; Node e2e pending) | 1.0 | Native |
-| TLS SNI and wildcard convenience | Partial (native addon exact/wildcard SNI; Node-native convenience helpers pending) | 0.5 | Both |
-| Certificate reload | Partial (native addon default/SNI reload APIs; Node-native rotation pending) | 0.5 | Both |
-| mTLS | Partial (native addon client-CA verification; Node-native convenience/coverage pending) | 0.5 | Both |
+| TLS SNI and wildcard convenience | Yes (native addon SNI entries and Node-native `createSniCallback` helper; tested) | 0.5 | Both |
+| Certificate reload | Yes (native addon default/SNI reload APIs and Node-native `setSecureContext`; tested) | 0.5 | Both |
+| mTLS | Yes (native addon client-CA and Node-native `ca`/`requestCert` options; tested) | 0.5 | Both |
 | OCSP response attachment | Partial (native addon DER attachment and reload APIs; client stapling verification pending) | 0.5 | Both |
 | ACME certificate provisioning | No | 0.5 | Both |
 | Graceful shutdown | Yes | — | Both |

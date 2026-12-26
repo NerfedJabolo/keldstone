@@ -148,6 +148,15 @@ filtered out of `ctx.headers`, and HTTP/2-forbidden response fields
 (`connection`, `keep-alive`, `proxy-connection`, `transfer-encoding`,
 `upgrade`, `te`, `trailer`, and `http2-settings`) are not sent.
 
+For SNI and wildcard certificates, `createSniCallback({ defaultCertificate,
+certificates })` builds a Node `SNICallback` with exact names, the longest
+single-label wildcard, and an optional default. mTLS uses Node's `ca`,
+`requestCert`, and `rejectUnauthorized` HTTPS options, and
+`server.setSecureContext(options)` rotates the Node-native TLS context for new
+connections without restarting the listener. The native addon exposes the
+equivalent `sni`, `clientCa`, and reload APIs described in the native transport
+section.
+
 The same transport API is used by the pre-registered
 [TLS/HTTP2 performance gates](../benchmarks/tls-http2-performance-protocol.md).
 No dedicated-host comparison has been recorded yet.
@@ -1632,10 +1641,11 @@ These describe `rustify-node` 0.2.0. The
   engine limits, h2spec behavior, and timeout-phase details do not carry over.
 - Cleartext HTTP/2 is prior-knowledge h2c only; secure HTTP/2 enables HTTP/1.1
   fallback. HTTP/2 pseudo-headers are not exposed in `ctx.headers`.
-- TLS certificate rotation requires restarting the listener; no certificate
-  reload or SNI convenience policy is added beyond Node's TLS options.
-- Routes are not generated into TypeScript clients; generated clients cover
-  Rust-defined routes first.
+- Node-native TLS rotation uses `setSecureContext`; the native addon exposes
+  its own reload APIs. SNI/wildcard convenience is available through
+  `createSniCallback` or the addon `sni` option.
+- Node routes export explicit contract manifests that generated clients can
+  consume; routes without `contract` metadata are not inferred automatically.
 - Validator-specific issue codes and formats are not reinterpreted; all
   validation issues use the code `invalid`, with messages and pointers kept.
 - The experimental N-API bridge in `crates/rustify-node` is not a supported

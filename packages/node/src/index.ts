@@ -184,6 +184,12 @@ export {
   idempotency,
 } from "./idempotency.js";
 export { formatRequestTrace } from "./tracing.js";
+export { createSniCallback } from "./tls.js";
+export type {
+  SniCallbackOptions,
+  SniCertificate,
+  TlsCertificate,
+} from "./tls.js";
 export type {
   RateLimitAlgorithm,
   RateLimitDecision,
