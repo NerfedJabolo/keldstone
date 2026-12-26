@@ -25,7 +25,7 @@ use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Env, Result, Status, Task};
 use napi_derive::napi;
 use rustify_http::{
-    Http2Config, Request, Response, ResponseBody, ServerConfig, Service, TlsConfig,
+    Http2Config, Request, RequestBody, Response, ResponseBody, ServerConfig, Service, TlsConfig,
     TransportConfig, serve_transport,
 };
 use tokio::sync::{mpsc, watch};
@@ -49,6 +49,8 @@ static SERVERS: LazyLock<Mutex<HashMap<u32, ServerControl>>> =
 type StreamSender = mpsc::Sender<std::result::Result<Bytes, io::Error>>;
 static STREAMS: LazyLock<Mutex<HashMap<u32, StreamSender>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static REQUEST_BODIES: LazyLock<Mutex<HashMap<u32, RequestBody>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Server options supplied at listen time.
 #[napi(object)]
@@ -65,6 +67,8 @@ pub struct ListenOptions {
     pub streaming: Option<bool>,
     /// Bounded per-stream buffer capacity. Defaults to 32.
     pub capacity: Option<u32>,
+    /// Stream request bodies to JavaScript through `requestChunk`.
+    pub request_streaming: Option<bool>,
 }
 
 /// The address and native server handle returned by [`listen`].
@@ -83,8 +87,10 @@ pub struct ListenResult {
 /// One request handed to the TypeScript application layer.
 #[napi(object)]
 pub struct DispatchRequest {
-    /// Request/stream id used by streamed responses.
+    /// Request/stream id used by streamed requests and responses.
     pub id: u32,
+    /// Whether the body must be pulled through `requestChunk`.
+    pub request_streaming: Option<bool>,
     /// Request method.
     pub method: String,
     /// Raw request target, including path and query.
@@ -115,6 +121,7 @@ struct NodeService {
     timeout: Duration,
     streaming: bool,
     stream_capacity: usize,
+    request_streaming: bool,
 }
 
 impl Service for NodeService {
@@ -126,21 +133,41 @@ impl Service for NodeService {
             headers.push(latin1(header.name).to_ascii_lowercase());
             headers.push(latin1(header.value));
         }
-        let body = (!request.body().is_empty()).then(|| Buffer::from(request.body().to_vec()));
-        let peer = request.peer_addr().map(|address| address.ip().to_string());
-        let (stream_id, receiver) = if self.streaming {
+        let wants_request_stream =
+            self.request_streaming && request.body_stream().is_some();
+        let needs_id = self.streaming || wants_request_stream;
+        let (stream_id, receiver) = if needs_id {
             let id = next_request_id();
-            let (sender, receiver) = mpsc::channel(self.stream_capacity);
-            STREAMS
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(id, sender);
-            (id, Some(receiver))
+            if self.streaming {
+                let (sender, receiver) = mpsc::channel(self.stream_capacity);
+                STREAMS
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(id, sender);
+                (id, Some(receiver))
+            } else {
+                (id, None)
+            }
         } else {
             (0, None)
         };
+        if wants_request_stream
+            && let Some(body_stream) = request.body_stream()
+        {
+            REQUEST_BODIES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(stream_id, body_stream.clone());
+        }
+        let body = if wants_request_stream {
+            None
+        } else {
+            (!request.body().is_empty()).then(|| Buffer::from(request.body().to_vec()))
+        };
+        let peer = request.peer_addr().map(|address| address.ip().to_string());
         let message = DispatchRequest {
             id: stream_id,
+            request_streaming: Some(wants_request_stream),
             method,
             target,
             headers,
@@ -160,6 +187,7 @@ impl Service for NodeService {
             Ok(Ok(response)) => response,
             Ok(Err(error)) if matches!(error.status, Status::QueueFull | Status::Closing) => {
                 remove_stream(stream_id);
+                remove_request_body(stream_id);
                 return problem_response(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Service Unavailable",
@@ -168,6 +196,7 @@ impl Service for NodeService {
             }
             Ok(Err(_)) => {
                 remove_stream(stream_id);
+                remove_request_body(stream_id);
                 return problem_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Internal Server Error",
@@ -176,6 +205,7 @@ impl Service for NodeService {
             }
             Err(_) => {
                 remove_stream(stream_id);
+                remove_request_body(stream_id);
                 return problem_response(
                     StatusCode::GATEWAY_TIMEOUT,
                     "Gateway Timeout",
@@ -185,6 +215,7 @@ impl Service for NodeService {
         };
         if response.streaming.unwrap_or(false) {
             let Some(receiver) = receiver else {
+                remove_request_body(stream_id);
                 return problem_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Internal Server Error",
@@ -194,6 +225,7 @@ impl Service for NodeService {
             return engine_stream_response(response, stream_id, receiver);
         }
         remove_stream(stream_id);
+        remove_request_body(stream_id);
         engine_response(response)
     }
 }
@@ -259,6 +291,10 @@ pub fn listen(
 
     let (shutdown, shutdown_rx) = watch::channel(false);
     let (done_sender, done_receiver) = std::sync::mpsc::channel();
+    let request_streaming = options
+        .as_ref()
+        .and_then(|options| options.request_streaming)
+        .unwrap_or(false);
     let service = Arc::new(NodeService {
         dispatch: tsfn,
         timeout,
@@ -266,6 +302,7 @@ pub fn listen(
             .as_ref()
             .and_then(|options| options.streaming)
             .unwrap_or(false),
+        request_streaming,
         stream_capacity: options
             .as_ref()
             .and_then(|options| options.capacity)
@@ -291,14 +328,12 @@ pub fn listen(
                     Ok(listener) => listener,
                     Err(_) => return,
                 };
-                let _ = serve_transport(
-                    listener,
-                    service,
-                    ServerConfig::default(),
-                    transport,
-                    shutdown_rx,
-                )
-                .await;
+                let config = if request_streaming {
+                    ServerConfig::default().with_streaming_request_bodies()
+                } else {
+                    ServerConfig::default()
+                };
+                let _ = serve_transport(listener, service, config, transport, shutdown_rx).await;
             });
             let _ = done_sender.send(());
         })
@@ -384,6 +419,39 @@ fn next_request_id() -> u32 {
         let id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         if id != 0 {
             return id;
+        }
+    }
+}
+
+fn remove_request_body(id: u32) {
+    if id != 0 {
+        REQUEST_BODIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&id);
+    }
+}
+
+/// Pull the next chunk of a streamed request body, or `null` at the end.
+#[napi]
+pub async fn request_chunk(id: u32) -> Result<Option<Buffer>> {
+    let body = REQUEST_BODIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&id)
+        .cloned();
+    let Some(body) = body else {
+        return Ok(None);
+    };
+    match body.next_chunk().await {
+        Ok(Some(bytes)) => Ok(Some(Buffer::from(bytes.to_vec()))),
+        Ok(None) => {
+            remove_request_body(id);
+            Ok(None)
+        }
+        Err(error) => {
+            remove_request_body(id);
+            Err(napi::Error::from_reason(error.to_string()))
         }
     }
 }

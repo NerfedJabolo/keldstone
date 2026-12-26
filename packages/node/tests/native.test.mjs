@@ -9,6 +9,8 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { z } from "zod";
+
 import { createServer, json, stream, text, withHeaders } from "../dist/index.js";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -337,6 +339,109 @@ test("native addon streams response chunks before the stream ends", { timeout: 1
       release();
       throw error;
     }
+  } finally {
+    await addon.close(info.server);
+    await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("native addon streams request chunks before the client finishes", { timeout: 120_000 }, async () => {
+  const { path, directory } = buildAddon();
+  const addon = require(path);
+  const server = createServer({ streamRequestBodies: true });
+  let firstChunkResolve;
+  const firstChunk = new Promise((resolve) => {
+    firstChunkResolve = resolve;
+  });
+  server.post("/json", {
+    body: z.any(),
+    handler: (ctx) => json(ctx.body),
+  });
+  server.raw(
+    "POST",
+    "/upload",
+    async (ctx) => {
+      let total = 0;
+      if (ctx.bodyStream !== undefined) {
+        for await (const chunk of ctx.bodyStream) {
+          total += chunk.length;
+          firstChunkResolve();
+        }
+      }
+      return json({ total });
+    },
+    { streamRequestBodies: true },
+  );
+  let reads = 0;
+  const dispatch = server.createNativeDispatcher({
+    requestStreaming: {
+      readChunk: (id) => {
+        reads += 1;
+        return addon.requestChunk(id);
+      },
+    },
+  });
+  const info = addon.listen("127.0.0.1", 0, dispatch, {
+    timeout: 30_000,
+    requestStreaming: true,
+  });
+  try {
+    let clientRequest;
+    const responsePromise = new Promise((resolve, reject) => {
+      const request = http.request(
+        {
+          host: "127.0.0.1",
+          port: info.port,
+          path: "/upload",
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          agent: false,
+        },
+        (response) => {
+          const chunks = [];
+          response.on("data", (chunk) => chunks.push(chunk));
+          response.on("end", () => {
+            resolve({
+              status: response.statusCode,
+              body: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+          response.on("error", reject);
+        },
+      );
+      request.on("error", reject);
+      request.write("hello");
+      clientRequest = request;
+    });
+    let timer;
+    try {
+      await Promise.race([
+        firstChunk,
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("request chunks were not streamed")),
+            5_000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    clientRequest.write(" world");
+    clientRequest.end();
+    const response = await responsePromise;
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body), { total: 11 });
+    assert.ok(reads >= 2);
+
+    const typed = await fetch(`http://127.0.0.1:${info.port}/json`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ value: 7 }),
+    });
+    assert.equal(typed.status, 200);
+    assert.deepEqual(await typed.json(), { value: 7 });
   } finally {
     await addon.close(info.server);
     await server.close();

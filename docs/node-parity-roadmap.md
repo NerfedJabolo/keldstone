@@ -285,7 +285,7 @@ row lands in the first commit of that release.
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | HTTP/1.1 cleartext | Yes | — | Both |
-| Native-engine N-API transport | Partial (HTTP/1.1, native TLS, h2c, secure HTTP/2, and bounded streamed response handoff through the shared TypeScript dispatcher; shared-host smoke recorded; request streaming/cancellation/packaging/gates pending) | 0.5 | Native |
+| Native-engine N-API transport | Partial (HTTP/1.1, native TLS, h2c, secure HTTP/2, streamed request handoff, and bounded streamed response handoff through the shared TypeScript dispatcher; shared-host smoke recorded; cancellation/packaging/gates pending) | 0.5 | Native |
 | HTTPS with Node TLS options | Yes | 0.5 (native mapping) | Both / Native |
 | HTTP/2 secure and prior-knowledge h2c | Yes | — | Both |
 | HTTP/1.1 `Upgrade: h2c` | No in Rustify | N/A | N/A |

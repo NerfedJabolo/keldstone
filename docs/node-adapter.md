@@ -1253,13 +1253,22 @@ The 0.5 native-engine spike lives in two pieces:
   route table or application decoding.
 
 The current prototype covers cleartext HTTP/1.1, native TLS, prior-knowledge
-h2c, and secure HTTP/2 with ALPN HTTP/1.1 fallback. Request bodies are buffered;
-responses are buffered by default and can be streamed when both the native
-listener and dispatcher opt in. Native TLS takes separate `cert` and `key` PEM
-strings in the native listen options, not Node `https` options; pass
-`scheme: "https"` to `createNativeDispatcher` for TLS and secure HTTP/2 so
-contexts, security headers, and cookies see the correct scheme. `http2: true`
-enables ALPN HTTP/2 with TLS or prior-knowledge h2c without TLS.
+h2c, and secure HTTP/2 with ALPN HTTP/1.1 fallback. Request and response bodies
+are buffered by default and can be streamed when both the native listener and
+dispatcher opt in. Native TLS takes separate `cert` and `key` PEM strings in the
+native listen options, not Node `https` options; pass `scheme: "https"` to
+`createNativeDispatcher` for TLS and secure HTTP/2 so contexts, security
+headers, and cookies see the correct scheme. `http2: true` enables ALPN HTTP/2
+with TLS or prior-knowledge h2c without TLS.
+
+Request streaming uses `requestStreaming: true` on the native listener and a
+`requestStreaming.readChunk(id)` dispatcher hook; the addon exports the
+corresponding async `requestChunk(id)` function. The engine's bounded request
+body channel backpressures the peer while raw routes consume `ctx.bodyStream`
+and buffered/typed routes pull the same chunks through their normal body
+readers. The request body map is released at end-of-body, on dispatch errors, or
+after a buffered response. Combined request-streaming plus response-streaming
+lifecycle cleanup is still being hardened.
 
 Response streaming uses the native addon's `streamChunk`, `streamEnd`, and
 `streamAbort` functions through dispatcher hooks and `streaming: true` on the
@@ -1276,10 +1285,10 @@ cargo build -p rustify-node-native
 pnpm --filter rustify-node test:native
 ```
 
-The native transport is not shipped or loaded by default. Streaming request
-handoff, cancellation and bounded backpressure across the bridge, HTTP/3,
-optional prebuilt packaging, protocol suites, and dedicated-host performance
-gates are still pending for the 0.5 spike. A shared-host smoke
+The native transport is not shipped or loaded by default. Client-disconnect
+cancellation, combined streaming lifecycle cleanup, HTTP/3, optional prebuilt
+packaging, protocol suites, and dedicated-host performance gates are still
+pending for the 0.5 spike. A shared-host smoke
 measurement is recorded in
 [the native-engine spike report](../benchmarks/results/2026-12-26-native-engine-spike-smoke.md);
 the prototype currently trails the Node-native and Fastify `/json` baselines on

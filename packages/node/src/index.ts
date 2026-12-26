@@ -111,6 +111,7 @@ export type {
   NativeTransportDispatcher,
   NativeTransportDispatcherOptions,
   NativeTransportRequest,
+  NativeTransportRequestStreaming,
   NativeTransportResponse,
   NativeTransportStreaming,
 } from "./native_transport.js";

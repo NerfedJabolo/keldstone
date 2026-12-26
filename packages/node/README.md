@@ -75,7 +75,7 @@ self-contained, Scalar, ReDoc, and Swagger UI viewers. Node manifests feed the
 existing `rustify-client-gen` e2e harness. The 0.5 native-engine prototype lives
 in `crates/rustify-node-native` and is opt-in via `Server.createNativeDispatcher`;
 the prototype currently covers HTTP/1.1, native TLS, h2c, secure HTTP/2, and
-opt-in bounded streamed response handoff.
+opt-in streamed request and bounded streamed response handoff.
 
 ## TLS and HTTP/2
 

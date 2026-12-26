@@ -4,6 +4,8 @@ import type { Buffer } from "node:buffer";
 export interface NativeTransportRequest {
   /** Native request/stream id, when the transport provides one. */
   id?: number;
+  /** Whether the body is delivered through the request-streaming hook. */
+  requestStreaming?: boolean;
   method: string;
   /** The raw request target, including path and query. */
   target: string;
@@ -35,10 +37,16 @@ export interface NativeTransportStreaming {
   abortStream?(id: number): void;
 }
 
+/** Callbacks used by a native transport to pull streamed request chunks. */
+export interface NativeTransportRequestStreaming {
+  readChunk(id: number): Uint8Array | null | undefined | Promise<Uint8Array | null | undefined>;
+}
+
 /** Options for a native transport dispatcher. */
 export interface NativeTransportDispatcherOptions {
   scheme?: "http" | "https";
   streaming?: NativeTransportStreaming;
+  requestStreaming?: NativeTransportRequestStreaming;
 }
 
 /** Dispatch one native request through the shared TypeScript application layer. */

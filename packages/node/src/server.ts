@@ -631,6 +631,17 @@ export class Server {
         );
       }
     }
+    if (options.requestStreaming !== undefined) {
+      if (
+        typeof options.requestStreaming !== "object" ||
+        options.requestStreaming === null ||
+        typeof options.requestStreaming.readChunk !== "function"
+      ) {
+        throw new TypeError(
+          "native request-streaming hooks must implement readChunk()",
+        );
+      }
+    }
     if (this.#listening) {
       throw new Error("the server has already been started");
     }
@@ -643,16 +654,47 @@ export class Server {
     return (
       request: NativeTransportRequest,
     ): NativeTransportResponse | Promise<NativeTransportResponse> => {
+      if (
+        request.requestStreaming === true &&
+        options.requestStreaming === undefined
+      ) {
+        return {
+          status: 500,
+          headers: ["content-type", "application/problem+json"],
+          body: Buffer.from(
+            '{"type":"about:blank","title":"Internal Server Error","status":500}',
+          ),
+        };
+      }
       const body =
         request.body === undefined
           ? undefined
           : Buffer.from(request.body);
+      let bodySource: AsyncIterable<Buffer> | undefined;
+      if (
+        request.requestStreaming === true &&
+        request.id !== undefined &&
+        options.requestStreaming !== undefined
+      ) {
+        const id = request.id;
+        const readChunk = options.requestStreaming.readChunk;
+        bodySource = (async function* () {
+          for (;;) {
+            const chunk = await readChunk(id);
+            if (chunk === null || chunk === undefined) {
+              return;
+            }
+            yield Buffer.from(chunk);
+          }
+        })();
+      }
       const syntheticRequest = new SyntheticRequest(
         request.method,
         request.target,
         request.headers,
         body,
         request.peer,
+        bodySource,
       );
       const syntheticResponse = new SyntheticResponse(
         options.streaming !== undefined &&
@@ -3198,6 +3240,7 @@ class SyntheticRequest extends EventEmitter {
   destroyed = false;
   readableEnded = false;
   readonly #body: Buffer;
+  readonly #bodySource: AsyncIterable<Buffer> | undefined;
   #started = false;
   #ended = false;
 
@@ -3207,6 +3250,7 @@ class SyntheticRequest extends EventEmitter {
     flatHeaders: readonly string[],
     body: Buffer | undefined,
     peer: string | undefined,
+    bodySource?: AsyncIterable<Buffer>,
   ) {
     super();
     if (flatHeaders.length % 2 !== 0) {
@@ -3215,9 +3259,12 @@ class SyntheticRequest extends EventEmitter {
     this.method = method;
     this.url = target;
     this.#body = body ?? Buffer.alloc(0);
+    this.#bodySource = bodySource;
     this.socket = peer === undefined ? undefined : { remoteAddress: peer };
     this.stream =
-      this.#body.length > 0 ? { endAfterHeaders: false } : undefined;
+      this.#body.length > 0 || bodySource !== undefined
+        ? { endAfterHeaders: false }
+        : undefined;
     const headers: Record<string, string | string[]> = {};
     const rawHeaders: string[] = [];
     for (let index = 0; index < flatHeaders.length; index += 2) {
@@ -3282,9 +3329,34 @@ class SyntheticRequest extends EventEmitter {
       this.listenerCount("end") > 0
     ) {
       this.#started = true;
-      queueMicrotask(() => {
-        this.#pump();
-      });
+      if (this.#bodySource !== undefined) {
+        void this.#pumpSource();
+      } else {
+        queueMicrotask(() => {
+          this.#pump();
+        });
+      }
+    }
+  }
+
+  async #pumpSource(): Promise<void> {
+    try {
+      for await (const chunk of this.#bodySource as AsyncIterable<Buffer>) {
+        if (this.aborted || this.destroyed) {
+          return;
+        }
+        this.emit("data", Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      if (this.aborted || this.destroyed || this.#ended) {
+        return;
+      }
+      this.#ended = true;
+      this.readableEnded = true;
+      this.emit("end");
+    } catch (error) {
+      if (!this.aborted && !this.destroyed) {
+        this.emit("error", error as Error);
+      }
     }
   }
 
@@ -3305,7 +3377,14 @@ class SyntheticRequest extends EventEmitter {
       return;
     }
     this.#started = true;
-    if (this.#body.length > 0) {
+    if (this.#bodySource !== undefined) {
+      for await (const chunk of this.#bodySource) {
+        if (this.aborted || this.destroyed) {
+          return;
+        }
+        yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      }
+    } else if (this.#body.length > 0) {
       yield this.#body;
     }
     this.#ended = true;
