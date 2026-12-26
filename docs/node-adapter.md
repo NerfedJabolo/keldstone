@@ -1252,20 +1252,26 @@ The 0.5 native-engine spike lives in two pieces:
   HTTP requests and forwards them to that dispatcher. It does not contain a
   route table or application decoding.
 
-The current prototype covers cleartext HTTP/1.1 with buffered request bodies
-and buffered response collection, including TypeScript timeouts and the normal
-404/405/error paths. Build and exercise it with:
+The current prototype covers cleartext HTTP/1.1, native TLS, prior-knowledge
+h2c, and secure HTTP/2 with ALPN HTTP/1.1 fallback. It uses buffered request
+bodies and buffered response collection, including TypeScript timeouts and the
+normal 404/405/error paths. Native TLS takes separate `cert` and `key` PEM
+strings in the native listen options, not Node `https` options; pass
+`scheme: "https"` to `createNativeDispatcher` for TLS and secure HTTP/2 so
+contexts, security headers, and cookies see the correct scheme. `http2: true`
+enables ALPN HTTP/2 with TLS or prior-knowledge h2c without TLS. Build and
+exercise it with:
 
 ```sh
 cargo build -p rustify-node-native
 pnpm --filter rustify-node test:native
 ```
 
-The native transport is not shipped or loaded by default. TLS/HTTP2 transport
-configuration, streaming request/response handoff, cancellation and backpressure
-across the bridge, HTTP/3, optional prebuilt packaging, protocol suites, and
-dedicated-host performance gates are still pending for the 0.5 spike. The
-pure-TypeScript runtime remains the default and portable fallback.
+The native transport is not shipped or loaded by default. Streaming
+request/response handoff, cancellation and backpressure across the bridge,
+HTTP/3, optional prebuilt packaging, protocol suites, and dedicated-host
+performance gates are still pending for the 0.5 spike. The pure-TypeScript
+runtime remains the default and portable fallback.
 
 ## Testing helpers
 

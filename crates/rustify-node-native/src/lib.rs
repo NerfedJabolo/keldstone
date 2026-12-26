@@ -19,7 +19,10 @@ use napi::bindgen_prelude::{AsyncTask, Buffer, Either, Function, Promise};
 use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Env, Result, Status, Task};
 use napi_derive::napi;
-use rustify_http::{Request, Response, ServerConfig, Service, serve};
+use rustify_http::{
+    Http2Config, Request, Response, ServerConfig, Service, TlsConfig, TransportConfig,
+    serve_transport,
+};
 use tokio::sync::watch;
 
 type DispatchResult = Either<Promise<DispatchResponse>, DispatchResponse>;
@@ -43,6 +46,12 @@ static SERVERS: LazyLock<Mutex<HashMap<u32, ServerControl>>> =
 pub struct ListenOptions {
     /// Bridge dispatch timeout in milliseconds. Defaults to 30 seconds.
     pub timeout: Option<u32>,
+    /// PEM certificate chain for native TLS. Requires `key`.
+    pub cert: Option<String>,
+    /// PEM private key for native TLS. Requires `cert`.
+    pub key: Option<String>,
+    /// Enable HTTP/2: ALPN with TLS, or prior-knowledge h2c without TLS.
+    pub http2: Option<bool>,
 }
 
 /// The address and native server handle returned by [`listen`].
@@ -160,6 +169,34 @@ pub fn listen(
             .max(1),
     ));
 
+    let mut transport = TransportConfig::new();
+    match (options.as_ref().and_then(|options| options.cert.as_ref()),
+           options.as_ref().and_then(|options| options.key.as_ref())) {
+        (Some(cert), Some(key)) => {
+            let tls = TlsConfig::from_pem(cert, key)
+                .map_err(|error| napi::Error::from_reason(format!("configure TLS: {error}")))?;
+            transport = transport.tls(tls);
+        }
+        (Some(_), None) => {
+            return Err(napi::Error::from_reason(
+                "native TLS requires both cert and key PEM strings",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(napi::Error::from_reason(
+                "native TLS requires both cert and key PEM strings",
+            ));
+        }
+        (None, None) => {}
+    }
+    if options
+        .as_ref()
+        .and_then(|options| options.http2)
+        .unwrap_or(false)
+    {
+        transport = transport.http2(Http2Config::new());
+    }
+
     let tsfn: DispatchTsfn = dispatch
         .build_threadsafe_function::<DispatchRequest>()
         .max_queue_size::<1024>()
@@ -200,7 +237,14 @@ pub fn listen(
                     Ok(listener) => listener,
                     Err(_) => return,
                 };
-                let _ = serve(listener, service, ServerConfig::default(), shutdown_rx).await;
+                let _ = serve_transport(
+                    listener,
+                    service,
+                    ServerConfig::default(),
+                    transport,
+                    shutdown_rx,
+                )
+                .await;
             });
             let _ = done_sender.send(());
         })

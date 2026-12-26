@@ -15,7 +15,7 @@ crate-type = ["cdylib"]
 http.workspace = true
 napi = "3"
 napi-derive = "3"
-rustify-http = { version = "1.0.0", path = "../rustify-http" }
+rustify-http = { version = "1.0.0", path = "../rustify-http", features = ["tls", "http2"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "time"] }
 
 [build-dependencies]

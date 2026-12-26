@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import http2 from "node:http2";
+import https from "node:https";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,6 +104,113 @@ test("native addon dispatches HTTP/1.1 through the shared TypeScript layer", { t
   } finally {
     await addon.close(info.server);
     await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+const TLS_OPTIONS = {
+  cert: readFileSync(
+    new URL("./fixtures/localhost-cert.pem", import.meta.url),
+    "utf8",
+  ),
+  key: readFileSync(
+    new URL("./fixtures/localhost-key.pem", import.meta.url),
+    "utf8",
+  ),
+};
+
+function httpsGet(port, path) {
+  return new Promise((resolve, reject) => {
+    const request = https.get(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        rejectUnauthorized: false,
+        agent: false,
+      },
+      (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    request.on("error", reject);
+  });
+}
+
+function h2Get(port, path, secure) {
+  return new Promise((resolve, reject) => {
+    const session = http2.connect(
+      `${secure ? "https" : "http"}://127.0.0.1:${port}`,
+      secure ? { rejectUnauthorized: false } : {},
+    );
+    session.on("error", reject);
+    const stream = session.request({ ":method": "GET", ":path": path });
+    let status = 0;
+    const chunks = [];
+    stream.on("response", (headers) => {
+      status = headers[":status"];
+    });
+    stream.on("data", (chunk) => chunks.push(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => {
+      session.close();
+      resolve({
+        status,
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
+    });
+    stream.end();
+  });
+}
+
+test("native addon supports native TLS, h2c, and secure HTTP/2", { timeout: 120_000 }, async () => {
+  const { path, directory } = buildAddon();
+  const addon = require(path);
+  try {
+    for (const [name, options, secure, scheme] of [
+      ["tls", TLS_OPTIONS, false, "https"],
+      ["h2c", { http2: true }, false, "http"],
+      ["http2", { ...TLS_OPTIONS, http2: true }, true, "https"],
+    ]) {
+      const server = createServer();
+      server.get("/json", (ctx) => json({ ok: true, scheme: ctx.scheme }));
+      const dispatch = server.createNativeDispatcher({ scheme });
+      const info = addon.listen("127.0.0.1", 0, dispatch, options);
+      try {
+        const response =
+          name === "tls"
+            ? await httpsGet(info.port, "/json")
+            : await h2Get(info.port, "/json", secure);
+        assert.equal(response.status, 200, name);
+        assert.deepEqual(JSON.parse(response.body), {
+          ok: true,
+          scheme,
+        });
+      } finally {
+        await addon.close(info.server);
+        await server.close();
+      }
+    }
+
+    const invalid = createServer();
+    invalid.get("/json", () => json({ ok: true }));
+    const invalidDispatch = invalid.createNativeDispatcher();
+    assert.throws(
+      () =>
+        addon.listen("127.0.0.1", 0, invalidDispatch, {
+          cert: TLS_OPTIONS.cert,
+        }),
+      /requires both cert and key/,
+    );
+    await invalid.close();
+  } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
