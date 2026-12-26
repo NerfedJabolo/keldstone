@@ -8,8 +8,9 @@ engine. Rust applications continue to use the Rust framework and its in-house
 engine; the two route systems are separate.
 
 Full parity is now a committed target for the Node adapter. See the
-[draft Node adapter full-parity roadmap and matrix](node-parity-roadmap.md) for
-the proposed architecture, releases, and current gaps.
+[Node adapter full-parity roadmap and matrix](node-parity-roadmap.md) and the
+approved [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md) for the
+architecture, releases, and current gaps.
 
 The M5 foundation used `node:http`. The outside-M6 follow-up adds HTTPS and
 HTTP/2 behind the same API; see [ADR 0013](adr/0013-node-adapter-tls-http2.md).
@@ -319,7 +320,7 @@ prebuilt-binary requirement; see ADR 0010.
 
 ## Current limitations
 
-These describe `rustify-node` 0.2.0. The draft
+These describe `rustify-node` 0.2.0. The
 [parity roadmap](node-parity-roadmap.md) targets closing them for 1.0.
 
 - Request and response bodies are buffered; streaming responses are deferred.

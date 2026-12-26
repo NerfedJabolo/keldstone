@@ -130,8 +130,10 @@ features, and an ACME custom-root/Pebble harness. See
 
 Node adapter full parity is now a committed program targeting `rustify-node`
 1.0, including a native-engine transport for protocol parity and HTTP/3. The
-architecture and release gates are open for review in the
-[draft Node adapter parity roadmap](docs/node-parity-roadmap.md).
+architecture was approved in
+[ADR 0035](docs/adr/0035-node-adapter-full-parity-architecture.md); the release
+gates and parity matrix are in the
+[Node adapter parity roadmap](docs/node-parity-roadmap.md).
 
 ## Direction
 
@@ -190,6 +192,7 @@ architecture and release gates are open for review in the
 - [ADR 0032: OpenAPI UI presets](docs/adr/0032-openapi-ui-presets.md)
 - [ADR 0033: XML, YAML, and MessagePack bodies](docs/adr/0033-xml-yaml-messagepack-bodies.md)
 - [ADR 0034: Post-1.0 release follow-up and protocol hardening](docs/adr/0034-release-followup-hardening.md)
+- [ADR 0035: Node adapter full-parity architecture](docs/adr/0035-node-adapter-full-parity-architecture.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)
@@ -203,7 +206,7 @@ architecture and release gates are open for review in the
 - [Rust framework guide](docs/framework.md)
 - [Typed TypeScript client guide](docs/client.md)
 - [Node.js adapter guide](docs/node-adapter.md)
-- [Node adapter full-parity roadmap (draft)](docs/node-parity-roadmap.md)
+- [Node adapter full-parity roadmap](docs/node-parity-roadmap.md)
 - [Benchmarks](benchmarks/README.md)
 - [M1 engine gate report](benchmarks/results/2026-12-25-m1-engine-gate.md)
 - [M4 Rust v1 gate report](benchmarks/results/2026-12-25-m4-rust-v1-gate.md)

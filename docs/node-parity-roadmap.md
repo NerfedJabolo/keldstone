@@ -1,17 +1,20 @@
 # Node adapter full-parity roadmap
 
-**Status:** Draft for review — not an accepted ADR  
+**Status:** Approved for implementation  
 **Date:** 2026-12-26  
 **Baseline:** `rustify-node` 0.2.0 (pure TypeScript transport) against Rustify 1.0.x  
 **Target:** `rustify-node` 1.0.0 full parity  
+**Architecture decision:** [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md)  
 **Supersedes:** the prior “parity deferred” planning position in [the Node adapter guide](node-adapter.md)
 
 ## 1. Purpose
 
 Node adapter parity is now a committed program rather than a future nice-to-have.
 This document defines what “full parity” means, proposes an architecture, and
-sets release gates. It is intentionally a draft: the architecture decisions in
-section 8 need approval before native-engine implementation begins.
+sets release gates. The five architecture decisions in section 8 were approved
+on 2026-12-26 and are recorded in [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md).
+Native-engine implementation still waits for the 0.5 spike and its separate
+bridge design gate.
 
 The current adapter already covers Rustify’s routing, method handling, JSON
 bodies, Standard Schema validation, response helpers, Problem Details, HTTP/1.1,
@@ -32,7 +35,7 @@ not require Rust API names or Rust source code to appear in Node applications.
 
 ### Runtime modes
 
-The draft proposes two transport modes behind one TypeScript application layer:
+The approved architecture uses two transport modes behind one TypeScript application layer:
 
 - **Node-native runtime** — the current pure-TypeScript adapter on
   `node:http`, `node:https`, and `node:http2`. It has no native binary and is the
@@ -86,7 +89,7 @@ gate is required.
 
 ### 3.2 Alternatives considered
 
-| Option | Result | Draft verdict |
+| Option | Result | Verdict |
 | --- | --- | --- |
 | A. Shared TypeScript application layer + Node-native and native-engine transports | One feature implementation; portable fallback; protocol parity and HTTP/3 in native mode | **Recommended** |
 | B. All-native runtime with Rust routing and a JavaScript handler bridge | Potentially closest to the Rust runtime, but rewrites the adapter and revives the rejected bridge architecture | Not recommended as the first step |
@@ -371,34 +374,32 @@ protocol and performance gates after a bounded attempt, the project must choose
 between option B (all-native runtime) and a documented exception to full
 transport parity. It must not silently call the Node-native runtime full parity.
 
-## 8. Decisions requested
+## 8. Approved decisions (2026-12-26)
 
-1. **Native runtime default.** At 1.0, should the native-engine runtime be the
-   default when its package is installed, with the Node-native runtime as the
-   portable fallback? *Draft recommendation: yes.*
-2. **Core gate versus ecosystem tier.** Does the 1.0 gate cover only the
-   `rustify` core + contract/client path, with companion adapters in a separate
-   tier? *Draft recommendation: yes; core sessions and rate-limiter stores are
-   required in the core gate.*
-3. **Native transport configuration.** Should native mode expose a Rustify TLS
-   configuration (PEM, SNI, reload, ACME, mTLS) separate from Node `https`
-   options, with a documented mapping for common cases? *Draft recommendation:
-   yes.*
-4. **Node baseline.** Should Node 22+ be the 1.0 baseline, moving the current
-   Node 20+ declaration? *Draft recommendation: yes; Node 20 is end-of-life.*
-5. **Option B trigger.** Is an all-native rewrite acceptable if the 0.5 bridge
-   spike misses the performance gate, or should full transport parity be
-   explicitly re-scoped at that point? *Draft recommendation: revisit with a
-   new ADR rather than starting the rewrite automatically.*
+1. **Native runtime default.** At 1.0, the native-engine runtime is the default
+   when its package is installed; the Node-native runtime is the portable
+   fallback.
+2. **Core gate versus ecosystem tier.** The 1.0 gate covers the `rustify` core
+   framework plus the contract/client path and the platform services those
+   features need. Separate companion crates are tracked in an ecosystem tier and
+   require a separate scope decision to enter the 1.0 gate. Core sessions and
+   rate-limiter stores are part of the gate.
+3. **Native transport configuration.** Native mode exposes a Rustify-native TLS
+   configuration (PEM, SNI, reload, ACME, mTLS, OCSP) separate from Node
+   `https` options, with documented mapping guidance for common cases.
+4. **Node baseline.** Node 22+ is the 1.0 baseline; the Node 20+ declaration is
+   retired. CI covers all supported Node versions.
+5. **Option B trigger.** If the 0.5 bridge spike misses the performance or
+   protocol gate, the project revisits the all-native option with a new ADR. It
+   does not silently re-scope full transport parity.
 
-## 9. Immediate next actions after approval
+## 9. Immediate next actions
 
-1. Approve or amend the decisions in section 8 and record the chosen architecture
-   in an ADR.
+1. Architecture decisions are recorded in [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md).
 2. Start the 0.3 web-runtime wave; add the parity matrix check to CI.
 3. Design the shared contract/schema source for Node routes before implementing
    the 0.4 generator work.
 4. Prototype the native transport in a time-boxed 0.5 spike with protocol and
    performance gates; do not merge it into the default path before the gate.
-5. The Node adapter, limitations, roadmap, and README now link to this draft;
+5. The Node adapter, limitations, roadmap, and README link to this roadmap;
    keep the matrix current as features land.
