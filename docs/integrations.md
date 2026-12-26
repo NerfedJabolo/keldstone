@@ -168,7 +168,10 @@ rustify-authz-casbin = "1.0.0"
   settings, then register `JwtAuthentication` before authorization guards.
   The middleware inserts `VerifiedJwt` and `Principal` into request
   extensions. Embedded `jwk`/`jku` headers are rejected; remote JWKS requires
-  HTTPS by default.
+  HTTPS by default. The optional `oidc` feature (`openidconnect`) adds
+  `OidcVerifier` for provider discovery and ID-token validation with optional
+  nonce checking; `JwtAuthentication::from_verifier` accepts either verifier
+  through the `TokenVerifier` trait.
 - `rustify-auth-password` provides Argon2id hashing and verification with
   PHC strings, random salts, OWASP baseline parameters, blocking-pool async
   helpers, rehash detection, and a bounded input length.
@@ -176,10 +179,10 @@ rustify-authz-casbin = "1.0.0"
   `Enforcer` to `Authorizer` using `(subject, route template or path,
   method)`. Policy loading and updates remain application-owned.
 
-Generic JWT/JWKS validation supports tokens issued by OIDC providers.
-Interactive OAuth/OIDC login, discovery-driven browser flows, and an
-authorization server are intentionally out of scope; use an established
-provider.
+Generic JWT/JWKS validation supports tokens issued by OIDC providers. The
+`oidc` feature validates ID tokens via provider discovery but does not
+implement interactive OAuth/OIDC login or an authorization server; use an
+established provider.
 
 ## Tracing and OpenTelemetry
 

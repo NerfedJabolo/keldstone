@@ -113,10 +113,13 @@ follow-up is covered by
 - Authorization adds verified `Principal` guards, JWT/JWKS verification,
   Argon2id password hashing, and an optional Casbin adapter in separate
   crates. Generic JWT validation supports issuer/audience/expiry checks and
-  static or remote JWKS; OIDC discovery/ID-token helpers and interactive
-  OAuth/OIDC login flows are not included. The idempotency middleware uses
-  buffered responses and supports memory or Redis stores; streaming responses
-  and oversized responses are rejected rather than silently replayed.
+  static or remote JWKS. The optional `rustify-auth-jwt` `oidc` feature adds
+  provider discovery and ID-token validation through `openidconnect`, with
+  explicit nonce verification and safe asymmetric-algorithm filtering.
+  Interactive OAuth/OIDC login flows and an authorization server are not
+  included. The idempotency middleware uses buffered responses and supports
+  memory or Redis stores; streaming responses and oversized responses are
+  rejected rather than silently replayed.
 - Manifest v1 remains supported; manifest v2 is consumed by `rustify-client`
   and `rustify-client-gen` and exported by the starter templates. Version 2
   adds header/cookie fields, constraints, and route summary/description/tags.

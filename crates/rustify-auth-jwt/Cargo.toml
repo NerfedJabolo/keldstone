@@ -2,11 +2,15 @@
 name = "rustify-auth-jwt"
 version.workspace = true
 edition.workspace = true
-description = "JWT and JWKS verification middleware for Rustify"
+description = "JWT, JWKS, and optional OIDC ID-token verification for Rustify"
+
+[features]
+oidc = ["dep:openidconnect"]
 
 [dependencies]
 http.workspace = true
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
+openidconnect = { version = "4.1", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustify = { path = "../rustify", default-features = false, features = ["authorization"] }
 serde = { workspace = true }

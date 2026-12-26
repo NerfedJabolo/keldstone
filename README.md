@@ -113,7 +113,8 @@ with signing-key rotation, proxy CIDR/RFC 7239 trust, SSE replay, and
 sliding-window/token-bucket rate limits. Auth is provided through the core
 `authorization` feature plus the opt-in `rustify-auth-jwt`,
 `rustify-auth-password`, and `rustify-authz-casbin` crates, and OpenAPI now
-accepts explicit security-scheme metadata. The Redis companion also provides
+accepts explicit security-scheme metadata. The JWT crate also has an optional
+`oidc` feature for discovery and ID-token validation. The Redis companion also provides
 idempotency and response-cache stores. WebSocket permessage-deflate is
 available through `websocket-deflate`; safe-method HTTP/3 0-RTT and an
 `AltSvc` middleware are also available. HTTP trailers remain a documented

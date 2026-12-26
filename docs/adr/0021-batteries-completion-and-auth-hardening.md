@@ -72,6 +72,12 @@ default dependency graph.
   and middleware that installs `Principal` and verified claims. Embedded
   `jwk`/`jku` headers are rejected and remote JWKS requires HTTPS unless
   explicitly overridden for isolated tests.
+- The optional `oidc` feature adds `openidconnect`-based provider discovery
+  and ID-token validation. It filters provider-advertised symmetric/none
+  algorithms, requires HTTPS unless explicitly overridden for tests, verifies
+  expected nonces, and maps verified provider-specific claims into the same
+  `VerifiedJwt`/`Principal` shape. The `TokenVerifier` trait lets
+  `JwtAuthentication` accept either local JWKS or OIDC verification.
 - `rustify-auth-password` uses the RustCrypto Argon2 implementation with
   Argon2id defaults (19 MiB, 2 iterations, 1 lane), PHC output, random salts,
   constant-time library verification, bounded password input, and
@@ -100,7 +106,8 @@ default dependency graph.
   sliding-window-counter, and token-bucket algorithms with server-time Lua
   scripts.
 - Interactive OAuth/OIDC login and authorization-server behavior remain out of
-  scope; applications should use an established provider.
+  scope; the `oidc` feature validates ID tokens but does not implement an
+  authorization-code flow.
 
 ## Consequences
 

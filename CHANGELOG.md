@@ -28,6 +28,9 @@
 - Opt-in WebSocket `permessage-deflate` via `websocket-deflate`,
   `accept_deflate_with_options`, and `DeflateWebSocket`, with `ws-pmd`
   negotiation/codecs and bounded decompressed message sizes.
+- Optional `rustify-auth-jwt` `oidc` feature with OpenID Connect discovery,
+  ID-token validation, nonce verification, safe algorithm filtering, and
+  integration with `JwtAuthentication` through the new `TokenVerifier` trait.
 - Redis stores for idempotency and response caching in `rustify-redis`; its
   test suite is now exercised by the CI Redis job.
 - [ADR 0021](docs/adr/0021-batteries-completion-and-auth-hardening.md).
@@ -37,7 +40,8 @@
 - HTTP/3 still excludes WebTransport, extended CONNECT, server push, and
   trailer visibility; 0-RTT only dispatches safe methods and `Alt-Svc` is
   configured without discovery. Interactive OAuth/OIDC login and
-  authorization-server behavior remain out of scope.
+  authorization-server behavior remain out of scope; ID-token validation is
+  available separately through the optional `oidc` feature.
 - Redis rate limiting now implements fixed-window, sliding-window-counter,
   and token-bucket algorithms.
 

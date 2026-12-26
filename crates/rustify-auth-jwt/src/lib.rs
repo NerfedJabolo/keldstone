@@ -4,6 +4,8 @@
 //! by the maintained `jsonwebtoken` crate. Remote JWKS documents are fetched
 //! with `reqwest` over rustls and cached with a hard size limit.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +19,11 @@ use serde_json::{Map, Value};
 use tokio::sync::{Mutex, RwLock};
 
 pub use jsonwebtoken;
+
+#[cfg(feature = "oidc")]
+mod oidc;
+#[cfg(feature = "oidc")]
+pub use oidc::{OidcConfig, OidcVerifier};
 
 const DEFAULT_MAX_TOKEN_BYTES: usize = 16 * 1024;
 const DEFAULT_MAX_JWKS_BYTES: usize = 512 * 1024;
@@ -213,6 +220,27 @@ impl VerifiedJwt {
             scopes: self.scopes.clone(),
             claims,
         }
+    }
+}
+
+/// A source of verified bearer tokens for [`JwtAuthentication`].
+///
+/// Implementations may validate JWTs locally or delegate to an OIDC provider;
+/// the middleware only depends on the verified result.
+pub trait TokenVerifier: Send + Sync + 'static {
+    /// Verify a compact token and map its principal claims.
+    fn verify<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<VerifiedJwt, JwtError>> + Send + 'a>>;
+}
+
+impl TokenVerifier for JwtVerifier {
+    fn verify<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<VerifiedJwt, JwtError>> + Send + 'a>> {
+        Box::pin(async move { JwtVerifier::verify(self, token).await })
     }
 }
 
@@ -493,12 +521,12 @@ fn jwks_cache_ttl(headers: &reqwest::header::HeaderMap, default: Duration) -> Du
 }
 
 #[derive(Clone, Copy)]
-enum ClaimKind {
+pub(crate) enum ClaimKind {
     Roles,
     Scopes,
 }
 
-fn claim_values(value: Option<&Value>, kind: ClaimKind) -> Vec<String> {
+pub(crate) fn claim_values(value: Option<&Value>, kind: ClaimKind) -> Vec<String> {
     let Some(value) = value else {
         return Vec::new();
     };
@@ -523,15 +551,23 @@ fn claim_values(value: Option<&Value>, kind: ClaimKind) -> Vec<String> {
 
 /// Middleware that verifies Bearer tokens and installs a trusted principal.
 pub struct JwtAuthentication {
-    verifier: JwtVerifier,
+    verifier: Arc<dyn TokenVerifier>,
     required: bool,
 }
 
 impl JwtAuthentication {
     /// Require a valid Bearer token on every request.
     pub fn new(verifier: JwtVerifier) -> Self {
+        Self::from_verifier(verifier)
+    }
+
+    /// Require a valid Bearer token using any [`TokenVerifier`].
+    pub fn from_verifier<V>(verifier: V) -> Self
+    where
+        V: TokenVerifier,
+    {
         Self {
-            verifier,
+            verifier: Arc::new(verifier),
             required: true,
         }
     }

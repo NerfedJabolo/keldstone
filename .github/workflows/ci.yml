@@ -95,6 +95,8 @@ jobs:
             --test authorization --test openapi_security --test websocket_deflate \
             --test alt_svc
           cargo test -p rustify-auth-jwt
+          cargo test -p rustify-auth-jwt --features oidc
+          cargo clippy -p rustify-auth-jwt --all-targets --features oidc -- -D warnings
           cargo test -p rustify-auth-password
           cargo test -p rustify-authz-casbin
       - name: Starter and CLI smoke
