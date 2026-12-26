@@ -154,9 +154,17 @@ export type Middleware = (
 export interface RawContext {
   readonly method: string;
   readonly path: string;
+  /** HTTP version, for example `1.1` or `2.0`. */
+  readonly version: string;
+  /** The request target exactly as received. */
+  readonly target: string;
   readonly scheme: RequestScheme;
   readonly clientIp?: string;
   readonly peerIp?: string;
+  /** Peer source port when the transport exposes one. */
+  readonly peerPort?: number;
+  /** Extended-CONNECT protocol name, when present. */
+  readonly protocol?: string;
   readonly params: RawParams;
   readonly query: RawQuery;
   /** The raw query string, without the leading `?`. */

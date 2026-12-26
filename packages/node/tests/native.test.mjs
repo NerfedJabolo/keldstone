@@ -72,6 +72,15 @@ test("native addon dispatches HTTP/1.1 through the shared TypeScript layer", { t
     const body = ctx.body;
     return json({ bytes: Buffer.isBuffer(body) ? body.length : -1 });
   });
+  server.raw("POST", "/meta/{id}", (ctx) =>
+    json({
+      version: ctx.version,
+      target: ctx.target,
+      protocol: ctx.protocol ?? null,
+      peerPort: typeof ctx.peerPort,
+      body: ctx.body?.length ?? -1,
+    }),
+  );
   server.get("/stream", () =>
     stream(
       (async function* () {
@@ -101,6 +110,19 @@ test("native addon dispatches HTTP/1.1 through the shared TypeScript layer", { t
     });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { bytes: 5 });
+
+    response = await fetch(`http://127.0.0.1:${info.port}/meta/42?x=1`, {
+      method: "POST",
+      body: "abc",
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      version: "1.1",
+      target: "/meta/42?x=1",
+      protocol: null,
+      peerPort: "number",
+      body: 3,
+    });
 
     response = await fetch(`http://127.0.0.1:${info.port}/stream`);
     assert.equal(response.status, 200);

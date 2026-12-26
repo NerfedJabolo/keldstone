@@ -1151,6 +1151,10 @@ test("raw routes, fallback handlers, and method-not-allowed handlers", { timeout
     json({
       method: ctx.method,
       path: ctx.path,
+      version: ctx.version,
+      target: ctx.target,
+      protocol: ctx.protocol ?? null,
+      peerPort: typeof ctx.peerPort,
       id: ctx.params.id,
       query: ctx.query,
       rawQuery: ctx.rawQuery,
@@ -1195,6 +1199,10 @@ test("raw routes, fallback handlers, and method-not-allowed handlers", { timeout
     assert.deepEqual(await response.json(), {
       method: "POST",
       path: "/raw/42",
+      version: "1.1",
+      target: "/raw/42?x=1&x=2",
+      protocol: null,
+      peerPort: "number",
       id: "42",
       query: { x: ["1", "2"] },
       rawQuery: "x=1&x=2",

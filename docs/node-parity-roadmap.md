@@ -216,7 +216,7 @@ row lands in the first commit of that release.
 | --- | --- | --- | --- |
 | JSON and `+json` body parsing | Yes | — | Both |
 | URL-encoded form bodies | Yes | 0.3 | Both |
-| Multipart text/file bodies with bounded spooling | Partial (streamed multipart parsing and incremental file spooling; decompressed or middleware-buffered requests still fall back to buffered parsing) | 0.3 | Both |
+| Multipart text/file bodies with bounded spooling | Yes (streamed parsing, incremental spooling, compressed multipart decode; pre-buffered middleware bodies use the buffered fallback) | 0.3 | Both |
 | XML, YAML, and MessagePack bodies | Yes (runtime parsing, response helpers, contract formats, and OpenAPI media types; generated manifests reject them like Rust) | 0.4 | Both |
 | Params/query/body Standard Schema validation | Yes | — | Both |
 | Header/cookie input schemas | Yes | 0.3 | Both |
@@ -225,7 +225,7 @@ row lands in the first commit of that release.
 | Configurable server/route body limits | Yes | 0.3 | Both |
 | Streaming request bodies | Yes (raw routes; typed/multipart remain buffered) | 0.3 | Both |
 | Request trailers | Partial (HTTP/1.1 buffered request trailers in Node-native and native bridge; streaming/HTTP2/HTTP3 coverage pending) | 0.5 | Both |
-| Raw request-body access | Partial | 0.3 | Both |
+| Raw request-body access | Yes (buffered/streamed body, raw target/version/peer port/protocol, trailers, query, and headers) | 0.3 | Both |
 | Request-scoped state/extensions | Yes | 0.3 | Both |
 | Request id and correlation metadata | Yes | 0.3 | Both |
 
@@ -295,7 +295,7 @@ row lands in the first commit of that release.
 | WebSocket `permessage-deflate` | Yes | 0.3 | Both |
 | HTTP/2 extended-CONNECT WebSockets | No | 0.5 | Both |
 | HTTP/2 WebSocket compression | No | 0.5 | Both |
-| Request/response streaming and backpressure | Partial (raw request streams and streaming responses; typed/multipart inputs remain buffered) | 0.3 | Both |
+| Request/response streaming and backpressure | Yes (raw and multipart request streams plus backpressured buffered/compressed response streams; typed bodies buffer like Rust) | 0.3 | Both |
 | Request/response trailers | Partial (native HTTP/1.1 buffered/streamed response and buffered request trailers; HTTP2/HTTP3 e2e pending) | 0.5 | Native |
 | Engine header limits, parser behavior, and timeout phases | No | 1.0 | Native |
 | h2spec and engine protocol requirements parity | No | 1.0 | Native |

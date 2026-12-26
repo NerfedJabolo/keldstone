@@ -363,8 +363,10 @@ interface AdapterRequest {
   readonly headers: IncomingHttpHeaders;
   readonly rawHeaders: readonly string[];
   readonly trailers?: IncomingHttpHeaders;
+  readonly protocol?: string;
   readonly socket?: {
     readonly remoteAddress?: string;
+    readonly remotePort?: number;
   };
   readonly aborted: boolean;
   readonly destroyed: boolean;
@@ -706,6 +708,11 @@ export class Server {
         request.peer,
         bodySource,
         request.trailers,
+        {
+          version: request.version,
+          peerPort: request.peerPort,
+          protocol: request.protocol,
+        },
       );
       const syntheticResponse = new SyntheticResponse(
         options.streaming !== undefined &&
@@ -3544,11 +3551,12 @@ function schemaOrUndefined(
 class SyntheticRequest extends EventEmitter {
   readonly method: string;
   readonly url: string;
-  readonly httpVersion = "1.1";
+  readonly httpVersion: string;
   readonly headers: Record<string, string | string[]>;
   readonly rawHeaders: string[];
   readonly trailers: IncomingHeaders;
-  readonly socket?: { readonly remoteAddress?: string };
+  readonly protocol?: string;
+  readonly socket?: { readonly remoteAddress?: string; readonly remotePort?: number };
   readonly stream?: { readonly endAfterHeaders?: boolean };
   aborted = false;
   destroyed = false;
@@ -3566,6 +3574,7 @@ class SyntheticRequest extends EventEmitter {
     peer: string | undefined,
     bodySource?: AsyncIterable<Buffer>,
     trailers?: readonly string[],
+    details?: { version?: string; peerPort?: number; protocol?: string },
   ) {
     super();
     if (flatHeaders.length % 2 !== 0) {
@@ -3575,7 +3584,17 @@ class SyntheticRequest extends EventEmitter {
     this.url = target;
     this.#body = body ?? Buffer.alloc(0);
     this.#bodySource = bodySource;
-    this.socket = peer === undefined ? undefined : { remoteAddress: peer };
+    this.httpVersion = details?.version ?? "1.1";
+    this.protocol = details?.protocol;
+    this.socket =
+      peer === undefined
+        ? undefined
+        : {
+            remoteAddress: peer,
+            ...(details?.peerPort === undefined
+              ? {}
+              : { remotePort: details.peerPort }),
+          };
     this.stream =
       this.#body.length > 0 || bodySource !== undefined
         ? { endAfterHeaders: false }
@@ -4565,6 +4584,10 @@ class MiddlewareRequestContext implements MiddlewareContext {
 class RawRequestContext implements RawContext {
   readonly method: string;
   readonly path: string;
+  readonly version: string;
+  readonly target: string;
+  readonly peerPort?: number;
+  readonly protocol?: string;
   readonly params: RawParams;
   readonly query: RawQuery;
   readonly rawQuery?: string;
@@ -4592,6 +4615,10 @@ class RawRequestContext implements RawContext {
     this.#request = request;
     this.method = method;
     this.path = path;
+    this.version = request.httpVersion ?? "1.1";
+    this.target = request.url ?? "";
+    this.peerPort = request.socket?.remotePort;
+    this.protocol = request.protocol;
     this.params = params;
     this.query = query;
     this.rawQuery = rawQuery;

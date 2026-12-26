@@ -278,9 +278,9 @@ available as `ctx.requestId` and is added to every response.
 `server.raw(method, path, handler)` and `group.raw(method, path, handler)`
 register raw routes. Raw handlers receive the buffered body as a `Buffer`
 without JSON parsing or Standard Schema validation, together with the decoded
-`params`, parsed `query`, `rawQuery`, lower-case `headers`, `locals`,
-`requestId`, and `signal`. Application and group middleware still wrap raw
-routes.
+`params`, parsed `query`, `rawQuery`, lower-case `headers`, `trailers`,
+`version`, exact `target`, optional `peerPort`/`protocol`, `locals`, `requestId`,
+and `signal`. Application and group middleware still wrap raw routes.
 
 ```ts
 import { createServer, json } from "rustify-node";

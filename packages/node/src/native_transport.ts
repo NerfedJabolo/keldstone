@@ -8,6 +8,12 @@ export interface NativeTransportRequest {
   requestStreaming?: boolean;
   /** Flattened lower-case request trailer name/value pairs. */
   trailers?: string[];
+  /** HTTP version, for example `1.1` or `2.0`. */
+  version?: string;
+  /** Peer source port, when available. */
+  peerPort?: number;
+  /** Extended-CONNECT protocol name, when present. */
+  protocol?: string;
   method: string;
   /** The raw request target, including path and query. */
   target: string;

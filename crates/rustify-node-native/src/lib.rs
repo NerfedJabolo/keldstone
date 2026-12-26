@@ -26,7 +26,7 @@ use napi::{Env, Result, Status, Task};
 use napi_derive::napi;
 use rustify_http::{
     CertificateReloader, Http2Config, Http3Config, Request, RequestBody, Response, ResponseBody,
-    ServerConfig, Service, TlsConfig, TransportConfig, serve_transport,
+    ServerConfig, Service, TlsConfig, TransportConfig, Version, serve_transport,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -114,6 +114,12 @@ pub struct DispatchRequest {
     pub request_streaming: Option<bool>,
     /// Flattened request trailers (`name`, `value`, ...).
     pub trailers: Option<Vec<String>>,
+    /// HTTP version, for example `1.1` or `2.0`.
+    pub version: Option<String>,
+    /// Peer source port, when available.
+    pub peer_port: Option<u16>,
+    /// Extended-CONNECT protocol name, when present.
+    pub protocol: Option<String>,
     /// Request method.
     pub method: String,
     /// Raw request target, including path and query.
@@ -190,6 +196,14 @@ impl Service for NodeService {
             (!request.body().is_empty()).then(|| Buffer::from(request.body().to_vec()))
         };
         let peer = request.peer_addr().map(|address| address.ip().to_string());
+        let peer_port = request.peer_addr().map(|address| address.port());
+        let version = match request.version() {
+            Version::Http10 => "1.0",
+            Version::Http11 => "1.1",
+            Version::Http2 => "2.0",
+            Version::Http3 => "3.0",
+        };
+        let protocol = request.protocol().map(str::to_owned);
         let trailers = request
             .trailers()
             .map(|map| {
@@ -205,6 +219,9 @@ impl Service for NodeService {
             id: stream_id,
             request_streaming: Some(wants_request_stream),
             trailers: Some(trailers),
+            version: Some(version.to_owned()),
+            peer_port,
+            protocol,
             method,
             target,
             headers,
