@@ -41,6 +41,11 @@ export type {
   CompressionOptions,
   RequestDecompressionOptions,
 } from "./compression.js";
+export type { CorsOptions } from "./cors.js";
+export type {
+  SecurityHeadersOptions,
+  SecurityHeadersSetting,
+} from "./security_headers.js";
 export {
   lastEventId,
   sse,

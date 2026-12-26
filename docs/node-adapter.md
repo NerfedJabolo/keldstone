@@ -88,6 +88,8 @@ Server options:
 | `streamRequestBodies` | `false` | Allows marked raw routes to consume the request body as a stream. |
 | `compression` | off | Buffered response compression policy (`minSize`, codecs, levels). |
 | `requestDecompression` | off | Bounded decoding of encoded buffered request bodies. |
+| `cors` | off | CORS origins, methods, headers, credentials, and preflight max age. |
+| `securityHeaders` | off | Security response headers; `true` enables secure defaults. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -530,6 +532,51 @@ The adapter produces the shared Problem Details shape for:
 - `503 Service Unavailable` when the in-flight bound is saturated;
 - `504 Gateway Timeout` when the request deadline expires.
 
+## CORS and security headers
+
+CORS is configured app-wide:
+
+```ts
+const server = createServer({
+  cors: {
+    origins: ["https://app.example"],
+    methods: ["GET", "POST"],
+    allowedHeaders: ["content-type", "x-api-key"],
+    exposedHeaders: ["x-request-id"],
+    allowCredentials: true,
+    maxAgeSeconds: 600,
+  },
+});
+```
+
+Preflights (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) are
+answered with 204 before routing and are wrapped by application middleware.
+Allowed preflights receive the configured grant headers; disallowed preflights
+still receive 204 without grant headers so the browser does not proceed.
+Preflights always include
+`Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers`.
+Actual requests with a disallowed origin are served normally without CORS
+headers. Exact origin lists reflect the request origin and add `Vary: Origin`;
+`origins: "*"` emits `*` unless `allowCredentials` is set, in which case it
+reflects the origin. The default allowed methods are the standard HTTP methods,
+and the default `allowedHeaders` policy reflects any requested headers.
+
+`securityHeaders: true` adds the secure defaults:
+
+- `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'self'`
+- `Strict-Transport-Security: max-age=31536000; includeSubDomains` on HTTPS
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- `Referrer-Policy: no-referrer`
+- `Permissions-Policy: camera=(), microphone=(), geolocation=()`
+- `Cross-Origin-Opener-Policy: same-origin`
+
+Pass an object to replace individual values, disable CSP or HSTS with `false`,
+or add/replace headers with `headers`. HSTS currently follows the direct
+transport (TLS); trusted-proxy `Forwarded` scheme handling is still pending.
+Security headers apply to every final response, including errors and CORS
+preflights.
+
 ## Compression and decompression
 
 Response compression is opt-in:
@@ -659,9 +706,10 @@ These describe `rustify-node` 0.2.0. The
 
 - Request bodies are buffered by default. Raw routes can opt into streaming
   request bodies; typed routes and multipart forms remain buffered. Streaming
-  responses, SSE, content negotiation, buffered response compression, and
-  buffered request decompression are available. Streaming compression, streaming
-  request decompression, and response trailers are still pending.
+  responses, SSE, content negotiation, CORS, security headers, buffered response
+  compression, and buffered request decompression are available. Streaming
+  compression, streaming request decompression, response trailers, trusted
+  proxies, static files, sessions/CSRF/flash, and WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

@@ -1990,3 +1990,239 @@ test("buffered compression works over prior-knowledge h2c", { timeout: 15_000 },
     await server.close();
   }
 });
+
+test("CORS handles preflights and actual responses with origin policies", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    cors: {
+      origins: ["https://app.example"],
+      methods: ["GET", "POST"],
+      allowedHeaders: ["x-token"],
+      exposedHeaders: ["x-request-id"],
+      allowCredentials: true,
+      maxAgeSeconds: 600,
+    },
+  });
+  server.use(async (_ctx, next) =>
+    withHeaders(await next(), { "x-middleware": "yes" }),
+  );
+  server.get("/data", () =>
+    json({ ok: true }, { headers: { "x-request-id": "req-1" } }),
+  );
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/data`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://app.example",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "X-Token",
+      },
+    });
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get("x-middleware"), "yes");
+    assert.equal(
+      response.headers.get("vary"),
+      "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+    );
+    assert.equal(
+      response.headers.get("access-control-allow-origin"),
+      "https://app.example",
+    );
+    assert.equal(
+      response.headers.get("access-control-allow-credentials"),
+      "true",
+    );
+    assert.equal(
+      response.headers.get("access-control-allow-methods"),
+      "GET, POST",
+    );
+    assert.equal(
+      response.headers.get("access-control-allow-headers"),
+      "x-token",
+    );
+    assert.equal(response.headers.get("access-control-max-age"), "600");
+
+    response = await fetch(`${base}/data`, {
+      headers: { origin: "https://app.example" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-middleware"), "yes");
+    assert.equal(
+      response.headers.get("access-control-allow-origin"),
+      "https://app.example",
+    );
+    assert.equal(
+      response.headers.get("access-control-allow-credentials"),
+      "true",
+    );
+    assert.equal(
+      response.headers.get("access-control-expose-headers"),
+      "x-request-id",
+    );
+    assert.equal(response.headers.get("vary"), "Origin");
+
+    response = await fetch(`${base}/data`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://evil.example",
+        "access-control-request-method": "POST",
+      },
+    });
+    assert.equal(response.status, 204);
+    assert.equal(
+      response.headers.get("vary"),
+      "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+    );
+    assert.equal(response.headers.get("access-control-allow-origin"), null);
+
+    response = await fetch(`${base}/data`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://app.example",
+        "access-control-request-method": "DELETE",
+      },
+    });
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get("access-control-allow-origin"), null);
+
+    response = await fetch(`${base}/data`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://app.example",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "x-other",
+      },
+    });
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get("access-control-allow-origin"), null);
+
+    response = await fetch(`${base}/data`, {
+      headers: { origin: "https://evil.example" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("access-control-allow-origin"), null);
+  });
+
+  const permissive = createServer({ cors: { origins: "*" } });
+  permissive.get("/data", () => json({ ok: true }));
+  await withServer(permissive, async (base) => {
+    let response = await fetch(`${base}/data`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://any.example",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "X-One, X-Two",
+      },
+    });
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+    assert.equal(
+      response.headers.get("access-control-allow-headers"),
+      "X-One, X-Two",
+    );
+    assert.equal(response.headers.get("access-control-allow-methods"), "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
+
+    response = await fetch(`${base}/data`, {
+      headers: { origin: "https://any.example" },
+    });
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+    assert.equal(response.headers.get("vary"), null);
+  });
+
+  const credentialed = createServer({
+    cors: { origins: "*", allowCredentials: true },
+  });
+  credentialed.get("/data", () => json({ ok: true }));
+  await withServer(credentialed, async (base) => {
+    const response = await fetch(`${base}/data`, {
+      headers: { origin: "https://any.example" },
+    });
+    assert.equal(
+      response.headers.get("access-control-allow-origin"),
+      "https://any.example",
+    );
+    assert.equal(
+      response.headers.get("access-control-allow-credentials"),
+      "true",
+    );
+    assert.equal(response.headers.get("vary"), "Origin");
+  });
+});
+
+test("security headers apply defaults, HTTPS HSTS, and custom policies", { timeout: 15_000 }, async () => {
+  const server = createServer({ securityHeaders: true });
+  server.get("/ok", () => text("ok"));
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/ok`);
+    assert.equal(response.status, 200);
+    assert.equal(
+      response.headers.get("content-security-policy"),
+      "default-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+    );
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("x-frame-options"), "DENY");
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(
+      response.headers.get("permissions-policy"),
+      "camera=(), microphone=(), geolocation=()",
+    );
+    assert.equal(
+      response.headers.get("cross-origin-opener-policy"),
+      "same-origin",
+    );
+    assert.equal(response.headers.get("strict-transport-security"), null);
+
+    response = await fetch(`${base}/missing`);
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  });
+
+  const secure = createServer({
+    https: TLS_OPTIONS,
+    securityHeaders: true,
+  });
+  secure.get("/ok", () => text("ok"));
+  const info = await secure.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    const response = await httpsRequest({ port: info.port, path: "/ok" });
+    assert.equal(response.status, 200);
+    assert.equal(
+      response.headers["strict-transport-security"],
+      "max-age=31536000; includeSubDomains",
+    );
+  } finally {
+    await secure.close();
+  }
+
+  const custom = createServer({
+    securityHeaders: {
+      contentSecurityPolicy: "default-src 'self'",
+      strictTransportSecurity: false,
+      frameOptions: "SAMEORIGIN",
+      referrerPolicy: "no-referrer-when-downgrade",
+      permissionsPolicy: "camera=()",
+      crossOriginOpenerPolicy: "same-origin-allow-popups",
+      headers: { "x-extra": "yes" },
+    },
+  });
+  custom.get("/ok", () => text("ok"));
+  await withServer(custom, async (base) => {
+    const response = await fetch(`${base}/ok`);
+    assert.equal(
+      response.headers.get("content-security-policy"),
+      "default-src 'self'",
+    );
+    assert.equal(response.headers.get("x-frame-options"), "SAMEORIGIN");
+    assert.equal(
+      response.headers.get("referrer-policy"),
+      "no-referrer-when-downgrade",
+    );
+    assert.equal(response.headers.get("permissions-policy"), "camera=()");
+    assert.equal(
+      response.headers.get("cross-origin-opener-policy"),
+      "same-origin-allow-popups",
+    );
+    assert.equal(response.headers.get("x-extra"), "yes");
+    assert.equal(response.headers.get("strict-transport-security"), null);
+  });
+});

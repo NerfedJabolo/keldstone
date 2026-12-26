@@ -47,7 +47,9 @@ adds framing, headers, optional keep-alives, and replay-log helpers. Routes can
 declare `consumes`/`produces` media constraints; `ctx.accepted` provides lazy
 Accept negotiation and produces add `Vary: Accept`. Buffered response
 compression and bounded request decompression are available through the
-`compression` and `requestDecompression` server options.
+`compression` and `requestDecompression` server options. App-wide `cors` and
+`securityHeaders` options handle preflights, origin policies, and secure response
+headers.
 
 ## TLS and HTTP/2
 

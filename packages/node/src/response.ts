@@ -91,6 +91,11 @@ function validateHeaderValue(value: string): void {
   }
 }
 
+/** Validate response headers against the transport header rules. */
+export function validateResponseHeaders(headers: ResponseHeaders): void {
+  normalizeHeaders(headers);
+}
+
 function normalizeHeaders(headers: ResponseHeaders | undefined): HeaderEntry[] {
   const entries: HeaderEntry[] = [];
   if (headers === undefined) {

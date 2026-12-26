@@ -22,6 +22,18 @@ const server = createServer({
   streamRequestBodies: true,
   compression: { minSize: 1024, encodings: ["gzip", "br"] },
   requestDecompression: { maxBodyBytes: 1024 * 1024 },
+  cors: {
+    origins: ["https://app.example"],
+    methods: ["GET", "POST"],
+    allowedHeaders: ["content-type"],
+    exposedHeaders: ["x-request-id"],
+    allowCredentials: true,
+    maxAgeSeconds: 600,
+  },
+  securityHeaders: {
+    contentSecurityPolicy: "default-src 'self'",
+    headers: { "x-extra": "yes" },
+  },
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {

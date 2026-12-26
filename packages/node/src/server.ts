@@ -81,6 +81,20 @@ import {
   type MediaType,
 } from "./negotiation.js";
 import {
+  applyCorsHeaders,
+  corsPreflightResponse,
+  isCorsPreflight,
+  resolveCorsOptions,
+  type CorsOptions,
+  type ResolvedCorsOptions,
+} from "./cors.js";
+import {
+  applySecurityHeaders,
+  resolveSecurityHeadersOptions,
+  type ResolvedSecurityHeadersOptions,
+  type SecurityHeadersSetting,
+} from "./security_headers.js";
+import {
   compressResponse,
   decompressRequestBody,
   RequestDecompressionError,
@@ -120,6 +134,10 @@ export interface ServerOptions {
   compression?: CompressionOptions;
   /** Decode encoded buffered request bodies before dispatch. */
   requestDecompression?: RequestDecompressionOptions;
+  /** Cross-origin resource sharing policy. */
+  cors?: CorsOptions;
+  /** Security response headers; `true` enables the secure defaults. */
+  securityHeaders?: SecurityHeadersSetting;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -288,6 +306,10 @@ export class Server {
   readonly #requestDecompression:
     | ResolvedRequestDecompressionOptions
     | undefined;
+  readonly #cors: ResolvedCorsOptions | undefined;
+  readonly #securityHeaders:
+    | ResolvedSecurityHeadersOptions
+    | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -335,6 +357,15 @@ export class Server {
         : resolveRequestDecompressionOptions(
             options.requestDecompression,
           );
+    this.#cors =
+      options.cors === undefined
+        ? undefined
+        : resolveCorsOptions(options.cors);
+    this.#securityHeaders =
+      options.securityHeaders === undefined ||
+      options.securityHeaders === false
+        ? undefined
+        : resolveSecurityHeadersOptions(options.securityHeaders);
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -978,6 +1009,24 @@ export class Server {
       return;
     }
 
+    if (
+      this.#cors !== undefined &&
+      isCorsPreflight(method, request.headers)
+    ) {
+      this.#respondImmediate(
+        request,
+        response,
+        method,
+        target.path,
+        corsPreflightResponse(
+          this.#cors,
+          method,
+          request.headers,
+        ),
+      );
+      return;
+    }
+
     const router = this.#router;
     if (router === undefined) {
       this.#respondImmediate(
@@ -1593,10 +1642,25 @@ export class Server {
     varyAccept: boolean,
   ): Promise<void> {
     let final = result;
+    if (this.#cors !== undefined) {
+      final = applyCorsHeaders(
+        final,
+        method,
+        request.headers,
+        this.#cors,
+      );
+    }
+    if (this.#securityHeaders !== undefined) {
+      final = applySecurityHeaders(
+        final,
+        this.#securityHeaders,
+        this.#transport === "https" || this.#transport === "http2",
+      );
+    }
     if (this.#compression !== undefined) {
       try {
         final = await compressResponse(
-          result,
+          final,
           this.#compression,
           request.headers["accept-encoding"],
         );
