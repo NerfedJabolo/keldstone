@@ -18,6 +18,7 @@ compression-zstd = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", 
 request-decompression = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/gzip", "async-compression/zlib"]
 form = ["dep:serde_html_form", "dep:form_urlencoded", "multipart"]
 response-cache = ["dep:sha2"]
+idempotency = ["dep:sha2"]
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
 cookies = ["cookie/signed"]
 sessions = ["cookies"]
@@ -56,6 +57,7 @@ batteries = [
     "request-decompression",
     "form",
     "response-cache",
+    "idempotency",
     "testing",
 ]
 

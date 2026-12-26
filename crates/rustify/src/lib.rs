@@ -78,6 +78,8 @@ pub mod guard;
 pub mod handler;
 #[cfg(feature = "health")]
 pub mod health;
+#[cfg(feature = "idempotency")]
+pub mod idempotency;
 pub mod layer;
 pub mod manifest;
 #[cfg(feature = "metrics")]
@@ -135,6 +137,11 @@ pub use handler::Handler;
 #[cfg(feature = "health")]
 pub use health::{Health, Liveness};
 pub use http;
+#[cfg(feature = "idempotency")]
+pub use idempotency::{
+    Idempotency, IdempotencyClaim, IdempotencyConfig, IdempotencyResponse, IdempotencyScope,
+    IdempotencyStore, IdempotencyStoreError, MemoryIdempotencyStore,
+};
 pub use layer::{Layer, Middleware, Next, NextHttp, RequestContext, ResponseFuture, RouteInfo};
 pub use manifest::{
     ContractManifest, ContractManifestV2, MANIFEST_VERSION, MANIFEST_VERSION_V2, ManifestBody,
