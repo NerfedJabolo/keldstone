@@ -77,6 +77,8 @@ pub mod error;
 pub mod extensions;
 pub mod fallback;
 mod fields;
+#[cfg(feature = "flash")]
+pub mod flash;
 pub mod form;
 pub mod guard;
 pub mod handler;
@@ -147,6 +149,8 @@ pub use decompression::RequestDecompressionConfig;
 pub use error::{ErrorContext, ErrorHook};
 pub use extensions::Extensions;
 pub use fallback::{AllowedMethods, StatusContext};
+#[cfg(feature = "flash")]
+pub use flash::{FLASH_SESSION_KEY, Flash, FlashError, FlashLimits, FlashMessages};
 #[cfg(feature = "form")]
 pub use form::FromFileInput;
 pub use guard::{Guard, GuardFuture, GuardResult};

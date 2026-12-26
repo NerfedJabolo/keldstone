@@ -26,6 +26,10 @@
 - Optional `rustify-sqlx` `sessions` feature with a fixed `rustify_sessions`
   table, transactional delete+insert saves, SQLite/PostgreSQL/MySQL placeholder
   handling, expired-row filtering, and exported `CREATE_SESSIONS_TABLE_SQL`.
+- Optional session-backed `flash` middleware and `FlashMessages` extension:
+  one-shot incoming/outgoing strings, bounded counts and byte lengths, reserved
+  `__rustify_flash` session key, and clear ordering requirements with
+  `Sessions`.
 - Manifest v3 with a `file` schema kind and per-route `files` metadata; v1/v2
   export rejects file-bearing routes. OpenAPI merges file fields as binary
   request properties, and TypeScript v3 clients accept `Blob` values and

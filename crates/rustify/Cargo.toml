@@ -26,6 +26,7 @@ cookies = ["cookie/signed"]
 private-cookies = ["cookies", "cookie/private"]
 sessions = ["cookies"]
 csrf = ["sessions", "dep:subtle"]
+flash = ["sessions"]
 auth = ["dep:base64"]
 authorization = []
 security = ["dep:ipnet", "dep:forwarded-header-value"]
@@ -45,6 +46,7 @@ batteries = [
     "private-cookies",
     "sessions",
     "csrf",
+    "flash",
     "auth",
     "authorization",
     "security",

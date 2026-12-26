@@ -138,6 +138,9 @@ follow-up is covered by
   included. The idempotency middleware uses buffered responses and supports
   memory or Redis stores; streaming responses and oversized responses are
   rejected rather than silently replayed.
+- Flash messages (`flash`) are session-backed strings with per-direction count
+  and byte bounds; they require `Sessions` outside `Flash`, and there are no
+  message categories or cross-tab delivery guarantees.
 - Request-limit middleware (`request-limits`) applies at the request pipeline;
   `BodyLimit` checks declared and buffered lengths after the transport has
   buffered, so `ServerConfig::limits.max_body_bytes` remains the global pre-read

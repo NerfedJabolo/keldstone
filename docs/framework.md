@@ -719,6 +719,37 @@ Safe methods expose `CsrfToken` in extensions. Unsafe methods require the
 `x-csrf-token` header (configurable with `Csrf::header_name`) and return 403
 Problem Details when the session token is missing or invalid.
 
+Enable `flash` and register `Sessions` outside `Flash`:
+
+```rust
+let app = App::new(())
+    .layer(sessions)
+    .layer(rustify::Flash::new().max_messages(8).max_message_bytes(4096));
+```
+
+Handlers read incoming messages from the request-scoped `FlashMessages`
+extension and queue outgoing messages with `push`:
+
+```rust
+async fn save(ctx: rustify::Ctx<(), ()>) -> rustify::NoContent {
+    ctx.extensions()
+        .get::<rustify::FlashMessages>()
+        .unwrap()
+        .push("saved")
+        .unwrap();
+    rustify::NoContent
+}
+```
+
+Flash messages are strings stored under the reserved session key
+`__rustify_flash`. Incoming messages are removed from the session before the
+handler runs, so the next request sees them once; messages pushed during the
+request are written back after the inner pipeline completes. Defaults are 8
+messages and 4096 bytes per message per direction; pushes beyond the bounds
+return `FlashError`, and incoming values outside the bounds are dropped.
+`Flash` requires `Sessions` to be registered outside it; without a session it
+returns a 500 Problem Details response.
+
 ### Authentication extractors
 
 Enable `auth` to use `BearerToken`, `BasicCredentials`, or `ApiKey` as typed
