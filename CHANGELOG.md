@@ -1,3 +1,13 @@
+## Unreleased — framework gap closure
+
+### Added
+
+- App-wide `App::fallback` and `App::method_not_allowed` raw handlers with an
+  `AllowedMethods` extension and framework-preserved `Allow` headers.
+- `App::with_status_handler` and `StatusContext` for replacing final responses
+  by status before response shaping and observability; panic-safe and
+  non-recursive, covering handler panics and timeouts.
+
 # Changelog
 
 ## Unreleased — batteries completion and auth hardening

@@ -1,6 +1,6 @@
 //! Application routing, typed dispatch, and server integration.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -24,6 +24,7 @@ use crate::cancellation::{CancellationToken, cancel_streaming_response_on_drop};
 #[cfg(feature = "request-decompression")]
 use crate::decompression::RequestDecompressionConfig;
 use crate::error::{ErrorContext, ErrorHook};
+use crate::fallback::{AllowedMethods, FallbackEndpoint, StatusContext, StatusHandler, StatusMeta};
 use crate::fields::RequestFieldSource;
 use crate::layer::{Middleware, NextHttp, RequestContext, RouteInfo};
 use crate::manifest::{
@@ -426,6 +427,9 @@ pub struct App<S> {
     #[cfg(feature = "metrics")]
     metrics: Option<Metrics>,
     error_hook: Option<ErrorHook>,
+    fallback: Option<Arc<dyn FallbackEndpoint<S>>>,
+    method_not_allowed: Option<Arc<dyn FallbackEndpoint<S>>>,
+    status_handlers: BTreeMap<StatusCode, Arc<dyn StatusHandler<S>>>,
 }
 
 impl<S> App<S> {
@@ -449,6 +453,9 @@ impl<S> App<S> {
             #[cfg(feature = "metrics")]
             metrics: None,
             error_hook: None,
+            fallback: None,
+            method_not_allowed: None,
+            status_handlers: BTreeMap::new(),
         }
     }
 
@@ -533,6 +540,55 @@ impl<S> App<S> {
         F: Fn(&ErrorContext) + Send + Sync + 'static,
     {
         self.error_hook = Some(Arc::new(hook));
+        self
+    }
+
+    /// Register a fallback handler for unmatched paths.
+    ///
+    /// The handler receives an owned [`RawRequest`] snapshot, application state,
+    /// and request extensions. It is not part of OpenAPI or generated client
+    /// contracts. App-level middleware wraps fallback responses; group middleware
+    /// does not apply to unmatched paths. Automatic `OPTIONS` and `OPTIONS *`
+    /// responses are not routed through the fallback handler.
+    pub fn fallback<H>(mut self, handler: H) -> Self
+    where
+        S: Send + Sync + 'static,
+        H: RawHandler<S>,
+    {
+        self.fallback = Some(Arc::new(handler));
+        self
+    }
+
+    /// Register a handler for paths matched with an unsupported method.
+    ///
+    /// The computed method list is placed in request extensions as
+    /// [`AllowedMethods`]. The framework overwrites the response `Allow` header
+    /// with the computed list after the handler returns.
+    pub fn method_not_allowed<H>(mut self, handler: H) -> Self
+    where
+        S: Send + Sync + 'static,
+        H: RawHandler<S>,
+    {
+        self.method_not_allowed = Some(Arc::new(handler));
+        self
+    }
+
+    /// Register a handler that can replace responses with one final status.
+    ///
+    /// Status handlers run after middleware, routing, handlers, fallback/405
+    /// handlers, panics, and handler timeouts, but before CORS, compression,
+    /// request-id, metrics, tracing, and the error hook. The request body is not
+    /// part of [`StatusContext`]; request metadata is captured only when at least
+    /// one status handler is registered. A handler returning a different status
+    /// does not trigger another status handler.
+    pub fn with_status_handler<F, Fut>(mut self, status: StatusCode, handler: F) -> Self
+    where
+        S: Send + Sync + 'static,
+        F: Fn(StatusContext<S>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Response> + Send + 'static,
+    {
+        self.status_handlers
+            .insert(status, Arc::new(handler) as Arc<dyn StatusHandler<S>>);
         self
     }
 
@@ -821,6 +877,8 @@ impl<S> App<S> {
             .request_id
             .as_ref()
             .map(|config| config.resolve(&request));
+        let status_meta = (!self.status_handlers.is_empty())
+            .then(|| StatusMeta::capture(&request, request_id.as_deref()));
         let trace = self.tracing.as_ref().map(|_| {
             let started = Instant::now();
             let method = request.method().clone();
@@ -925,6 +983,18 @@ impl<S> App<S> {
                     handler_timeout_response()
                 }
             };
+        if !response.status().is_informational()
+            && let (Some(handler), Some(meta)) = (
+                self.status_handlers.get(&response.status()).cloned(),
+                status_meta,
+            )
+        {
+            let context = StatusContext::from_meta(meta, Arc::clone(&self.state), response);
+            response = match AssertUnwindSafe(handler.call(context)).catch_unwind().await {
+                Ok(response) => response,
+                Err(_panic) => internal_server_error(),
+            };
+        }
         if let Some(plan) = cors_plan {
             plan.apply(&mut response);
         }
@@ -1093,17 +1163,32 @@ impl<S> App<S> {
             }
             RouteMatch::OptionsAutomatic { allowed } => no_content_with_allow(&allowed),
             RouteMatch::MethodNotAllowed { allowed } => {
-                let mut response = problem_response(&ProblemDetails::new(
-                    StatusCode::METHOD_NOT_ALLOWED,
-                    "Method Not Allowed",
-                ));
-                response
-                    .headers_mut()
-                    .append(header::ALLOW, allow_header_value(&allowed));
-                response
+                let allow = allow_header_value(&allowed);
+                if let Some(handler) = &self.method_not_allowed {
+                    let mut extensions = extensions;
+                    extensions.insert(AllowedMethods::new(allowed));
+                    let raw = RawRequest::snapshot(request, path, raw_query, &PathParams::new());
+                    let ctx = RawCtx::new(raw, Arc::clone(&self.state), extensions);
+                    let mut response = handler.call(ctx).await;
+                    response.headers_mut().insert(header::ALLOW, allow);
+                    response
+                } else {
+                    let mut response = problem_response(&ProblemDetails::new(
+                        StatusCode::METHOD_NOT_ALLOWED,
+                        "Method Not Allowed",
+                    ));
+                    response.headers_mut().insert(header::ALLOW, allow);
+                    response
+                }
             }
             RouteMatch::NotFound => {
-                problem_response(&ProblemDetails::new(StatusCode::NOT_FOUND, "Not Found"))
+                if let Some(handler) = &self.fallback {
+                    let raw = RawRequest::snapshot(request, path, raw_query, &PathParams::new());
+                    let ctx = RawCtx::new(raw, Arc::clone(&self.state), extensions);
+                    handler.call(ctx).await
+                } else {
+                    problem_response(&ProblemDetails::new(StatusCode::NOT_FOUND, "Not Found"))
+                }
             }
         }
     }

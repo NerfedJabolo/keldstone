@@ -279,6 +279,41 @@ CORS, compression, request-id, and tracing processing. It runs for every 4xx
 and 5xx response, including validation failures, panic responses, and timeout
 responses. A panic in the hook is caught and ignored.
 
+### Fallback, method-not-allowed, and status handlers
+
+`App::fallback` and `App::method_not_allowed` accept raw handlers for unmatched
+paths and unsupported methods. App-level middleware wraps these responses, and
+the framework preserves the computed `Allow` header on 405 responses. The
+method list is available through the `AllowedMethods` request extension:
+
+```rust
+use rustify::http::StatusCode;
+use rustify::{AllowedMethods, App, RawCtx, Response};
+
+let app = App::new(())
+    .fallback(|_ctx: RawCtx<()>| async move {
+        Response::full(StatusCode::NOT_FOUND, "custom not found")
+    })
+    .method_not_allowed(|ctx: RawCtx<()>| async move {
+        let allowed = ctx
+            .extensions()
+            .get::<AllowedMethods>()
+            .map(|methods| methods.methods().len())
+            .unwrap_or(0);
+        Response::full(StatusCode::METHOD_NOT_ALLOWED, format!("{allowed} methods"))
+    });
+```
+
+`App::with_status_handler(status, handler)` replaces the final response for one
+status. It runs after routing, handlers, fallback handlers, timeouts, and panic
+recovery but before CORS, compression, request IDs, metrics, tracing, and the
+error hook. `StatusContext` exposes request metadata, application state, and the
+owned original response; request bodies are not copied into it. A returned
+status is not handled recursively, and a panic in a status handler becomes a
+500 Problem Details response. If both a fallback and a status handler match the
+same final status, the status handler runs last. Group-scoped fallback handlers
+and status handlers are not provided.
+
 ### Testing
 
 The optional `testing` feature adds `rustify::testing::TestClient` and

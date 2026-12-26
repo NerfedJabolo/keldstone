@@ -75,6 +75,7 @@ pub mod csrf;
 mod decompression;
 pub mod error;
 pub mod extensions;
+pub mod fallback;
 mod fields;
 pub mod form;
 pub mod guard;
@@ -141,6 +142,7 @@ pub use csrf::{Csrf, CsrfToken};
 pub use decompression::RequestDecompressionConfig;
 pub use error::{ErrorContext, ErrorHook};
 pub use extensions::Extensions;
+pub use fallback::{AllowedMethods, StatusContext};
 pub use guard::{Guard, GuardFuture, GuardResult};
 pub use handler::Handler;
 #[cfg(feature = "health")]
@@ -227,14 +229,14 @@ pub mod prelude {
     pub use crate::Metrics;
     #[cfg(feature = "static-files")]
     pub use crate::StaticFiles;
+    pub use crate::{
+        AllowedMethods, App, Bytes, CancellationToken, ClientIp, Created, Ctx, ErrorContext,
+        ForwardedScheme, Group, Html, Input, IntoResponse, Json, JsonSchema, Layer, Middleware,
+        Next, NextHttp, NoContent, ProblemDetails, Redirect, RequestContext, Response, RouteError,
+        ServerConfig, StatusContext, Text, ValidationErrors,
+    };
     #[cfg(feature = "auth")]
     pub use crate::{ApiKey, BasicCredentials, BearerToken};
-    pub use crate::{
-        App, Bytes, CancellationToken, ClientIp, Created, Ctx, ErrorContext, ForwardedScheme,
-        Group, Html, Input, IntoResponse, Json, JsonSchema, Layer, Middleware, Next, NextHttp,
-        NoContent, ProblemDetails, Redirect, RequestContext, Response, RouteError, ServerConfig,
-        Text, ValidationErrors,
-    };
     #[cfg(feature = "cookies")]
     pub use crate::{CookieJar, CookieManager};
     #[cfg(feature = "csrf")]

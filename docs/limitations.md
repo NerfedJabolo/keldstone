@@ -56,7 +56,9 @@ follow-up is covered by
 
 - Group middleware applies only to routes registered after the layer call and
   not to automatic OPTIONS, 404, or 405 responses; app-level middleware covers
-  those cases.
+  those cases. Custom fallback/405 handlers and status handlers are app-wide,
+  not path- or group-scoped; status handlers receive request metadata but not
+  the request body.
 - Input constraints cover numeric `min`/`max`, `String`/`Vec` length, and `in`
   allow-lists by default. `pattern`/`format` (email, UUID, IP) and nested
   `garde` body validation require the `validation` feature.
