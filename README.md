@@ -36,6 +36,10 @@ Phase 0 tooling is in place and smoke-tested, but the gate has not been run on
 a dedicated host; no engine optimization or fallback decision has been made.
 See the [Phase 0 readiness record](benchmarks/results/2026-12-26-performance-phase0-readiness.md).
 
+M6.0 (native TLS/HTTP2 foundation decisions, HTTP/2 requirements draft, and a
+rustls+h2 protocol spike) is complete. Public TLS/HTTP2 transport APIs are not
+exposed yet; M6.1 is next. See the [M6 plan](docs/m6-tls-http2-plan.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -67,7 +71,11 @@ See the [Phase 0 readiness record](benchmarks/results/2026-12-26-performance-pha
 - [ADR 0008: Rust v1 constraints, built-ins, and gate disposition](docs/adr/0008-rust-v1-hardening.md)
 - [ADR 0009: Node adapter handoff and validation boundary](docs/adr/0009-node-adapter-handoff.md) (superseded by ADR 0010)
 - [ADR 0010: Node adapter Node-native HTTP fallback](docs/adr/0010-node-adapter-node-native-fallback.md)
+- [ADR 0011: TLS and HTTP/2 implementation foundations](docs/adr/0011-tls-http2-foundations.md)
+- [ADR 0012: M6 transport API, limits, and compatibility](docs/adr/0012-m6-transport-api-and-limits.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
+- [HTTP/2 requirements matrix (draft)](docs/http2-requirements.md)
+- [M6 TLS/HTTP2 plan](docs/m6-tls-http2-plan.md)
 - [Rust framework guide](docs/framework.md)
 - [Typed TypeScript client guide](docs/client.md)
 - [Node.js adapter guide](docs/node-adapter.md)

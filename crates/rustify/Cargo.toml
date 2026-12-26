@@ -7,6 +7,10 @@ description = "Rust-first backend HTTP framework"
 [lints]
 workspace = true
 
+[features]
+tls = ["rustify-http/tls"]
+http2 = ["rustify-http/http2"]
+
 [dependencies]
 flate2.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

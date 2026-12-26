@@ -21,6 +21,13 @@ pub enum Version {
     Http10,
     /// HTTP/1.1
     Http11,
+    /// HTTP/2.
+    ///
+    /// Present only when the `http2` feature is enabled. This opt-in variant
+    /// is a documented compatibility exception while the default feature set
+    /// remains HTTP/1.1-only.
+    #[cfg(feature = "http2")]
+    Http2,
 }
 
 impl Version {
@@ -29,6 +36,8 @@ impl Version {
         match self {
             Self::Http10 => "HTTP/1.0",
             Self::Http11 => "HTTP/1.1",
+            #[cfg(feature = "http2")]
+            Self::Http2 => "HTTP/2",
         }
     }
 }

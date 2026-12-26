@@ -21,6 +21,8 @@ mod request;
 mod response;
 mod server;
 mod service;
+#[cfg(all(test, feature = "tls", feature = "http2"))]
+mod transport_spike;
 
 pub use config::{Limits, ServerConfig, Timeouts};
 pub use error::{ProtocolError, ProtocolErrorKind};

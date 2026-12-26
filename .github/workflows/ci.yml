@@ -25,6 +25,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: M6 TLS/HTTP2 protocol spike
+        run: |
+          cargo test -p rustify-http --features tls,http2
+          cargo clippy -p rustify-http --all-targets --features tls,http2 -- -D warnings
       - name: Fuzz feature compiles
         run: cargo check -p rustify-http --features fuzz
       - name: Requirements matrix is current
