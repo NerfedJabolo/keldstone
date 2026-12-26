@@ -1496,6 +1496,16 @@ that arrives while the bound is full receives 503 Problem Details. The adapter
 does not queue JavaScript handlers behind a native queue; Node's event loop
 and socket layer provide the surrounding scheduling.
 
+For Rust-style app, group, or route limits, use the middleware helpers:
+`concurrencyLimit({ maxConcurrent, queueTimeoutMs? })` shares permits and
+returns 503 with `Retry-After: 1` when full (optionally waiting briefly for a
+permit), `timeout(ms)` returns 504 and cancels a cooperative cancellation token
+when one is enabled, and `bodyLimit(bytes)` rejects declared oversized lengths
+and buffered bodies with 413. Streaming bodies without `Content-Length` remain
+bounded by their route/body-stream limit. `server.use(...)`, `group.use(...)`,
+and route `middleware: [...]` place these wrappers at the same tiers as their
+Rust counterparts.
+
 ## Performance gate
 
 The gate compares the public adapter's reference JSON workload with the

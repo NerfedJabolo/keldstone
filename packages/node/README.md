@@ -61,8 +61,9 @@ rotation. The `sessions` option adds lazy server-side sessions with an in-memory
 store, sliding TTLs, and signing-key rotation; `csrf` and `flash` build on those
 sessions. `websocket(path, handler, options)` adds HTTP/1.1 WebSocket routes with
 subprotocol selection, permessage-deflate, heartbeats, and idle timeouts. Per-route
-`bodyLimitBytes` and optional cooperative `ctx.cancellation` tokens are available.
-`rateLimit` policies support fixed, sliding-window, and token-bucket accounting
+`bodyLimitBytes` and optional cooperative `ctx.cancellation` tokens are available;
+`concurrencyLimit`, `timeout`, and `bodyLimit` middleware mirror the Rust request
+limits. `rateLimit` policies support fixed, sliding-window, and token-bucket accounting
 with response headers and custom stores. `serveLiveness`, `serveReadiness`, and
 `Health` add readiness endpoints, while `Metrics` records route-template request
 metrics and serves Prometheus text. `ctx.auth` parses Bearer, Basic, and API-key

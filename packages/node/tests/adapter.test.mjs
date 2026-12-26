@@ -30,7 +30,9 @@ import { z } from "zod";
 import WebSocketClient from "ws";
 
 import {
+  bodyLimit,
   ContractError,
+  concurrencyLimit,
   createServer,
   formatRequestTrace,
   Health,
@@ -67,6 +69,7 @@ import {
   stream,
   TestServer,
   text,
+  timeout,
   withHeaders,
   xml,
   yaml,
@@ -3754,6 +3757,121 @@ test("cooperative cancellation tokens observe timeouts and disconnects", { timeo
   } finally {
     await disconnectServer.close();
   }
+});
+
+
+test("request-limit middleware bounds concurrency, timeout, and body size", { timeout: 15_000 }, async () => {
+  let releaseHold;
+  const hold = new Promise((resolve) => {
+    releaseHold = resolve;
+  });
+  let holdStarted;
+  const started = new Promise((resolve) => {
+    holdStarted = resolve;
+  });
+  const server = createServer();
+  server.use(concurrencyLimit({ maxConcurrent: 1 }));
+  server.get("/hold", async () => {
+    holdStarted();
+    await hold;
+    return json({ ok: true });
+  });
+  server.get("/fast", () => json({ fast: true }));
+  await withServer(server, async (base) => {
+    const first = fetch(`${base}/hold`);
+    await started;
+    const denied = await fetch(`${base}/fast`);
+    assert.equal(denied.status, 503);
+    assert.equal(denied.headers.get("retry-after"), "1");
+    assert.equal(
+      (await denied.json()).detail,
+      "request concurrency limit reached",
+    );
+    releaseHold();
+    assert.equal((await first).status, 200);
+    assert.equal((await fetch(`${base}/fast`)).status, 200);
+  });
+
+  let queueRelease;
+  const queuedHold = new Promise((resolve) => {
+    queueRelease = resolve;
+  });
+  let queuedStarted;
+  const queuedStart = new Promise((resolve) => {
+    queuedStarted = resolve;
+  });
+  const queued = createServer();
+  queued.use(
+    concurrencyLimit({ maxConcurrent: 1, queueTimeoutMs: 20 }),
+  );
+  queued.get("/hold", async () => {
+    queuedStarted();
+    await queuedHold;
+    return json({ ok: true });
+  });
+  await withServer(queued, async (base) => {
+    const first = fetch(`${base}/hold`);
+    await queuedStart;
+    const startedAt = performance.now();
+    const denied = await fetch(`${base}/hold`);
+    assert.equal(denied.status, 503);
+    assert.equal((await denied.json()).detail, "request concurrency limit reached");
+    assert.ok(performance.now() - startedAt >= 10);
+    queueRelease();
+    assert.equal((await first).status, 200);
+  });
+
+  let timedOut = false;
+  const timed = createServer({ cancellation: true });
+  timed.get("/slow", {
+    middleware: [timeout(30)],
+    handler: async (ctx) => {
+      await ctx.cancellation?.cancelled();
+      timedOut = true;
+      return json({ ok: true });
+    },
+  });
+  await withServer(timed, async (base) => {
+    const response = await fetch(`${base}/slow`);
+    assert.equal(response.status, 504);
+    assert.equal(
+      (await response.json()).detail,
+      "request exceeded its configured timeout",
+    );
+    for (let attempt = 0; attempt < 50 && !timedOut; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(timedOut, true);
+  });
+
+  const limited = createServer();
+  limited.use(bodyLimit(4));
+  limited.post(
+    "/echo",
+    {
+      body: z.any(),
+      handler: (ctx) => json({ length: ctx.body.length }),
+    },
+  );
+  await withServer(limited, async (base) => {
+    let response = await fetch(`${base}/echo`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "four",
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { length: 4 });
+    response = await fetch(`${base}/echo`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "more!",
+    });
+    assert.equal(response.status, 413);
+    assert.equal(
+      (await response.json()).detail,
+      "request body exceeds the configured limit",
+    );
+  });
 });
 
 test("rate limits enforce windows, key headers, and response headers", { timeout: 15_000 }, async () => {

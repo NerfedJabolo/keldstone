@@ -257,7 +257,7 @@ row lands in the first commit of that release.
 | CORS | Yes | 0.3 | Both |
 | Security headers | Yes | 0.3 | Both |
 | Trusted proxies and `Forwarded` handling | Yes | 0.3 | Both |
-| Request limits: concurrency, timeout, body | Partial | 0.3 | Both |
+| Request limits: concurrency, timeout, body | Yes (server and middleware limits with queue timeout, cancellation, and body caps) | 0.3 | Both |
 | Static files, ranges, `If-Range`, directory listings | Yes | 0.3 | Both |
 | Cookies, signed cookies, private cookies | Yes | 0.3 | Both |
 | Sessions, memory store, sliding TTL, key rotation | Yes | 0.3 | Both |
