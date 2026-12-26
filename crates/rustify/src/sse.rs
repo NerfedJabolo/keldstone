@@ -3,6 +3,7 @@
 //! Enable the `sse` feature. `Sse` implements `IntoResponse` over any stream of
 //! `io::Result<SseEvent>` and supports optional comment keep-alives.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io;
 use std::pin::Pin;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::Stream;
 use futures_util::stream::{self, StreamExt};
+use http::HeaderMap;
 use http::StatusCode;
 use http::header::{self, HeaderName, HeaderValue};
 
@@ -50,6 +52,11 @@ impl SseEvent {
         self
     }
 
+    /// Borrow the event id, when one was assigned or supplied.
+    pub fn event_id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
     /// Set the client reconnect delay.
     pub fn retry(mut self, delay: Duration) -> Self {
         self.retry_ms = Some(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
@@ -80,6 +87,98 @@ impl SseEvent {
 
 fn single_line(value: &str) -> String {
     value.replace(['\r', '\n'], " ")
+}
+
+/// Parse a `Last-Event-ID` request header.
+pub fn last_event_id(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get("last-event-id")?;
+    let value = value.to_str().ok()?.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+/// A replay cursor could not be satisfied because its event was evicted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SseReplayError {
+    /// The cursor is older than the retained event window.
+    Gap,
+}
+
+impl std::fmt::Display for SseReplayError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the Last-Event-ID cursor is outside the replay window")
+    }
+}
+
+impl std::error::Error for SseReplayError {}
+
+/// A bounded in-memory log for SSE `Last-Event-ID` replay.
+#[derive(Debug)]
+pub struct SseEventLog {
+    capacity: usize,
+    events: VecDeque<SseEvent>,
+    next_id: u64,
+}
+
+impl SseEventLog {
+    /// Create a log retaining at most `max_events` recent events.
+    pub fn new(max_events: usize) -> Self {
+        Self {
+            capacity: max_events.max(1),
+            events: VecDeque::new(),
+            next_id: 1,
+        }
+    }
+
+    /// Retain one event, assigning an id when it has none.
+    ///
+    /// Returns the event with its final id so the caller can also send it to
+    /// the live stream.
+    pub fn push(&mut self, mut event: SseEvent) -> SseEvent {
+        if event.id.is_none() {
+            loop {
+                let id = self.next_id.to_string();
+                self.next_id = self.next_id.saturating_add(1);
+                if !self
+                    .events
+                    .iter()
+                    .any(|existing| existing.id.as_deref() == Some(id.as_str()))
+                {
+                    event.id = Some(id);
+                    break;
+                }
+            }
+        }
+        if self.events.len() >= self.capacity {
+            self.events.pop_front();
+        }
+        self.events.push_back(event.clone());
+        event
+    }
+
+    /// Replay retained events after a `Last-Event-ID` cursor.
+    pub fn since(&self, cursor: Option<&str>) -> Result<Vec<SseEvent>, SseReplayError> {
+        let Some(cursor) = cursor.filter(|cursor| !cursor.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let Some(position) = self
+            .events
+            .iter()
+            .position(|event| event.id.as_deref() == Some(cursor))
+        else {
+            return Err(SseReplayError::Gap);
+        };
+        Ok(self.events.iter().skip(position + 1).cloned().collect())
+    }
+
+    /// Number of retained events.
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    /// Whether no events are retained.
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
 }
 
 type EventStream = Pin<Box<dyn Stream<Item = io::Result<SseEvent>> + Send>>;

@@ -6,7 +6,9 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
+use forwarded_header_value::{ForwardedHeaderValue, Protocol};
 use http::header::{HeaderName, HeaderValue, InvalidHeaderValue};
+use ipnet::IpNet;
 use rustify_http::{RequestHeaders, Scheme};
 
 use crate::{ClientIp, ForwardedScheme, Middleware, NextHttp, RequestContext, ResponseFuture};
@@ -170,6 +172,7 @@ where
 #[derive(Clone, Debug)]
 pub struct TrustedProxies {
     trusted: HashSet<IpAddr>,
+    networks: Vec<IpNet>,
 }
 
 impl TrustedProxies {
@@ -180,6 +183,7 @@ impl TrustedProxies {
     {
         Self {
             trusted: trusted.into_iter().collect(),
+            networks: Vec::new(),
         }
     }
 
@@ -189,6 +193,28 @@ impl TrustedProxies {
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             IpAddr::V6(Ipv6Addr::LOCALHOST),
         ])
+    }
+
+    /// Trust an IPv4 or IPv6 network.
+    pub fn cidr(mut self, network: IpNet) -> Self {
+        if !self.networks.contains(&network) {
+            self.networks.push(network);
+        }
+        self
+    }
+
+    /// Parse and trust one CIDR network.
+    pub fn parse_cidr(mut self, network: &str) -> Result<Self, ipnet::AddrParseError> {
+        self.networks.push(network.parse()?);
+        Ok(self)
+    }
+
+    fn trusts(&self, address: IpAddr) -> bool {
+        self.trusted.contains(&address)
+            || self
+                .networks
+                .iter()
+                .any(|network| network.contains(&address))
     }
 }
 
@@ -202,21 +228,92 @@ where
         next: NextHttp<'a, S>,
     ) -> ResponseFuture<'a> {
         let peer = ctx.peer_addr().map(|address| address.ip());
-        if peer.is_some_and(|peer| self.trusted.contains(&peer)) {
-            if let Some(client) = client_from_forwarded_for(ctx.headers(), &self.trusted) {
-                ctx.extensions_mut().insert(ClientIp(client));
-            }
-            if let Some(scheme) = scheme_from_forwarded_proto(ctx.headers()) {
-                ctx.extensions_mut().insert(ForwardedScheme(scheme));
+        if let Some(peer) = peer
+            && self.trusts(peer)
+        {
+            match forwarded_headers(ctx.headers(), self) {
+                ForwardedResolution::Valid { client, scheme } => {
+                    if let Some(client) = client {
+                        ctx.extensions_mut().insert(ClientIp(client));
+                    }
+                    if let Some(scheme) = scheme {
+                        ctx.extensions_mut().insert(ForwardedScheme(scheme));
+                    }
+                }
+                ForwardedResolution::Invalid => {}
+                ForwardedResolution::Absent => {
+                    if let Some(client) = client_from_forwarded_for(ctx.headers(), self) {
+                        ctx.extensions_mut().insert(ClientIp(client));
+                    }
+                    if let Some(scheme) = scheme_from_forwarded_proto(ctx.headers()) {
+                        ctx.extensions_mut().insert(ForwardedScheme(scheme));
+                    }
+                }
             }
         }
         next.run(ctx)
     }
 }
 
+enum ForwardedResolution {
+    Absent,
+    Valid {
+        client: Option<IpAddr>,
+        scheme: Option<Scheme>,
+    },
+    Invalid,
+}
+
+fn forwarded_headers(headers: RequestHeaders<'_>, proxies: &TrustedProxies) -> ForwardedResolution {
+    let mut values = Vec::new();
+    for header in headers
+        .iter()
+        .filter(|header| header.name_eq_ignore_ascii_case("forwarded"))
+    {
+        let Ok(text) = std::str::from_utf8(header.value) else {
+            return ForwardedResolution::Invalid;
+        };
+        values.push(text);
+    }
+    if values.is_empty() {
+        return ForwardedResolution::Absent;
+    }
+    let combined = values.join(", ");
+    let Ok(forwarded) = ForwardedHeaderValue::from_forwarded(&combined) else {
+        return ForwardedResolution::Invalid;
+    };
+    let mut chain = Vec::new();
+    let mut scheme = None;
+    for stanza in forwarded.iter() {
+        let Some(identifier) = &stanza.forwarded_for else {
+            return ForwardedResolution::Invalid;
+        };
+        let Some(address) = identifier.ip() else {
+            return ForwardedResolution::Invalid;
+        };
+        chain.push(address);
+        if scheme.is_none() {
+            scheme = stanza.forwarded_proto.map(|protocol| match protocol {
+                Protocol::Http => Scheme::Http,
+                Protocol::Https => Scheme::Https,
+            });
+        }
+    }
+    if chain.is_empty() {
+        return ForwardedResolution::Invalid;
+    }
+    let client = chain
+        .iter()
+        .rev()
+        .find(|address| !proxies.trusts(**address))
+        .copied()
+        .or_else(|| chain.first().copied());
+    ForwardedResolution::Valid { client, scheme }
+}
+
 fn client_from_forwarded_for(
     headers: RequestHeaders<'_>,
-    trusted: &HashSet<IpAddr>,
+    trusted: &TrustedProxies,
 ) -> Option<IpAddr> {
     let mut chain = Vec::new();
     for header in headers.iter() {
@@ -239,7 +336,7 @@ fn client_from_forwarded_for(
         chain
             .iter()
             .rev()
-            .find(|address| !trusted.contains(address))
+            .find(|address| !trusted.trusts(**address))
             .copied()
             .unwrap_or(chain[0]),
     )

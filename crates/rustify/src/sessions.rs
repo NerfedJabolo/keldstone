@@ -285,8 +285,10 @@ impl Session {
 pub struct Sessions {
     store: Arc<dyn SessionStore>,
     key: Key,
+    previous_keys: Vec<Key>,
     cookie_name: String,
     ttl: Duration,
+    sliding: bool,
     secure: bool,
     http_only: bool,
     same_site: SameSite,
@@ -300,8 +302,10 @@ impl Sessions {
         Self {
             store: Arc::new(store),
             key,
+            previous_keys: Vec::new(),
             cookie_name: DEFAULT_SESSION_COOKIE.to_owned(),
             ttl: DEFAULT_SESSION_TTL,
+            sliding: false,
             secure: true,
             http_only: true,
             same_site: SameSite::Lax,
@@ -319,6 +323,21 @@ impl Sessions {
     /// Set the absolute session lifetime.
     pub fn ttl(mut self, ttl: Duration) -> Self {
         self.ttl = ttl;
+        self
+    }
+
+    /// Extend expiry and reissue the cookie on authenticated requests.
+    pub fn sliding(mut self, sliding: bool) -> Self {
+        self.sliding = sliding;
+        self
+    }
+
+    /// Accept a previous signing key for verification.
+    ///
+    /// Cookies verified with an old key are re-signed with the current key.
+    /// The current key is always tried first.
+    pub fn previous_key(mut self, key: Key) -> Self {
+        self.previous_keys.push(key);
         self
     }
 
@@ -401,10 +420,18 @@ where
     ) -> ResponseFuture<'a> {
         Box::pin(async move {
             let raw_jar = request_cookie_jar(ctx.headers());
-            let incoming_id = raw_jar
-                .signed(&self.key)
-                .get(&self.cookie_name)
-                .map(|cookie| cookie.value().to_owned());
+            let mut incoming_id = None;
+            let mut matched_previous_key = false;
+            for (index, key) in std::iter::once(&self.key)
+                .chain(self.previous_keys.iter())
+                .enumerate()
+            {
+                if let Some(cookie) = raw_jar.signed(key).get(&self.cookie_name) {
+                    incoming_id = Some(cookie.value().to_owned());
+                    matched_previous_key = index > 0;
+                    break;
+                }
+            }
             let record = match &incoming_id {
                 Some(id) => match self.store.load(id).await {
                     Ok(record) => record,
@@ -412,15 +439,15 @@ where
                 },
                 None => None,
             };
-            let (id, data) = match (incoming_id, record) {
+            let (id, data, existing) = match (incoming_id, record) {
                 (Some(id), Some(record)) if record.expires_at > SystemTime::now() => {
-                    (id, record.data)
+                    (id, record.data, true)
                 }
                 (Some(id), Some(_)) => {
                     let _ = self.store.delete(&id).await;
-                    (Uuid::new_v4().to_string(), Map::new())
+                    (Uuid::new_v4().to_string(), Map::new(), false)
                 }
-                _ => (Uuid::new_v4().to_string(), Map::new()),
+                _ => (Uuid::new_v4().to_string(), Map::new(), false),
             };
             let session = Session::new(id, data);
             ctx.extensions_mut().insert(session.clone());
@@ -440,6 +467,17 @@ where
                 };
                 if self.store.save(&id, record).await.is_err() {
                     return crate::response::internal_server_error();
+                }
+                self.append_session_cookie(&mut response, &id);
+            } else if existing && (self.sliding || matched_previous_key) {
+                if self.sliding {
+                    let record = SessionRecord {
+                        data,
+                        expires_at: SystemTime::now() + self.ttl,
+                    };
+                    if self.store.save(&id, record).await.is_err() {
+                        return crate::response::internal_server_error();
+                    }
                 }
                 self.append_session_cookie(&mut response, &id);
             }

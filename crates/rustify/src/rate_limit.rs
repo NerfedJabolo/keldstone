@@ -24,6 +24,7 @@ const RATE_LIMIT_RESET: HeaderName = HeaderName::from_static("ratelimit-reset");
 pub struct RateLimit {
     limit: u32,
     window: Duration,
+    algorithm: RateLimitAlgorithm,
     key_header: Option<HeaderName>,
     backend: RateLimitBackend,
 }
@@ -42,8 +43,36 @@ struct RateLimitState {
 }
 
 struct Bucket {
-    window_start: Instant,
-    count: u32,
+    last_seen: Instant,
+    state: BucketState,
+}
+
+enum BucketState {
+    Fixed {
+        window_start: Instant,
+        count: u32,
+    },
+    Sliding {
+        window_start: Instant,
+        current: u32,
+        previous: u32,
+    },
+    Token {
+        tokens: f64,
+        last_refill: Instant,
+    },
+}
+
+/// Rate-limit accounting algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RateLimitAlgorithm {
+    /// Fixed window, the historical default.
+    #[default]
+    FixedWindow,
+    /// Weighted counter across the current and previous window.
+    SlidingWindowCounter,
+    /// Token bucket with capacity equal to the limit and full refill per window.
+    TokenBucket,
 }
 
 /// One rate-limit decision.
@@ -61,6 +90,16 @@ pub struct RateLimitDecision {
 #[derive(Debug, Clone)]
 pub struct RateLimitStoreError {
     message: String,
+    kind: RateLimitStoreErrorKind,
+}
+
+/// Error category for a rate-limit store failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateLimitStoreErrorKind {
+    /// The store is unavailable or had an I/O failure.
+    Unavailable,
+    /// The store does not implement the requested algorithm.
+    Unsupported,
 }
 
 impl RateLimitStoreError {
@@ -68,7 +107,21 @@ impl RateLimitStoreError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            kind: RateLimitStoreErrorKind::Unavailable,
         }
+    }
+
+    /// Create an unsupported-algorithm error.
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: RateLimitStoreErrorKind::Unsupported,
+        }
+    }
+
+    /// The failure category.
+    pub fn kind(&self) -> RateLimitStoreErrorKind {
+        self.kind
     }
 }
 
@@ -89,6 +142,27 @@ pub trait RateLimitStore: Send + Sync + 'static {
     /// Record and decide one request for `key`.
     fn decide<'a>(&'a self, key: &'a str, limit: u32, window: Duration)
     -> RateLimitStoreFuture<'a>;
+
+    /// Record and decide using a specific algorithm.
+    ///
+    /// Implementations that only support fixed windows can omit this method;
+    /// all other algorithms return an unsupported error.
+    fn decide_with<'a>(
+        &'a self,
+        key: &'a str,
+        algorithm: RateLimitAlgorithm,
+        limit: u32,
+        window: Duration,
+    ) -> RateLimitStoreFuture<'a> {
+        match algorithm {
+            RateLimitAlgorithm::FixedWindow => self.decide(key, limit, window),
+            _ => Box::pin(async {
+                Err(RateLimitStoreError::unsupported(
+                    "rate-limit store does not support this algorithm",
+                ))
+            }),
+        }
+    }
 }
 
 impl<T: RateLimitStore + ?Sized> RateLimitStore for Arc<T> {
@@ -100,6 +174,16 @@ impl<T: RateLimitStore + ?Sized> RateLimitStore for Arc<T> {
     ) -> RateLimitStoreFuture<'a> {
         (**self).decide(key, limit, window)
     }
+
+    fn decide_with<'a>(
+        &'a self,
+        key: &'a str,
+        algorithm: RateLimitAlgorithm,
+        limit: u32,
+        window: Duration,
+    ) -> RateLimitStoreFuture<'a> {
+        (**self).decide_with(key, algorithm, limit, window)
+    }
 }
 
 impl RateLimit {
@@ -108,6 +192,7 @@ impl RateLimit {
         Self {
             limit,
             window: window.max(Duration::from_millis(1)),
+            algorithm: RateLimitAlgorithm::FixedWindow,
             key_header: None,
             backend: RateLimitBackend::Memory {
                 state: Arc::new(Mutex::new(RateLimitState {
@@ -116,6 +201,22 @@ impl RateLimit {
                 max_entries: 4096,
             },
         }
+    }
+
+    /// Select the rate-limit algorithm.
+    pub fn algorithm(mut self, algorithm: RateLimitAlgorithm) -> Self {
+        self.algorithm = algorithm;
+        self
+    }
+
+    /// Use a sliding-window counter.
+    pub fn sliding_window(limit: u32, window: Duration) -> Self {
+        Self::new(limit, window).algorithm(RateLimitAlgorithm::SlidingWindowCounter)
+    }
+
+    /// Use a token bucket.
+    pub fn token_bucket(limit: u32, window: Duration) -> Self {
+        Self::new(limit, window).algorithm(RateLimitAlgorithm::TokenBucket)
     }
 
     /// Use a request header as the key before falling back to client IP.
@@ -160,11 +261,24 @@ where
                     let Ok(mut state) = state.lock() else {
                         return next.run(ctx).await;
                     };
-                    state.decide(key, self.limit, self.window, *max_entries, Instant::now())
+                    state.decide(
+                        key,
+                        self.limit,
+                        self.window,
+                        *max_entries,
+                        Instant::now(),
+                        self.algorithm,
+                    )
                 }
                 RateLimitBackend::Custom(store) => {
-                    match store.decide(&key, self.limit, self.window).await {
+                    match store
+                        .decide_with(&key, self.algorithm, self.limit, self.window)
+                        .await
+                    {
                         Ok(decision) => decision,
+                        Err(error) if error.kind() == RateLimitStoreErrorKind::Unsupported => {
+                            return crate::response::internal_server_error();
+                        }
                         Err(_) => return next.run(ctx).await,
                     }
                 }
@@ -209,40 +323,164 @@ impl RateLimitState {
         window: Duration,
         max_entries: usize,
         now: Instant,
+        algorithm: RateLimitAlgorithm,
     ) -> RateLimitDecision {
+        if let Some(bucket) = self.buckets.get(&key)
+            && !matches_algorithm(bucket, algorithm)
+        {
+            self.buckets.remove(&key);
+        }
         if !self.buckets.contains_key(&key) && self.buckets.len() >= max_entries {
             self.buckets
-                .retain(|_, bucket| now.duration_since(bucket.window_start) < window);
+                .retain(|_, bucket| now.duration_since(bucket.last_seen) < window);
             if self.buckets.len() >= max_entries
                 && let Some(oldest) = self
                     .buckets
                     .iter()
-                    .min_by_key(|(_, bucket)| bucket.window_start)
+                    .min_by_key(|(_, bucket)| bucket.last_seen)
                     .map(|(key, _)| key.clone())
             {
                 self.buckets.remove(&oldest);
             }
         }
         let bucket = self.buckets.entry(key).or_insert_with(|| Bucket {
-            window_start: now,
-            count: 0,
+            last_seen: now,
+            state: new_bucket_state(algorithm, now, limit),
         });
-        if now.duration_since(bucket.window_start) >= window {
-            bucket.window_start = now;
-            bucket.count = 0;
-        }
-        bucket.count = bucket.count.saturating_add(1);
-        let allowed = bucket.count <= limit;
-        let remaining = limit.saturating_sub(bucket.count);
-        let elapsed = now.duration_since(bucket.window_start);
-        let reset = window.saturating_sub(elapsed);
-        let reset_seconds = ((reset.as_millis() as u64).saturating_add(999) / 1000).max(1);
-        RateLimitDecision {
-            allowed,
-            remaining,
-            reset_seconds,
+        bucket.last_seen = now;
+        match (algorithm, &mut bucket.state) {
+            (
+                RateLimitAlgorithm::FixedWindow,
+                BucketState::Fixed {
+                    window_start,
+                    count,
+                },
+            ) => {
+                if now.duration_since(*window_start) >= window {
+                    *window_start = now;
+                    *count = 0;
+                }
+                *count = count.saturating_add(1);
+                let allowed = *count <= limit;
+                let remaining = limit.saturating_sub(*count);
+                let elapsed = now.duration_since(*window_start);
+                RateLimitDecision {
+                    allowed,
+                    remaining,
+                    reset_seconds: ceil_seconds(window.saturating_sub(elapsed)),
+                }
+            }
+            (
+                RateLimitAlgorithm::SlidingWindowCounter,
+                BucketState::Sliding {
+                    window_start,
+                    current,
+                    previous,
+                },
+            ) => {
+                let mut elapsed = now.duration_since(*window_start);
+                if elapsed >= window {
+                    let windows = elapsed.as_nanos() / window.as_nanos().max(1);
+                    *previous = if windows == 1 { *current } else { 0 };
+                    *current = 0;
+                    let shifted = u32::try_from(windows)
+                        .ok()
+                        .and_then(|windows| window.checked_mul(windows))
+                        .and_then(|shift| window_start.checked_add(shift));
+                    *window_start = shifted.unwrap_or(now);
+                    elapsed = now.duration_since(*window_start);
+                }
+                let weight = 1.0 - elapsed.as_secs_f64() / window.as_secs_f64();
+                let estimated_before = f64::from(*previous) * weight + f64::from(*current);
+                let allowed = estimated_before + 1.0 <= f64::from(limit) + f64::EPSILON;
+                if allowed {
+                    *current = current.saturating_add(1);
+                }
+                let estimated_after = f64::from(*previous) * weight + f64::from(*current);
+                let remaining = (f64::from(limit) - estimated_after)
+                    .floor()
+                    .max(0.0)
+                    .min(f64::from(limit)) as u32;
+                RateLimitDecision {
+                    allowed,
+                    remaining,
+                    reset_seconds: ceil_seconds(window.saturating_sub(elapsed)),
+                }
+            }
+            (
+                RateLimitAlgorithm::TokenBucket,
+                BucketState::Token {
+                    tokens,
+                    last_refill,
+                },
+            ) => {
+                let capacity = f64::from(limit);
+                let rate = if limit == 0 {
+                    0.0
+                } else {
+                    capacity / window.as_secs_f64()
+                };
+                let elapsed = now.duration_since(*last_refill).as_secs_f64();
+                *tokens = (*tokens + elapsed * rate).min(capacity);
+                *last_refill = now;
+                let allowed = *tokens >= 1.0;
+                if allowed {
+                    *tokens -= 1.0;
+                }
+                let remaining = tokens.floor().max(0.0).min(capacity) as u32;
+                let reset = if rate > 0.0 {
+                    ((capacity - *tokens).max(0.0) / rate).max(0.0)
+                } else {
+                    window.as_secs_f64()
+                };
+                RateLimitDecision {
+                    allowed,
+                    remaining,
+                    reset_seconds: (reset.ceil() as u64).max(1),
+                }
+            }
+            _ => RateLimitDecision {
+                allowed: false,
+                remaining: 0,
+                reset_seconds: ceil_seconds(window),
+            },
         }
     }
+}
+
+fn new_bucket_state(algorithm: RateLimitAlgorithm, now: Instant, limit: u32) -> BucketState {
+    match algorithm {
+        RateLimitAlgorithm::FixedWindow => BucketState::Fixed {
+            window_start: now,
+            count: 0,
+        },
+        RateLimitAlgorithm::SlidingWindowCounter => BucketState::Sliding {
+            window_start: now,
+            current: 0,
+            previous: 0,
+        },
+        RateLimitAlgorithm::TokenBucket => BucketState::Token {
+            tokens: f64::from(limit),
+            last_refill: now,
+        },
+    }
+}
+
+fn matches_algorithm(bucket: &Bucket, algorithm: RateLimitAlgorithm) -> bool {
+    matches!(
+        (&bucket.state, algorithm),
+        (BucketState::Fixed { .. }, RateLimitAlgorithm::FixedWindow)
+            | (
+                BucketState::Sliding { .. },
+                RateLimitAlgorithm::SlidingWindowCounter
+            )
+            | (BucketState::Token { .. }, RateLimitAlgorithm::TokenBucket)
+    )
+}
+
+fn ceil_seconds(duration: Duration) -> u64 {
+    let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+    ((millis.saturating_add(999)) / 1000).max(1)
 }
 
 fn request_key<S>(ctx: &RequestContext<'_, S>, key_header: Option<&HeaderName>) -> String {
@@ -271,5 +509,156 @@ fn apply_headers(response: &mut crate::Response, limit: u32, remaining: u32, res
     }
     if let Ok(value) = HeaderValue::from_str(&reset_seconds.to_string()) {
         response.headers_mut().insert(RATE_LIMIT_RESET, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_window_resets_after_the_window() {
+        let now = Instant::now();
+        let mut state = RateLimitState {
+            buckets: HashMap::new(),
+        };
+        let first = state.decide(
+            "k".to_owned(),
+            2,
+            Duration::from_secs(10),
+            16,
+            now,
+            RateLimitAlgorithm::FixedWindow,
+        );
+        let second = state.decide(
+            "k".to_owned(),
+            2,
+            Duration::from_secs(10),
+            16,
+            now,
+            RateLimitAlgorithm::FixedWindow,
+        );
+        let third = state.decide(
+            "k".to_owned(),
+            2,
+            Duration::from_secs(10),
+            16,
+            now,
+            RateLimitAlgorithm::FixedWindow,
+        );
+        assert!(first.allowed && second.allowed && !third.allowed);
+        let after = state.decide(
+            "k".to_owned(),
+            2,
+            Duration::from_secs(10),
+            16,
+            now + Duration::from_secs(10),
+            RateLimitAlgorithm::FixedWindow,
+        );
+        assert!(after.allowed);
+        assert_eq!(after.remaining, 1);
+    }
+
+    #[test]
+    fn sliding_window_counter_accounts_for_the_previous_window() {
+        let now = Instant::now();
+        let mut state = RateLimitState {
+            buckets: HashMap::new(),
+        };
+        for _ in 0..3 {
+            let decision = state.decide(
+                "k".to_owned(),
+                3,
+                Duration::from_secs(10),
+                16,
+                now,
+                RateLimitAlgorithm::SlidingWindowCounter,
+            );
+            assert!(decision.allowed);
+        }
+        let denied = state.decide(
+            "k".to_owned(),
+            3,
+            Duration::from_secs(10),
+            16,
+            now,
+            RateLimitAlgorithm::SlidingWindowCounter,
+        );
+        assert!(!denied.allowed);
+
+        let halfway = state.decide(
+            "k".to_owned(),
+            3,
+            Duration::from_secs(10),
+            16,
+            now + Duration::from_secs(5),
+            RateLimitAlgorithm::SlidingWindowCounter,
+        );
+        assert!(!halfway.allowed);
+
+        let after_previous_window_decay = state.decide(
+            "k".to_owned(),
+            3,
+            Duration::from_secs(10),
+            16,
+            now + Duration::from_secs(15),
+            RateLimitAlgorithm::SlidingWindowCounter,
+        );
+        assert!(after_previous_window_decay.allowed);
+    }
+
+    #[test]
+    fn token_bucket_refills_at_the_configured_rate() {
+        let now = Instant::now();
+        let mut state = RateLimitState {
+            buckets: HashMap::new(),
+        };
+        for _ in 0..2 {
+            assert!(
+                state
+                    .decide(
+                        "k".to_owned(),
+                        2,
+                        Duration::from_secs(10),
+                        16,
+                        now,
+                        RateLimitAlgorithm::TokenBucket,
+                    )
+                    .allowed
+            );
+        }
+        assert!(
+            !state
+                .decide(
+                    "k".to_owned(),
+                    2,
+                    Duration::from_secs(10),
+                    16,
+                    now,
+                    RateLimitAlgorithm::TokenBucket,
+                )
+                .allowed
+        );
+        let refilled = state.decide(
+            "k".to_owned(),
+            2,
+            Duration::from_secs(10),
+            16,
+            now + Duration::from_secs(5),
+            RateLimitAlgorithm::TokenBucket,
+        );
+        assert!(refilled.allowed);
+        assert!(
+            !state
+                .decide(
+                    "k".to_owned(),
+                    2,
+                    Duration::from_secs(10),
+                    16,
+                    now + Duration::from_secs(5),
+                    RateLimitAlgorithm::TokenBucket,
+                )
+                .allowed
+        );
     }
 }

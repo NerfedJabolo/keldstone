@@ -23,7 +23,7 @@ cookies = ["cookie/signed"]
 sessions = ["cookies"]
 csrf = ["sessions", "dep:subtle"]
 auth = ["dep:base64"]
-security = []
+security = ["dep:ipnet", "dep:forwarded-header-value"]
 rate-limit = []
 sse = ["dep:bytes"]
 openapi = []
@@ -66,10 +66,12 @@ bytes = { workspace = true, optional = true }
 cookie.workspace = true
 flate2.workspace = true
 form_urlencoded = { workspace = true, optional = true }
+forwarded-header-value = { workspace = true, optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 garde = { workspace = true, optional = true }
 http.workspace = true
 httpdate = { workspace = true, optional = true }
+ipnet = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
 multer = { version = "3", optional = true }
 opentelemetry = { version = "0.31", optional = true }

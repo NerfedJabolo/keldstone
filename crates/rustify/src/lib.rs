@@ -156,7 +156,8 @@ pub use multipart::{
 pub use openapi::{OpenApi, OpenApiDocs, OpenApiError, OpenApiInfo};
 #[cfg(feature = "rate-limit")]
 pub use rate_limit::{
-    RateLimit, RateLimitDecision, RateLimitStore, RateLimitStoreError, RateLimitStoreFuture,
+    RateLimit, RateLimitAlgorithm, RateLimitDecision, RateLimitStore, RateLimitStoreError,
+    RateLimitStoreErrorKind, RateLimitStoreFuture,
 };
 pub use raw::{RawCtx, RawHandler, RawRequest};
 pub use response::{Bytes, Created, Html, IntoResponse, Json, NoContent, Redirect, Text};
@@ -189,6 +190,8 @@ pub use sessions::{
 };
 #[cfg(feature = "sse")]
 pub use sse::{Sse, SseEvent};
+#[cfg(feature = "sse")]
+pub use sse::{SseEventLog, SseReplayError, last_event_id};
 #[cfg(feature = "static-files")]
 pub use static_files::{StaticFileError, StaticFiles};
 #[cfg(feature = "websocket")]
