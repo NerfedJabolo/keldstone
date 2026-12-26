@@ -17,6 +17,10 @@
 //! Prometheus metrics, health/readiness helpers, and an OpenTelemetry bridge,
 //! plus additive manifest v2 metadata.
 //!
+//! Post-M6 Wave 4 adds opt-in streaming request bodies and gzip streaming
+//! compression, optional multipart uploads with bounded spooling, optional
+//! HTTP/1.1/TLS WebSocket upgrades, and cooperative cancellation tokens.
+//!
 //! # Example
 //!
 //! ```no_run
@@ -50,6 +54,7 @@ extern crate self as rustify;
 pub mod app;
 #[cfg(feature = "auth")]
 pub mod auth;
+pub mod cancellation;
 pub mod client;
 pub mod context;
 mod contract;
@@ -69,6 +74,8 @@ pub mod manifest;
 #[cfg(feature = "metrics")]
 pub mod metrics;
 pub mod middleware;
+#[cfg(feature = "multipart")]
+pub mod multipart;
 #[cfg(feature = "openapi")]
 pub mod openapi;
 #[cfg(feature = "rate-limit")]
@@ -89,6 +96,8 @@ pub mod static_files;
 pub mod testing;
 #[cfg(feature = "validation")]
 pub mod validation;
+#[cfg(feature = "websocket")]
+pub mod websocket;
 
 pub use app::{
     App, DEFAULT_HANDLER_TIMEOUT, Group, RouteBuilder, RouteError, RouteMetadata,
@@ -96,6 +105,7 @@ pub use app::{
 };
 #[cfg(feature = "auth")]
 pub use auth::{ApiKey, BasicCredentials, BearerToken};
+pub use cancellation::CancellationToken;
 pub use client::{ClientIp, ForwardedScheme};
 pub use context::Ctx;
 #[cfg(feature = "cookies")]
@@ -118,6 +128,10 @@ pub use manifest::{
 #[cfg(feature = "metrics")]
 pub use metrics::Metrics;
 pub use middleware::{CompressionConfig, CorsConfig, RequestId, RequestIdConfig, TracingConfig};
+#[cfg(feature = "multipart")]
+pub use multipart::{
+    MultipartError, MultipartField, MultipartForm, MultipartLimits, Upload, UploadData,
+};
 #[cfg(feature = "openapi")]
 pub use openapi::{OpenApi, OpenApiDocs, OpenApiError, OpenApiInfo};
 #[cfg(feature = "rate-limit")]
@@ -137,8 +151,9 @@ pub use rustify_http::Http2Config;
 #[cfg(feature = "tls")]
 pub use rustify_http::TlsConfig;
 pub use rustify_http::{
-    Limits, RequestHeaders, Response, ResponseBody, ResponseHeaders, ResponseStream, Scheme,
-    ServerConfig, Timeouts, TransportConfig, Version,
+    Limits, Request, RequestBody, RequestBodyError, RequestHeaders, Response, ResponseBody,
+    ResponseHeaders, ResponseStream, Scheme, ServerConfig, Timeouts, TransportConfig, Upgrade,
+    UpgradedIo, UpgradedStream, Version,
 };
 pub use schema::{JsonSchema, document_for};
 #[cfg(feature = "security")]
@@ -152,6 +167,8 @@ pub use sessions::{
 pub use sse::{Sse, SseEvent};
 #[cfg(feature = "static-files")]
 pub use static_files::{StaticFileError, StaticFiles};
+#[cfg(feature = "websocket")]
+pub use websocket::{Message, WebSocket, WebSocketConfig, WebSocketError};
 
 /// Commonly used Rustify types for route modules and applications.
 pub mod prelude {
@@ -164,10 +181,10 @@ pub mod prelude {
     #[cfg(feature = "auth")]
     pub use crate::{ApiKey, BasicCredentials, BearerToken};
     pub use crate::{
-        App, Bytes, ClientIp, Created, Ctx, ErrorContext, ForwardedScheme, Group, Html, Input,
-        IntoResponse, Json, JsonSchema, Layer, Middleware, Next, NextHttp, NoContent,
-        ProblemDetails, Redirect, RequestContext, Response, RouteError, ServerConfig, Text,
-        ValidationErrors,
+        App, Bytes, CancellationToken, ClientIp, Created, Ctx, ErrorContext, ForwardedScheme,
+        Group, Html, Input, IntoResponse, Json, JsonSchema, Layer, Middleware, Next, NextHttp,
+        NoContent, ProblemDetails, Redirect, RequestContext, Response, RouteError, ServerConfig,
+        Text, ValidationErrors,
     };
     #[cfg(feature = "cookies")]
     pub use crate::{CookieJar, CookieManager};
@@ -175,6 +192,10 @@ pub mod prelude {
     pub use crate::{Csrf, CsrfToken};
     #[cfg(feature = "health")]
     pub use crate::{Health, Liveness};
+    #[cfg(feature = "websocket")]
+    pub use crate::{Message, WebSocket, WebSocketError};
+    #[cfg(feature = "multipart")]
+    pub use crate::{MultipartError, MultipartForm, MultipartLimits, Upload, UploadData};
     #[cfg(feature = "openapi")]
     pub use crate::{OpenApi, OpenApiDocs, OpenApiError, OpenApiInfo};
     #[cfg(feature = "security")]

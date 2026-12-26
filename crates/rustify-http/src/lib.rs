@@ -24,6 +24,7 @@ mod headers;
 mod http2;
 mod parser;
 mod request;
+mod request_body;
 mod response;
 mod server;
 mod service;
@@ -32,16 +33,20 @@ pub mod testing;
 #[cfg(feature = "tls")]
 mod tls;
 mod transport;
+mod upgrade;
 
+pub use bytes::Bytes;
 pub use config::{Limits, ServerConfig, Timeouts};
 pub use error::{ProtocolError, ProtocolErrorKind};
 pub use headers::{Header, RequestHeaders, RequestHeadersIter};
 #[cfg(feature = "http2")]
 pub use http2::Http2Config;
 pub use request::{Request, RequestHead, Scheme, TargetKind, Version};
+pub use request_body::{RequestBody, RequestBodyError};
 pub use response::{Response, ResponseBody, ResponseHeaders, ResponseStream};
 pub use server::{serve, serve_transport};
 pub use service::Service;
 #[cfg(feature = "tls")]
 pub use tls::TlsConfig;
 pub use transport::TransportConfig;
+pub use upgrade::{Upgrade, UpgradedIo, UpgradedStream};

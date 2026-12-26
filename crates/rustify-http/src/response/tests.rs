@@ -97,6 +97,7 @@ fn context() -> WriteContext {
         version: Version::Http11,
         request_close: false,
         force_close: false,
+        allow_upgrade: false,
     }
 }
 

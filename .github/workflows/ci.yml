@@ -67,6 +67,13 @@ jobs:
           done
           cargo clippy -p rustify --all-targets --features otel -- -D warnings
           cargo test -p rustify --test wave3 --features openapi,metrics,health
+      - name: Wave 4 feature matrix
+        run: |
+          cargo clippy -p rustify --all-targets --features multipart -- -D warnings
+          cargo clippy -p rustify --all-targets --features websocket -- -D warnings
+          cargo test -p rustify --test wave4 --features multipart,websocket
+          cargo test -p rustify --test tls --features tls,websocket
+          cargo test -p rustify --test http2 --features http2
       - name: HTTP/2 conformance (h2spec 2.6.0)
         run: bash scripts/h2spec.sh
       - name: Fuzz feature compiles

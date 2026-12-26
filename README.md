@@ -74,6 +74,13 @@ optional OpenTelemetry metrics bridge. Manifest v1 and generated
 Node/TypeScript clients remain stable; see
 [ADR 0016](docs/adr/0016-wave3-openapi-metrics-and-docs.md).
 
+Post-M6 Wave 4 adds opt-in streaming request bodies, bounded multipart uploads
+with disk spooling, streaming gzip compression, HTTP/1.1 and TLS WebSocket
+upgrades, and cooperative cancellation tokens. Streaming request bodies require
+the server-mode opt-in and an explicit streaming raw route; the default request
+path remains buffered. See
+[ADR 0017](docs/adr/0017-wave4-streaming-uploads-and-websockets.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -112,6 +119,7 @@ Node/TypeScript clients remain stable; see
 - [ADR 0014: Wave 1 routing, middleware, and inputs](docs/adr/0014-wave1-routing-middleware-and-inputs.md)
 - [ADR 0015: Wave 2 production web essentials](docs/adr/0015-wave2-production-web-essentials.md)
 - [ADR 0016: Wave 3 API export, OpenAPI, and observability](docs/adr/0016-wave3-openapi-metrics-and-docs.md)
+- [ADR 0017: Wave 4 streaming I/O, uploads, and WebSockets](docs/adr/0017-wave4-streaming-uploads-and-websockets.md)
 - [Post-M6 roadmap](docs/post-m6-roadmap.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [HTTP/2 requirements matrix](docs/http2-requirements.md)

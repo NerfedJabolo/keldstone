@@ -1,6 +1,6 @@
 # Post-M6 Rustify roadmap
 
-- Status: Waves 1–3 implemented; Waves 4–5 not started
+- Status: Waves 1–4 implemented; Wave 5 not started
 - Scope: Rust framework first; Node adapter parity remains a separate track
 
 ## Goal
@@ -58,7 +58,12 @@ the existing TypeScript/Node client packages still consume manifest v1.
 - Low-cardinality metrics/histograms, health/readiness helpers, and optional
   OpenTelemetry integration.
 
-## Wave 4 — Streaming I/O and real-time (not started)
+## Wave 4 — Streaming I/O and real-time (implemented)
+
+See [ADR 0017](adr/0017-wave4-streaming-uploads-and-websockets.md). Streaming
+request bodies and streaming compression are runtime opt-ins; `multipart` and
+`websocket` are Cargo features. WebSockets are HTTP/1.1/TLS only; HTTP/2
+extended CONNECT remains a later protocol extension.
 
 - Explicit streaming request-body API, multipart/uploads with bounded spooling,
   and optional streaming compression.

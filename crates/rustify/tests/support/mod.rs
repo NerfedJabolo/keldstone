@@ -15,11 +15,18 @@ pub struct TestServer {
 }
 
 impl TestServer {
-    pub async fn start(app: App<()>) -> Self {
-        let (server, handle) = app
-            .bind("127.0.0.1:0", ServerConfig::default())
-            .await
-            .unwrap();
+    pub async fn start<S>(app: App<S>) -> Self
+    where
+        S: Send + Sync + 'static,
+    {
+        Self::start_with_config(app, ServerConfig::default()).await
+    }
+
+    pub async fn start_with_config<S>(app: App<S>, config: ServerConfig) -> Self
+    where
+        S: Send + Sync + 'static,
+    {
+        let (server, handle) = app.bind("127.0.0.1:0", config).await.unwrap();
         let addr = handle.local_addr();
         let task = tokio::spawn(server.serve());
         Self {

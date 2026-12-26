@@ -46,9 +46,9 @@ the fuzz target and the `fuzz,http2` feature combination.
 | Cleartext HTTP/2 | Prior-knowledge h2c listener mode; no HTTP/1.1 Upgrade |
 | Protocol detection | No automatic sniffing on a cleartext listener |
 | Server push | Disabled; not exposed by the Rustify API |
-| CONNECT / extended CONNECT | Rejected; no tunnel or WebSocket support |
+| CONNECT / extended CONNECT | Rejected; no tunnel, extended CONNECT, or HTTP/2 WebSocket support |
 | HTTP/1.1 Upgrade | Not supported |
-| Request bodies | Buffered up to configured limits; no request-body streaming |
+| Request bodies | Buffered by default; opt-in streaming request bodies use bounded flow-controlled pumping |
 | Trailers | Request trailers drained and discarded; response trailers unavailable |
 | Informational responses | `100-continue` matches H1; 101 is unsupported |
 | Handler cancellation | Peer RST_STREAM does not cancel an already-running handler in M6; ADR 0006 cancellation remains deferred |
@@ -169,8 +169,7 @@ later exposes a header-phase hook.
 
 - HTTP/3/QUIC.
 - Server push and priority scheduling.
-- CONNECT and extended CONNECT, WebSockets, and HTTP/1.1 Upgrade.
-- Request-body streaming and multipart handling.
+- CONNECT and extended CONNECT, HTTP/2 WebSockets, and HTTP/1.1 Upgrade.
 - Application-visible request/response trailers.
 - Per-stream TLS/HTTP2 metrics and performance parity claims.
 - Handler cancellation on peer reset beyond existing framework timeout behavior.

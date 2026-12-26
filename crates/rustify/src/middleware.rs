@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use flate2::Compression as GzipLevel;
 use flate2::write::GzEncoder;
+use futures_util::StreamExt;
+use futures_util::stream;
 use http::header::{self, HeaderName, HeaderValue};
 use http::{Method, StatusCode};
 use rustify_http::{Request, Response, ResponseBody};
@@ -469,6 +471,7 @@ fn is_visible_ascii(value: &[u8]) -> bool {
 pub struct CompressionConfig {
     min_size: usize,
     level: u32,
+    streaming: bool,
 }
 
 impl Default for CompressionConfig {
@@ -483,6 +486,7 @@ impl CompressionConfig {
         Self {
             min_size: 1024,
             level: 6,
+            streaming: false,
         }
     }
 
@@ -495,6 +499,12 @@ impl CompressionConfig {
     /// Set the gzip level, clamped to 0–9.
     pub fn level(mut self, level: u32) -> Self {
         self.level = level.min(9);
+        self
+    }
+
+    /// Compress streaming response bodies as well as complete bodies.
+    pub fn streaming(mut self, streaming: bool) -> Self {
+        self.streaming = streaming;
         self
     }
 }
@@ -580,6 +590,28 @@ pub(crate) fn compress_response(
         return;
     }
     let ResponseBody::Full(body) = response.body() else {
+        if config.streaming
+            && matches!(response.body(), ResponseBody::Stream(_))
+            && !is_event_stream(response.headers().get(&header::CONTENT_TYPE))
+        {
+            response
+                .headers_mut()
+                .append(header::VARY, VARY_COMPRESSION);
+            if !accepts_gzip {
+                return;
+            }
+            let ResponseBody::Stream(stream_body) =
+                std::mem::replace(response.body_mut(), ResponseBody::Empty)
+            else {
+                return;
+            };
+            response.headers_mut().remove(&header::CONTENT_LENGTH);
+            response.clear_content_length_hint();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            *response.body_mut() = ResponseBody::stream(gzip_stream(stream_body, config.level));
+        }
         return;
     };
     let original_len = body.len();
@@ -619,6 +651,61 @@ fn gzip(body: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
     let mut encoder = GzEncoder::new(Vec::new(), GzipLevel::new(level));
     encoder.write_all(body)?;
     encoder.finish()
+}
+
+fn gzip_stream(
+    stream_body: rustify_http::ResponseStream,
+    level: u32,
+) -> rustify_http::ResponseStream {
+    Box::pin(stream::unfold(
+        (
+            stream_body,
+            GzEncoder::new(Vec::new(), GzipLevel::new(level)),
+            false,
+        ),
+        |(mut stream_body, mut encoder, ended)| async move {
+            if ended {
+                return None;
+            }
+            loop {
+                match stream_body.next().await {
+                    Some(Ok(chunk)) => {
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        if let Err(error) = encoder.write_all(&chunk) {
+                            return Some((Err(error), (stream_body, encoder, true)));
+                        }
+                        if let Err(error) = encoder.flush() {
+                            return Some((Err(error), (stream_body, encoder, true)));
+                        }
+                        let output = std::mem::take(encoder.get_mut());
+                        return Some((Ok(output.into()), (stream_body, encoder, false)));
+                    }
+                    Some(Err(error)) => {
+                        return Some((Err(error), (stream_body, encoder, true)));
+                    }
+                    None => {
+                        if let Err(error) = encoder.try_finish() {
+                            return Some((Err(error), (stream_body, encoder, true)));
+                        }
+                        let output = std::mem::take(encoder.get_mut());
+                        if output.is_empty() {
+                            return None;
+                        }
+                        return Some((Ok(output.into()), (stream_body, encoder, true)));
+                    }
+                }
+            }
+        },
+    ))
+}
+
+fn is_event_stream(header: Option<&HeaderValue>) -> bool {
+    header
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"))
 }
 
 fn content_type_compressible(header: Option<&HeaderValue>) -> bool {

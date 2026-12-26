@@ -24,6 +24,8 @@ openapi = []
 metrics = []
 otel = ["metrics", "dep:opentelemetry"]
 health = []
+multipart = ["dep:multer", "dep:bytes", "tokio/fs", "tokio/io-util"]
+websocket = ["dep:tokio-tungstenite", "dep:base64"]
 
 [dependencies]
 base64 = { workspace = true, optional = true }
@@ -35,6 +37,7 @@ garde = { workspace = true, optional = true }
 http.workspace = true
 httpdate = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
+multer = { version = "3", optional = true }
 opentelemetry = { version = "0.31", optional = true }
 regex = { workspace = true, optional = true }
 rustify-core = { path = "../rustify-core" }
@@ -45,6 +48,7 @@ serde.workspace = true
 serde_json.workspace = true
 subtle = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", optional = true }
 tracing.workspace = true
 uuid.workspace = true
 
@@ -71,3 +75,11 @@ required-features = ["static-files"]
 [[example]]
 name = "openapi"
 required-features = ["openapi"]
+
+[[example]]
+name = "upload"
+required-features = ["multipart"]
+
+[[example]]
+name = "websocket"
+required-features = ["websocket"]

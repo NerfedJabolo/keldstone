@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use rustify_core::PathParams;
-use rustify_http::{Request, Scheme, Version};
+use rustify_http::{Request, RequestBody, Scheme, Version};
 
 use crate::{Extensions, IntoResponse};
 
@@ -33,6 +33,8 @@ pub struct RawRequest {
     pub headers: HeaderMap,
     /// The buffered request body.
     pub body: Vec<u8>,
+    /// The streamed request body for explicitly streaming raw routes.
+    pub body_stream: Option<RequestBody>,
     /// The peer address, when the transport exposes one.
     pub peer_addr: Option<SocketAddr>,
     /// Decoded path parameters in route-pattern order.
@@ -74,6 +76,7 @@ impl RawRequest {
             query: query.map(str::to_owned),
             headers,
             body: request.body().to_vec(),
+            body_stream: request.body_stream().cloned(),
             peer_addr: request.peer_addr(),
             path_params: path_params
                 .entries()

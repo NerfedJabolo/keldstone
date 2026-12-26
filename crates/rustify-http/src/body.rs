@@ -35,6 +35,7 @@ pub(crate) struct ChunkedDecoder {
     state: State,
     pos: usize,
     trailer_bytes: usize,
+    decoded: u64,
 }
 
 impl ChunkedDecoder {
@@ -43,6 +44,7 @@ impl ChunkedDecoder {
             state: State::SizeLine,
             pos: 0,
             trailer_bytes: 0,
+            decoded: 0,
         }
     }
 
@@ -84,8 +86,7 @@ impl ChunkedDecoder {
                         self.trailer_bytes = 0;
                         self.state = State::Trailers;
                     } else {
-                        let already = scratch.len() as u64;
-                        if size > limits.max_body_bytes.saturating_sub(already) {
+                        if size > limits.max_body_bytes.saturating_sub(self.decoded) {
                             return Err(content_too_large());
                         }
                         let remaining = usize::try_from(size).map_err(|_| content_too_large())?;
@@ -102,6 +103,7 @@ impl ChunkedDecoder {
                     let next_pos = self.pos.checked_add(take).ok_or_else(content_too_large)?;
                     check_wire_limit(next_pos, limits)?;
                     scratch.extend_from_slice(&input[self.pos..next_pos]);
+                    self.decoded = self.decoded.saturating_add(take as u64);
                     self.pos = next_pos;
 
                     if take == remaining {

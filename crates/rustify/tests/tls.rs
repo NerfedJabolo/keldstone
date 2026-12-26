@@ -144,3 +144,64 @@ async fn bind_transport_serves_typed_and_raw_routes_over_tls() {
         .expect("server task panicked");
     result.expect("server returned an io error");
 }
+
+#[cfg(feature = "websocket")]
+mod websocket_tls_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use rustify::websocket::{WebSocketError, accept};
+    use rustify::{Message, WebSocket};
+    use tokio_tungstenite::client_async;
+
+    async fn websocket_echo(ctx: RawCtx<()>) -> Result<Response, WebSocketError> {
+        accept(&ctx.request, |mut socket: WebSocket| async move {
+            while let Some(Ok(message)) = socket.next().await {
+                if let Message::Text(text) = message {
+                    let reply = format!("echo:{text}");
+                    if socket.send(Message::Text(reply.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn websocket_upgrade_works_over_tls() {
+        let (cert_der, cert_pem, key_pem) = test_pki();
+        let tls = TlsConfig::from_pem(cert_pem.as_bytes(), key_pem.as_bytes())
+            .expect("load test certificate");
+        let transport = TransportConfig::new().tls(tls);
+
+        let mut app = App::new(());
+        app.get("/ws").handle_raw(websocket_echo).unwrap();
+        let (server, handle) = app
+            .bind_transport("127.0.0.1:0", ServerConfig::default(), transport)
+            .await
+            .unwrap();
+        let addr = handle.local_addr();
+        let server_task = tokio::spawn(server.serve());
+
+        let tls = connect_tls(addr, client_config(cert_der)).await;
+        let (mut client, _) = client_async("ws://localhost/ws", tls)
+            .await
+            .expect("TLS websocket handshake failed");
+        client
+            .send(Message::Text("tls".into()))
+            .await
+            .expect("TLS websocket send failed");
+        let message = timeout(IO_TIMEOUT, client.next())
+            .await
+            .expect("TLS websocket response timed out")
+            .expect("TLS websocket stream ended")
+            .expect("TLS websocket receive failed");
+        assert_eq!(message, Message::Text("echo:tls".into()));
+        let _ = client.close(None).await;
+        handle.shutdown();
+        let result = timeout(IO_TIMEOUT, server_task)
+            .await
+            .expect("server shutdown timed out")
+            .expect("server task panicked");
+        result.expect("server returned an io error");
+    }
+}

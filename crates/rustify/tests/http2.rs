@@ -37,6 +37,19 @@ async fn version(ctx: RawCtx<()>) -> Response {
     )
 }
 
+async fn stream_body(ctx: RawCtx<()>) -> Response {
+    let body = ctx
+        .request
+        .body_stream
+        .clone()
+        .expect("streaming route should have a body stream");
+    let mut output = Vec::new();
+    while let Some(chunk) = body.next_chunk().await.expect("body chunk") {
+        output.extend_from_slice(&chunk);
+    }
+    Response::new(StatusCode::OK, output)
+}
+
 async fn h2c_connect(
     addr: std::net::SocketAddr,
 ) -> (SendRequest<Bytes>, tokio::task::JoinHandle<()>) {
@@ -84,6 +97,10 @@ fn app() -> App<()> {
         .unwrap();
     app.get("/scheme").handle_raw(scheme).unwrap();
     app.get("/version").handle_raw(version).unwrap();
+    app.post("/stream-body")
+        .stream_request_body()
+        .handle_raw(stream_body)
+        .unwrap();
     app
 }
 
@@ -112,6 +129,56 @@ async fn h2_tls_003_framework_serves_typed_and_raw_routes_over_h2c() {
     let (status, body) = get(&mut sender, "http", &authority, "/version").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, Version::Http2.as_str().as_bytes());
+
+    connection_task.abort();
+    handle.shutdown();
+    let result = timeout(IO_TIMEOUT, server_task)
+        .await
+        .expect("server shutdown timed out")
+        .expect("server task panicked");
+    result.expect("server returned an io error");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h2_streaming_request_body_reaches_the_handler() {
+    let app = app();
+    let (server, handle) = app
+        .bind_transport(
+            "127.0.0.1:0",
+            ServerConfig::default().with_streaming_request_bodies(),
+            TransportConfig::new().http2(Http2Config::new()),
+        )
+        .await
+        .unwrap();
+    let addr = handle.local_addr();
+    let server_task = tokio::spawn(server.serve());
+    let (mut sender, connection_task) = h2c_connect(addr).await;
+    let authority = format!("localhost:{}", addr.port());
+
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("http://{authority}/stream-body"))
+        .body(())
+        .expect("build h2 request");
+    let (response, mut send) = sender
+        .send_request(request, false)
+        .expect("send h2 streaming request");
+    send.send_data(Bytes::from_static(b"hello"), true)
+        .expect("send h2 request body");
+    let response = timeout(IO_TIMEOUT, response)
+        .await
+        .expect("h2 response deadline")
+        .expect("h2 response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut recv = response.into_body();
+    let mut body = Vec::new();
+    while let Some(chunk) = recv.data().await {
+        let chunk = chunk.expect("read h2 response body");
+        let len = chunk.len();
+        body.extend_from_slice(&chunk);
+        let _ = recv.flow_control().release_capacity(len);
+    }
+    assert_eq!(body, b"hello");
 
     connection_task.abort();
     handle.shutdown();

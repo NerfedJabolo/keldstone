@@ -17,7 +17,7 @@ use http::{
     StatusCode,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
@@ -25,6 +25,7 @@ use crate::config::ServerConfig;
 use crate::date::format_http_date;
 use crate::headers::{HeaderSpan, Span};
 use crate::request::{Request, RequestHead, Scheme, TargetKind, Version};
+use crate::request_body::{RequestBody, RequestBodyError};
 use crate::response::{Response, ResponseBody, ResponseHeaders, error_response};
 use crate::service::Service;
 
@@ -472,6 +473,60 @@ async fn handle_h2_stream<V>(
         ExpectState::None | ExpectState::Continue => {}
     }
 
+    if config.stream_request_bodies && has_body {
+        let (header_buffer, header_spans) = copy_request_headers(&headers);
+        let (path_end, query) = match target.iter().position(|&byte| byte == b'?') {
+            Some(index) => (&target[..index], Some(&target[index + 1..])),
+            None => (target.as_slice(), None),
+        };
+        let path = if target_kind == TargetKind::Asterisk {
+            target.as_slice()
+        } else {
+            path_end
+        };
+        let head = RequestHead::new(
+            &method,
+            Version::Http2,
+            listener_scheme,
+            target_kind,
+            &header_buffer,
+            &header_spans,
+            &target,
+            path,
+            query,
+            Some(authority.as_slice()),
+        );
+        let (sender, receiver) = mpsc::channel(8);
+        let body_handle = RequestBody::from_receiver(receiver);
+        let request = Request::new_streaming(head, &body_handle, peer_addr);
+        let mut service_future = Box::pin(service.call(request));
+        let mut pump_future = Box::pin(pump_h2_body(
+            &mut recv,
+            body_deadline,
+            config.limits.max_body_bytes,
+            sender,
+        ));
+        let mut pump_done = false;
+        let response = loop {
+            if pump_done {
+                drop(pump_future);
+                break service_future.await;
+            }
+            tokio::select! {
+                biased;
+                outcome = &mut pump_future => {
+                    pump_done = true;
+                    let _ = outcome;
+                }
+                response = &mut service_future => {
+                    break response;
+                }
+            }
+        };
+        let _ = send_h2_response(response, respond, is_head, write_timeout).await;
+        return;
+    }
+
     let body = match read_h2_body(&mut recv, body_deadline, config.limits.max_body_bytes).await {
         BodyRead::Complete(body) => body,
         BodyRead::TooLarge => {
@@ -593,6 +648,49 @@ enum BodyRead {
     TooLarge,
     TimedOut,
     Error,
+}
+
+enum H2PumpOutcome {
+    Complete,
+    Failed,
+}
+
+async fn pump_h2_body(
+    recv: &mut RecvStream,
+    deadline: Instant,
+    max_body_bytes: u64,
+    sender: mpsc::Sender<Result<Bytes, RequestBodyError>>,
+) -> H2PumpOutcome {
+    let mut total = 0u64;
+    loop {
+        match timeout_at(deadline, recv.data()).await {
+            Err(_) => {
+                let _ = sender.send(Err(RequestBodyError::TimedOut)).await;
+                return H2PumpOutcome::Failed;
+            }
+            Ok(None) => return H2PumpOutcome::Complete,
+            Ok(Some(Err(_))) => {
+                let _ = sender
+                    .send(Err(RequestBodyError::Io(io::Error::other(
+                        "HTTP/2 request body stream failed",
+                    ))))
+                    .await;
+                return H2PumpOutcome::Failed;
+            }
+            Ok(Some(Ok(data))) => {
+                total = total.saturating_add(data.len() as u64);
+                if total > max_body_bytes {
+                    let _ = sender.send(Err(RequestBodyError::TooLarge)).await;
+                    return H2PumpOutcome::Failed;
+                }
+                let len = data.len();
+                if sender.send(Ok(data)).await.is_err() {
+                    return H2PumpOutcome::Failed;
+                }
+                let _ = recv.flow_control().release_capacity(len);
+            }
+        }
+    }
 }
 
 async fn read_h2_body(recv: &mut RecvStream, deadline: Instant, max_body_bytes: u64) -> BodyRead {

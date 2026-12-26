@@ -1,5 +1,59 @@
 # Changelog
 
+## Unreleased — post-M6 Wave 4
+
+### Added
+
+- Opt-in streaming request bodies:
+  - `ServerConfig::with_streaming_request_bodies()` and
+    `ServerConfig::stream_request_bodies`;
+  - `RequestBody`/`RequestBodyError`, `Request::body_stream()`, bounded
+    eight-chunk backpressure, HTTP/1.1 Content-Length/chunked pumping, HTTP/2
+    flow-controlled pumping, and automatic buffering for non-streaming
+    framework routes;
+  - `.stream_request_body()` raw-route opt-in and streamed bodies on
+    `RawRequest`.
+- Optional `multipart` feature:
+  - `MultipartForm::from_request`, `MultipartLimits`, `MultipartField`,
+    `Upload`, and `UploadData`;
+  - total/per-part/field/part-count limits, memory thresholds, temporary-file
+    spooling and cleanup, streamed or buffered body support, and
+    `IntoResponse` error mapping.
+- `CompressionConfig::streaming(true)` for incremental gzip compression of
+  streaming responses, including trailer emission, Vary handling, and removal
+  of Content-Length metadata.
+- Optional `websocket` feature:
+  - HTTP/1.1 and TLS WebSocket handshake validation, `accept` /
+    `accept_with_config`, 101 switching-protocol response writing, bounded
+    duplex bridging, Tungstenite frame handling, and default WebSocket limits;
+  - `WebSocket`, `Message`, `WebSocketConfig`, and `WebSocketError` exports.
+- Cooperative cancellation:
+  - `App::with_cancellation()` opt-in, `CancellationToken` request-extension
+    token, and `cancelled()` future;
+  - cancellation on handler timeout/panic and when a streaming response body
+    is dropped, plus request-timeout/stream-cancellation tests.
+- `Upgrade`/`UpgradedStream` engine seam for switching protocols.
+- Upload and WebSocket examples, Wave 4 tests, and
+  [ADR 0017](docs/adr/0017-wave4-streaming-uploads-and-websockets.md).
+
+### Changed
+
+- The default request path remains buffered and unchanged; streaming bodies,
+  streaming compression, and streaming routes are explicit opt-ins.
+- `ServerConfig` has a new `stream_request_bodies` field (default `false`).
+- HTTP/1.1 permits 101 only when an upgrade handler is attached, and forwards
+  the application's `Connection`/`Upgrade` headers for that response.
+- Node/TypeScript packages are unchanged; no performance-parity claim is
+  published.
+
+### Verification
+
+- Wave 4 tests cover H1 partial/chunked streaming bodies, H2 streaming bodies,
+  buffered fallback in streaming server mode, multipart spooling and limits,
+  gzip streaming compression, WebSocket round-trips over H1 and TLS, and
+  cooperative timeout/stream cancellation.
+- Existing H1 allocation, H1/H2 conformance, and host gates remain mandatory.
+
 ## Unreleased — post-M6 Wave 3
 
 ### Added

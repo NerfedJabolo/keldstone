@@ -17,6 +17,10 @@ features and are absent from the default request path.
 Post-M6 Wave 3 adds opt-in `openapi`, `metrics`, `health`, and `otel`
 features, plus additive manifest v2 metadata and route summary/tag metadata.
 
+Post-M6 Wave 4 adds opt-in streaming request bodies and streaming gzip
+compression through server/compression configuration, plus the optional
+`multipart` and `websocket` features and cooperative cancellation tokens.
+
 ## Quick start
 
 ```rust
@@ -751,6 +755,146 @@ Liveness returns `{"status":"ok"}` with 200. Readiness returns
 otherwise 503 with `"unavailable"`; a panicking check counts as failed. Both
 set `Cache-Control: no-store`.
 
+## Streaming I/O and real-time
+
+### Streaming request bodies
+
+Request bodies remain buffered by default. Opt in at the server:
+
+```rust
+let config = rustify::ServerConfig::default().with_streaming_request_bodies();
+let (server, handle) = app.bind("127.0.0.1:8080", config).await?;
+```
+
+Mark a raw route as accepting a streamed body:
+
+```rust
+use rustify::{RawCtx, Text};
+
+async fn upload(ctx: RawCtx<()>) -> Result<Text<String>, rustify::ProblemDetails> {
+    let body = ctx
+        .request
+        .body_stream
+        .clone()
+        .ok_or_else(|| rustify::ProblemDetails::new(
+            rustify::http::StatusCode::BAD_REQUEST,
+            "Bad Request",
+        ))?;
+    let bytes = body.read_to_end().await.map_err(|_| rustify::ProblemDetails::new(
+        rustify::http::StatusCode::BAD_REQUEST,
+        "Bad Request",
+    ))?;
+    Ok(Text(format!("{} bytes", bytes.len())))
+}
+
+app.post("/upload").stream_request_body().handle_raw(upload)?;
+```
+
+`RawRequest::body_stream` is a cloneable `RequestBody`; `next_chunk()` yields
+bounded chunks with backpressure and `read_to_end()` consumes the remainder.
+Non-streaming framework routes are buffered automatically in streaming server
+mode, so typed JSON handlers keep working. Streaming routes should not be
+wrapped by typed middleware that parses the body; body-consuming typed
+middleware/inputs remain buffered. Incomplete bodies close the connection
+rather than reuse it. The engine body limit/body-read timeout still apply, and
+body errors map to 413/408/400 Problem Details when the framework auto-buffers.
+
+### Multipart uploads
+
+Enable `multipart` and parse a streaming or buffered request with explicit
+limits:
+
+```rust
+use rustify::multipart::{MultipartError, MultipartForm, MultipartLimits};
+
+async fn upload(ctx: rustify::RawCtx<()>) -> Result<rustify::Text<String>, MultipartError> {
+    let form = MultipartForm::from_request(
+        &ctx.request,
+        MultipartLimits::default()
+            .max_total_bytes(64 * 1024 * 1024)
+            .memory_threshold(256 * 1024),
+    )
+    .await?;
+    let file = form.files.first().ok_or(MultipartError::Malformed)?;
+    Ok(rustify::Text(format!("{} bytes", file.read_all().await.map_err(MultipartError::Io)?.len())))
+}
+```
+
+`MultipartLimits` bounds total, per-part, and non-file field bytes plus part
+count. File parts up to `memory_threshold` stay in memory; larger parts spill
+to a temporary file removed when the `Upload` drops. `Upload::path` exposes the
+temporary path for streaming consumers. `MultipartError` converts to a
+Problem Details response. The server body limit is an outer hard bound; raise
+it if `max_total_bytes` is larger.
+
+### Streaming compression
+
+Buffered compression remains the default. Enable streaming gzip with:
+
+```rust
+let app = app.with_compression(
+    rustify::CompressionConfig::new()
+        .streaming(true),
+);
+```
+
+Eligible streaming responses get `Content-Encoding: gzip`, `Vary:
+Accept-Encoding`, and no `Content-Length` hint. The gzip trailer is emitted at
+normal stream completion. `text/event-stream` is not compressed.
+
+### WebSockets
+
+Enable `websocket` and return an accepted upgrade from a raw route:
+
+```rust
+use futures_util::{SinkExt, StreamExt};
+use rustify::{Message, RawCtx, Response, WebSocket, WebSocketError};
+
+async fn echo(ctx: RawCtx<()>) -> Result<Response, WebSocketError> {
+    rustify::websocket::accept(&ctx.request, |mut socket: WebSocket| async move {
+        while let Some(Ok(message)) = socket.next().await {
+            if let Message::Text(text) = message {
+                let _ = socket.send(Message::Text(format!("echo:{text}").into())).await;
+            }
+        }
+    })
+}
+
+app.get("/ws").handle_raw(echo)?;
+```
+
+`accept` validates the HTTP/1.1 `Connection`/`Upgrade`, version, key, and empty
+body, writes `101 Switching Protocols`, and hands the connection to the
+handler after the response head. `accept_with_config` supplies a
+`WebSocketConfig` for frame/message limits. HTTP/2 extended CONNECT,
+subprotocol selection, and WebSocket extension negotiation are not exposed.
+HTTP/1.1 and TLS listeners use the same upgrade path.
+
+### Cooperative cancellation
+
+Enable cooperative cancellation with `.with_cancellation()`; every request then
+receives a `CancellationToken` in extensions. It is cancelled when the handler
+timeout expires, when a handler panics, or when a streaming response body is
+dropped (including after the stream completes).
+
+```rust
+use rustify::{CancellationToken, Ctx, NoContent};
+
+async fn work(ctx: Ctx<(), ()>) -> NoContent {
+    let token = ctx.extensions().get::<CancellationToken>().unwrap().clone();
+    tokio::spawn(async move {
+        token.cancelled().await;
+        // stop background work
+    });
+    NoContent
+}
+```
+
+Handlers and upgrade callbacks can capture the token and select on
+`token.cancelled()`. This is cooperative; a peer FIN while a handler is
+running is not automatically an abort signal (ADR 0006), and server shutdown
+continues to use graceful drain/abort behavior.
+
 ## Raw routes
 
 ```rust
@@ -792,8 +936,9 @@ path.
 
 Streaming response bodies are produced after the handler returns its
 `Response`; the handler budget does not limit response streaming. Peer-FIN
-cancellation is not implemented; handler timeout is the first-release
-application cancellation mechanism (see ADR 0006).
+cancellation while a handler is running is not detected automatically;
+handler timeout/panic cancels the cooperative `CancellationToken`, and
+dropping a streaming response cancels it as well (see ADR 0006).
 
 ### TLS transport
 
@@ -914,8 +1059,12 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   Health checks are synchronous, and the `otel` feature requires an
   application-configured meter provider.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
-- Request bodies remain fully buffered, as fixed by the M1 engine.
-- Built-in compression applies only to complete buffered responses.
+- Request bodies are buffered by default. Streaming bodies require the server
+  opt-in and an explicit streaming raw route; typed bodies remain buffered.
+  WebSockets are HTTP/1.1/TLS only (no HTTP/2 extended CONNECT or subprotocol
+  negotiation), and multipart storage is bounded memory/temp-file spooling.
+- Streaming compression is gzip-only, opt-in, and not applied to SSE; buffered
+  compression policy is unchanged.
 - Native TLS and HTTP/2 are feature-gated behind `tls` and `http2`; HTTP/1.1
   remains the default. Clear-text HTTP/2 is prior-knowledge only, and
   HTTP/1.1 Upgrade to h2c is not supported.

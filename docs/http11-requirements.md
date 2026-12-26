@@ -50,7 +50,7 @@ recipients:
 | HTTP/1.0 | No HTTP/1.0 keep-alive; close the connection after the response. Requests carrying `Transfer-Encoding` are rejected as faulty framing. |
 | `Expect` | Only `100-continue` is supported; other expectations receive 417. For HTTP/1.0 the expectation is ignored. |
 | Trailers | Parse the section with header limits and discard it. Never merge trailers into headers. |
-| `Upgrade` / `CONNECT` | Never establish a tunnel or switch protocols in the first release. CONNECT is rejected; Upgrade is ignored and a normal final response is produced. |
+| `Upgrade` / `CONNECT` | CONNECT is rejected. An `Upgrade` header alone never switches protocols; the optional Wave 4 WebSocket path may return 101 only with an attached application upgrade handler. |
 | Request `Host` | For HTTP/1.1, require exactly one syntactically valid, non-empty Host, even when an absolute-form target carries an authority. |
 | Absolute-form scheme | Accept an absolute-form target only when its scheme matches the listener (the cleartext HTTP/1.1 engine accepts `http`). |
 | Unknown expectations / transfer codings | Respond with a final error and close; never ignore framing-relevant input. |
@@ -84,7 +84,7 @@ recipients:
 | H1-HOST-002 | 9110 §7.2 | For HTTP/1.0, Host is optional. If present, it must be a single valid field; duplicates or invalid values receive 400. | Covered |
 | H1-HOST-003 | 9110 §7.2 | Validate `uri-host [ ":" port ]`: reg-name, IPv4, and bracketed IPv6 are accepted; userinfo, path, whitespace, control bytes, and malformed ports are rejected. | Covered |
 | H1-HOST-004 | 9112 §3.3 | Derive the request authority from Host for origin-form and from the target for absolute-form. Expose the authority and scheme context to the framework without rewriting the wire target. | Covered |
-| H1-UPG-001 | 9110 §7.8 | Never produce 101 Switching Protocols in the first release. An Upgrade header on an otherwise valid request is ignored. | Covered |
+| H1-UPG-001 | 9110 §7.8 | Never switch protocols from an `Upgrade` header alone. An application may return 101 only when it attaches a valid upgrade handler; otherwise Upgrade is ignored and a normal response is produced. | Covered |
 
 ## Header fields
 
@@ -217,16 +217,18 @@ Recorded 2026-12-25:
 
 ## Deferred or not applicable
 
-- **CONNECT tunneling and HTTP upgrades** (RFC 9110 §9.3.6, §7.8): not
-  implemented; requests are rejected or ignored as described above. WebSocket
-  support is a later milestone.
+- **CONNECT tunneling**: not implemented; CONNECT is rejected. WebSocket
+  upgrades are implemented behind the optional `websocket` feature over
+  HTTP/1.1/TLS; `h2c` Upgrade remains unsupported.
 - **HTTP/2 and HTTP/3**: outside this engine's scope and tracked separately.
   The HTTP/2 connection preface is an unsupported version for this engine.
 - **TLS**: not part of the HTTP/1.1 parser/engine scope. M6.1 adds an optional
   TLS transport outside it; connection code remains generic over Tokio byte
   streams.
-- **Request-body streaming, request trailers exposed to applications, and
-  multipart parsing**: deferred. Request bodies are buffered within limits.
+- **Request-body streaming** is an opt-in server mode with explicit raw routes;
+  bodies remain buffered by default. Request trailers are still drained and
+  not exposed, and multipart parsing is the optional framework `multipart`
+  feature.
 - **Cache semantics, conditionals, range requests, content negotiation,
   authentication, redirects, and method semantics above the engine**: these
   belong to RFC 9110/9111 and the framework layer, not the HTTP/1.1 framing

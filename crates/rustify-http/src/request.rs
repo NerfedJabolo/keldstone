@@ -13,6 +13,7 @@ use std::ops::Deref;
 use http::Method;
 
 use crate::headers::{HeaderSpan, RequestHeaders};
+use crate::request_body::RequestBody;
 
 /// HTTP protocol version negotiated for a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +185,7 @@ impl<'a> RequestHead<'a> {
 pub struct Request<'a> {
     head: RequestHead<'a>,
     body: &'a [u8],
+    body_stream: Option<&'a RequestBody>,
     peer_addr: Option<SocketAddr>,
 }
 
@@ -196,6 +198,21 @@ impl<'a> Request<'a> {
         Self {
             head,
             body,
+            body_stream: None,
+            peer_addr,
+        }
+    }
+
+    /// Construct a request whose body is streamed through `body_stream`.
+    pub(crate) fn new_streaming(
+        head: RequestHead<'a>,
+        body_stream: &'a RequestBody,
+        peer_addr: Option<SocketAddr>,
+    ) -> Self {
+        Self {
+            head,
+            body: &[],
+            body_stream: Some(body_stream),
             peer_addr,
         }
     }
@@ -208,6 +225,25 @@ impl<'a> Request<'a> {
     /// The fully decoded body. Empty when the request carries no body.
     pub fn body(&self) -> &'a [u8] {
         self.body
+    }
+
+    /// The streamed request body, when the server is in streaming mode and the
+    /// request carries a body.
+    pub fn body_stream(&self) -> Option<&'a RequestBody> {
+        self.body_stream
+    }
+
+    /// Return a request with a different buffered body and no body stream.
+    pub fn with_body<'b>(&self, body: &'b [u8]) -> Request<'b>
+    where
+        'a: 'b,
+    {
+        Request {
+            head: self.head,
+            body,
+            body_stream: None,
+            peer_addr: self.peer_addr,
+        }
     }
 
     /// The peer address of the connection, when it has one.

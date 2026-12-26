@@ -1,13 +1,14 @@
 # Limitations and non-goals
 
 This page records the known limitations of the M6 Rustify release, the Node
-adapter TLS/HTTP2 follow-up, and post-M6 Waves 1–3. The [M6 plan](m6-tls-http2-plan.md),
+adapter TLS/HTTP2 follow-up, and post-M6 Waves 1–4. The [M6 plan](m6-tls-http2-plan.md),
 [framework guide](framework.md), [Node adapter guide](node-adapter.md), and
 [HTTP/2 requirements](http2-requirements.md), plus
 [ADR 0014](adr/0014-wave1-routing-middleware-and-inputs.md) and
 [ADR 0015](adr/0015-wave2-production-web-essentials.md) and
-[ADR 0016](adr/0016-wave3-openapi-metrics-and-docs.md), remain the detailed
-references.
+[ADR 0016](adr/0016-wave3-openapi-metrics-and-docs.md) and
+[ADR 0017](adr/0017-wave4-streaming-uploads-and-websockets.md), remain the
+detailed references.
 
 ## Transport and protocol
 
@@ -20,10 +21,11 @@ references.
 - HTTP/2 is available over TLS with ALPN `h2`/`http/1.1` fallback, or as a
   prior-knowledge h2c listener. There is no protocol sniffing and no HTTP/1.1
   `Upgrade: h2c`.
-- Server push, priority scheduling, CONNECT and extended CONNECT, WebSockets,
-  protocol upgrades, request-body streaming, multipart handling, and
-  application-visible request or response trailers are outside the M6 HTTP/2
-  surface. Request trailers are drained and discarded.
+- Server push, priority scheduling, CONNECT and extended CONNECT, HTTP/2
+  WebSockets, and application-visible request or response trailers are outside
+  the M6 HTTP/2 surface. Request trailers are drained and discarded. HTTP/1.1
+  WebSocket upgrades and opt-in streaming request bodies are Wave 4 features;
+  opt-in request-body streaming also works on HTTP/2.
 - A per-stream `header_read` timeout has no direct h2 equivalent. M6 accepts
   the slow-HEADERS gap with header-list, stream, connection, idle, and
   handshake limits; see [the accepted limitation](http2-requirements.md#accepted-limitation-slow-headers).
@@ -48,8 +50,13 @@ references.
   and cookie fields are not emitted in manifest version 1.
 - Raw route handlers receive owned request snapshots rather than a borrowed
   zero-copy view.
-- Request bodies are fully buffered. Built-in compression applies only to
-  complete buffered responses.
+- Request bodies are buffered by default. Streaming request bodies require
+  `ServerConfig` opt-in and an explicit streaming raw route; typed/JSON bodies
+  remain buffered. WebSockets are HTTP/1.1/TLS only (no HTTP/2 extended
+  CONNECT, subprotocol selection, or extension negotiation), and streamed
+  multipart files are bounded memory/temp-file spooling.
+- Streaming compression is gzip-only, opt-in, and skipped for SSE; buffered
+  compression policy is unchanged.
 - Static files support single byte ranges; multiple ranges are served in full,
   `If-Range` is not implemented, and directory listings are not provided.
   Precompressed siblings are assumed to be valid `.br`/`.gz` content.
@@ -72,10 +79,10 @@ references.
   multi-process aggregation store. Health checks are synchronous. OpenTelemetry
   metrics require the application to configure a global meter provider; no SDK
   or exporter is bundled.
-- WebSocket upgrade, streaming request bodies/multipart/compression, CLI, and
-  the batteries bundle remain later roadmap waves.
-- Peer-FIN cancellation of an already-running handler is not implemented; the
-  handler timeout remains the primary cancellation mechanism.
+- CLI and the batteries bundle remain later roadmap waves.
+- Peer-FIN cancellation of an already-running handler is not implemented;
+  when cooperative cancellation is enabled, handler timeout/panic and streaming
+  response drop cancel the request `CancellationToken`.
 - The generated client surface covers schema-bearing non-HEAD/OPTIONS routes;
   see the [client guide](client.md) for the supported schema subset.
 

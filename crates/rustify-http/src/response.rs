@@ -20,6 +20,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use crate::config::Timeouts;
 use crate::date::format_http_date;
 use crate::request::Version;
+use crate::upgrade::Upgrade;
 
 const INLINE_RESPONSE_HEADERS: usize = 8;
 
@@ -164,6 +165,7 @@ pub struct Response {
     headers: ResponseHeaders,
     body: ResponseBody,
     content_length: Option<u64>,
+    upgrade: Option<Upgrade>,
 }
 
 impl Response {
@@ -174,6 +176,7 @@ impl Response {
             headers: ResponseHeaders::new(),
             body: body.into(),
             content_length: None,
+            upgrade: None,
         }
     }
 
@@ -189,6 +192,7 @@ impl Response {
             headers: ResponseHeaders::new(),
             body: ResponseBody::Full(body.into()),
             content_length: None,
+            upgrade: None,
         }
     }
 
@@ -234,6 +238,28 @@ impl Response {
         self
     }
 
+    /// Remove a previously declared streaming length hint.
+    pub fn clear_content_length_hint(&mut self) {
+        self.content_length = None;
+    }
+
+    /// Attach an upgrade handler that takes over the connection after a `101`
+    /// switching-protocols response.
+    pub fn with_upgrade(mut self, upgrade: Upgrade) -> Self {
+        self.upgrade = Some(upgrade);
+        self
+    }
+
+    /// Remove the upgrade handler, if one was attached.
+    pub fn take_upgrade(&mut self) -> Option<Upgrade> {
+        self.upgrade.take()
+    }
+
+    /// Whether an upgrade handler is attached.
+    pub fn has_upgrade(&self) -> bool {
+        self.upgrade.is_some()
+    }
+
     /// The declared streaming content length, if any.
     pub fn content_length_hint(&self) -> Option<u64> {
         self.content_length
@@ -252,6 +278,7 @@ pub(crate) struct WriteContext {
     pub(crate) version: Version,
     pub(crate) request_close: bool,
     pub(crate) force_close: bool,
+    pub(crate) allow_upgrade: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +295,7 @@ struct Plan {
     length: Option<u64>,
     mode: BodyMode,
     close: bool,
+    upgrade: bool,
 }
 
 fn is_engine_managed_header(name: &HeaderName) -> bool {
@@ -285,6 +313,14 @@ fn is_engine_managed_header(name: &HeaderName) -> bool {
 
 fn plan_response(response: &Response, context: &WriteContext) -> Plan {
     let status = response.status();
+    if status == StatusCode::SWITCHING_PROTOCOLS && context.allow_upgrade {
+        return Plan {
+            length: None,
+            mode: BodyMode::None,
+            close: false,
+            upgrade: true,
+        };
+    }
     let is_contentless = status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED;
     let is_reset = status == StatusCode::RESET_CONTENT;
     let stream_length = response.content_length_hint();
@@ -330,6 +366,7 @@ fn plan_response(response: &Response, context: &WriteContext) -> Plan {
         length,
         mode,
         close,
+        upgrade: false,
     }
 }
 
@@ -354,7 +391,9 @@ fn encode_head(
     out.extend_from_slice(b"\r\n");
 
     for (name, value) in headers.iter() {
-        if is_engine_managed_header(name) {
+        if is_engine_managed_header(name)
+            && !(plan.upgrade && matches!(name.as_str(), "connection" | "upgrade"))
+        {
             continue;
         }
         out.extend_from_slice(name.as_str().as_bytes());
@@ -429,6 +468,7 @@ pub(crate) fn error_response(status: StatusCode) -> Response {
         headers,
         body: ResponseBody::Full(Bytes::from(body)),
         content_length: None,
+        upgrade: None,
     }
 }
 
@@ -488,7 +528,9 @@ where
 {
     // A 1xx status cannot be a final response. Never put one on the wire as
     // the result of an application handler.
-    let response = if response.status().is_informational() {
+    let response = if response.status().is_informational()
+        && !(context.allow_upgrade && response.status() == StatusCode::SWITCHING_PROTOCOLS)
+    {
         error_response(StatusCode::INTERNAL_SERVER_ERROR)
     } else {
         response
@@ -500,6 +542,7 @@ where
         headers,
         body,
         content_length: _,
+        upgrade: _,
     } = response;
 
     scratch.clear();

@@ -103,4 +103,17 @@ pub struct ServerConfig {
     pub limits: Limits,
     /// Phase timeouts.
     pub timeouts: Timeouts,
+    /// Deliver request bodies as streams instead of buffering them first.
+    ///
+    /// The framework buffers non-streaming routes automatically. Enabling
+    /// this is required for explicit streaming-body routes and uploads.
+    pub stream_request_bodies: bool,
+}
+
+impl ServerConfig {
+    /// Enable explicit streaming request bodies for this server.
+    pub fn with_streaming_request_bodies(mut self) -> Self {
+        self.stream_request_bodies = true;
+        self
+    }
 }

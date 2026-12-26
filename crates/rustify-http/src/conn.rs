@@ -5,21 +5,26 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bytes::Bytes;
+use http::StatusCode;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::body::ChunkedDecoder;
-use crate::config::ServerConfig;
+use crate::config::{Limits, ServerConfig};
 use crate::error::{ProtocolError, ProtocolErrorKind};
 use crate::parser::{BodyFraming, HeadParser, HeadProgress};
 use crate::request::{Request, Scheme};
+use crate::request_body::{RequestBody, RequestBodyError};
 use crate::response::{WriteContext, error_response, write_response};
 use crate::service::Service;
+use crate::upgrade::UpgradedStream;
 
 const INITIAL_READ_CAPACITY: usize = 8 * 1024;
 const READ_CHUNK: usize = 8 * 1024;
 const CONTINUE_RESPONSE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+const BODY_CHANNEL_CAPACITY: usize = 8;
 
 struct ReadBuffer {
     data: Vec<u8>,
@@ -175,6 +180,7 @@ fn error_context(parser: &HeadParser) -> WriteContext {
         version: parser.fields().version,
         request_close: true,
         force_close: true,
+        allow_upgrade: false,
     }
 }
 
@@ -227,6 +233,117 @@ where
     }
 }
 
+enum H1PumpOutcome {
+    Complete(Vec<u8>),
+    Failed,
+}
+
+async fn pump_error(
+    sender: &mpsc::Sender<Result<Bytes, RequestBodyError>>,
+    error: RequestBodyError,
+) -> H1PumpOutcome {
+    let _ = sender.send(Err(error)).await;
+    H1PumpOutcome::Failed
+}
+
+async fn send_chunk(sender: &mpsc::Sender<Result<Bytes, RequestBodyError>>, chunk: Bytes) -> bool {
+    if chunk.is_empty() {
+        return true;
+    }
+    sender.send(Ok(chunk)).await.is_ok()
+}
+
+async fn pump_h1_body<S>(
+    stream: &mut S,
+    initial: Vec<u8>,
+    framing: BodyFraming,
+    limits: &Limits,
+    deadline: Instant,
+    sender: mpsc::Sender<Result<Bytes, RequestBodyError>>,
+) -> H1PumpOutcome
+where
+    S: AsyncRead + Unpin,
+{
+    match framing {
+        BodyFraming::None => H1PumpOutcome::Complete(initial),
+        BodyFraming::ContentLength(length) => {
+            let Ok(length) = usize::try_from(length) else {
+                return pump_error(&sender, RequestBodyError::TooLarge).await;
+            };
+            let mut initial = initial;
+            let body_bytes = initial.len().min(length);
+            let leftover = initial.split_off(body_bytes);
+            if body_bytes > 0 && !send_chunk(&sender, Bytes::copy_from_slice(&initial)).await {
+                return H1PumpOutcome::Failed;
+            }
+            let mut remaining = length - body_bytes;
+            while remaining > 0 {
+                let read_max = remaining.min(READ_CHUNK);
+                let mut buffer = vec![0u8; read_max];
+                match timeout_at(deadline, stream.read(&mut buffer)).await {
+                    Err(_) => return pump_error(&sender, RequestBodyError::TimedOut).await,
+                    Ok(Err(error)) => {
+                        return pump_error(&sender, RequestBodyError::Io(error)).await;
+                    }
+                    Ok(Ok(0)) => return pump_error(&sender, RequestBodyError::Incomplete).await,
+                    Ok(Ok(read)) => {
+                        if !send_chunk(&sender, Bytes::copy_from_slice(&buffer[..read])).await {
+                            return H1PumpOutcome::Failed;
+                        }
+                        remaining -= read;
+                    }
+                }
+            }
+            H1PumpOutcome::Complete(leftover)
+        }
+        BodyFraming::Chunked => {
+            let mut wire = initial;
+            let mut decoder = ChunkedDecoder::new();
+            let mut scratch = Vec::new();
+            loop {
+                let outcome = decoder.decode(&wire, &mut scratch, limits);
+                if !scratch.is_empty() {
+                    let chunk = Bytes::from(std::mem::take(&mut scratch));
+                    if !send_chunk(&sender, chunk).await {
+                        return H1PumpOutcome::Failed;
+                    }
+                }
+                match outcome {
+                    Ok(crate::body::DecodeOutcome::Complete { raw_len }) => {
+                        if raw_len > wire.len() {
+                            return pump_error(&sender, RequestBodyError::Malformed).await;
+                        }
+                        let leftover = wire.split_off(raw_len);
+                        return H1PumpOutcome::Complete(leftover);
+                    }
+                    Ok(crate::body::DecodeOutcome::NeedMore) => {
+                        let mut buffer = vec![0u8; READ_CHUNK];
+                        match timeout_at(deadline, stream.read(&mut buffer)).await {
+                            Err(_) => {
+                                return pump_error(&sender, RequestBodyError::TimedOut).await;
+                            }
+                            Ok(Err(error)) => {
+                                return pump_error(&sender, RequestBodyError::Io(error)).await;
+                            }
+                            Ok(Ok(0)) => {
+                                return pump_error(&sender, RequestBodyError::Incomplete).await;
+                            }
+                            Ok(Ok(read)) => wire.extend_from_slice(&buffer[..read]),
+                        }
+                    }
+                    Err(error) => {
+                        let error = match error.kind() {
+                            ProtocolErrorKind::ContentTooLarge => RequestBodyError::TooLarge,
+                            _ => RequestBodyError::Malformed,
+                        };
+                        return pump_error(&sender, error).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Finish a closing response without a TCP reset swallowing it.
 ///
 /// Half-close the write side, then discard remaining peer input until EOF or a
@@ -234,7 +351,7 @@ where
 /// not close only costs the bounded drain window.
 async fn linger_close<S>(stream: &mut S, limit: Duration) -> io::Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     // Signal that no more responses will follow on this connection.
     let _ = stream.shutdown().await;
@@ -265,7 +382,7 @@ async fn body_read<S>(
     scratch: &mut Vec<u8>,
 ) -> Result<Option<usize>, ReadFailure>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     match read_into(stream, buffer, max_bytes, deadline).await {
         Ok(read) => Ok(Some(read)),
@@ -300,7 +417,7 @@ pub(crate) async fn serve_connection<S, V>(
     scheme: Scheme,
 ) -> io::Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send,
     V: Service,
 {
     let result = serve_connection_inner(
@@ -326,7 +443,7 @@ async fn serve_connection_inner<S, V>(
     scheme: Scheme,
 ) -> io::Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send,
     V: Service,
 {
     let limits = &config.limits;
@@ -404,6 +521,80 @@ where
         let body_deadline = Instant::now() + timeouts.body_read;
         let mut body_location = BodyLocation::Empty;
         let request_len;
+
+        if config.stream_request_bodies && framing.has_body() {
+            let initial = buffer.data[head_end..buffer.end].to_vec();
+            buffer.end = head_end;
+            let is_head = parser.head_request();
+            let version = parser.fields().version;
+            let request_close = parser.fields().request_close;
+            let (sender, receiver) = mpsc::channel(BODY_CHANNEL_CAPACITY);
+            let body_handle = RequestBody::from_receiver(receiver);
+
+            let (response, pump_outcome) = {
+                let head = parser.request_head(&buffer.data[..buffer.end]);
+                let request = Request::new_streaming(head, &body_handle, peer_addr);
+                let mut service_future = Box::pin(service.call(request));
+                let mut pump_future = Box::pin(pump_h1_body(
+                    &mut stream,
+                    initial,
+                    framing,
+                    &config.limits,
+                    body_deadline,
+                    sender,
+                ));
+                let mut pump_outcome = None;
+                let response = loop {
+                    if pump_outcome.is_some() {
+                        drop(pump_future);
+                        break service_future.await;
+                    }
+                    tokio::select! {
+                        biased;
+                        outcome = &mut pump_future => {
+                            pump_outcome = Some(outcome);
+                        }
+                        response = &mut service_future => {
+                            break response;
+                        }
+                    }
+                };
+                (response, pump_outcome)
+            };
+
+            let pump_complete = matches!(pump_outcome, Some(H1PumpOutcome::Complete(_)));
+            let force_close = !pump_complete || *shutdown_rx.borrow();
+            let context = WriteContext {
+                is_head,
+                version,
+                request_close,
+                force_close,
+                allow_upgrade: false,
+            };
+            let keep_alive = write_response(
+                &mut stream,
+                response,
+                context,
+                timeouts,
+                &mut response_scratch,
+                SystemTime::now(),
+            )
+            .await?;
+            if let Some(H1PumpOutcome::Complete(leftover)) = pump_outcome {
+                buffer.data = leftover;
+                buffer.start = 0;
+                buffer.end = buffer.data.len();
+                body_scratch.clear();
+                first_request = false;
+                if !keep_alive || *shutdown_rx.borrow() {
+                    linger_close(&mut stream, timeouts.close_drain).await?;
+                    return Ok(());
+                }
+                continue;
+            }
+            linger_close(&mut stream, timeouts.close_drain).await?;
+            return Ok(());
+        }
 
         match framing {
             BodyFraming::None => {
@@ -518,7 +709,7 @@ where
         let version = parser.fields().version;
         let request_close = parser.fields().request_close;
 
-        let response = {
+        let mut response = {
             let head = parser.request_head(&buffer.data[..buffer.end]);
             let body = match body_location {
                 BodyLocation::Empty => &[][..],
@@ -527,6 +718,11 @@ where
             };
             service.call(Request::new(head, body, peer_addr)).await
         };
+        let upgrade = if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            response.take_upgrade()
+        } else {
+            None
+        };
 
         let force_close = *shutdown_rx.borrow();
         let context = WriteContext {
@@ -534,6 +730,7 @@ where
             version,
             request_close,
             force_close,
+            allow_upgrade: upgrade.is_some(),
         };
 
         let keep_alive = write_response(
@@ -545,6 +742,18 @@ where
             SystemTime::now(),
         )
         .await?;
+        if let Some(upgrade) = upgrade {
+            let prefill = buffer.data[buffer.start + request_len..buffer.end].to_vec();
+            let (client, mut bridge) = tokio::io::duplex(64 * 1024);
+            let upgraded = UpgradedStream::new(client, prefill);
+            let handler = upgrade.run(upgraded);
+            let pump = tokio::io::copy_bidirectional(&mut bridge, &mut stream);
+            tokio::select! {
+                _ = handler => {}
+                _ = pump => {}
+            }
+            return Ok(());
+        }
 
         buffer.consume(request_len);
         body_scratch.clear();

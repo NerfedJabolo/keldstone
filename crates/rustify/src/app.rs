@@ -15,8 +15,11 @@ use rustify_core::{
     RouteMatch, RoutePattern, Router, ValidationErrors, ValidationIssue, decode_path_params,
     expand_allowed_methods, parse_query,
 };
-use rustify_http::{Request, Response, ServerConfig, Service, TargetKind, TransportConfig};
+use rustify_http::{
+    Request, RequestBodyError, Response, ServerConfig, Service, TargetKind, TransportConfig,
+};
 
+use crate::cancellation::{CancellationToken, cancel_streaming_response_on_drop};
 use crate::error::{ErrorContext, ErrorHook};
 use crate::fields::RequestFieldSource;
 use crate::layer::{Middleware, NextHttp, RequestContext, RouteInfo};
@@ -110,6 +113,10 @@ trait Endpoint: Send + Sync + 'static {
         &'a self,
         call: EndpointCall<'a>,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>>;
+
+    fn streams_request_body(&self) -> bool {
+        false
+    }
 }
 
 struct TypedEndpoint<C, S, H> {
@@ -294,6 +301,7 @@ struct RawEndpoint<S, H> {
     group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
     template: String,
     name: Option<String>,
+    streams_request_body: bool,
 }
 
 impl<S, H> Endpoint for RawEndpoint<S, H>
@@ -304,6 +312,10 @@ where
     #[cfg(feature = "metrics")]
     fn template(&self) -> &str {
         &self.template
+    }
+
+    fn streams_request_body(&self) -> bool {
+        self.streams_request_body
     }
 
     fn call<'a>(
@@ -384,6 +396,7 @@ pub struct App<S> {
     cors: Option<CorsConfig>,
     compression: Option<CompressionConfig>,
     tracing: Option<TracingConfig>,
+    cancellation: bool,
     #[cfg(feature = "metrics")]
     metrics: Option<Metrics>,
     error_hook: Option<ErrorHook>,
@@ -404,6 +417,7 @@ impl<S> App<S> {
             cors: None,
             compression: None,
             tracing: None,
+            cancellation: false,
             #[cfg(feature = "metrics")]
             metrics: None,
             error_hook: None,
@@ -425,6 +439,13 @@ impl<S> App<S> {
     /// The id is also inserted into request extensions as [`RequestId`].
     pub fn with_request_id(mut self, config: RequestIdConfig) -> Self {
         self.request_id = Some(config);
+        self
+    }
+
+    /// Enable a per-request `CancellationToken` extension and cooperative
+    /// cancellation on handler timeout/panic and streaming response drop.
+    pub fn with_cancellation(mut self) -> Self {
+        self.cancellation = true;
         self
     }
 
@@ -642,6 +663,7 @@ impl<S> App<S> {
             summary: None,
             description: None,
             tags: Vec::new(),
+            stream_request_body: false,
         }
     }
 
@@ -659,6 +681,42 @@ impl<S> App<S> {
     where
         S: Send + Sync + 'static,
     {
+        if let Some(body) = request.body_stream()
+            && !self.endpoint_streams_request_body(request)
+        {
+            return match body.read_to_end().await {
+                Ok(bytes) => {
+                    let buffered = request.with_body(&bytes);
+                    self.dispatch_buffered(buffered).await
+                }
+                Err(error) => request_body_error_response(error),
+            };
+        }
+        self.dispatch_buffered(request).await
+    }
+
+    fn endpoint_streams_request_body(&self, request: Request<'_>) -> bool {
+        let Ok(path) = std::str::from_utf8(request.path()) else {
+            return false;
+        };
+        if request.target_kind() == TargetKind::Asterisk {
+            return false;
+        }
+        let path = if request.target_kind() == TargetKind::Absolute && path.is_empty() {
+            "/"
+        } else {
+            path
+        };
+        matches!(
+            self.router.match_route(request.method(), path),
+            RouteMatch::Found { endpoint, .. } if endpoint.streams_request_body()
+        )
+    }
+
+    async fn dispatch_buffered<'a>(&'a self, request: Request<'a>) -> Response
+    where
+        S: Send + Sync + 'static,
+    {
         #[cfg(feature = "metrics")]
         let metrics_started = self.metrics.as_ref().map(|_| Instant::now());
         let trace = self.tracing.as_ref().map(|_| TraceContext {
@@ -672,6 +730,10 @@ impl<S> App<S> {
             .map(|config| config.resolve(&request));
 
         let mut extensions = Extensions::new();
+        let cancellation = self.cancellation.then(CancellationToken::new);
+        if let Some(token) = &cancellation {
+            extensions.insert(token.clone());
+        }
         if let Some(request_id) = &request_id {
             extensions.insert(RequestId::new(request_id.clone()));
         }
@@ -722,8 +784,18 @@ impl<S> App<S> {
         let mut response =
             match tokio::time::timeout(self.handler_timeout, pipeline.catch_unwind()).await {
                 Ok(Ok(response)) => response,
-                Ok(Err(_panic)) => internal_server_error(),
-                Err(_) => handler_timeout_response(),
+                Ok(Err(_panic)) => {
+                    if let Some(token) = &cancellation {
+                        token.cancel();
+                    }
+                    internal_server_error()
+                }
+                Err(_) => {
+                    if let Some(token) = &cancellation {
+                        token.cancel();
+                    }
+                    handler_timeout_response()
+                }
             };
         if let Some(plan) = cors_plan {
             plan.apply(&mut response);
@@ -732,6 +804,9 @@ impl<S> App<S> {
             compress_response(&mut response, accepts_gzip, compression);
         }
         self.apply_request_id(&mut response, request_id.as_deref());
+        if let Some(token) = cancellation {
+            cancel_streaming_response_on_drop(&mut response, token);
+        }
         #[cfg(feature = "metrics")]
         if let (Some(metrics), Some(started)) = (&self.metrics, metrics_started) {
             let route = self.metrics_route_label(request_snapshot);
@@ -903,6 +978,18 @@ impl<S> App<S> {
     }
 }
 
+fn request_body_error_response(error: RequestBodyError) -> Response {
+    let (status, title) = match error {
+        RequestBodyError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large"),
+        RequestBodyError::TimedOut => (StatusCode::REQUEST_TIMEOUT, "Request Timeout"),
+        RequestBodyError::Incomplete | RequestBodyError::Malformed => {
+            (StatusCode::BAD_REQUEST, "Bad Request")
+        }
+        RequestBodyError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+    };
+    problem_response(&ProblemDetails::new(status, title))
+}
+
 impl<S> Service for App<S>
 where
     S: Send + Sync + 'static,
@@ -951,6 +1038,7 @@ pub struct RouteBuilder<'a, S> {
     summary: Option<String>,
     description: Option<String>,
     tags: Vec<String>,
+    stream_request_body: bool,
 }
 
 impl<'a, S> RouteBuilder<'a, S> {
@@ -985,6 +1073,17 @@ impl<'a, S> RouteBuilder<'a, S> {
         T: Into<String>,
     {
         self.tags.extend(tags.into_iter().map(Into::into));
+        self
+    }
+
+    /// Mark this raw route as accepting a streamed request body.
+    ///
+    /// The handler reads [`RawRequest::body_stream`](crate::RawRequest). The
+    /// server must also be configured with
+    /// [`ServerConfig::with_streaming_request_bodies`](rustify_http::ServerConfig::with_streaming_request_bodies);
+    /// otherwise the body is buffered as usual.
+    pub fn stream_request_body(mut self) -> Self {
+        self.stream_request_body = true;
         self
     }
 
@@ -1025,6 +1124,7 @@ impl<'a, S> RouteBuilder<'a, S> {
             group_layers: self.group_layers,
             template: self.path.clone(),
             name: self.name.clone(),
+            streams_request_body: self.stream_request_body,
         });
 
         self.app
@@ -1313,6 +1413,7 @@ impl<S> Group<'_, S> {
             summary: None,
             description: None,
             tags: Vec::new(),
+            stream_request_body: false,
         }
     }
 
