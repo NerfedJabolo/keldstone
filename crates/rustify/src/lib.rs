@@ -58,6 +58,8 @@ extern crate self as rustify;
 pub mod app;
 #[cfg(feature = "auth")]
 pub mod auth;
+#[cfg(feature = "response-cache")]
+pub mod cache;
 pub mod cancellation;
 pub mod client;
 pub mod context;
@@ -112,6 +114,11 @@ pub use app::{
 };
 #[cfg(feature = "auth")]
 pub use auth::{ApiKey, BasicCredentials, BearerToken};
+#[cfg(feature = "response-cache")]
+pub use cache::{
+    CacheControl, CachedResponse, MemoryResponseCacheStore, ResponseCache, ResponseCacheConfig,
+    ResponseCacheStore,
+};
 pub use cancellation::CancellationToken;
 pub use client::{ClientIp, ForwardedScheme};
 pub use context::Ctx;

@@ -17,6 +17,7 @@ compression-brotli = ["dep:async-compression", "dep:tokio-util", "tokio/io-util"
 compression-zstd = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/zstd"]
 request-decompression = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/gzip", "async-compression/zlib"]
 form = ["dep:serde_html_form", "dep:form_urlencoded", "multipart"]
+response-cache = ["dep:sha2"]
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
 cookies = ["cookie/signed"]
 sessions = ["cookies"]
@@ -54,6 +55,7 @@ batteries = [
     "compression-zstd",
     "request-decompression",
     "form",
+    "response-cache",
     "testing",
 ]
 
@@ -79,6 +81,7 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_html_form = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.28", optional = true }
