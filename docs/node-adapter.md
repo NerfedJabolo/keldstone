@@ -931,14 +931,14 @@ zlib-wrapped `deflate`, `br`, and `zstd` when available. Stacked or unsupported
 codings return 415, malformed bodies return 400, and decoded bodies over the
 limit return 413. Successful decoding removes `Content-Encoding` and
 `Content-Length` from semantic handler/raw headers before body parsing. For
-buffered routes (including fallback routes) with application, group, or route
-middleware, the encoded body is read and decoded before middleware runs:
-middleware sees the filtered headers and `ctx.readBody()` returns decoded
-bytes. Without middleware, typed and buffered raw routes decode after their
-body read. Raw streaming routes retain streaming decoding and their middleware
-still sees the original `Content-Encoding`; streamed multipart forms decode
-through a zlib transform while their stream is consumed, including the
-decoded-size bound.
+routes with application, group, or route middleware decode before middleware
+runs: middleware sees the filtered headers and `ctx.readBody()` returns decoded
+bytes. Buffered and fallback bodies are read before middleware; raw streaming
+routes expose a lazy decoded stream to middleware and to `ctx.bodyStream`, so
+handlers still consume decoded bytes incrementally. Without middleware, typed
+and buffered raw routes decode after their body read; raw streaming routes and
+streamed multipart forms decode through a zlib transform while consumed,
+including the decoded-size bound.
 
 ## Authentication and authorization
 

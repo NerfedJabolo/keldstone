@@ -49,8 +49,9 @@ adds framing, headers, optional keep-alives, and replay-log helpers. Routes can
 declare `consumes`/`produces` media constraints; `ctx.accepted` provides lazy
 Accept negotiation and produces add `Vary: Accept`. Buffered and opt-in
 streaming response compression plus bounded buffered and streaming request
-decompression (including decoded-before-middleware buffered routes) are
-available through the `compression` and `requestDecompression` server options. App-wide `cors` and
+decompression (including decoded-before-middleware buffered, fallback, and raw
+streaming routes) are available through the `compression` and
+`requestDecompression` server options. App-wide `cors` and
 `securityHeaders` options handle preflights, origin policies, and secure response
 headers. `trustedProxies` honors `Forwarded` and `X-Forwarded-*` only from trusted
 peers and exposes `ctx.clientIp`, `ctx.peerIp`, and `ctx.scheme`. `serveStatic`

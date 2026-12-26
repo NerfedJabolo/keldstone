@@ -17,7 +17,7 @@ import {
   createSecureServer as createSecureHttp2Server,
 } from "node:http2";
 
-import { Readable, type Duplex } from "node:stream";
+import { PassThrough, Readable, type Duplex } from "node:stream";
 
 import { decode as decodeMessagePack } from "@msgpack/msgpack";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -2390,9 +2390,50 @@ export class Server {
 
     const hasMiddleware =
       this.#middleware.length > 0 || route.middleware.length > 0;
+    let routeRequest = request;
+    if (
+      hasMiddleware &&
+      this.#requestDecompression !== undefined &&
+      route.raw &&
+      route.streamRequestBodies &&
+      this.#streamRequestBodies &&
+      requestHasBody(request)
+    ) {
+      let encoding;
+      try {
+        encoding = resolveRequestEncoding(
+          request.headers["content-encoding"],
+          this.#requestDecompression,
+        );
+      } catch (error) {
+        if (error instanceof RequestDecompressionError) {
+          this.#discardBody(request);
+          this.#finalize(
+            request,
+            response,
+            method,
+            problem(error.status, error.title, error.detail),
+            new Map(),
+          );
+          return;
+        }
+        throw error;
+      }
+      if (encoding !== undefined) {
+        routeRequest = createDecodedRequest(
+          request,
+          encoding,
+          this.#requestDecompression.maxBodyBytes,
+        );
+        const meta = this.#requestMeta.get(response);
+        if (meta !== undefined) {
+          meta.decoded = true;
+        }
+      }
+    }
     if (hasMiddleware) {
       this.#startPipeline(
-        request,
+        routeRequest,
         response,
         method,
         target.path,
@@ -2403,7 +2444,7 @@ export class Server {
         async (state) => {
           try {
             const result = await this.#processFound(
-              request,
+              routeRequest,
               route,
               target.path,
               target.query,
@@ -4197,6 +4238,136 @@ async function readMiddlewareBody(
   state.bodyRead = true;
   state.bufferedBody = body;
   return body;
+}
+
+function createDecodedRequest(
+  request: AdapterRequest,
+  encoding: CompressionEncoding,
+  maxBodyBytes: number,
+): AdapterRequest {
+  const decoded = new PassThrough();
+  decoded.on("error", () => undefined);
+  let started = false;
+  const start = (): void => {
+    if (started) {
+      return;
+    }
+    started = true;
+    void (async () => {
+      try {
+        for await (const chunk of decompressRequestBodyStream(
+          request as unknown as AsyncIterable<Buffer>,
+          encoding,
+          maxBodyBytes,
+        )) {
+          if (!decoded.write(chunk)) {
+            await new Promise<void>((resolve) => {
+              decoded.once("drain", resolve);
+            });
+          }
+        }
+        decoded.end();
+      } catch (error) {
+        decoded.destroy(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    })();
+  };
+  let proxy: AdapterRequest;
+  proxy = new Proxy(request, {
+    get(target, property) {
+      if (property === Symbol.asyncIterator) {
+        return () => {
+          start();
+          return decoded[Symbol.asyncIterator]();
+        };
+      }
+      if (property === "readableEnded") {
+        return decoded.readableEnded;
+      }
+      if (property === "on") {
+        return (event: string, listener: (...args: unknown[]) => void) => {
+          if (event === "data") {
+            start();
+            decoded.on("data", listener as (chunk: Buffer) => void);
+          } else if (event === "end") {
+            decoded.on("end", listener as () => void);
+          } else if (event === "error") {
+            decoded.on("error", listener as (error: Error) => void);
+            target.on("error", listener as (error: Error) => void);
+          } else if (event === "aborted") {
+            (target as unknown as EventEmitter).on(
+              "aborted",
+              listener as (...args: any[]) => void,
+            );
+          } else {
+            (target as unknown as EventEmitter).on(
+              event,
+              listener as (...args: any[]) => void,
+            );
+          }
+          return proxy;
+        };
+      }
+      if (property === "once") {
+        return (event: string, listener: (...args: unknown[]) => void) => {
+          if (event === "data") {
+            start();
+            decoded.once("data", listener as (chunk: Buffer) => void);
+          } else if (event === "end") {
+            decoded.once("end", listener as () => void);
+          } else if (event === "error") {
+            decoded.once("error", listener as (error: Error) => void);
+            target.once("error", listener as (error: Error) => void);
+          } else if (event === "aborted") {
+            (target as unknown as EventEmitter).once(
+              "aborted",
+              listener as (...args: any[]) => void,
+            );
+          } else {
+            (target as unknown as EventEmitter).once(
+              event,
+              listener as (...args: any[]) => void,
+            );
+          }
+          return proxy;
+        };
+      }
+      if (property === "off") {
+        return (event: string, listener: (...args: unknown[]) => void) => {
+          if (event === "data" || event === "end") {
+            decoded.off(event, listener as never);
+          } else if (event === "error") {
+            decoded.off(event, listener as never);
+            target.off(event, listener as never);
+          } else if (event === "aborted") {
+            target.off(event, listener as never);
+          } else {
+            target.off(event as never, listener as never);
+          }
+          return proxy;
+        };
+      }
+      if (property === "pause") {
+        return () => {
+          decoded.pause();
+          target.pause();
+          return proxy;
+        };
+      }
+      if (property === "resume") {
+        return () => {
+          decoded.resume();
+          target.resume();
+          return proxy;
+        };
+      }
+      const value = Reflect.get(target, property, target) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return proxy;
 }
 
 function requestHasBody(request: AdapterRequest): boolean {

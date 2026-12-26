@@ -4031,6 +4031,63 @@ test("encoded fallback route bodies decode before middleware", { timeout: 15_000
   });
 });
 
+
+test("raw streaming requests decode before middleware and preserve streamed handlers", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    streamRequestBodies: true,
+    requestDecompression: { maxBodyBytes: 256 },
+  });
+  server.use(async (ctx, next) => {
+    const before = ctx.headers["content-encoding"] ?? "none";
+    const body =
+      ctx.path === "/stream-read" && ctx.hasBody
+        ? await ctx.readBody()
+        : undefined;
+    const response = await next();
+    return withHeaders(response, {
+      "x-encoding-before": before,
+      "x-middleware-body": body?.toString("utf8") ?? "",
+    });
+  });
+  for (const path of ["/stream-read", "/stream-pass"]) {
+    server.raw(
+      "POST",
+      path,
+      async (ctx) => {
+        const body = await ctx.bodyStream?.readToEnd();
+        return json({
+          body: body?.toString("utf8") ?? null,
+          encoding: ctx.headers["content-encoding"] ?? null,
+        });
+      },
+      { streamRequestBodies: true },
+    );
+  }
+  await withServer(server, async (base) => {
+    const payload = JSON.stringify({ streamed: true });
+    for (const path of ["/stream-read", "/stream-pass"]) {
+      const response = await fetch(`${base}${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+        },
+        body: zlib.gzipSync(Buffer.from(payload)),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("x-encoding-before"), "none");
+      assert.equal(
+        response.headers.get("x-middleware-body"),
+        path === "/stream-read" ? payload : "",
+      );
+      assert.deepEqual(await response.json(), {
+        body: payload,
+        encoding: null,
+      });
+    }
+  });
+});
+
 test("cooperative cancellation tokens observe timeouts and disconnects", { timeout: 15_000 }, async () => {
   let timedOut = false;
   const timeoutServer = createServer({

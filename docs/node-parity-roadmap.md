@@ -244,7 +244,7 @@ row lands in the first commit of that release.
 | Content negotiation and `Vary: Accept` | Yes | 0.3 | Both |
 | Response compression | Yes (buffered; streaming tracked below) | 0.3 | Both |
 | Streaming compression | Yes (opt-in streaming zlib transform; SSE excluded) | 0.5 | Both |
-| Request decompression | Partial (buffered and fallback routes with app/group/route middleware decode before middleware; raw streaming routes retain streaming decode) | 0.3 | Both |
+| Request decompression | Yes (buffered, fallback, and raw streaming routes decode before middleware; streaming handlers consume decoded chunks incrementally) | 0.3 | Both |
 | Streaming request decompression | Yes (raw and multipart streams decode through bounded zlib transforms) | 0.5 | Both |
 | Handler error isolation via `onError` | Yes | — | Both |
 | Panic-equivalent failure isolation | Partial (JavaScript exceptions only) | — | Both |
