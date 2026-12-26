@@ -18,6 +18,12 @@ export {
   text,
   withHeaders,
 } from "./response.js";
+export { UploadedFile } from "./multipart.js";
+export type {
+  MultipartLimits,
+  RawMultipartFields,
+  RawMultipartFiles,
+} from "./multipart.js";
 export type {
   HeaderEntry,
   HeaderValue,

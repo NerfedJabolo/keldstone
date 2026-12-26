@@ -216,7 +216,7 @@ row lands in the first commit of that release.
 | --- | --- | --- | --- |
 | JSON and `+json` body parsing | Yes | — | Both |
 | URL-encoded form bodies | Yes | 0.3 | Both |
-| Multipart text/file bodies with bounded spooling | No | 0.3 | Both |
+| Multipart text/file bodies with bounded spooling | Partial (buffered request; file parts spooled; streaming uploads pending) | 0.3 | Both |
 | XML, YAML, and MessagePack bodies | No | 0.4 | Both |
 | Params/query/body Standard Schema validation | Yes | — | Both |
 | Header/cookie input schemas | Yes | 0.3 | Both |

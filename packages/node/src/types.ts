@@ -1,6 +1,7 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Buffer } from "node:buffer";
 
+import type { RawMultipartFiles } from "./multipart.js";
 import type { RouteResponse } from "./response.js";
 
 /** Request-scoped values shared by middleware, guards, and handlers. */
@@ -49,6 +50,8 @@ export interface RouteContext<
   readonly headers: Headers;
   /** Raw cookies, or the validated output when a cookies schema is supplied. */
   readonly cookies: Cookies;
+  /** Uploaded files for multipart form bodies; empty for other content types. */
+  readonly files: RawMultipartFiles;
   /** Request-scoped values shared by middleware, guards, and the handler. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */

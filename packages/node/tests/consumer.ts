@@ -9,6 +9,7 @@ import {
   withHeaders,
   type HttpsOptions,
   type Middleware,
+  UploadedFile,
 } from "../dist/index.js";
 
 const server = createServer({
@@ -51,6 +52,18 @@ server.methodNotAllowed((ctx) => {
 });
 server.group("/raw-group", (api) => {
   api.raw("GET", "/ping", () => "pong");
+});
+server.post("/upload", {
+  body: z.object({ note: z.string() }),
+  handler: (ctx) => {
+    const note: string = ctx.body.note;
+    const entry = ctx.files.file;
+    if (entry instanceof UploadedFile) {
+      const size: number = entry.size;
+      return json({ note, size });
+    }
+    return json({ note });
+  },
 });
 server.status(404, (ctx) => {
   const status: number = ctx.status;

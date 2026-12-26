@@ -84,6 +84,7 @@ Server options:
 | `maxInFlight` | 1,024 | Maximum matched requests being handled concurrently; excess requests receive 503. |
 | `onError` | none | Receives unexpected handler/validation failures. Responses stay sanitized. |
 | `bodyLimitBytes` | 16 MiB | Maximum buffered request-body size. |
+| `multipartLimits` | derived | Limits for multipart text/file parsing and file spooling. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -150,6 +151,8 @@ A handler is a function `(ctx) => result`, or an object with `params`,
   schema is configured;
 - `cookies`: parsed `Cookie` header values, or the validator output when a
   `cookies` schema is configured;
+- `files`: multipart file parts keyed by field name; empty for other content
+  types;
 - `locals`: a request-scoped `Map` shared with middleware and guards;
 - `requestId`: the resolved request id when `requestId` is enabled;
 - `signal`: an `AbortSignal` created lazily when first accessed.
@@ -167,7 +170,8 @@ headers and cookies; when a route has a `headers` or `cookies` schema, the
 handler's corresponding context property is the validated output.
 
 Raw routes still receive the original body `Buffer` for form content types;
-only typed route handlers get the parsed form map.
+only typed route handlers get the parsed form map. Multipart text fields become
+the typed body value and file parts are exposed through `ctx.files`.
 
 ### Route groups, middleware, guards, and locals
 
@@ -339,12 +343,60 @@ the same Problem Details shape as Rust:
 }
 ```
 
-The adapter maps validator issue paths into `#/params`, `#/query`, or
-`#/body`; validator-specific issue codes are not preserved, so every issue uses
-the stable code `invalid`. Validator output replaces the raw context values.
-Schema validation may be synchronous or asynchronous. Body validators receive
-the parsed JSON value, the parsed URL-encoded form object, or the raw Buffer for
-other content types.
+The adapter maps validator issue paths into `#/params`, `#/query`, `#/body`,
+`#/headers`, or `#/cookies`; validator-specific issue codes are not preserved,
+so every issue uses the stable code `invalid`. Validator output replaces the
+raw context values. Schema validation may be synchronous or asynchronous. Body
+validators receive the parsed JSON value, the parsed URL-encoded form object,
+the multipart text-field object, or the raw Buffer for other content types.
+
+### Multipart uploads
+
+Multipart text fields are validated by the `body` schema and available as
+`ctx.body`. File parts are available through `ctx.files`, keyed by field name;
+repeated file fields become arrays.
+
+```ts
+import { createServer, HttpError, json, UploadedFile } from "rustify-node";
+import { z } from "zod";
+
+const server = createServer({
+  multipartLimits: {
+    memoryThresholdBytes: 256 * 1024,
+    maxPartBytes: 16 * 1024 * 1024,
+    maxParts: 64,
+  },
+});
+
+server.post("/upload", {
+  body: z.object({ note: z.string() }),
+  handler: async (ctx) => {
+    const entry = ctx.files.avatar;
+    if (!(entry instanceof UploadedFile)) {
+      throw new HttpError(400, "Bad Request", "avatar is required");
+    }
+    const bytes = await entry.readAll();
+    return json({
+      note: ctx.body.note,
+      name: entry.fileName,
+      type: entry.contentType,
+      size: entry.size,
+      spilled: entry.spilled,
+      bytes: bytes.length,
+    });
+  },
+});
+```
+
+`UploadedFile` exposes `fieldName`, `fileName`, `contentType`, `size`,
+`spilled`, `path`, `readAll()`, and `createReadStream()`. Files at or below the
+memory threshold stay in memory; larger files are spooled to a request-scoped
+temporary directory. `path` is valid while the handler is running and the
+directory is removed after the response is finalized. Multipart limits default
+to the server body limit for total/part bytes, 1 MiB for fields, 64 parts, and
+256 KiB for the memory threshold. The request body is still buffered up to
+`bodyLimitBytes` before multipart parsing; true streaming uploads remain on the
+[parity roadmap](node-parity-roadmap.md).
 
 ## Responses and errors
 

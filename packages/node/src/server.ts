@@ -1,5 +1,6 @@
 import { Buffer, isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import type { EventEmitter } from "node:events";
 import {
   createServer as createHttpServer,
@@ -68,6 +69,14 @@ import {
   validateRouteInputs,
   type SchemaSet,
 } from "./validation.js";
+import {
+  MultipartError,
+  parseMultipart,
+  resolveMultipartLimits,
+  type MultipartLimits,
+  type RawMultipartFiles,
+  type ResolvedMultipartLimits,
+} from "./multipart.js";
 
 /** Per-server options. */
 export interface ServerOptions {
@@ -79,6 +88,8 @@ export interface ServerOptions {
   onError?: (error: unknown) => void;
   /** Maximum buffered request-body size in bytes. Defaults to 16 MiB. */
   bodyLimitBytes?: number;
+  /** Limits for multipart file and field parsing. */
+  multipartLimits?: MultipartLimits;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -149,6 +160,7 @@ interface RequestState {
   locals: RequestLocals;
   requestId?: string;
   request: AdapterRequest;
+  tempDirectories: string[];
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -215,6 +227,7 @@ interface NormalizedRequestId {
 const METHOD_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
 const EMPTY_HEADERS: IncomingHeaders = Object.freeze({});
+const EMPTY_FILES = Object.freeze({}) as RawMultipartFiles;
 const DEFAULT_BODY_LIMIT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_REQUEST_ID_HEADER = "x-request-id";
 
@@ -227,6 +240,7 @@ export class Server {
   readonly #maxInFlight: number;
   readonly #onError: ((error: unknown) => void) | undefined;
   readonly #bodyLimitBytes: number;
+  readonly #multipartLimits: ResolvedMultipartLimits;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -253,6 +267,10 @@ export class Server {
     this.#requestTimeoutMs = normalizeTimeout(options.requestTimeoutMs);
     this.#maxInFlight = normalizeLimit(options.maxInFlight);
     this.#bodyLimitBytes = normalizeBodyLimit(options.bodyLimitBytes);
+    this.#multipartLimits = resolveMultipartLimits(
+      options.multipartLimits,
+      this.#bodyLimitBytes,
+    );
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -1030,6 +1048,7 @@ export class Server {
       locals: new Map(),
       requestId: this.#requestMeta.get(response)?.requestId,
       request,
+      tempDirectories: [],
     };
   }
 
@@ -1394,7 +1413,13 @@ export class Server {
       state.method,
       result,
       state.locals,
+      () => this.#cleanupState(state),
     );
+  }
+
+  async #cleanupState(state: RequestState): Promise<void> {
+    const directories = state.tempDirectories.splice(0);
+    await Promise.all(directories.map(removeTempDirectory));
   }
 
   #finalize(
@@ -1403,11 +1428,18 @@ export class Server {
     method: string,
     result: RouteResponse,
     locals: RequestLocals,
+    cleanup?: () => Promise<void>,
   ): void {
+    const write = (final: RouteResponse) => {
+      this.#writeResponse(response, method, final);
+      if (cleanup !== undefined) {
+        void cleanup();
+      }
+    };
     const parts = responseParts(result);
     const handler = this.#statusHandlers.get(parts.status);
     if (handler === undefined) {
-      this.#writeResponse(response, method, result);
+      write(result);
       return;
     }
     const target = parseTarget(request.url ?? "");
@@ -1427,14 +1459,10 @@ export class Server {
         (replacement) => {
           const final =
             replacement === undefined ? result : toRouteResponse(replacement);
-          this.#writeResponse(response, method, final);
+          write(final);
         },
         (error: unknown) => {
-          this.#writeResponse(
-            response,
-            method,
-            this.#handleError(error),
-          );
+          write(this.#handleError(error));
         },
       );
   }
@@ -1533,16 +1561,44 @@ export class Server {
       );
     }
     let body: unknown;
+    let files: RawMultipartFiles = EMPTY_FILES;
     if (bodyBuffer !== undefined) {
       const contentTypeHeader = request.headers["content-type"];
       const contentType = Array.isArray(contentTypeHeader)
         ? contentTypeHeader[0]
         : contentTypeHeader;
-      const parsedBody = parseBody(bodyBuffer, contentType);
-      if (parsedBody.error !== undefined) {
-        return parsedBody.error;
+      if (isMultipartFormData(contentType)) {
+        try {
+          const parsed = await parseMultipart(
+            bodyBuffer,
+            contentType ?? "",
+            this.#multipartLimits,
+          );
+          if (state.finished) {
+            if (parsed.tempDirectory !== undefined) {
+              await removeTempDirectory(parsed.tempDirectory);
+            }
+            return undefined;
+          }
+          if (parsed.tempDirectory !== undefined) {
+            state.tempDirectories.push(parsed.tempDirectory);
+          }
+          body = parsed.fields;
+          files = parsed.files;
+        } catch (error) {
+          if (error instanceof MultipartError) {
+            this.#discardBody(request);
+            return problem(error.status, error.title, error.message);
+          }
+          throw error;
+        }
+      } else {
+        const parsedBody = parseBody(bodyBuffer, contentType);
+        if (parsedBody.error !== undefined) {
+          return parsedBody.error;
+        }
+        body = parsedBody.value;
       }
-      body = parsedBody.value;
     }
 
     let headersValue: unknown;
@@ -1596,6 +1652,7 @@ export class Server {
       headersValidated,
       cookiesValue,
       cookiesValidated,
+      files,
     );
     for (const guard of route.guards) {
       await guard(context);
@@ -1892,6 +1949,10 @@ function mediaTypeEssence(contentType: string | undefined): string {
   return contentType?.split(";", 1)[0].trim().toLowerCase() ?? "";
 }
 
+function isMultipartFormData(contentType: string | undefined): boolean {
+  return mediaTypeEssence(contentType) === "multipart/form-data";
+}
+
 function containsJsonSubtype(contentType: string | undefined): boolean {
   if (contentType === undefined) {
     return false;
@@ -1972,6 +2033,7 @@ class RequestContext
   readonly method: string;
   readonly path: string;
   readonly body: unknown;
+  readonly files: RawMultipartFiles;
   #params: unknown;
   #paramsReady: boolean;
   #query: unknown;
@@ -1999,6 +2061,7 @@ class RequestContext
     headersValidated = false,
     cookiesValue?: unknown,
     cookiesValidated = false,
+    files: RawMultipartFiles = EMPTY_FILES,
   ) {
     this.#state = state;
     this.#request = request;
@@ -2013,6 +2076,7 @@ class RequestContext
     this.#headersValidated = headersValidated;
     this.#cookiesValue = cookiesValue;
     this.#cookiesValidated = cookiesValidated;
+    this.files = files;
   }
 
   get params(): unknown {
@@ -2163,6 +2227,10 @@ class RawRequestContext implements RawContext {
   get signal(): AbortSignal {
     return requestSignal(this.#state, this.#request);
   }
+}
+
+async function removeTempDirectory(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true }).catch(() => {});
 }
 
 function requestSignal(

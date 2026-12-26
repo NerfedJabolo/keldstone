@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import http2 from "node:http2";
 import https from "node:https";
 
@@ -1248,5 +1248,114 @@ test("header and cookie schemas validate and replace handler inputs", { timeout:
       role: "admin",
       session: 42,
     });
+  });
+});
+
+test("multipart forms decode fields and spool large files", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    multipartLimits: { memoryThresholdBytes: 4 },
+  });
+  server.post("/upload", {
+    body: z.object({ note: z.string() }),
+    handler: async (ctx) => {
+      const entry = ctx.files.file;
+      if (entry === undefined || Array.isArray(entry)) {
+        throw new HttpError(400, "Bad Request", "one file is required");
+      }
+      const contents = await entry.readAll();
+      return json({
+        note: ctx.body.note,
+        fieldName: entry.fieldName,
+        fileName: entry.fileName,
+        contentType: entry.contentType,
+        size: entry.size,
+        spilled: entry.spilled,
+        path: entry.path ?? null,
+        contents: contents.toString("utf8"),
+      });
+    },
+  });
+
+  await withServer(server, async (base) => {
+    const large = new FormData();
+    large.append("note", "large file");
+    large.append(
+      "file",
+      new Blob(["hello"], { type: "text/plain" }),
+      "a.txt",
+    );
+    let response = await fetch(`${base}/upload`, {
+      method: "POST",
+      body: large,
+    });
+    assert.equal(response.status, 200);
+    const largeBody = await response.json();
+    assert.equal(largeBody.note, "large file");
+    assert.equal(largeBody.fieldName, "file");
+    assert.equal(largeBody.fileName, "a.txt");
+    assert.equal(largeBody.contentType, "text/plain");
+    assert.equal(largeBody.size, 5);
+    assert.equal(largeBody.spilled, true);
+    assert.equal(typeof largeBody.path, "string");
+    assert.equal(largeBody.contents, "hello");
+
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      if (!existsSync(largeBody.path)) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(existsSync(largeBody.path), false);
+
+    const small = new FormData();
+    small.append("note", "small file");
+    small.append(
+      "file",
+      new Blob(["hi"], { type: "text/plain" }),
+      "s.txt",
+    );
+    response = await fetch(`${base}/upload`, {
+      method: "POST",
+      body: small,
+    });
+    assert.equal(response.status, 200);
+    const smallBody = await response.json();
+    assert.equal(smallBody.spilled, false);
+    assert.equal(smallBody.path, null);
+    assert.equal(smallBody.contents, "hi");
+
+    const missingNote = new FormData();
+    missingNote.append(
+      "file",
+      new Blob(["x"], { type: "text/plain" }),
+      "x.txt",
+    );
+    response = await fetch(`${base}/upload`, {
+      method: "POST",
+      body: missingNote,
+    });
+    assert.equal(response.status, 400);
+    const validation = await response.json();
+    assert.ok(
+      validation.errors.some((issue) => issue.pointer === "#/body/note"),
+    );
+  });
+
+  const limited = createServer({
+    multipartLimits: { maxPartBytes: 3 },
+  });
+  limited.post("/upload", () => json({ ok: true }));
+  await withServer(limited, async (base) => {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob(["hello"], { type: "text/plain" }),
+      "a.txt",
+    );
+    const response = await fetch(`${base}/upload`, {
+      method: "POST",
+      body: form,
+    });
+    assert.equal(response.status, 413);
   });
 });
