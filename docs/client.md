@@ -212,6 +212,13 @@ path/query fields) are not encoded in manifest version 1 and are not enforced
 by generated clients. The Rust server still validates them and returns a
 `RustifyError` with a 400 Problem Details body.
 
+Post-M6 Wave 3 adds additive manifest version 2 through
+`App::contract_manifest_v2()` / `contract_manifest_v2_json()`. Version 2
+includes path/query/header/cookie fields, field constraints, and route
+summary/description/tags. The current Node/TypeScript client packages continue
+to consume manifest version 1; v2 is available for a coordinated generated
+client release.
+
 ## Evidence and current limitations
 
 The Rust manifest tests cover deterministic output, exclusion of raw/HEAD/OPTIONS

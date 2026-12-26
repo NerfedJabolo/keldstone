@@ -51,6 +51,11 @@ pub trait Input: Sized + Send + 'static {
         Vec::new()
     }
 
+    /// Scalar constraints attached to path/query/header/cookie fields.
+    fn constraint_metadata() -> Vec<InputFieldConstraints> {
+        Vec::new()
+    }
+
     /// Decode and validate all fields.
     fn decode(raw: RawInput<'_>) -> Result<Self, ValidationErrors>;
 }
@@ -181,12 +186,55 @@ impl<T: Scalar> FromInput for Vec<T> {
 }
 
 /// A compile-time numeric bound used by [`NumericConstraint`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InputBound {
     /// An exact integer bound.
     Integer(i128),
     /// A floating-point bound.
     Float(f64),
+}
+
+/// Which request part a constrained field belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputPart {
+    /// Path parameter.
+    Path,
+    /// Query parameter.
+    Query,
+    /// Request header.
+    Header,
+    /// Request cookie.
+    Cookie,
+}
+
+/// One scalar constraint attached to a request field.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputConstraint {
+    /// Minimum numeric value.
+    Minimum(InputBound),
+    /// Maximum numeric value.
+    Maximum(InputBound),
+    /// Minimum string or sequence length.
+    MinLength(usize),
+    /// Maximum string or sequence length.
+    MaxLength(usize),
+    /// Regular-expression pattern.
+    Pattern(String),
+    /// Named format.
+    Format(String),
+    /// Allowed string values.
+    In(Vec<String>),
+}
+
+/// Constraint metadata for one request field.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputFieldConstraints {
+    /// Request part containing the field.
+    pub part: InputPart,
+    /// Wire field name.
+    pub name: String,
+    /// Constraints in declaration order.
+    pub constraints: Vec<InputConstraint>,
 }
 
 /// Numeric bounds supported on path and query input fields.

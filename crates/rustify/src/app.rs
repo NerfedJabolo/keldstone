@@ -21,13 +21,17 @@ use crate::error::{ErrorContext, ErrorHook};
 use crate::fields::RequestFieldSource;
 use crate::layer::{Middleware, NextHttp, RequestContext, RouteInfo};
 use crate::manifest::{
-    ContractManifest, ManifestError, RouteContract, auto_operation_id, build_manifest,
-    validate_operation_id,
+    ContractManifest, ContractManifestV2, ManifestError, RouteContract, auto_operation_id,
+    build_manifest, build_manifest_v2, validate_operation_id,
 };
+#[cfg(feature = "metrics")]
+use crate::metrics::Metrics;
 use crate::middleware::{
     CompressionConfig, CorsConfig, RequestId, RequestIdConfig, TracingConfig, compress_response,
     request_accepts_gzip,
 };
+#[cfg(feature = "openapi")]
+use crate::openapi::{OpenApi, OpenApiError, OpenApiInfo};
 use crate::raw::{RawCtx, RawHandler, RawRequest};
 use crate::response::{
     IntoResponse, handler_timeout as handler_timeout_response, internal_server_error,
@@ -61,6 +65,9 @@ pub struct RouteMetadata {
     method: Method,
     template: String,
     name: Option<String>,
+    summary: Option<String>,
+    description: Option<String>,
+    tags: Vec<String>,
 }
 
 impl RouteMetadata {
@@ -78,9 +85,27 @@ impl RouteMetadata {
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
+
+    /// Optional short operation summary.
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
+    }
+
+    /// Optional operation description.
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// Operation tags.
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
 }
 
 trait Endpoint: Send + Sync + 'static {
+    #[cfg(feature = "metrics")]
+    fn template(&self) -> &str;
+
     fn call<'a>(
         &'a self,
         call: EndpointCall<'a>,
@@ -105,6 +130,11 @@ where
     S: Send + Sync + 'static,
     H: Handler<C, S>,
 {
+    #[cfg(feature = "metrics")]
+    fn template(&self) -> &str {
+        &self.template
+    }
+
     fn call<'a>(
         &'a self,
         call: EndpointCall<'a>,
@@ -271,6 +301,11 @@ where
     S: Send + Sync + 'static,
     H: RawHandler<S>,
 {
+    #[cfg(feature = "metrics")]
+    fn template(&self) -> &str {
+        &self.template
+    }
+
     fn call<'a>(
         &'a self,
         call: EndpointCall<'a>,
@@ -349,6 +384,8 @@ pub struct App<S> {
     cors: Option<CorsConfig>,
     compression: Option<CompressionConfig>,
     tracing: Option<TracingConfig>,
+    #[cfg(feature = "metrics")]
+    metrics: Option<Metrics>,
     error_hook: Option<ErrorHook>,
 }
 
@@ -367,6 +404,8 @@ impl<S> App<S> {
             cors: None,
             compression: None,
             tracing: None,
+            #[cfg(feature = "metrics")]
+            metrics: None,
             error_hook: None,
         }
     }
@@ -404,6 +443,13 @@ impl<S> App<S> {
     /// Emit one `tracing` info event per completed request.
     pub fn with_tracing(mut self, config: TracingConfig) -> Self {
         self.tracing = Some(config);
+        self
+    }
+
+    /// Enable low-cardinality route-template metrics for every request.
+    #[cfg(feature = "metrics")]
+    pub fn with_metrics(mut self, metrics: Metrics) -> Self {
+        self.metrics = Some(metrics);
         self
     }
 
@@ -496,6 +542,60 @@ impl<S> App<S> {
             .map_err(|error| ManifestError::new(format!("failed to serialize manifest: {error}")))
     }
 
+    /// Export the richer version-2 contract manifest.
+    pub fn contract_manifest_v2(&self) -> Result<ContractManifestV2, ManifestError> {
+        build_manifest_v2(&self.contracts)
+    }
+
+    /// Export the richer version-2 manifest as deterministic pretty JSON.
+    pub fn contract_manifest_v2_json(&self) -> Result<String, ManifestError> {
+        self.contract_manifest_v2()?
+            .to_json_pretty()
+            .map_err(|error| ManifestError::new(format!("failed to serialize manifest: {error}")))
+    }
+
+    /// Build an OpenAPI 3.1 document from schema-bearing routes.
+    #[cfg(feature = "openapi")]
+    pub fn openapi(&self) -> Result<OpenApi, OpenApiError> {
+        self.openapi_with(OpenApiInfo::default())
+    }
+
+    /// Build an OpenAPI 3.1 document with custom API information.
+    #[cfg(feature = "openapi")]
+    pub fn openapi_with(&self, info: OpenApiInfo) -> Result<OpenApi, OpenApiError> {
+        crate::openapi::build_openapi(&self.contracts, info)
+    }
+
+    /// Build and serialize an OpenAPI 3.1 document.
+    #[cfg(feature = "openapi")]
+    pub fn openapi_json(&self) -> Result<String, OpenApiError> {
+        Ok(self.openapi()?.to_json_pretty().to_owned())
+    }
+
+    /// Register a GET liveness endpoint.
+    #[cfg(feature = "health")]
+    pub fn serve_liveness(&mut self, path: &str) -> Result<(), RouteError>
+    where
+        S: Send + Sync + 'static,
+    {
+        self.get(path).handle_raw(crate::health::Liveness)?;
+        Ok(())
+    }
+
+    /// Register a GET readiness endpoint backed by `health`.
+    #[cfg(feature = "health")]
+    pub fn serve_readiness(
+        &mut self,
+        path: &str,
+        health: crate::health::Health,
+    ) -> Result<(), RouteError>
+    where
+        S: Send + Sync + 'static,
+    {
+        self.get(path).handle_raw(health)?;
+        Ok(())
+    }
+
     /// Begin a GET route.
     pub fn get(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::GET, path)
@@ -539,6 +639,9 @@ impl<S> App<S> {
             path: path.to_owned(),
             group_layers: None,
             name: None,
+            summary: None,
+            description: None,
+            tags: Vec::new(),
         }
     }
 
@@ -556,6 +659,8 @@ impl<S> App<S> {
     where
         S: Send + Sync + 'static,
     {
+        #[cfg(feature = "metrics")]
+        let metrics_started = self.metrics.as_ref().map(|_| Instant::now());
         let trace = self.tracing.as_ref().map(|_| TraceContext {
             started: Instant::now(),
             method: request.method().clone(),
@@ -627,9 +732,44 @@ impl<S> App<S> {
             compress_response(&mut response, accepts_gzip, compression);
         }
         self.apply_request_id(&mut response, request_id.as_deref());
+        #[cfg(feature = "metrics")]
+        if let (Some(metrics), Some(started)) = (&self.metrics, metrics_started) {
+            let route = self.metrics_route_label(request_snapshot);
+            metrics.record(
+                request_snapshot.method(),
+                route,
+                response.status(),
+                started.elapsed(),
+            );
+        }
         Self::finish_trace(trace.as_ref(), request_id.as_deref(), response.status());
         self.report_error(request_snapshot, request_id.as_deref(), &response);
         response
+    }
+
+    #[cfg(feature = "metrics")]
+    fn metrics_route_label<'a>(&'a self, request: Request<'_>) -> &'a str {
+        let Ok(path) = std::str::from_utf8(request.path()) else {
+            return "<invalid-path>";
+        };
+        if request.target_kind() == TargetKind::Asterisk {
+            return if *request.method() == Method::OPTIONS {
+                "<options-star>"
+            } else {
+                "<invalid-target>"
+            };
+        }
+        let path = if request.target_kind() == TargetKind::Absolute && path.is_empty() {
+            "/"
+        } else {
+            path
+        };
+        match self.router.match_route(request.method(), path) {
+            RouteMatch::Found { endpoint, .. } => endpoint.template(),
+            RouteMatch::OptionsAutomatic { .. } => "<auto-options>",
+            RouteMatch::MethodNotAllowed { .. } => "<method-not-allowed>",
+            RouteMatch::NotFound => "<not-found>",
+        }
     }
 
     fn report_error(&self, request: Request<'_>, request_id: Option<&str>, response: &Response) {
@@ -808,12 +948,43 @@ pub struct RouteBuilder<'a, S> {
     path: String,
     group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
     name: Option<String>,
+    summary: Option<String>,
+    description: Option<String>,
+    tags: Vec<String>,
 }
 
 impl<'a, S> RouteBuilder<'a, S> {
     /// Set an optional route name for metadata and future API documentation.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// Set the short OpenAPI operation summary.
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    /// Set the longer OpenAPI operation description.
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Add one OpenAPI operation tag.
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    /// Add OpenAPI operation tags.
+    pub fn tags<I, T>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<String>,
+    {
+        self.tags.extend(tags.into_iter().map(Into::into));
         self
     }
 
@@ -825,6 +996,9 @@ impl<'a, S> RouteBuilder<'a, S> {
             path: self.path,
             group_layers: self.group_layers,
             name: self.name,
+            summary: self.summary,
+            description: self.description,
+            tags: self.tags,
             guards: Vec::new(),
             layers: Vec::new(),
             include_raw: false,
@@ -862,6 +1036,9 @@ impl<'a, S> RouteBuilder<'a, S> {
             method: self.method,
             template: self.path,
             name: self.name,
+            summary: self.summary,
+            description: self.description,
+            tags: self.tags,
         });
         Ok(())
     }
@@ -875,6 +1052,9 @@ pub struct TypedRouteBuilder<'a, S, C> {
     path: String,
     group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
     name: Option<String>,
+    summary: Option<String>,
+    description: Option<String>,
+    tags: Vec<String>,
     guards: Vec<Arc<dyn Guard<C, S>>>,
     layers: Vec<Arc<dyn Layer<C, S>>>,
     include_raw: bool,
@@ -889,6 +1069,34 @@ where
     /// Set an optional route name for metadata and future API documentation.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// Set the short OpenAPI operation summary.
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    /// Set the longer OpenAPI operation description.
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Add one OpenAPI operation tag.
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    /// Add OpenAPI operation tags.
+    pub fn tags<I, T>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<String>,
+    {
+        self.tags.extend(tags.into_iter().map(Into::into));
         self
     }
 
@@ -953,6 +1161,9 @@ where
             path,
             group_layers,
             name,
+            summary,
+            description,
+            tags,
             guards,
             layers,
             include_raw,
@@ -970,13 +1181,22 @@ where
             None
         } else {
             match <H::Response as IntoResponse>::contract() {
-                Some(response) => C::contract().map(|input| RouteContract {
-                    method: method.clone(),
-                    path: path.clone(),
-                    operation_id: operation_id.clone(),
-                    input,
-                    response,
-                }),
+                Some(response) => {
+                    match (C::contract(), crate::contract::input_contract_v2::<C>()) {
+                        (Some(input), Some(input_v2)) => Some(RouteContract {
+                            method: method.clone(),
+                            path: path.clone(),
+                            operation_id: operation_id.clone(),
+                            input,
+                            input_v2,
+                            response,
+                            summary: summary.clone(),
+                            description: description.clone(),
+                            tags: tags.clone(),
+                        }),
+                        _ => None,
+                    }
+                }
                 None => None,
             }
         };
@@ -1003,6 +1223,9 @@ where
             method,
             template: path,
             name,
+            summary,
+            description,
+            tags,
         });
         Ok(())
     }
@@ -1087,6 +1310,9 @@ impl<S> Group<'_, S> {
             path,
             group_layers: self.layers.clone(),
             name: None,
+            summary: None,
+            description: None,
+            tags: Vec::new(),
         }
     }
 

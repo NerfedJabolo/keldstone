@@ -67,6 +67,13 @@ handling, bounded rate limiting, SSE, and known-length streaming responses.
 All Wave 2 features are opt-in and absent from the default request path; see
 [ADR 0015](docs/adr/0015-wave2-production-web-essentials.md).
 
+Post-M6 Wave 3 is implemented as well: OpenAPI 3.1 export with a self-contained
+docs viewer, additive contract-manifest v2 with constraints/header/cookie
+metadata, route-template Prometheus metrics, liveness/readiness helpers, and an
+optional OpenTelemetry metrics bridge. Manifest v1 and generated
+Node/TypeScript clients remain stable; see
+[ADR 0016](docs/adr/0016-wave3-openapi-metrics-and-docs.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -104,6 +111,7 @@ All Wave 2 features are opt-in and absent from the default request path; see
 - [ADR 0013: Node adapter TLS and HTTP/2](docs/adr/0013-node-adapter-tls-http2.md)
 - [ADR 0014: Wave 1 routing, middleware, and inputs](docs/adr/0014-wave1-routing-middleware-and-inputs.md)
 - [ADR 0015: Wave 2 production web essentials](docs/adr/0015-wave2-production-web-essentials.md)
+- [ADR 0016: Wave 3 API export, OpenAPI, and observability](docs/adr/0016-wave3-openapi-metrics-and-docs.md)
 - [Post-M6 roadmap](docs/post-m6-roadmap.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [HTTP/2 requirements matrix](docs/http2-requirements.md)

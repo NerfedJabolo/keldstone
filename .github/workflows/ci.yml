@@ -60,6 +60,13 @@ jobs:
           done
           cargo test -p rustify --test wave2 \
             --features static-files,cookies,csrf,auth,security,rate-limit,sse
+      - name: Wave 3 feature matrix
+        run: |
+          for feature in openapi metrics health; do
+            cargo clippy -p rustify --all-targets --features "$feature" -- -D warnings
+          done
+          cargo clippy -p rustify --all-targets --features otel -- -D warnings
+          cargo test -p rustify --test wave3 --features openapi,metrics,health
       - name: HTTP/2 conformance (h2spec 2.6.0)
         run: bash scripts/h2spec.sh
       - name: Fuzz feature compiles

@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased — post-M6 Wave 3
+
+### Added
+
+- Optional `openapi` feature:
+  - `App::openapi()`/`openapi_with(OpenApiInfo)`/`openapi_json()` export an
+    OpenAPI 3.1 document from schema-bearing route contracts;
+  - path/query/header/cookie parameters, constraints, request bodies, success
+    responses, 400/default Problem Details, summaries/tags, and hoisted
+    `$defs` rewritten into `components.schemas`;
+  - `OpenApi` and `OpenApiDocs` `RawHandler` implementations for serving the
+    JSON document and a self-contained docs viewer.
+- Additive contract manifest v2 (`MANIFEST_VERSION_V2`,
+  `App::contract_manifest_v2()`/`contract_manifest_v2_json()`) with per-field
+  constraints and header/cookie fields. Manifest v1 and current generated
+  TypeScript/Node clients remain unchanged.
+- Route metadata builders `.summary()`, `.description()`, `.tag()`, and
+  `.tags()`, plus matching `RouteMetadata` accessors.
+- Optional `metrics` feature:
+  - route-template-keyed request counters and latency histograms;
+  - Prometheus text export through `Metrics::render_prometheus()` and
+    `Metrics` as a `RawHandler`;
+  - explicit low-cardinality labels for unmatched/automatic routes;
+  - `App::with_metrics(Metrics)` opt-in recording.
+- Optional `health` feature with `Health` readiness checks, `Liveness`
+  handlers, `App::serve_liveness`, `App::serve_readiness`, JSON status bodies,
+  503 readiness failures, and `Cache-Control: no-store`.
+- Optional `otel` feature (implying `metrics`) registering OpenTelemetry
+  request count and duration instruments with route-template attributes.
+- [ADR 0016](docs/adr/0016-wave3-openapi-metrics-and-docs.md) and an OpenAPI
+  example.
+
+### Changed
+
+- Core input metadata now exposes compile-time constraints for path, query,
+  header, and cookie fields to manifest/OpenAPI exporters.
+- The default Rust request path and dependency graph remain unchanged; all
+  Wave 3 features are opt-in. Node/TypeScript packages are unchanged.
+
+### Verification
+
+- Wave 3 tests cover manifest v2 constraints/header/cookie metadata, OpenAPI
+  parameter/constraint/schema generation, component reference rewriting, docs
+  handlers, route-template metrics, and health check state.
+- Existing Wave 1/2 tests and H1/H2 conformance checks continue to pass; no
+  new performance-parity claim is published.
+
 ## Unreleased — post-M6 Wave 2
 
 ### Added

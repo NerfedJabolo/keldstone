@@ -1,6 +1,6 @@
 # Post-M6 Rustify roadmap
 
-- Status: Waves 1–2 implemented; Waves 3–5 not started
+- Status: Waves 1–3 implemented; Waves 4–5 not started
 - Scope: Rust framework first; Node adapter parity remains a separate track
 
 ## Goal
@@ -45,7 +45,11 @@ security, and bounded-state decisions. Implemented features are optional
   trusted-proxy/client-IP handling.
 - SSE response/event helper with keep-alive and backpressure.
 
-## Wave 3 — API documentation and operations (not started)
+## Wave 3 — API documentation and operations (implemented)
+
+See [ADR 0016](adr/0016-wave3-openapi-metrics-and-docs.md) for the contract,
+OpenAPI, metrics, health, and OpenTelemetry decisions. Manifest v2 is additive;
+the existing TypeScript/Node client packages still consume manifest v1.
 
 - OpenAPI 3.1 export from the unified contract model, route metadata, error
   schemas, and docs UI.

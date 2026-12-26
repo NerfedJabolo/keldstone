@@ -461,6 +461,28 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             }
         })
         .unwrap_or_else(|| quote! { ::core::option::Option::None });
+    let constraint_metadata = specs
+        .iter()
+        .filter(|spec| !spec.constraints.is_empty())
+        .map(|spec| {
+            let part = match spec.source {
+                Source::Path => quote!(::rustify::InputPart::Path),
+                Source::Query => quote!(::rustify::InputPart::Query),
+                Source::Header => quote!(::rustify::InputPart::Header),
+                Source::Cookie => quote!(::rustify::InputPart::Cookie),
+                Source::Body => return quote! {},
+            };
+            let name = spec.name.as_str();
+            let constraints = metadata_constraints(&spec.constraints);
+            quote! {
+                ::rustify::InputFieldConstraints {
+                    part: #part,
+                    name: ::std::string::String::from(#name),
+                    constraints: ::std::vec![#(#constraints),*],
+                }
+            }
+        })
+        .collect::<Vec<_>>();
 
     let mut value_bindings = Vec::with_capacity(specs.len());
     let mut initializers = Vec::with_capacity(specs.len());
@@ -557,6 +579,10 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 ::std::vec![#(#cookie_schemas),*]
             }
 
+            fn constraint_metadata() -> ::std::vec::Vec<::rustify::InputFieldConstraints> {
+                ::std::vec![#(#constraint_metadata),*]
+            }
+
             fn decode(
                 __rustify_raw: ::rustify::RawInput<'_>,
             ) -> ::core::result::Result<Self, ::rustify::ValidationErrors> {
@@ -564,6 +590,52 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
     })
+}
+
+fn metadata_constraints(constraints: &Constraints) -> Vec<TokenStream2> {
+    let mut metadata = Vec::new();
+    if let Some(min) = &constraints.min {
+        let bound = min.input_bound_tokens();
+        metadata.push(quote! {
+            ::rustify::InputConstraint::Minimum(#bound)
+        });
+    }
+    if let Some(max) = &constraints.max {
+        let bound = max.input_bound_tokens();
+        metadata.push(quote! {
+            ::rustify::InputConstraint::Maximum(#bound)
+        });
+    }
+    if let Some(min_len) = constraints.min_len {
+        let bound = Literal::usize_suffixed(min_len);
+        metadata.push(quote! {
+            ::rustify::InputConstraint::MinLength(#bound)
+        });
+    }
+    if let Some(max_len) = constraints.max_len {
+        let bound = Literal::usize_suffixed(max_len);
+        metadata.push(quote! {
+            ::rustify::InputConstraint::MaxLength(#bound)
+        });
+    }
+    if let Some(pattern) = &constraints.pattern {
+        metadata.push(quote! {
+            ::rustify::InputConstraint::Pattern(::std::string::String::from(#pattern))
+        });
+    }
+    if let Some(format) = &constraints.format {
+        metadata.push(quote! {
+            ::rustify::InputConstraint::Format(::std::string::String::from(#format))
+        });
+    }
+    if let Some(one_of) = &constraints.one_of {
+        metadata.push(quote! {
+            ::rustify::InputConstraint::In(::std::vec![
+                #(::std::string::String::from(#one_of)),*
+            ])
+        });
+    }
+    metadata
 }
 
 fn constraint_checks(spec: &FieldSpec, index: usize) -> Vec<TokenStream2> {

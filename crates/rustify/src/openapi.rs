@@ -1,0 +1,638 @@
+//! OpenAPI 3.1 export and a self-contained documentation page.
+//!
+//! Enable the `openapi` feature. The document is generated from the same
+//! schema-bearing route contracts and v2 input metadata used by the client
+//! manifest.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+use http::StatusCode;
+use http::header::{self, HeaderValue};
+use rustify_core::{InputConstraint, JsonSchemaDocument};
+use serde_json::{Map, Value, json};
+
+use crate::contract::InputFieldV2;
+use crate::manifest::{RouteContract, bound_value};
+use crate::{RawCtx, RawHandler, Response};
+
+/// Information for the OpenAPI `info` object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApiInfo {
+    title: String,
+    version: String,
+    description: Option<String>,
+}
+
+impl OpenApiInfo {
+    /// Create API information.
+    pub fn new(title: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            version: version.into(),
+            description: None,
+        }
+    }
+
+    /// Set the API description.
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+}
+
+impl Default for OpenApiInfo {
+    fn default() -> Self {
+        Self::new("Rustify API", "1.0.0")
+    }
+}
+
+/// An OpenAPI export failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApiError {
+    message: String,
+}
+
+impl OpenApiError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for OpenApiError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for OpenApiError {}
+
+/// A generated OpenAPI 3.1 document.
+#[derive(Debug, Clone)]
+pub struct OpenApi {
+    document: Value,
+    json: String,
+}
+
+impl OpenApi {
+    /// The OpenAPI document as JSON.
+    pub fn document(&self) -> &Value {
+        &self.document
+    }
+
+    /// The deterministic pretty-printed JSON document.
+    pub fn to_json_pretty(&self) -> &str {
+        &self.json
+    }
+}
+
+impl<S> RawHandler<S> for OpenApi
+where
+    S: Send + Sync + 'static,
+{
+    type Response = Response;
+    type Future = Pin<Box<dyn Future<Output = Response> + Send + 'static>>;
+
+    fn call(&self, _ctx: RawCtx<S>) -> Self::Future {
+        let body = self.json.clone().into_bytes();
+        Box::pin(async move {
+            let mut response = Response::full(StatusCode::OK, body);
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            response
+        })
+    }
+}
+
+/// A self-contained HTML viewer for an OpenAPI URL.
+#[derive(Debug, Clone)]
+pub struct OpenApiDocs {
+    html: String,
+}
+
+impl OpenApiDocs {
+    /// Create a docs page that fetches the given OpenAPI JSON URL.
+    pub fn new(json_url: impl Into<String>) -> Self {
+        let json_url = json_url.into();
+        Self {
+            html: docs_html(&json_url),
+        }
+    }
+}
+
+impl Default for OpenApiDocs {
+    fn default() -> Self {
+        Self::new("/openapi.json")
+    }
+}
+
+impl<S> RawHandler<S> for OpenApiDocs
+where
+    S: Send + Sync + 'static,
+{
+    type Response = Response;
+    type Future = Pin<Box<dyn Future<Output = Response> + Send + 'static>>;
+
+    fn call(&self, _ctx: RawCtx<S>) -> Self::Future {
+        let body = self.html.clone().into_bytes();
+        Box::pin(async move {
+            let mut response = Response::full(StatusCode::OK, body);
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            response
+        })
+    }
+}
+
+pub(crate) fn build_openapi(
+    contracts: &[RouteContract],
+    info: OpenApiInfo,
+) -> Result<OpenApi, OpenApiError> {
+    let mut ordered: Vec<&RouteContract> = contracts
+        .iter()
+        .filter(|route| route.method != http::Method::HEAD && route.method != http::Method::OPTIONS)
+        .collect();
+    ordered.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.method.as_str().cmp(right.method.as_str()))
+    });
+
+    let mut operation_ids = BTreeSet::new();
+    let mut paths = Map::new();
+    let mut tags = BTreeSet::new();
+    let mut registry = SchemaRegistry::new();
+
+    for route in ordered {
+        if !operation_ids.insert(route.operation_id.clone()) {
+            return Err(OpenApiError::new(format!(
+                "{} {}: duplicate operation id `{}`",
+                route.method, route.path, route.operation_id
+            )));
+        }
+
+        let mut operation = Map::new();
+        operation.insert(
+            "operationId".to_owned(),
+            Value::String(route.operation_id.clone()),
+        );
+        if let Some(summary) = &route.summary {
+            operation.insert("summary".to_owned(), Value::String(summary.clone()));
+        }
+        if let Some(description) = &route.description {
+            operation.insert("description".to_owned(), Value::String(description.clone()));
+        }
+        if !route.tags.is_empty() {
+            tags.extend(route.tags.iter().cloned());
+            operation.insert(
+                "tags".to_owned(),
+                Value::Array(route.tags.iter().cloned().map(Value::String).collect()),
+            );
+        }
+
+        let mut parameters = Vec::new();
+        add_parameters(
+            &mut registry,
+            &mut parameters,
+            &route.input_v2.path,
+            "path",
+            true,
+        )?;
+        add_parameters(
+            &mut registry,
+            &mut parameters,
+            &route.input_v2.query,
+            "query",
+            false,
+        )?;
+        add_parameters(
+            &mut registry,
+            &mut parameters,
+            &route.input_v2.headers,
+            "header",
+            false,
+        )?;
+        add_parameters(
+            &mut registry,
+            &mut parameters,
+            &route.input_v2.cookies,
+            "cookie",
+            false,
+        )?;
+        if !parameters.is_empty() {
+            operation.insert("parameters".to_owned(), Value::Array(parameters));
+        }
+
+        if let Some(body) = &route.input.body {
+            let schema = registry.schema(&body.schema, &format!("{}_body", route.operation_id));
+            operation.insert(
+                "requestBody".to_owned(),
+                json!({
+                    "required": true,
+                    "content": {
+                        "application/json": {"schema": schema}
+                    }
+                }),
+            );
+        }
+
+        let success_status = route.response.status.to_string();
+        let mut success = Map::new();
+        success.insert(
+            "description".to_owned(),
+            Value::String("Success".to_owned()),
+        );
+        if let Some(body) = &route.response.body {
+            let schema = registry.schema(
+                body,
+                &format!("{}_response_{}", route.operation_id, success_status),
+            );
+            success.insert(
+                "content".to_owned(),
+                json!({
+                    "application/json": {"schema": schema}
+                }),
+            );
+        }
+        let mut responses = Map::new();
+        responses.insert(success_status, Value::Object(success));
+        responses.insert("400".to_owned(), problem_response("Validation error"));
+        responses.insert("default".to_owned(), problem_response("Error response"));
+        operation.insert("responses".to_owned(), Value::Object(responses));
+
+        let path_item = paths
+            .entry(route.path.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(path_item) = path_item.as_object_mut() {
+            path_item.insert(
+                route.method.as_str().to_ascii_lowercase(),
+                Value::Object(operation),
+            );
+        }
+    }
+
+    let mut root = Map::new();
+    root.insert("openapi".to_owned(), Value::String("3.1.0".to_owned()));
+    let mut info_object = Map::new();
+    info_object.insert("title".to_owned(), Value::String(info.title));
+    info_object.insert("version".to_owned(), Value::String(info.version));
+    if let Some(description) = info.description {
+        info_object.insert("description".to_owned(), Value::String(description));
+    }
+    root.insert("info".to_owned(), Value::Object(info_object));
+    if !tags.is_empty() {
+        root.insert(
+            "tags".to_owned(),
+            Value::Array(tags.into_iter().map(|name| json!({"name": name})).collect()),
+        );
+    }
+    root.insert("paths".to_owned(), Value::Object(paths));
+    let schemas = registry.into_components();
+    if !schemas.is_empty() {
+        root.insert(
+            "components".to_owned(),
+            json!({"schemas": Value::Object(schemas)}),
+        );
+    }
+
+    let document = Value::Object(root);
+    let mut json = serde_json::to_string_pretty(&document)
+        .map_err(|error| OpenApiError::new(format!("failed to serialize OpenAPI: {error}")))?;
+    json.push('\n');
+    Ok(OpenApi { document, json })
+}
+
+fn add_parameters(
+    registry: &mut SchemaRegistry,
+    output: &mut Vec<Value>,
+    fields: &[InputFieldV2],
+    location: &str,
+    path_required: bool,
+) -> Result<(), OpenApiError> {
+    for field in fields {
+        let mut schema = registry.schema(
+            &field.field.schema,
+            &format!("{}_{}_{}", location, field.field.name, registry.counter),
+        );
+        apply_constraints(&mut schema, field).map_err(|error| {
+            OpenApiError::new(format!("{location} field `{}`: {error}", field.field.name))
+        })?;
+        output.push(json!({
+            "name": field.field.name,
+            "in": location,
+            "required": path_required || !field.field.optional,
+            "schema": schema
+        }));
+    }
+    Ok(())
+}
+
+fn problem_response(description: &str) -> Value {
+    json!({
+        "description": description,
+        "content": {
+            "application/problem+json": {
+                "schema": {"$ref": "#/components/schemas/ProblemDetails"}
+            }
+        }
+    })
+}
+
+struct SchemaRegistry {
+    components: Map<String, Value>,
+    counter: usize,
+}
+
+impl SchemaRegistry {
+    fn new() -> Self {
+        let mut components = Map::new();
+        components.insert(
+            "ProblemDetails".to_owned(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string"},
+                    "title": {"type": "string"},
+                    "status": {"type": "integer"},
+                    "detail": {"type": "string"},
+                    "errors": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/ValidationIssue"}
+                    }
+                },
+                "required": ["title", "status"]
+            }),
+        );
+        components.insert(
+            "ValidationIssue".to_owned(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "pointer": {"type": "string"},
+                    "code": {"type": "string"},
+                    "message": {"type": "string"}
+                },
+                "required": ["pointer", "code", "message"]
+            }),
+        );
+        Self {
+            components,
+            counter: 0,
+        }
+    }
+
+    fn into_components(self) -> Map<String, Value> {
+        self.components
+    }
+
+    fn schema(&mut self, document: &JsonSchemaDocument, hint: &str) -> Value {
+        let mut root = document.as_value().clone();
+        let mut defs = Map::new();
+        if let Some(object) = root.as_object_mut() {
+            object.remove("$schema");
+            object.remove("$id");
+            for key in ["$defs", "definitions"] {
+                if let Some(Value::Object(definitions)) = object.remove(key) {
+                    defs.extend(definitions);
+                }
+            }
+        }
+        if defs.is_empty() {
+            return root;
+        }
+
+        self.counter += 1;
+        let prefix = format!("schema_{}_{}", self.counter, sanitize_component(hint));
+        let mapping = defs
+            .keys()
+            .map(|name| {
+                (
+                    name.clone(),
+                    format!("{prefix}_{}", sanitize_component(name)),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        for (name, mut definition) in defs {
+            rewrite_refs(&mut definition, &mapping);
+            if let Some(component_name) = mapping.get(&name) {
+                self.components.insert(component_name.clone(), definition);
+            }
+        }
+        rewrite_refs(&mut root, &mapping);
+        root
+    }
+}
+
+fn apply_constraints(schema: &mut Value, field: &InputFieldV2) -> Result<(), String> {
+    if field.constraints.is_empty() {
+        return Ok(());
+    }
+    let repeated = field.field.repeated;
+    for constraint in &field.constraints {
+        let (key, value) = match constraint {
+            InputConstraint::MinLength(value) if repeated => ("minItems", Value::from(*value)),
+            InputConstraint::MaxLength(value) if repeated => ("maxItems", Value::from(*value)),
+            InputConstraint::MinLength(value) => ("minLength", Value::from(*value)),
+            InputConstraint::MaxLength(value) => ("maxLength", Value::from(*value)),
+            _ => continue,
+        };
+        if let Some(object) = schema.as_object_mut() {
+            object.insert(key.to_owned(), value);
+        }
+    }
+
+    let scalar_constraints = field.constraints.iter().any(|constraint| {
+        matches!(
+            constraint,
+            InputConstraint::Minimum(_)
+                | InputConstraint::Maximum(_)
+                | InputConstraint::Pattern(_)
+                | InputConstraint::Format(_)
+                | InputConstraint::In(_)
+        )
+    });
+    if !scalar_constraints {
+        return Ok(());
+    }
+
+    let target = if repeated {
+        schema
+            .get_mut("items")
+            .ok_or_else(|| "repeated field schema has no items".to_owned())?
+    } else {
+        schema
+    };
+    let Some(object) = target.as_object_mut() else {
+        return Err("field schema is not an object".to_owned());
+    };
+    let mut enumeration = None;
+    for constraint in &field.constraints {
+        match constraint {
+            InputConstraint::Minimum(bound) => {
+                object.insert("minimum".to_owned(), bound_value(*bound)?);
+            }
+            InputConstraint::Maximum(bound) => {
+                object.insert("maximum".to_owned(), bound_value(*bound)?);
+            }
+            InputConstraint::Pattern(pattern) => {
+                object.insert("pattern".to_owned(), Value::String(pattern.clone()));
+            }
+            InputConstraint::Format(format) => {
+                object.insert("format".to_owned(), Value::String(format.clone()));
+            }
+            InputConstraint::In(values) => {
+                enumeration = Some(values.clone());
+            }
+            InputConstraint::MinLength(_) | InputConstraint::MaxLength(_) => {}
+        }
+    }
+    if let Some(values) = enumeration {
+        let mut values = values.into_iter().map(Value::String).collect::<Vec<_>>();
+        if !repeated && field.field.optional {
+            values.push(Value::Null);
+        }
+        object.insert("enum".to_owned(), Value::Array(values));
+    }
+    Ok(())
+}
+
+fn rewrite_refs(value: &mut Value, mapping: &HashMap<String, String>) {
+    match value {
+        Value::Object(object) => {
+            if let Some(Value::String(reference)) = object.get("$ref").cloned() {
+                let name = reference
+                    .strip_prefix("#/$defs/")
+                    .or_else(|| reference.strip_prefix("#/definitions/"));
+                if let Some(name) = name
+                    && let Some(replacement) = mapping.get(name)
+                {
+                    object.insert(
+                        "$ref".to_owned(),
+                        Value::String(format!("#/components/schemas/{replacement}")),
+                    );
+                }
+            }
+            for child in object.values_mut() {
+                rewrite_refs(child, mapping);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rewrite_refs(item, mapping);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sanitize_component(value: &str) -> String {
+    let sanitized = value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if sanitized.is_empty() {
+        "schema".to_owned()
+    } else {
+        sanitized
+    }
+}
+
+fn docs_html(json_url: &str) -> String {
+    let url = serde_json::to_string(json_url)
+        .unwrap_or_else(|_| "\"/openapi.json\"".to_owned())
+        .replace('<', "\\u003c");
+    let mut html = String::from(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>API docs</title><style>\
+body{font-family:system-ui,sans-serif;margin:0;background:#f7f8fa;color:#17202a}\
+main{max-width:1000px;margin:0 auto;padding:2rem 1rem}h1{margin:0 0 .25rem}\
+#meta{color:#566573;margin-top:0}section{background:#fff;border:1px solid #d5dbdb;\
+border-radius:8px;padding:1rem;margin:1rem 0}section h2{font-size:1rem;margin:0 0 .5rem}\
+.method{display:inline-block;min-width:4rem;text-align:center;border-radius:4px;\
+padding:.15rem .4rem;margin-right:.5rem;color:#fff;font-size:.8rem;text-transform:uppercase}\
+.get{background:#2471a3}.post{background:#1e8449}.put{background:#b9770e}\
+.patch{background:#7d3c98}.delete{background:#a93226}.head,.options,.trace{background:#566573}\
+.meta{color:#566573;font-size:.9rem}details{margin:.5rem 0}pre{overflow:auto;\
+background:#f4f6f7;padding:.75rem;border-radius:4px;font-size:.8rem}\
+</style></head><body><main><h1 id=\"title\">API docs</h1>\
+<p id=\"meta\">Loading OpenAPI document…</p><div id=\"operations\"></div></main><script>\n\
+const specUrl = ",
+    );
+    html.push_str(&url);
+    html.push_str(
+        ";\n\
+const operations = document.getElementById('operations');\n\
+const methods = ['get','post','put','patch','delete','head','options','trace'];\n\
+function el(tag, text, className) {\n\
+  const node = document.createElement(tag);\n\
+  if (text !== undefined) node.textContent = text;\n\
+  if (className) node.className = className;\n\
+  return node;\n\
+}\n\
+fetch(specUrl).then(response => {\n\
+  if (!response.ok) throw new Error('HTTP ' + response.status);\n\
+  return response.json();\n\
+}).then(doc => {\n\
+  const info = doc.info || {};\n\
+  document.getElementById('title').textContent = info.title || 'API docs';\n\
+  document.getElementById('meta').textContent = [info.version, info.description]\n\
+    .filter(Boolean).join(' — ');\n\
+  for (const [path, item] of Object.entries(doc.paths || {})) {\n\
+    for (const method of methods) {\n\
+      const operation = item[method];\n\
+      if (!operation) continue;\n\
+      const section = el('section');\n\
+      const heading = el('h2');\n\
+      heading.appendChild(el('span', method, 'method ' + method));\n\
+      heading.appendChild(document.createTextNode(' ' + path));\n\
+      section.appendChild(heading);\n\
+      if (operation.summary) section.appendChild(el('p', operation.summary));\n\
+      if (operation.description) section.appendChild(el('p', operation.description, 'meta'));\n\
+      const metadata = [operation.operationId ? 'operationId: ' + operation.operationId : null,\n\
+        (operation.tags || []).length ? 'tags: ' + operation.tags.join(', ') : null]\n\
+        .filter(Boolean).join(' · ');\n\
+      if (metadata) section.appendChild(el('p', metadata, 'meta'));\n\
+      const parameters = operation.parameters || [];\n\
+      if (parameters.length) {\n\
+        const details = el('details'); details.open = true;\n\
+        details.appendChild(el('summary', 'Parameters (' + parameters.length + ')'));\n\
+        const list = el('ul');\n\
+        for (const parameter of parameters) {\n\
+          const flags = [parameter.in, parameter.required ? 'required' : 'optional'].join(', ');\n\
+          list.appendChild(el('li', parameter.name + ' (' + flags + ')'));\n\
+        }\n\
+        details.appendChild(list); section.appendChild(details);\n\
+      }\n\
+      const responses = operation.responses || {};\n\
+      const details = el('details'); details.open = true;\n\
+      details.appendChild(el('summary', 'Responses'));\n\
+      const list = el('ul');\n\
+      for (const [status, response] of Object.entries(responses)) {\n\
+        list.appendChild(el('li', status + ': ' + (response.description || 'response')));\n\
+      }\n\
+      details.appendChild(list); section.appendChild(details);\n\
+      operations.appendChild(section);\n\
+    }\n\
+  }\n\
+}).catch(error => {\n\
+  document.getElementById('meta').textContent = 'Failed to load OpenAPI document: ' + error;\n\
+});\n\
+</script></body></html>",
+    );
+    html
+}

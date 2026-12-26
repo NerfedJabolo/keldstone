@@ -20,6 +20,10 @@ auth = ["dep:base64"]
 security = []
 rate-limit = []
 sse = ["dep:bytes"]
+openapi = []
+metrics = []
+otel = ["metrics", "dep:opentelemetry"]
+health = []
 
 [dependencies]
 base64 = { workspace = true, optional = true }
@@ -31,6 +35,7 @@ garde = { workspace = true, optional = true }
 http.workspace = true
 httpdate = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
+opentelemetry = { version = "0.31", optional = true }
 regex = { workspace = true, optional = true }
 rustify-core = { path = "../rustify-core" }
 rustify-derive = { path = "../rustify-derive" }
@@ -62,3 +67,7 @@ required-features = ["http2"]
 [[example]]
 name = "static_site"
 required-features = ["static-files"]
+
+[[example]]
+name = "openapi"
+required-features = ["openapi"]

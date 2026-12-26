@@ -8,12 +8,18 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use http::Method;
-use rustify_core::{InputContract, InputField, JsonSchemaDocument, ResponseContract};
+use rustify_core::{
+    InputBound, InputConstraint, InputContract, InputField, JsonSchemaDocument, ResponseContract,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::contract::{InputContractV2, InputFieldV2};
+
 /// Current manifest format version.
 pub const MANIFEST_VERSION: u32 = 1;
+/// Richer contract manifest format version.
+pub const MANIFEST_VERSION_V2: u32 = 2;
 
 /// The client contract manifest for an application.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -31,6 +37,120 @@ impl ContractManifest {
         json.push('\n');
         Ok(json)
     }
+}
+
+/// The richer contract manifest, including constraints, headers, and cookies.
+///
+/// Version 1 remains the default for existing generated clients; this export
+/// is additive metadata for newer consumers.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContractManifestV2 {
+    /// Manifest format version.
+    pub version: u32,
+    /// Contract routes sorted by path and method.
+    pub routes: Vec<ManifestRouteV2>,
+}
+
+impl ContractManifestV2 {
+    /// Serialize the manifest as deterministic, pretty-printed JSON.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        let mut json = serde_json::to_string_pretty(self)?;
+        json.push('\n');
+        Ok(json)
+    }
+}
+
+/// One schema-bearing contract route in manifest v2.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestRouteV2 {
+    /// Uppercase HTTP method.
+    pub method: String,
+    /// Route pattern.
+    pub path: String,
+    /// Stable client method name.
+    pub operation_id: String,
+    /// Optional short summary.
+    pub summary: Option<String>,
+    /// Optional longer description.
+    pub description: Option<String>,
+    /// Operation tags.
+    pub tags: Vec<String>,
+    /// Typed input metadata.
+    pub input: ManifestInputV2,
+    /// Declared success response metadata.
+    pub response: ManifestResponse,
+}
+
+/// Manifest v2 input metadata.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ManifestInputV2 {
+    /// Required path fields, sorted by name.
+    pub path: Vec<ManifestFieldV2>,
+    /// Query fields, sorted by name.
+    pub query: Vec<ManifestFieldV2>,
+    /// Header fields, sorted by name.
+    pub headers: Vec<ManifestFieldV2>,
+    /// Cookie fields, sorted by name.
+    pub cookies: Vec<ManifestFieldV2>,
+    /// The body field, when the contract has one.
+    pub body: Option<ManifestBody>,
+}
+
+/// One manifest v2 field with its runtime constraints.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ManifestFieldV2 {
+    /// Wire field name.
+    pub name: String,
+    /// Whether the field may be omitted.
+    pub optional: bool,
+    /// Whether repeated values are collected.
+    pub repeated: bool,
+    /// Schema for one field value.
+    pub schema: Schema,
+    /// Runtime constraints in declaration order.
+    pub constraints: Vec<ManifestConstraint>,
+}
+
+/// One runtime field constraint.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ManifestConstraint {
+    /// Minimum numeric value.
+    Minimum {
+        /// Constraint value.
+        value: Value,
+    },
+    /// Maximum numeric value.
+    Maximum {
+        /// Constraint value.
+        value: Value,
+    },
+    /// Minimum length.
+    MinLength {
+        /// Constraint value.
+        value: usize,
+    },
+    /// Maximum length.
+    MaxLength {
+        /// Constraint value.
+        value: usize,
+    },
+    /// Regular-expression pattern.
+    Pattern {
+        /// Constraint value.
+        value: String,
+    },
+    /// Named format.
+    Format {
+        /// Constraint value.
+        value: String,
+    },
+    /// Allowed values.
+    In {
+        /// Constraint values.
+        values: Vec<String>,
+    },
 }
 
 /// One schema-bearing contract route.
@@ -184,7 +304,11 @@ pub(crate) struct RouteContract {
     pub path: String,
     pub operation_id: String,
     pub input: InputContract,
+    pub input_v2: InputContractV2,
     pub response: ResponseContract,
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub tags: Vec<String>,
 }
 
 /// Validate a client operation id.
@@ -296,30 +420,7 @@ pub(crate) fn build_manifest(
     let mut routes = Vec::with_capacity(ordered.len());
 
     for route in ordered {
-        if let Err(message) = validate_operation_id(&route.operation_id) {
-            return Err(route_error(route, message));
-        }
-        if !operation_ids.insert(route.operation_id.clone()) {
-            return Err(route_error(
-                route,
-                format!("duplicate operation id `{}`", route.operation_id),
-            ));
-        }
-        if route.method == Method::GET && route.input.body.is_some() {
-            return Err(route_error(
-                route,
-                "GET routes with a JSON body are not supported by the generated fetch client",
-            ));
-        }
-        if !(200..300).contains(&route.response.status) {
-            return Err(route_error(
-                route,
-                format!(
-                    "success status {} is not a 2xx status",
-                    route.response.status
-                ),
-            ));
-        }
+        validate_manifest_route(route, &mut operation_ids)?;
 
         routes.push(ManifestRoute {
             method: route.method.as_str().to_owned(),
@@ -334,6 +435,199 @@ pub(crate) fn build_manifest(
         version: MANIFEST_VERSION,
         routes,
     })
+}
+
+pub(crate) fn build_manifest_v2(
+    contracts: &[RouteContract],
+) -> Result<ContractManifestV2, ManifestError> {
+    let mut ordered: Vec<&RouteContract> = contracts
+        .iter()
+        .filter(|route| route.method != Method::HEAD && route.method != Method::OPTIONS)
+        .collect();
+    ordered.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.method.as_str().cmp(right.method.as_str()))
+    });
+
+    let mut operation_ids = BTreeSet::new();
+    let mut routes = Vec::with_capacity(ordered.len());
+    for route in ordered {
+        validate_manifest_route(route, &mut operation_ids)?;
+        let base_input = build_input(route)?;
+        let path = base_input
+            .path
+            .into_iter()
+            .map(|field| {
+                let constraints = constraints_for(&route.input_v2.path, &field.name);
+                field_v2(route, field, constraints)
+            })
+            .collect::<Result<Vec<_>, ManifestError>>()?;
+        let query = base_input
+            .query
+            .into_iter()
+            .map(|field| {
+                let constraints = constraints_for(&route.input_v2.query, &field.name);
+                field_v2(route, field, constraints)
+            })
+            .collect::<Result<Vec<_>, ManifestError>>()?;
+        let headers = build_auxiliary_fields_v2(route, "header", &route.input_v2.headers)?;
+        let cookies = build_auxiliary_fields_v2(route, "cookie", &route.input_v2.cookies)?;
+
+        routes.push(ManifestRouteV2 {
+            method: route.method.as_str().to_owned(),
+            path: route.path.clone(),
+            operation_id: route.operation_id.clone(),
+            summary: route.summary.clone(),
+            description: route.description.clone(),
+            tags: route.tags.clone(),
+            input: ManifestInputV2 {
+                path,
+                query,
+                headers,
+                cookies,
+                body: base_input.body,
+            },
+            response: build_response(route)?,
+        });
+    }
+
+    Ok(ContractManifestV2 {
+        version: MANIFEST_VERSION_V2,
+        routes,
+    })
+}
+
+fn validate_manifest_route(
+    route: &RouteContract,
+    operation_ids: &mut BTreeSet<String>,
+) -> Result<(), ManifestError> {
+    if let Err(message) = validate_operation_id(&route.operation_id) {
+        return Err(route_error(route, message));
+    }
+    if !operation_ids.insert(route.operation_id.clone()) {
+        return Err(route_error(
+            route,
+            format!("duplicate operation id `{}`", route.operation_id),
+        ));
+    }
+    if route.method == Method::GET && route.input.body.is_some() {
+        return Err(route_error(
+            route,
+            "GET routes with a JSON body are not supported by the generated fetch client",
+        ));
+    }
+    if !(200..300).contains(&route.response.status) {
+        return Err(route_error(
+            route,
+            format!(
+                "success status {} is not a 2xx status",
+                route.response.status
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn constraints_for<'a>(fields: &'a [InputFieldV2], name: &str) -> &'a [InputConstraint] {
+    fields
+        .iter()
+        .find(|field| field.field.name == name)
+        .map(|field| field.constraints.as_slice())
+        .unwrap_or(&[])
+}
+
+fn field_v2(
+    route: &RouteContract,
+    field: ManifestField,
+    constraints: &[InputConstraint],
+) -> Result<ManifestFieldV2, ManifestError> {
+    let constraints = constraints
+        .iter()
+        .map(convert_constraint)
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(|error| route_error(route, format!("field `{}`: {error}", field.name)))?;
+    Ok(ManifestFieldV2 {
+        name: field.name,
+        optional: field.optional,
+        repeated: field.repeated,
+        schema: field.schema,
+        constraints,
+    })
+}
+
+fn build_auxiliary_fields_v2(
+    route: &RouteContract,
+    part: &str,
+    fields: &[InputFieldV2],
+) -> Result<Vec<ManifestFieldV2>, ManifestError> {
+    let mut names = BTreeSet::new();
+    let mut output = Vec::with_capacity(fields.len());
+    for field in fields {
+        if !names.insert(field.field.name.clone()) {
+            return Err(route_error(
+                route,
+                format!("duplicate {part} field name `{}`", field.field.name),
+            ));
+        }
+        let schema = lower_document(&field.field.schema).map_err(|error| {
+            route_error(
+                route,
+                format!("{part} field `{}`: {error}", field.field.name),
+            )
+        })?;
+        let schema = normalize_query_value(&field.field, schema).map_err(|error| {
+            route_error(
+                route,
+                format!("{part} field `{}`: {error}", field.field.name),
+            )
+        })?;
+        output.push(field_v2(
+            route,
+            ManifestField {
+                name: field.field.name.clone(),
+                optional: field.field.optional,
+                repeated: field.field.repeated,
+                schema,
+            },
+            &field.constraints,
+        )?);
+    }
+    output.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(output)
+}
+
+fn convert_constraint(constraint: &InputConstraint) -> Result<ManifestConstraint, String> {
+    Ok(match constraint {
+        InputConstraint::Minimum(bound) => ManifestConstraint::Minimum {
+            value: bound_value(*bound)?,
+        },
+        InputConstraint::Maximum(bound) => ManifestConstraint::Maximum {
+            value: bound_value(*bound)?,
+        },
+        InputConstraint::MinLength(value) => ManifestConstraint::MinLength { value: *value },
+        InputConstraint::MaxLength(value) => ManifestConstraint::MaxLength { value: *value },
+        InputConstraint::Pattern(value) => ManifestConstraint::Pattern {
+            value: value.clone(),
+        },
+        InputConstraint::Format(value) => ManifestConstraint::Format {
+            value: value.clone(),
+        },
+        InputConstraint::In(values) => ManifestConstraint::In {
+            values: values.clone(),
+        },
+    })
+}
+
+pub(crate) fn bound_value(bound: InputBound) -> Result<Value, String> {
+    match bound {
+        InputBound::Integer(value) => serde_json::Number::from_i128(value)
+            .map(Value::Number)
+            .ok_or_else(|| "integer constraint is outside the JSON number range".to_owned()),
+        InputBound::Float(value) => serde_json::Number::from_f64(value)
+            .map(Value::Number)
+            .ok_or_else(|| "floating-point constraint must be finite".to_owned()),
+    }
 }
 
 fn route_error(route: &RouteContract, message: impl Into<String>) -> ManifestError {

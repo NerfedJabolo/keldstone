@@ -11,6 +11,12 @@
 //! hook. The `validation` feature adds pattern/format and nested `garde` body
 //! validation; the `testing` feature adds in-process test helpers.
 //!
+//! Post-M6 Wave 2 adds optional static files, cookies, sessions, CSRF, auth
+//! extractors, security headers/trusted proxies, rate limiting, and SSE.
+//! Post-M6 Wave 3 adds optional OpenAPI 3.1/docs export, route-template
+//! Prometheus metrics, health/readiness helpers, and an OpenTelemetry bridge,
+//! plus additive manifest v2 metadata.
+//!
 //! # Example
 //!
 //! ```no_run
@@ -46,6 +52,7 @@ pub mod app;
 pub mod auth;
 pub mod client;
 pub mod context;
+mod contract;
 #[cfg(feature = "cookies")]
 pub mod cookies;
 #[cfg(feature = "csrf")]
@@ -55,9 +62,15 @@ pub mod extensions;
 mod fields;
 pub mod guard;
 pub mod handler;
+#[cfg(feature = "health")]
+pub mod health;
 pub mod layer;
 pub mod manifest;
+#[cfg(feature = "metrics")]
+pub mod metrics;
 pub mod middleware;
+#[cfg(feature = "openapi")]
+pub mod openapi;
 #[cfg(feature = "rate-limit")]
 pub mod rate_limit;
 pub mod raw;
@@ -93,22 +106,30 @@ pub use error::{ErrorContext, ErrorHook};
 pub use extensions::Extensions;
 pub use guard::{Guard, GuardFuture, GuardResult};
 pub use handler::Handler;
+#[cfg(feature = "health")]
+pub use health::{Health, Liveness};
 pub use http;
 pub use layer::{Layer, Middleware, Next, NextHttp, RequestContext, ResponseFuture, RouteInfo};
 pub use manifest::{
-    ContractManifest, MANIFEST_VERSION, ManifestBody, ManifestError, ManifestField, ManifestInput,
-    ManifestResponse, ManifestRoute, Schema, SchemaField,
+    ContractManifest, ContractManifestV2, MANIFEST_VERSION, MANIFEST_VERSION_V2, ManifestBody,
+    ManifestConstraint, ManifestError, ManifestField, ManifestFieldV2, ManifestInput,
+    ManifestInputV2, ManifestResponse, ManifestRoute, ManifestRouteV2, Schema, SchemaField,
 };
+#[cfg(feature = "metrics")]
+pub use metrics::Metrics;
 pub use middleware::{CompressionConfig, CorsConfig, RequestId, RequestIdConfig, TracingConfig};
+#[cfg(feature = "openapi")]
+pub use openapi::{OpenApi, OpenApiDocs, OpenApiError, OpenApiInfo};
 #[cfg(feature = "rate-limit")]
 pub use rate_limit::RateLimit;
 pub use raw::{RawCtx, RawHandler, RawRequest};
 pub use response::{Bytes, Created, Html, IntoResponse, Json, NoContent, Redirect, Text};
 pub use rustify_core::{
-    FromInput, Input, InputBody, InputBound, InputContract, InputError, InputField,
-    JsonSchemaDocument, LengthConstraint, NumericConstraint, PathParams, PatternError,
-    ProblemDetails, QueryParams, RawInput, RequestFields, ResponseContract, RouteConflict, Scalar,
-    ValidationErrors, ValidationIssue, ValueInConstraint,
+    FromInput, Input, InputBody, InputBound, InputConstraint, InputContract, InputError,
+    InputField, InputFieldConstraints, InputPart, JsonSchemaDocument, LengthConstraint,
+    NumericConstraint, PathParams, PatternError, ProblemDetails, QueryParams, RawInput,
+    RequestFields, ResponseContract, RouteConflict, Scalar, ValidationErrors, ValidationIssue,
+    ValueInConstraint,
 };
 pub use rustify_derive::Input;
 #[cfg(feature = "http2")]
@@ -134,6 +155,8 @@ pub use static_files::{StaticFileError, StaticFiles};
 
 /// Commonly used Rustify types for route modules and applications.
 pub mod prelude {
+    #[cfg(feature = "metrics")]
+    pub use crate::Metrics;
     #[cfg(feature = "rate-limit")]
     pub use crate::RateLimit;
     #[cfg(feature = "static-files")]
@@ -150,6 +173,10 @@ pub mod prelude {
     pub use crate::{CookieJar, CookieManager};
     #[cfg(feature = "csrf")]
     pub use crate::{Csrf, CsrfToken};
+    #[cfg(feature = "health")]
+    pub use crate::{Health, Liveness};
+    #[cfg(feature = "openapi")]
+    pub use crate::{OpenApi, OpenApiDocs, OpenApiError, OpenApiInfo};
     #[cfg(feature = "security")]
     pub use crate::{SecurityHeaders, TrustedProxies};
     #[cfg(feature = "sessions")]

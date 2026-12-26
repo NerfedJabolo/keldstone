@@ -14,6 +14,9 @@ Post-M6 Wave 2 adds opt-in `static-files`, `cookies`, `sessions`, `csrf`,
 `auth`, `security`, `rate-limit`, and `sse` features. They are independent
 features and are absent from the default request path.
 
+Post-M6 Wave 3 adds opt-in `openapi`, `metrics`, `health`, and `otel`
+features, plus additive manifest v2 metadata and route summary/tag metadata.
+
 ## Quick start
 
 ```rust
@@ -311,6 +314,22 @@ Operation ids default to deterministic method/path names (for example
 `getUsersById`). Override one with `.operation_id("getUser")` on the typed
 route builder. The [client guide](client.md) documents the manifest, lowering
 rules, generated client behavior, and the schema-bearing type requirements.
+
+Routes can also carry documentation metadata:
+
+```rust
+app.get("/users/{id}")
+    .input::<GetUser>()
+    .name("get_user")
+    .summary("Get one user")
+    .description("Returns a user by id.")
+    .tags(["users", "read"])
+    .handle(get_user)?;
+```
+
+`RouteMetadata` exposes the name, summary, description, and tags. Typed route
+builders accept `.summary(...)`, `.description(...)`, `.tag(...)`, and
+`.tags(...)`.
 
 ## Guards
 
@@ -655,6 +674,83 @@ HTTP/1.1 then uses fixed-length framing and enforces the declared byte count;
 HEAD advertises the length; HTTP/2 sends the content-length header while
 keeping the stream.
 
+## API documentation and contracts
+
+Enable `openapi` and build a document from the schema-bearing contract routes:
+
+```rust
+use rustify::{OpenApiDocs, OpenApiInfo};
+
+let api = app.openapi_with(
+    OpenApiInfo::new("Users API", "1.0.0").description("Example API"),
+)?;
+app.get("/openapi.json").handle_raw(api.clone())?;
+app.get("/docs").handle_raw(OpenApiDocs::new("/openapi.json"))?;
+```
+
+The document is OpenAPI 3.1 and includes path/query/header/cookie parameters
+with constraints, JSON request bodies, declared success responses, 400 and
+default Problem Details responses, operation ids, summaries/descriptions, and
+tags. Nested schema `$defs` are hoisted into `components.schemas` and
+references are rewritten. Raw routes, raw/text responses, and HEAD/OPTIONS
+routes are excluded.
+
+`OpenApi` and `OpenApiDocs` implement `RawHandler`. The docs page is a
+self-contained viewer with no external assets; it fetches the configured JSON
+URL and lists operations, parameters, tags, and responses. `App::openapi()`,
+`openapi_with(...)`, and `openapi_json()` are also available for offline
+generation. Because the viewer uses inline script and `fetch`, the default
+`SecurityHeaders` CSP needs an explicit allowance for the docs route (or the
+docs route should be served separately/protected).
+
+The additive contract manifest v2 is available through
+`App::contract_manifest_v2()` / `contract_manifest_v2_json()`. Version 2 adds
+header/cookie fields, field constraints, and route summary/description/tags.
+`App::contract_manifest()` remains manifest version 1 and is still the format
+consumed by the current generated Node/TypeScript clients.
+
+## Observability and health
+
+Enable `metrics`, create a registry, attach it to the app, and expose the
+Prometheus text handler:
+
+```rust
+use rustify::Metrics;
+
+let metrics = Metrics::new();
+let mut app = App::new(()).with_metrics(metrics.clone());
+app.get("/metrics").handle_raw(metrics.clone())?;
+```
+
+Metrics are keyed by method, registered route template, and status, with fixed
+latency histogram buckets. Raw paths are never labels; unmatched routes,
+automatic OPTIONS, and 405s use explicit labels such as `<not-found>`,
+`<auto-options>`, and `<method-not-allowed>`. `Metrics::render_prometheus()`
+returns Prometheus text exposition format; the registry is in-process.
+
+Enable `otel` (which implies `metrics`) to also record the OpenTelemetry
+`http.server.request.count` counter and `http.server.request.duration`
+histogram with method, route, and status attributes. Initialize your own
+OpenTelemetry global meter provider and exporter. Rustify does not bundle an
+SDK, exporter, or provider lifecycle.
+
+Enable `health` for liveness and readiness routes:
+
+```rust
+use rustify::Health;
+
+app.serve_liveness("/health/live")?;
+app.serve_readiness(
+    "/health/ready",
+    Health::new().check("database", || true),
+)?;
+```
+
+Liveness returns `{"status":"ok"}` with 200. Readiness returns
+`{"status":"ok","checks":{...}}` with 200 when all synchronous checks pass,
+otherwise 503 with `"unavailable"`; a panicking check counts as failed. Both
+set `Cache-Control: no-store`.
+
 ## Raw routes
 
 ```rust
@@ -809,6 +905,14 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   implemented. Rate limiting is a fixed-window in-memory limiter.
 - SSE does not implement replay from `Last-Event-ID`; event streams are
   application-owned.
+- OpenAPI export includes schema-bearing typed routes only; raw routes,
+  raw/text responses, and HEAD/OPTIONS are excluded, and security schemes are
+  not inferred from auth extractors. The docs viewer is self-contained rather
+  than a full Swagger UI/Redoc replacement.
+- Manifest v2 is additive; current Node/TypeScript clients still consume
+  manifest v1. Metrics are in-process route-template Prometheus metrics.
+  Health checks are synchronous, and the `otel` feature requires an
+  application-configured meter provider.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies remain fully buffered, as fixed by the M1 engine.
 - Built-in compression applies only to complete buffered responses.
