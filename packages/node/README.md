@@ -34,7 +34,9 @@ their context exposes buffered bytes as `ctx.body` without JSON parsing.
 `server.fallback` and `server.methodNotAllowed` register app-wide raw handlers,
 with the computed method list available as `ctx.allowed` for 405 responses.
 `server.status(code, handler)` replaces the final response for one status after
-routing, fallback, timeout, and error handling.
+routing, fallback, timeout, and error handling. Typed routes parse URL-encoded
+form bodies and expose parsed request cookies as `ctx.cookies`; raw routes keep
+the original body bytes.
 
 ## TLS and HTTP/2
 

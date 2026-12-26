@@ -15,6 +15,7 @@ import {
 } from "node:http2";
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import { parseCookie } from "cookie";
 
 import {
   empty,
@@ -51,6 +52,7 @@ import type {
   Middleware,
   MiddlewareContext,
   RawContext,
+  RawCookies,
   RawHandler,
   RawParams,
   RawQuery,
@@ -1780,6 +1782,22 @@ function readRequestBody(
   });
 }
 
+function buildCookies(request: AdapterRequest): RawCookies {
+  const header = request.headers["cookie"];
+  const value = Array.isArray(header) ? header.join("; ") : header;
+  if (value === undefined || value.length === 0) {
+    return {};
+  }
+  const parsed = parseCookie(value);
+  const cookies = Object.create(null) as RawCookies;
+  for (const [name, cookie] of Object.entries(parsed)) {
+    if (cookie !== undefined) {
+      cookies[name] = cookie;
+    }
+  }
+  return cookies;
+}
+
 function buildHeaders(rawHeaders: readonly string[]): IncomingHeaders {
   if (rawHeaders.length === 0) {
     return EMPTY_HEADERS;
@@ -1820,11 +1838,15 @@ function filterHttp2ResponseHeaders(
   return filtered;
 }
 
+function mediaTypeEssence(contentType: string | undefined): string {
+  return contentType?.split(";", 1)[0].trim().toLowerCase() ?? "";
+}
+
 function containsJsonSubtype(contentType: string | undefined): boolean {
   if (contentType === undefined) {
     return false;
   }
-  const mediaType = contentType.split(";", 1)[0].trim().toLowerCase();
+  const mediaType = mediaTypeEssence(contentType);
   if (mediaType === "application/json") {
     return true;
   }
@@ -1838,6 +1860,32 @@ function parseBody(
 ): ParsedBody {
   if (body === undefined || body.length === 0) {
     return { value: undefined };
+  }
+  if (mediaTypeEssence(contentType) === "application/x-www-form-urlencoded") {
+    if (!isUtf8(body)) {
+      return {
+        error: validationProblem([
+          {
+            pointer: "#/body",
+            code: "invalid_encoding",
+            message: "request body is not valid UTF-8 form data",
+          },
+        ]),
+      };
+    }
+    const parsed = parseQuery(body.toString("utf8"));
+    if (parsed.issue !== undefined) {
+      return {
+        error: validationProblem([
+          {
+            pointer: "#/body",
+            code: parsed.issue.code,
+            message: parsed.issue.message,
+          },
+        ]),
+      };
+    }
+    return { value: parsed.query };
   }
   if (!containsJsonSubtype(contentType)) {
     return { value: body };
@@ -1879,6 +1927,7 @@ class RequestContext implements RouteContext<unknown, unknown, unknown> {
   readonly #state: RequestState;
   readonly #request: AdapterRequest;
   #headers: IncomingHeaders | undefined;
+  #cookies: RawCookies | undefined;
 
   constructor(
     state: RequestState,
@@ -1925,6 +1974,13 @@ class RequestContext implements RouteContext<unknown, unknown, unknown> {
     return this.#headers;
   }
 
+  get cookies(): RawCookies {
+    if (this.#cookies === undefined) {
+      this.#cookies = buildCookies(this.#request);
+    }
+    return this.#cookies;
+  }
+
   get locals(): RequestLocals {
     return this.#state.locals;
   }
@@ -1944,6 +2000,7 @@ class MiddlewareRequestContext implements MiddlewareContext {
   readonly #state: RequestState;
   readonly #request: AdapterRequest;
   #headers: IncomingHeaders | undefined;
+  #cookies: RawCookies | undefined;
 
   constructor(
     state: RequestState,
@@ -1962,6 +2019,13 @@ class MiddlewareRequestContext implements MiddlewareContext {
       this.#headers = buildHeaders(this.#request.rawHeaders);
     }
     return this.#headers;
+  }
+
+  get cookies(): RawCookies {
+    if (this.#cookies === undefined) {
+      this.#cookies = buildCookies(this.#request);
+    }
+    return this.#cookies;
   }
 
   get locals(): RequestLocals {

@@ -35,6 +35,7 @@ export type {
   MiddlewareContext,
   RawParams,
   RawQuery,
+  RawCookies,
   RawContext,
   RawHandler,
   RequestLocals,

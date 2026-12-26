@@ -91,7 +91,9 @@ server.post("/users", {
 server.get("/plain/{id}", (ctx) => {
   const id: string = ctx.params.id;
   const query: string | string[] = ctx.query.flag;
+  const session: string | undefined = ctx.cookies.session;
   void query;
+  void session;
   return text(id);
 });
 

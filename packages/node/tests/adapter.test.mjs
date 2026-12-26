@@ -1099,3 +1099,79 @@ test("status handlers run once over generated, error, and fallback responses", {
     assert.deepEqual(await response.json(), { fallback: true });
   });
 });
+
+test("URL-encoded forms and cookies are parsed without affecting raw routes", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.post("/form", {
+    body: z.object({
+      name: z.string(),
+      tag: z.array(z.string()).optional(),
+    }),
+    handler: (ctx) =>
+      json({
+        body: ctx.body,
+        cookies: ctx.cookies,
+      }),
+  });
+  server.post("/form-plain", (ctx) => json(ctx.body));
+  server.get("/cookies", (ctx) => json({ cookies: ctx.cookies }));
+  server.raw("POST", "/form-raw", (ctx) =>
+    json({
+      isBuffer: Buffer.isBuffer(ctx.body),
+      text: ctx.body?.toString("utf8") ?? null,
+    }),
+  );
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/form`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded; charset=utf-8",
+        cookie: "session=abc; theme=dark%20mode",
+      },
+      body: "name=Ada+Lovelace&tag=a&tag=b",
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      body: { name: "Ada Lovelace", tag: ["a", "b"] },
+      cookies: { session: "abc", theme: "dark mode" },
+    });
+
+    response = await fetch(`${base}/form-plain`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "x=1&x=2&empty=",
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { x: ["1", "2"], empty: "" });
+
+    response = await fetch(`${base}/cookies`, {
+      headers: { cookie: "session=abc; theme=dark" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      cookies: { session: "abc", theme: "dark" },
+    });
+
+    response = await fetch(`${base}/form`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "name=%E0%A4%A",
+    });
+    assert.equal(response.status, 400);
+    const malformed = await response.json();
+    assert.equal(malformed.errors[0].pointer, "#/body");
+    assert.equal(malformed.errors[0].code, "invalid_encoding");
+
+    response = await fetch(`${base}/form-raw`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "a=1&b=2",
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      isBuffer: true,
+      text: "a=1&b=2",
+    });
+  });
+});

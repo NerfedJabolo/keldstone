@@ -215,7 +215,7 @@ row lands in the first commit of that release.
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | JSON and `+json` body parsing | Yes | — | Both |
-| URL-encoded form bodies | No | 0.3 | Both |
+| URL-encoded form bodies | Yes | 0.3 | Both |
 | Multipart text/file bodies with bounded spooling | No | 0.3 | Both |
 | XML, YAML, and MessagePack bodies | No | 0.4 | Both |
 | Params/query/body Standard Schema validation | Yes | — | Both |
@@ -259,7 +259,7 @@ row lands in the first commit of that release.
 | Trusted proxies and `Forwarded` handling | No | 0.3 | Both |
 | Request limits: concurrency, timeout, body | Partial | 0.3 | Both |
 | Static files, ranges, `If-Range`, directory listings | No | 0.3 | Both |
-| Cookies, signed cookies, private cookies | No | 0.3 | Both |
+| Cookies, signed cookies, private cookies | Partial (raw Cookie header parsing; signed/private pending) | 0.3 | Both |
 | Sessions, memory store, sliding TTL, key rotation | No | 0.3 | Both |
 | CSRF | No | 0.3 | Both |
 | Flash messages | No | 0.3 | Both |

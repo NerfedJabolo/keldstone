@@ -12,6 +12,9 @@ export type RawParams = Record<string, string>;
 /** Raw query parameters. Repeated keys become arrays. */
 export type RawQuery = Record<string, string | string[]>;
 
+/** Parsed `Cookie` header values. */
+export type RawCookies = Record<string, string>;
+
 /** Request headers with lower-case names. Repeated fields become arrays. */
 export type IncomingHeaders = Readonly<
   Record<string, string | readonly string[]>
@@ -37,6 +40,8 @@ export interface RouteContext<Params = RawParams, Query = RawQuery, Body = unkno
   readonly query: Query;
   readonly body: Body;
   readonly headers: IncomingHeaders;
+  /** Parsed request cookies. */
+  readonly cookies: RawCookies;
   /** Request-scoped values shared by middleware, guards, and the handler. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -56,6 +61,8 @@ export interface MiddlewareContext {
   readonly method: string;
   readonly path: string;
   readonly headers: IncomingHeaders;
+  /** Parsed request cookies. */
+  readonly cookies: RawCookies;
   /** Request-scoped values shared with downstream middleware and handlers. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */

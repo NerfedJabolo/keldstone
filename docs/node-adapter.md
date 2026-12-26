@@ -143,21 +143,27 @@ A handler is a function `(ctx) => result`, or an object with `params`,
 - `params`: decoded path values in route-pattern order;
 - `query`: decoded query values; repeated keys become arrays;
 - `body`: parsed JSON for `application/json` and `+json` content types,
-  otherwise a `Buffer`; an empty body is `undefined`;
+  parsed form fields for `application/x-www-form-urlencoded`, otherwise a
+  `Buffer`; an empty body is `undefined`;
 - `headers`: lower-case request headers built from Node's raw header pairs;
   repeated fields become arrays;
+- `cookies`: parsed `Cookie` header values;
 - `locals`: a request-scoped `Map` shared with middleware and guards;
 - `requestId`: the resolved request id when `requestId` is enabled;
 - `signal`: an `AbortSignal` created lazily when first accessed.
 
 Path and query decoding uses the same percent-decoding and form-query rules as
 the Rust framework, implemented in TypeScript. Handler code receives
-already-decoded strings. JSON body parsing also happens in TypeScript;
-malformed JSON produces a 400 Problem Details response with pointer `#/body`
-and code `invalid_json`.
+already-decoded strings. JSON and URL-encoded form parsing also happen in
+TypeScript; malformed JSON produces a 400 Problem Details response with pointer
+`#/body` and code `invalid_json`, while malformed form encoding uses pointer
+`#/body` and code `invalid_encoding`. Repeated form fields become arrays.
 
-`headers` and `signal` are materialized lazily. A handler that does not read
-them does not pay for building them.
+`headers`, `cookies`, and `signal` are materialized lazily. A handler that does
+not read them does not pay for building them.
+
+Raw routes still receive the original body `Buffer` for form content types;
+only typed route handlers get the parsed form map.
 
 ### Route groups, middleware, guards, and locals
 
@@ -204,7 +210,7 @@ server.group("/api", (api) => {
 ```
 
 Middleware is raw request middleware: its context exposes `method`, `path`,
-`headers`, `locals`, `requestId`, and `signal`. Call `await next()` for the
+`headers`, `cookies`, `locals`, `requestId`, and `signal`. Call `await next()` for the
 downstream response or return a response directly to short-circuit. `withHeaders`
 returns a copy of a response with additional headers. A thrown `HttpError`
 becomes a Problem Details response.
@@ -328,7 +334,8 @@ The adapter maps validator issue paths into `#/params`, `#/query`, or
 `#/body`; validator-specific issue codes are not preserved, so every issue uses
 the stable code `invalid`. Validator output replaces the raw context values.
 Schema validation may be synchronous or asynchronous. Body validators receive
-the parsed JSON value (or the raw Buffer for non-JSON bodies).
+the parsed JSON value, the parsed URL-encoded form object, or the raw Buffer for
+other content types.
 
 ## Responses and errors
 
