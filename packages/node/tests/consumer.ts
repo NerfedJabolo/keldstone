@@ -49,6 +49,7 @@ const server = createServer({
   },
   csrf: { headerName: "x-csrf-token" },
   flash: { maxMessages: 8, maxMessageBytes: 4096 },
+  cancellation: true,
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {
@@ -110,6 +111,13 @@ server.serveStatic("/assets", {
   precompressed: true,
   directoryListing: true,
   cacheControl: "public, max-age=60",
+});
+server.post("/limited", {
+  bodyLimitBytes: 1024,
+  handler: (ctx) => {
+    const cancelled: boolean = ctx.cancellation?.isCancelled() ?? false;
+    return json({ cancelled });
+  },
 });
 server.get("/csrf", (ctx) => {
   const token: string | undefined = ctx.csrfToken;

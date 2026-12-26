@@ -207,8 +207,8 @@ row lands in the first commit of that release.
 | Route metadata: name, summary, description, tags, operation id | No | 0.4 | Both |
 | Compile-time input contracts | Partial (TypeScript types + Standard Schema) | 0.4 | Both |
 | Percent-decoding and form-query rules | Yes | — | Both |
-| Request deadline, cancellation signal, in-flight bound | Partial | 0.3 | Both |
-| Cooperative cancellation token equivalent | No | 0.3 | Both |
+| Request deadline, cancellation signal, in-flight bound | Yes | 0.3 | Both |
+| Cooperative cancellation token equivalent | Yes | 0.3 | Both |
 
 ### 5.2 Inputs, bodies, and validation
 
@@ -222,7 +222,7 @@ row lands in the first commit of that release.
 | Header/cookie input schemas | Yes | 0.3 | Both |
 | Constraint metadata for contract emission | Partial | 0.4 | Both |
 | Normalized validation issue codes | Partial | 0.4 | Both |
-| Configurable server/route body limits | Yes (server-wide; route limits pending) | 0.3 | Both |
+| Configurable server/route body limits | Yes | 0.3 | Both |
 | Streaming request bodies | Yes (raw routes; typed/multipart remain buffered) | 0.3 | Both |
 | Request trailers | No | 0.5 | Both |
 | Raw request-body access | Partial | 0.3 | Both |
@@ -294,7 +294,7 @@ row lands in the first commit of that release.
 | WebSocket `permessage-deflate` | Yes | 0.3 | Both |
 | HTTP/2 extended-CONNECT WebSockets | No | 0.5 | Both |
 | HTTP/2 WebSocket compression | No | 0.5 | Both |
-| Request/response streaming and backpressure | No | 0.3 | Both |
+| Request/response streaming and backpressure | Partial (raw request streams and streaming responses; typed/multipart inputs remain buffered) | 0.3 | Both |
 | Request/response trailers | No | 0.5 | Native |
 | Engine header limits, parser behavior, and timeout phases | No | 1.0 | Native |
 | h2spec and engine protocol requirements parity | No | 1.0 | Native |

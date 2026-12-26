@@ -118,6 +118,7 @@ import {
   type FlashMessages,
   type FlashSetting,
 } from "./flash.js";
+import { CancellationToken } from "./cancellation.js";
 import {
   createWebSocketEndpoint,
   resolveWebSocketOptions,
@@ -195,6 +196,8 @@ export interface ServerOptions {
   csrf?: CsrfSetting;
   /** Enable session-backed one-shot flash messages. */
   flash?: FlashSetting;
+  /** Enable cooperative cancellation tokens on request contexts. */
+  cancellation?: boolean;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -253,6 +256,7 @@ interface InternalRoute extends SchemaSet {
   streamRequestBodies: boolean;
   produces: readonly MediaType[];
   consumes: readonly MediaType[];
+  bodyLimitBytes?: number;
   hasSchemas: boolean;
   middleware: readonly Middleware[];
   guards: readonly RouteGuard[];
@@ -286,6 +290,7 @@ interface RequestState {
   session?: Session;
   csrfToken?: string;
   flash?: FlashMessages;
+  cancellation?: CancellationToken;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -396,6 +401,7 @@ export class Server {
   readonly #sessionManager: SessionManager | undefined;
   readonly #csrfOptions: ResolvedCsrfOptions | undefined;
   readonly #flashManager: FlashManager | undefined;
+  readonly #cancellation: boolean;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -475,6 +481,13 @@ export class Server {
       options.flash === undefined || options.flash === false
         ? undefined
         : new FlashManager(options.flash);
+    if (
+      options.cancellation !== undefined &&
+      typeof options.cancellation !== "boolean"
+    ) {
+      throw new TypeError("cancellation must be a boolean");
+    }
+    this.#cancellation = options.cancellation ?? false;
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -1024,6 +1037,7 @@ export class Server {
     let cookiesSchema: StandardSchemaV1 | undefined;
     let produces: MediaType[] = [];
     let consumes: MediaType[] = [];
+    let bodyLimitBytes: number | undefined;
     let routeMiddleware: readonly Middleware[] = [];
     let guards: readonly RouteGuard[] = [];
 
@@ -1043,6 +1057,7 @@ export class Server {
         cookies?: unknown;
         produces?: unknown;
         consumes?: unknown;
+        bodyLimitBytes?: unknown;
         middleware?: unknown;
         guards?: unknown;
       };
@@ -1059,6 +1074,7 @@ export class Server {
         options.consumes as string | readonly string[] | undefined,
         "consumes",
       );
+      bodyLimitBytes = routeBodyLimit(options.bodyLimitBytes);
       routeMiddleware = middlewareList(
         options.middleware,
         method,
@@ -1092,6 +1108,7 @@ export class Server {
       streamRequestBodies: false,
       produces,
       consumes,
+      bodyLimitBytes,
       middleware: [...groupMiddleware, ...routeMiddleware],
       guards,
     });
@@ -1151,6 +1168,7 @@ export class Server {
       streamRequestBodies: rawOptions.streamRequestBodies,
       produces: rawOptions.produces,
       consumes: rawOptions.consumes,
+      bodyLimitBytes: rawOptions.bodyLimitBytes,
       hasSchemas: false,
       middleware: [...groupMiddleware],
       guards: [],
@@ -1640,6 +1658,12 @@ export class Server {
     request: AdapterRequest,
   ): RequestState {
     const meta = this.#requestMeta.get(response);
+    let controller: AbortController | undefined;
+    let cancellation: CancellationToken | undefined;
+    if (this.#cancellation) {
+      controller = new AbortController();
+      cancellation = new CancellationToken(controller);
+    }
     let cookieJar: CookieJar | undefined;
     if (this.#cookieOptions !== undefined) {
       cookieJar = new CookieJar(
@@ -1650,8 +1674,9 @@ export class Server {
         meta.cookieJar = cookieJar;
       }
     }
-    return {
+    const state: RequestState = {
       aborted: false,
+      controller,
       finished: false,
       method,
       response,
@@ -1669,7 +1694,14 @@ export class Server {
       session: meta?.session,
       csrfToken: meta?.csrfToken,
       flash: meta?.flash,
+      cancellation,
     };
+    if (controller !== undefined) {
+      const onAbort = () => controller?.abort();
+      request.once("aborted", onAbort);
+      response.once("close", onAbort);
+    }
+    return state;
   }
 
   #directScheme(): RequestScheme {
@@ -2287,16 +2319,17 @@ export class Server {
 
     let bodyBuffer: Buffer | undefined;
     let bodyStream: RequestBody | undefined;
+    const bodyLimitBytes = route.bodyLimitBytes ?? this.#bodyLimitBytes;
     if (streamRaw) {
       if (requestHasBody(request)) {
         bodyStream = new RequestBody(
           request as unknown as AsyncIterable<Buffer>,
-          this.#bodyLimitBytes,
+          bodyLimitBytes,
         );
       }
     } else if (requestHasBody(request)) {
       try {
-        bodyBuffer = await readRequestBody(request, this.#bodyLimitBytes);
+        bodyBuffer = await readRequestBody(request, bodyLimitBytes);
       } catch (error) {
         if (error instanceof BodyTooLargeError) {
           this.#discardBody(request);
@@ -2992,6 +3025,10 @@ class RequestContext
     return this.#state.flash;
   }
 
+  get cancellation(): CancellationToken | undefined {
+    return this.#state.cancellation;
+  }
+
   get accepted(): Accepted {
     return requestAccepted(this.#state, this.#request);
   }
@@ -3066,6 +3103,10 @@ class MiddlewareRequestContext implements MiddlewareContext {
 
   get flash(): FlashMessages | undefined {
     return this.#state.flash;
+  }
+
+  get cancellation(): CancellationToken | undefined {
+    return this.#state.cancellation;
   }
 
   get accepted(): Accepted {
@@ -3152,6 +3193,10 @@ class RawRequestContext implements RawContext {
 
   get flash(): FlashMessages | undefined {
     return this.#state.flash;
+  }
+
+  get cancellation(): CancellationToken | undefined {
+    return this.#state.cancellation;
   }
 
   get accepted(): Accepted {
@@ -3374,6 +3419,7 @@ async function runMiddlewareChain(
 
 interface NormalizedRawRouteOptions {
   streamRequestBodies: boolean;
+  bodyLimitBytes?: number;
   produces: MediaType[];
   consumes: MediaType[];
 }
@@ -3403,9 +3449,24 @@ function rawRouteOptions(
   }
   return {
     streamRequestBodies: value.streamRequestBodies ?? false,
+    bodyLimitBytes: routeBodyLimit(value.bodyLimitBytes),
     produces: parseRouteMediaTypes(value.produces, "produces"),
     consumes: parseRouteMediaTypes(value.consumes, "consumes"),
   };
+}
+
+function routeBodyLimit(value: unknown): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < 1
+  ) {
+    throw new RangeError("route bodyLimitBytes must be a positive safe integer");
+  }
+  return value;
 }
 
 function normalizeBodyLimit(value: number | undefined): number {

@@ -7,6 +7,7 @@ import type { Accepted } from "./negotiation.js";
 import type { RequestScheme } from "./proxy.js";
 import type { Session } from "./sessions.js";
 import type { FlashMessages } from "./flash.js";
+import type { CancellationToken } from "./cancellation.js";
 import type { RequestBody } from "./request_body.js";
 import type { RouteResponse } from "./response.js";
 
@@ -74,6 +75,8 @@ export interface RouteContext<
   readonly csrfToken?: string;
   /** Request-scoped flash messages when flash middleware is enabled. */
   readonly flash?: FlashMessages;
+  /** Cooperative cancellation token when the `cancellation` option is enabled. */
+  readonly cancellation?: CancellationToken;
   /** Request-scoped values shared by middleware, guards, and the handler. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -108,6 +111,8 @@ export interface MiddlewareContext {
   readonly csrfToken?: string;
   /** Request-scoped flash messages when flash middleware is enabled. */
   readonly flash?: FlashMessages;
+  /** Cooperative cancellation token when the `cancellation` option is enabled. */
+  readonly cancellation?: CancellationToken;
   /** Request-scoped values shared with downstream middleware and handlers. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -155,6 +160,8 @@ export interface RawContext {
   readonly csrfToken?: string;
   /** Request-scoped flash messages when flash middleware is enabled. */
   readonly flash?: FlashMessages;
+  /** Cooperative cancellation token when the `cancellation` option is enabled. */
+  readonly cancellation?: CancellationToken;
   /** Request-scoped values shared by middleware, guards, and handlers. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -172,6 +179,8 @@ export type RawHandler = (
 export interface RawRouteOptions {
   /** Leave the body unread until the handler consumes `ctx.bodyStream`. */
   streamRequestBodies?: boolean;
+  /** Maximum request-body size for this route. Defaults to the server limit. */
+  bodyLimitBytes?: number;
   /** Media types this route can produce, checked against `Accept`. */
   produces?: string | readonly string[];
   /** Media types this route accepts, checked against `Content-Type`. */
@@ -243,6 +252,8 @@ export interface RouteOptions<
   produces?: string | readonly string[];
   /** Media types this route accepts, checked against `Content-Type`. */
   consumes?: string | readonly string[];
+  /** Maximum request-body size for this route. Defaults to the server limit. */
+  bodyLimitBytes?: number;
   /** Route-level middleware, applied after group middleware and before handlers. */
   middleware?: readonly Middleware[];
   /** Guards run after validation and before the handler in registration order. */

@@ -95,14 +95,17 @@ Server options:
 | `sessions` | off | Enable server-side sessions with a signed cookie and store. |
 | `csrf` | off | Enable session-backed CSRF protection. |
 | `flash` | off | Enable session-backed one-shot flash messages. |
+| `cancellation` | `false` | Enable cooperative cancellation tokens on contexts. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
 
 Request bodies are buffered up to `bodyLimitBytes` (16 MiB by default); a
 larger request receives 413 Problem Details. The limit applies to both
-`Content-Length` and chunked bodies. Raw routes can opt into streaming as
-described below; typed routes remain buffered.
+`Content-Length` and chunked bodies. Individual typed and raw routes can set
+`bodyLimitBytes` to override the server-wide limit, including for streamed raw
+bodies. Raw routes can opt into streaming as described below; typed routes
+remain buffered.
 
 ## TLS and HTTP/2
 
@@ -168,6 +171,7 @@ A handler is a function `(ctx) => result`, or an object with `params`,
   enabled;
 - `csrfToken`: the current CSRF token when `csrf` is enabled;
 - `flash`: request-scoped flash messages when `flash` is enabled;
+- `cancellation`: cooperative cancellation token when `cancellation` is enabled;
 - `files`: multipart file parts keyed by field name; empty for other content
   types;
 - `locals`: a request-scoped `Map` shared with middleware and guards;
@@ -990,10 +994,10 @@ These describe `rustify-node` 0.2.0. The
   request bodies; typed routes and multipart forms remain buffered. Streaming
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
   resolution, static files, cookie jars, sessions, CSRF, flash messages,
-  HTTP/1.1 WebSocket routes, buffered response compression, and buffered request
-  decompression are available. Streaming compression, streaming request
-  decompression, response trailers, WebSocket middleware/session integration,
-  and HTTP/2 WebSockets are still pending.
+  cooperative cancellation tokens, HTTP/1.1 WebSocket routes, buffered response
+  compression, and buffered request decompression are available. Streaming
+  compression, streaming request decompression, response trailers, WebSocket
+  middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

@@ -67,6 +67,7 @@ export type {
   CsrfOptions,
   CsrfSetting,
 } from "./csrf.js";
+export { CancellationToken } from "./cancellation.js";
 export type {
   WebSocketContext,
   WebSocketHandler,

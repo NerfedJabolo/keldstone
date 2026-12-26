@@ -3545,3 +3545,109 @@ test("WebSocket handshake validation returns Problem Details", { timeout: 15_000
     assert.equal(response.status, 400);
   });
 });
+
+test("route body limits override the server-wide limit", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    bodyLimitBytes: 1024,
+    streamRequestBodies: true,
+  });
+  server.raw(
+    "POST",
+    "/raw",
+    (ctx) => json({ length: ctx.body?.length ?? 0 }),
+    { bodyLimitBytes: 4 },
+  );
+  server.post("/typed", {
+    bodyLimitBytes: 4,
+    handler: () => json({ ok: true }),
+  });
+  server.raw(
+    "POST",
+    "/stream",
+    async (ctx) => {
+      const data = await ctx.bodyStream?.readToEnd();
+      return json({ length: data?.length ?? 0 });
+    },
+    { bodyLimitBytes: 3, streamRequestBodies: true },
+  );
+
+  await withServer(server, async (_base, info) => {
+    const request = (path, body) =>
+      httpRequest({
+        port: info.port,
+        path,
+        method: "POST",
+        body,
+      });
+
+    let response = await request("/raw", "1234");
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body.toString()), { length: 4 });
+    response = await request("/raw", "12345");
+    assert.equal(response.status, 413);
+
+    response = await request("/typed", "1234");
+    assert.equal(response.status, 200);
+    response = await request("/typed", "12345");
+    assert.equal(response.status, 413);
+
+    response = await request("/stream", "123");
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body.toString()), { length: 3 });
+    response = await request("/stream", "1234");
+    assert.equal(response.status, 413);
+  });
+});
+
+test("cooperative cancellation tokens observe timeouts and disconnects", { timeout: 15_000 }, async () => {
+  let timedOut = false;
+  const timeoutServer = createServer({
+    requestTimeoutMs: 60,
+    cancellation: true,
+  });
+  timeoutServer.get("/wait", async (ctx) => {
+    await ctx.cancellation?.cancelled();
+    timedOut = true;
+    return json({ ok: true });
+  });
+  await withServer(timeoutServer, async (base) => {
+    const response = await fetch(`${base}/wait`);
+    assert.equal(response.status, 504);
+    for (let attempt = 0; attempt < 50 && !timedOut; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(timedOut, true);
+  });
+
+  let disconnected = false;
+  let handlerStarted;
+  const started = new Promise((resolve) => {
+    handlerStarted = resolve;
+  });
+  const disconnectServer = createServer({
+    requestTimeoutMs: 10_000,
+    cancellation: true,
+  });
+  disconnectServer.get("/wait", async (ctx) => {
+    handlerStarted();
+    await ctx.cancellation?.cancelled();
+    disconnected = true;
+    return json({ ok: true });
+  });
+  const info = await disconnectServer.listen({ host: "127.0.0.1", port: 0 });
+  const controller = new AbortController();
+  const request = fetch(`http://127.0.0.1:${info.port}/wait`, {
+    signal: controller.signal,
+  }).catch(() => undefined);
+  try {
+    await started;
+    controller.abort();
+    await request;
+    for (let attempt = 0; attempt < 50 && !disconnected; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(disconnected, true);
+  } finally {
+    await disconnectServer.close();
+  }
+});
