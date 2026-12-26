@@ -900,16 +900,39 @@ function lowerRawInteger(
   if (node.enum !== undefined || node.const !== undefined) {
     fail(location, "literal values are not supported for `integer` schemas");
   }
-  if (typeof node.format !== "string") {
-    fail(location, "integer schemas must declare a 32-bit or smaller format; larger values must be encoded as strings");
+  let format = typeof node.format === "string" ? node.format : undefined;
+  if (format === undefined) {
+    const minimum = node.minimum;
+    const maximum = node.maximum;
+    if (
+      typeof minimum === "number" &&
+      Number.isInteger(minimum) &&
+      typeof maximum === "number" &&
+      Number.isInteger(maximum)
+    ) {
+      if (
+        minimum >= 0 &&
+        maximum <= 4_294_967_295
+      ) {
+        format = "uint32";
+      } else if (
+        minimum >= -2_147_483_648 &&
+        maximum <= 2_147_483_647
+      ) {
+        format = "int32";
+      }
+    }
   }
-  if (["int8", "uint8", "int16", "uint16", "int32", "uint32"].includes(node.format)) {
-    return { kind: "integer", format: node.format };
+  if (format === undefined) {
+    fail(location, "integer schemas must declare a 32-bit or smaller format or bounded 32-bit minimum/maximum; larger values must be encoded as strings");
   }
-  if (["int64", "uint64", "int", "uint"].includes(node.format)) {
-    fail(location, `integer format \`${node.format}\` is outside the JavaScript safe integer range; use a 32-bit integer or encode the value as a string`);
+  if (["int8", "uint8", "int16", "uint16", "int32", "uint32"].includes(format)) {
+    return { kind: "integer", format };
   }
-  fail(location, `unsupported integer format \`${node.format}\`; use a 32-bit integer or encode larger values as strings`);
+  if (["int64", "uint64", "int", "uint"].includes(format)) {
+    fail(location, `integer format \`${format}\` is outside the JavaScript safe integer range; use a 32-bit integer or encode the value as a string`);
+  }
+  fail(location, `unsupported integer format \`${format}\`; use a 32-bit integer or encode larger values as strings`);
 }
 
 function normalizeFields(

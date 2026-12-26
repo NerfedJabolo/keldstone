@@ -205,7 +205,7 @@ row lands in the first commit of that release.
 | Raw handlers | Yes | 0.3 | Both |
 | Fallback, method-not-allowed, and custom status handlers | Yes | 0.3 | Both |
 | Route metadata: name, summary, description, tags, operation id | Yes | 0.4 | Both |
-| Compile-time input contracts | Partial (TypeScript types + Standard Schema) | 0.4 | Both |
+| Compile-time input contracts | Yes (TypeScript route input inference, Standard Schema validation, and explicit/raw Standard JSON Schema contracts) | 0.4 | Both |
 | Percent-decoding and form-query rules | Yes | — | Both |
 | Request deadline, cancellation signal, in-flight bound | Yes | 0.3 | Both |
 | Cooperative cancellation token equivalent | Yes | 0.3 | Both |
@@ -316,7 +316,7 @@ row lands in the first commit of that release.
 | OpenAPI 3.1 generation from Node routes | Yes | 0.4 | Both |
 | OpenAPI HTML docs viewer and scalar/ReDoc/Swagger presets | Yes | 0.4 | Both |
 | Operation metadata and security schemes | Yes (explicit route metadata, schemes, and requirements) | 0.4 | Both |
-| Standard JSON Schema / explicit contract schemas | Partial (explicit narrow schemas, raw JSON Schema lowering/OpenAPI preservation, and Standard JSON Schema extraction helper; integer formats must remain JavaScript-safe 32-bit) | 0.4 | Both |
+| Standard JSON Schema / explicit contract schemas | Yes (explicit narrow schemas, raw JSON Schema lowering, OpenAPI preservation, Standard JSON Schema extraction, and bounded 32-bit integer inference) | 0.4 | Both |
 | Generated TypeScript client from Node routes | Yes | 0.4 | Both |
 | Client generation parity tests against Node routes | Yes (shared manifest fixture e2e) | 0.4 | Both |
 | Test helpers for unit/integration parity | Yes | 0.4 | Both |

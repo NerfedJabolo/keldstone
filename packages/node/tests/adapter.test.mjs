@@ -5748,7 +5748,10 @@ test("route contracts accept raw and Standard JSON Schema documents", { timeout:
     properties: { ok: { type: "boolean" } },
     required: ["ok"],
   };
-  const standardSchema = z.object({ name: z.string().min(1) });
+  const standardSchema = z.object({
+    name: z.string().min(1),
+    count: z.number().int().min(0).max(100),
+  });
   const standardDocument = standardJsonSchema(standardSchema);
 
   const server = createServer();
@@ -5832,8 +5835,34 @@ test("route contracts accept raw and Standard JSON Schema documents", { timeout:
   );
   assert.deepEqual(standardRoute.input.body.schema, {
     kind: "object",
-    fields: [{ name: "name", optional: false, schema: { kind: "string" } }],
+    fields: [
+      {
+        name: "count",
+        optional: false,
+        schema: { kind: "integer", format: "uint32" },
+      },
+      { name: "name", optional: false, schema: { kind: "string" } },
+    ],
   });
+
+  const unboundedStandard = createServer();
+  assert.throws(
+    () =>
+      unboundedStandard.post("/unbounded", {
+        contract: {
+          input: {
+            body: {
+              schema: standardJsonSchema(
+                z.object({ count: z.number().int() }),
+              ),
+            },
+          },
+          response: { status: 200 },
+        },
+        handler: () => json({ ok: true }),
+      }),
+    /bounded 32-bit minimum\/maximum/,
+  );
 
   const invalid = createServer();
   assert.throws(

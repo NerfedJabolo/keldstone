@@ -1232,6 +1232,9 @@ enums/consts, nullable unions, local `$ref`, and `oneOf`. Integer schemas still
 require a JavaScript-safe 32-bit format for generated contracts.
 `standardJsonSchema(value, { direction?, target? })` extracts a raw document
 from a Standard JSON Schema v1 validator (for example Zod) for use here.
+Integer schemas may declare a 32-bit `format`; raw integer schemas with bounded
+`minimum`/`maximum` values infer `int32` or `uint32`. Wider or unbounded
+integers must be declared as strings, matching Rust client-contract limits.
 The supported narrow schema kinds are `string`, `integer` (with `format`),
 `number`, `boolean`, `file`, `null`, `enum`, `array`, `object`, `map`, `union`,
 and `nullable`. Fields declare `name`, `optional`, `repeated`, `schema`, and

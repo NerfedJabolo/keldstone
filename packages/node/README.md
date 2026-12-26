@@ -79,7 +79,8 @@ requests by `Idempotency-Key` with replay, conflict, and fingerprint checks.
 loopback listeners for HTTP, HTTPS, h2c, and secure HTTP/2 servers. Route
 `contract` metadata exports deterministic manifest versions 1–3 and OpenAPI 3.1
 documents with structured body formats, raw JSON Schema documents or the
-`standardJsonSchema` helper, security schemes, and declared responses; `OpenApiDocs` serves
+`standardJsonSchema` helper, bounded 32-bit integer inference, security schemes,
+and declared responses; `OpenApiDocs` serves
 self-contained, Scalar, ReDoc, and Swagger UI viewers. Node manifests feed the
 existing `rustify-client-gen` e2e harness. The 0.5 native-engine prototype lives
 in `crates/rustify-node-native` and is opt-in via `Server.createNativeDispatcher`
