@@ -46,7 +46,7 @@ the fuzz target and the `fuzz,http2` feature combination.
 | Cleartext HTTP/2 | Prior-knowledge h2c listener mode; no HTTP/1.1 Upgrade |
 | Protocol detection | No automatic sniffing on a cleartext listener |
 | Server push | Disabled; not exposed by the Rustify API |
-| CONNECT / extended CONNECT | Rejected; no tunnel, extended CONNECT, or HTTP/2 WebSocket support |
+| CONNECT / extended CONNECT | Plain CONNECT rejected; RFC 8441 extended CONNECT WebSockets available with `websocket-http2`; other extended protocols rejected |
 | HTTP/1.1 Upgrade | Not supported |
 | Request bodies | Buffered by default; opt-in streaming request bodies use bounded flow-controlled pumping |
 | Trailers | Buffered request trailers exposed; response trailers emitted after the body |
@@ -85,7 +85,7 @@ the fuzz target and the `fuzz,http2` feature combination.
 | H2-REQ-002 | 9113 §8.3.1 | Derive semantic authority from `:authority`; a present `Host` field must not contradict it. | Covered |
 | H2-REQ-003 | 9113 §8.3.1 | Only origin-form paths and the allowed `OPTIONS *` form reach routing; malformed/unsupported targets are rejected. | Covered |
 | H2-REQ-004 | 9113 §8.2; 9110 §5.1 | Request headers remain case-insensitive for lookup, preserve repeated fields, and reject connection-specific fields per HTTP/2 rules. | Covered |
-| H2-REQ-005 | 9113 §8.3.1; 8.5 | CONNECT and extended CONNECT requests are rejected; no tunnel is established. | Covered |
+| H2-REQ-005 | 9113 §8.3.1; 8.5; RFC 8441 | Plain CONNECT is rejected; extended CONNECT is accepted only for WebSockets when `websocket-http2` is enabled, with other extended protocols rejected. | Covered |
 | H2-REQ-006 | 9113 §8.1.1; 9110 §10.1.1 | Header list and header-count limits bound buffering; over-limit headers fail predictably before application dispatch. | Covered |
 | H2-REQ-007 | 9110 §10.1.1 | `Expect: 100-continue` follows H1 behavior; other expectations are rejected with 417 semantics. | Covered |
 | H2-REQ-008 | 9113 §8.2 | Response/request header values remain byte-preserving where legal; invalid header content cannot be injected through the semantic API. | Covered |

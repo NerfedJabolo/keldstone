@@ -173,8 +173,8 @@ engine body limit. Multipart files spill to temporary files above
 
 SSE handlers return `rustify::Sse` from a stream; enable the `sse` feature (or
 `batteries`). WebSocket handlers return a response from
-`rustify::websocket::accept`; enable `websocket`. WebSockets are HTTP/1.1/TLS
-only; HTTP/2 extended CONNECT is not implemented. Use
+`rustify::websocket::accept`; enable `websocket` (and `websocket-http2` for
+RFC 8441 HTTP/2 extended CONNECT). HTTP/3 WebSockets are not supported. Use
 `accept_with_options` with `WebSocketOptions` for subprotocol selection,
 heartbeats, and idle timeouts.
 

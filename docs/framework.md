@@ -1224,7 +1224,8 @@ Subprotocols are selected in server preference order from the client's
 offered list. `ManagedWebSocket::recv` sends pings while waiting and returns
 `WebSocketSessionError::IdleTimeout` when configured; use `send` and `close`
 for output. HTTP/1.1 and TLS listeners use the same upgrade path. HTTP/2
-extended CONNECT and HTTP/3 WebTransport/extended CONNECT remain unsupported.
+extended CONNECT is available through the `websocket-http2` feature; HTTP/3
+WebTransport/extended CONNECT remain unsupported.
 
 The opt-in `websocket-deflate` feature enables RFC 7692 `permessage-deflate`
 through `accept_deflate_with_options` and `DeflateWebSocket`, using Soketto
@@ -1585,9 +1586,10 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 - Request bodies are buffered by default. Streaming bodies require the server
   opt-in and an explicit streaming raw route; typed bodies remain buffered.
   Buffered request trailers are exposed through `RawRequest::trailers`; streaming
-  request trailers are not exposed. WebSockets are HTTP/1.1/TLS only (no HTTP/2
-  extended CONNECT); subprotocol selection and managed idle/heartbeat sessions
-  are available. Opt-in `websocket-deflate` adds `permessage-deflate` through
+  request trailers are not exposed. WebSockets are available over HTTP/1.1/TLS
+  and, with `websocket-http2`, HTTP/2 extended CONNECT; HTTP/3 WebSockets are
+  not supported. Subprotocol selection and managed idle/heartbeat sessions are
+  available. Opt-in `websocket-deflate` adds `permessage-deflate` through
   Soketto framing and `ws-pmd` codecs. Multipart storage is bounded memory/temp-
   file spooling with named accessors and async readers.
 - Streaming compression is opt-in and supports gzip, deflate, Brotli

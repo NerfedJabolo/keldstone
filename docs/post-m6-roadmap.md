@@ -1,6 +1,6 @@
 # Post-M6 Rustify roadmap
 
-- Status: Waves 1–5, follow-up hardening, and HTTP/3 implemented
+- Status: Waves 1–5, follow-up hardening, HTTP/3, and framework-gap follow-up implemented
 - Scope: Rust framework first; Node adapter parity remains a separate track
 
 ## Goal
@@ -62,13 +62,13 @@ at Wave 3; the follow-up adds generated-client consumption.
 
 See [ADR 0017](adr/0017-wave4-streaming-uploads-and-websockets.md). Streaming
 request bodies and streaming compression are runtime opt-ins; `multipart` and
-`websocket` are Cargo features. WebSockets are HTTP/1.1/TLS only; HTTP/2
-extended CONNECT remains a later protocol extension.
+`websocket` are Cargo features. WebSockets were introduced over HTTP/1.1/TLS;
+HTTP/2 extended CONNECT was added later by [ADR 0024](adr/0024-websockets-over-http2.md).
 
 - Explicit streaming request-body API, multipart/uploads with bounded spooling,
   and optional streaming compression.
 - WebSocket H1/TLS upgrades with limits and backpressure; H2 extended CONNECT
-  remains a later protocol extension.
+  was added later by ADR 0024.
 - Cooperative cancellation for streams and upgrades.
 
 ## Wave 5 — Batteries-included developer platform (implemented)
@@ -104,6 +104,40 @@ framework dispatch and limits, streaming bodies where configured, streaming
 responses, and graceful shutdown. WebTransport, extended CONNECT, server push,
 0-RTT, trailer visibility, and external HTTP/3 conformance/performance claims
 remain out of scope.
+
+## Framework-gap follow-up (implemented)
+
+A follow-up closed the framework feature gaps beyond the post-M6 roadmap:
+
+- **C1** fallback routes, method-not-allowed handlers, and status handlers
+  (implemented in `fallback.rs`).
+- **C2** typed multipart file fields and manifest v3
+  ([ADR 0022](adr/0022-typed-multipart-file-fields.md)).
+- **C3** authenticated private cookies
+  ([ADR 0023](adr/0023-private-cookies.md)).
+- **C4** WebSockets over HTTP/2 extended CONNECT
+  ([ADR 0024](adr/0024-websockets-over-http2.md)).
+- **C5** content negotiation helpers
+  ([ADR 0025](adr/0025-content-negotiation.md)).
+- **L1** static-file multipart ranges, `If-Range`, and directory listings
+  ([ADR 0026](adr/0026-static-file-rfc-completeness.md)).
+- **L2** request concurrency, timeout, and body limits
+  ([ADR 0027](adr/0027-request-limit-middleware.md)).
+- **L3** SQLx-backed session store
+  ([ADR 0028](adr/0028-sqlx-session-store.md)).
+- **L4** session-backed flash messages
+  ([ADR 0029](adr/0029-flash-messages.md)).
+- **L5** SNI and certificate reload
+  ([ADR 0030](adr/0030-tls-sni-and-certificate-reload.md)).
+- **L6** optional HTTP-01 ACME companion crate
+  ([ADR 0031](adr/0031-optional-acme-companion.md)).
+- **L7** Scalar, ReDoc, and Swagger UI OpenAPI presets
+  ([ADR 0032](adr/0032-openapi-ui-presets.md)).
+- **L8** optional XML, YAML, and MessagePack body formats
+  ([ADR 0033](adr/0033-xml-yaml-messagepack-bodies.md)).
+
+Deliberately deferred edges are recorded in the ADRs and
+[limitations](limitations.md); they are not unfinished roadmap items.
 
 ## Cross-cutting guardrails
 
