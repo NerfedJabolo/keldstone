@@ -90,7 +90,7 @@ Server options:
 | `multipartLimits` | derived | Limits for multipart text/file parsing and file spooling. |
 | `streamRequestBodies` | `false` | Allows marked raw routes to consume the request body as a stream. |
 | `compression` | off | Buffered response compression policy (`minSize`, codecs, levels). |
-| `requestDecompression` | off | Bounded decoding of encoded buffered request bodies. |
+| `requestDecompression` | off | Bounded decoding of encoded request bodies, including streamed raw and multipart bodies. |
 | `cors` | off | CORS origins, methods, headers, credentials, and preflight max age. |
 | `securityHeaders` | off | Security response headers; `true` enables secure defaults. |
 | `trustedProxies` | off | Trust peer addresses/CIDRs for `Forwarded` and `X-Forwarded-*`. |
@@ -929,12 +929,15 @@ The raw request body still obeys `bodyLimitBytes`; decoded bytes are bounded by
 zlib-wrapped `deflate`, `br`, and `zstd` when available. Stacked or unsupported
 codings return 415, malformed bodies return 400, and decoded bodies over the
 limit return 413. Successful decoding removes `Content-Encoding` and
-`Content-Length` from semantic handler/raw headers before body parsing. Typed
-and buffered raw routes decode after their body read; raw streaming routes and
-streamed multipart forms decode through a zlib transform while their stream is
-consumed, including the decoded-size bound. Middleware runs before the body is
-decoded, so middleware reading headers before `next()` still sees the original
-`Content-Encoding`.
+`Content-Length` from semantic handler/raw headers before body parsing. For
+buffered routes with application, group, or route middleware, the encoded body
+is read and decoded before middleware runs: middleware sees the filtered
+headers and `ctx.readBody()` returns decoded bytes. Without middleware, typed
+and buffered raw routes decode after their body read. Raw streaming routes and
+fallback routes retain streaming or late decoding; their middleware still sees
+the original `Content-Encoding`. Raw streaming routes and streamed multipart
+forms decode through a zlib transform while their stream is consumed, including
+the decoded-size bound.
 
 ## Authentication and authorization
 

@@ -2174,11 +2174,13 @@ test("encoded request bodies decode within bounds and expose semantic headers", 
     middleware: [
       async (ctx, next) => {
         const before = ctx.headers["content-encoding"] ?? "none";
+        const decoded = ctx.hasBody ? await ctx.readBody() : undefined;
         const response = await next();
         const after = ctx.headers["content-encoding"] ?? "none";
         return withHeaders(response, {
           "x-encoding-before": before,
           "x-encoding-after": after,
+          "x-middleware-body": decoded?.toString("utf8") ?? "",
         });
       },
     ],
@@ -2210,8 +2212,12 @@ test("encoded request bodies decode within bounds and expose semantic headers", 
       body: gzipped,
     });
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("x-encoding-before"), "gzip");
+    assert.equal(response.headers.get("x-encoding-before"), "none");
     assert.equal(response.headers.get("x-encoding-after"), "none");
+    assert.equal(
+      response.headers.get("x-middleware-body"),
+      payload.toString("utf8"),
+    );
     assert.deepEqual(await response.json(), {
       message: "decoded",
       encoding: null,

@@ -425,6 +425,8 @@ interface ParsedBody {
 interface RequestMeta {
   requestId?: string;
   decoded?: boolean;
+  prebufferedBody?: Buffer;
+  prebufferedBodyRead?: boolean;
   scheme?: RequestScheme;
   clientIp?: string;
   peerIp?: string;
@@ -1640,7 +1642,26 @@ export class Server {
       ) {
         void this.#prepareRequestAndRoute(request, response, meta);
       } else {
-        this.#routeRequest(request, response);
+        void this.#predecodeBeforeMiddleware(request, response, meta).then(
+          (proceed) => {
+            if (proceed) {
+              this.#routeRequest(request, response);
+            }
+          },
+          (error: unknown) => {
+            if (request.aborted || response.destroyed) {
+              return;
+            }
+            this.#discardBody(request);
+            this.#finalize(
+              request,
+              response,
+              request.method ?? "GET",
+              this.#handleError(error),
+              new Map(),
+            );
+          },
+        );
       }
     } catch (error) {
       request.on("error", () => {});
@@ -2071,7 +2092,14 @@ export class Server {
         }
         meta.flash = this.#flashManager.open(meta.session);
       }
-      this.#routeRequest(request, response);
+      const proceed = await this.#predecodeBeforeMiddleware(
+        request,
+        response,
+        meta,
+      );
+      if (proceed) {
+        this.#routeRequest(request, response);
+      }
     } catch (error) {
       if (request.aborted || response.destroyed) {
         return;
@@ -2085,6 +2113,114 @@ export class Server {
         new Map(),
       );
     }
+  }
+
+  async #predecodeBeforeMiddleware(
+    request: AdapterRequest,
+    response: AdapterResponse,
+    meta: RequestMeta,
+  ): Promise<boolean> {
+    if (
+      this.#requestDecompression === undefined ||
+      request.headers["content-encoding"] === undefined ||
+      !requestHasBody(request)
+    ) {
+      return true;
+    }
+    const target = parseTarget(request.url ?? "");
+    if (target === undefined || target.asterisk || this.#router === undefined) {
+      return true;
+    }
+    const match = this.#router.match(request.method ?? "GET", target.path);
+    if (match.kind !== "found") {
+      return true;
+    }
+    const route = this.#routes[match.endpoint];
+    if (route === undefined) {
+      return true;
+    }
+    const hasMiddleware =
+      this.#middleware.length > 0 || route.middleware.length > 0;
+    const streamRaw =
+      route.raw &&
+      route.streamRequestBodies &&
+      this.#streamRequestBodies;
+    if (!hasMiddleware || streamRaw) {
+      return true;
+    }
+    const method = request.method ?? "GET";
+    let encoding;
+    try {
+      encoding = resolveRequestEncoding(
+        request.headers["content-encoding"],
+        this.#requestDecompression,
+      );
+    } catch (error) {
+      if (error instanceof RequestDecompressionError) {
+        this.#discardBody(request);
+        this.#finalize(
+          request,
+          response,
+          method,
+          problem(error.status, error.title, error.detail),
+          new Map(),
+        );
+        return false;
+      }
+      throw error;
+    }
+    if (encoding === undefined) {
+      return true;
+    }
+    let rawBody: Buffer | undefined;
+    try {
+      rawBody = await readRequestBody(
+        request,
+        route.bodyLimitBytes ?? this.#bodyLimitBytes,
+      );
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {
+        this.#discardBody(request);
+        this.#finalize(
+          request,
+          response,
+          method,
+          problem(413, "Payload Too Large"),
+          new Map(),
+        );
+        return false;
+      }
+      throw error;
+    }
+    if (request.aborted || response.destroyed) {
+      return false;
+    }
+    if (rawBody === undefined) {
+      return true;
+    }
+    try {
+      const decoded = await decompressRequestBody(
+        rawBody,
+        encoding,
+        this.#requestDecompression.maxBodyBytes,
+      );
+      meta.prebufferedBody = decoded;
+      meta.prebufferedBodyRead = true;
+      meta.decoded = true;
+    } catch (error) {
+      if (error instanceof RequestDecompressionError) {
+        this.#finalize(
+          request,
+          response,
+          method,
+          problem(error.status, error.title, error.detail),
+          new Map(),
+        );
+        return false;
+      }
+      throw error;
+    }
+    return true;
   }
 
   #routeRequest(request: AdapterRequest, response: AdapterResponse): void {
@@ -2347,7 +2483,7 @@ export class Server {
       request,
       tempDirectories: [],
       varyAccept: false,
-      decodedRequest: false,
+      decodedRequest: meta?.decoded === true,
       scheme: meta?.scheme ?? this.#directScheme(),
       clientIp: meta?.clientIp,
       peerIp: meta?.peerIp,
@@ -2359,7 +2495,10 @@ export class Server {
       hasBody: requestHasBody(request),
       bodyStreaming: false,
       bodyLimitBytes: this.#bodyLimitBytes,
-      bodyRead: false,
+      bodyRead: meta?.prebufferedBodyRead === true,
+      ...(meta?.prebufferedBody === undefined
+        ? {}
+        : { bufferedBody: meta.prebufferedBody }),
     };
     if (controller !== undefined) {
       const onAbort = () => controller?.abort();
@@ -2985,7 +3124,7 @@ export class Server {
       this.#streamRequestBodies;
     const decompression = this.#requestDecompression;
     let requestEncoding: CompressionEncoding | undefined;
-    if (decompression !== undefined) {
+    if (!state.decodedRequest && decompression !== undefined) {
       try {
         requestEncoding = resolveRequestEncoding(
           request.headers["content-encoding"],
