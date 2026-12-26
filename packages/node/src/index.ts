@@ -71,6 +71,16 @@ export type {
   SqlSessionStoreOptions,
 } from "./sql_store.js";
 export {
+  RedisIdempotencyStore,
+  RedisRateLimitStore,
+  RedisResponseCacheStore,
+  RedisSessionStore,
+} from "./redis_store.js";
+export type {
+  RedisStoreClient,
+  RedisStoreOptions,
+} from "./redis_store.js";
+export {
   FlashError,
   FlashMessages,
   FLASH_SESSION_KEY,

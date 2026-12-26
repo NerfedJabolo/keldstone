@@ -58,9 +58,9 @@ peers and exposes `ctx.clientIp`, `ctx.peerIp`, and `ctx.scheme`. `serveStatic`
 mounts streaming static files with validators, byte ranges, precompressed
 variants, SPA fallback, and optional directory listings. The `cookies` option
 enables `ctx.cookieJar` with plain, signed, and AES-GCM private cookies and key
-rotation. The `sessions` option adds lazy server-side sessions with in-memory or
-SQL-backed stores, sliding TTLs, and signing-key rotation; `csrf` and `flash`
-build on those
+rotation. The `sessions` option adds lazy server-side sessions with in-memory,
+SQL-backed, or Redis-backed stores, sliding TTLs, and signing-key rotation;
+`csrf` and `flash` build on those
 sessions. `websocket(path, handler, options)` adds HTTP/1.1 WebSocket routes with
 subprotocol selection, permessage-deflate, heartbeats, idle timeouts, upgrade
 middleware, and session/cookie context. Per-route

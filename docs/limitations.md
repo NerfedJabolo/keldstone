@@ -115,8 +115,9 @@ follow-up is covered by
 - Sessions support absolute or sliding TTLs and a previous-key verification
   ring that re-signs old cookies with the current key. `MemorySessionStore` is
   in-process and bounded by entry count; Node also offers a generic
-  `SqlSessionStore` for the Rust SQLx session table, while the opt-in
-  `rustify-redis` crate adds Redis-backed shared stores. Each store uses one
+  `SqlSessionStore` for the Rust SQLx session table, while both the opt-in
+  `rustify-redis` crate and Node `Redis*Store` adapters provide Redis-backed
+  shared stores. Each store uses one
   `ConnectionManager`; Redis Cluster and Sentinel discovery are not provided.
   CSRF remains header-only and session-backed.
 - Trusted-proxy handling supports exact peer IPs, CIDR networks, RFC 7239

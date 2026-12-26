@@ -64,6 +64,10 @@ import {
   problem,
   MemorySessionStore,
   RateLimitStoreError,
+  RedisIdempotencyStore,
+  RedisRateLimitStore,
+  RedisResponseCacheStore,
+  RedisSessionStore,
   raw,
   responseCache,
   redirect,
@@ -7404,5 +7408,146 @@ test("SQL session stores use dialect placeholders, expiry checks, and transactio
   assert.throws(
     () => new SqlSessionStore({ client: {}, dialect: "postgres" }),
     /must expose query/,
+  );
+});
+
+test("Redis stores serialize sessions, rate limits, idempotency, and cache entries", { timeout: 15_000 }, async () => {
+  const data = new Map();
+  const actions = [];
+  let evalHandler = () => undefined;
+  const client = {
+    async get(key) {
+      return data.has(key) ? data.get(key) : null;
+    },
+    async set(key, value) {
+      data.set(key, value);
+      actions.push({ command: "set", key, value });
+      return "OK";
+    },
+    async del(key) {
+      data.delete(key);
+      actions.push({ command: "del", key });
+      return 1;
+    },
+    async eval(script, keys, args) {
+      actions.push({ command: "eval", script, keys, args });
+      return evalHandler(script, keys, args);
+    },
+  };
+
+  const sessions = new RedisSessionStore({ client, prefix: "cache" });
+  const expiresAt = Date.now() + 60_000;
+  await sessions.save("s1", { data: { user: "Ada" }, expiresAt });
+  assert.equal(data.has("cache:session:s1"), true);
+  assert.deepEqual(await sessions.load("s1"), {
+    data: { user: "Ada" },
+    expiresAt: Math.trunc(expiresAt),
+  });
+  await sessions.save("s1", { data: { user: "Ada" }, expiresAt: 1 });
+  assert.equal(data.has("cache:session:s1"), false);
+  data.set(
+    "cache:session:stale",
+    JSON.stringify({ data: { user: "old" }, expires_at_ms: 1 }),
+  );
+  assert.equal(await sessions.load("stale"), undefined);
+  assert.equal(data.has("cache:session:stale"), false);
+  data.set("cache:session:s1", JSON.stringify({ data: { user: "Ada" }, expires_at_ms: expiresAt }));
+  await sessions.delete("s1");
+  assert.equal(data.has("cache:session:s1"), false);
+
+  const limits = new RedisRateLimitStore({ client, prefix: "app" });
+  let replies = [
+    [1, 5000],
+    [1, 2, 2500],
+    [0, 0, 900],
+  ];
+  evalHandler = () => replies.shift();
+  let decision = await limits.decide("ip:1", "fixed-window", 2, 1000);
+  assert.deepEqual(decision, { allowed: true, remaining: 1, resetSeconds: 5 });
+  decision = await limits.decide("ip:1", "sliding-window-counter", 2, 1000);
+  assert.deepEqual(decision, { allowed: true, remaining: 2, resetSeconds: 3 });
+  decision = await limits.decide("ip:1", "token-bucket", 2, 1000);
+  assert.deepEqual(decision, { allowed: false, remaining: 0, resetSeconds: 1 });
+  const rateCalls = actions.filter((action) => action.command === "eval").slice(-3);
+  assert.deepEqual(rateCalls.map((call) => call.keys[0]), [
+    "app:ratelimit:ip:1",
+    "app:ratelimit:sliding:ip:1",
+    "app:ratelimit:token:ip:1",
+  ]);
+
+  replies = [];
+  evalHandler = () => replies.shift();
+  const idempotency = new RedisIdempotencyStore({ client });
+  replies.push(JSON.stringify({ status: "acquired" }));
+  assert.deepEqual(
+    await idempotency.begin("key", "fp", 60_000, 1234),
+    { kind: "acquired" },
+  );
+  replies.push(JSON.stringify({ status: "pending", retry_after: 500 }));
+  assert.deepEqual(
+    await idempotency.begin("key", "fp", 60_000, 1234),
+    { kind: "in-progress", retryAfterMs: 500 },
+  );
+  const wire = {
+    status: 201,
+    headers: [["content-type", Buffer.from("application/json").toString("base64")]],
+    body: Buffer.from("created").toString("base64"),
+  };
+  replies.push(JSON.stringify({ status: "completed", response: JSON.stringify(wire) }));
+  assert.deepEqual(await idempotency.begin("key", "fp", 60_000, 1234), {
+    kind: "completed",
+    response: {
+      status: 201,
+      headers: [{ name: "content-type", value: "application/json" }],
+      body: Buffer.from("created"),
+    },
+  });
+  replies.push(JSON.stringify({ status: "mismatch" }));
+  assert.deepEqual(
+    await idempotency.begin("key", "other", 60_000, 1234),
+    { kind: "mismatch" },
+  );
+  replies.push(1);
+  await idempotency.complete(
+    "key",
+    "fp",
+    { status: 200, headers: [], body: Buffer.from("ok") },
+    99,
+  );
+  replies.push(0);
+  await assert.rejects(
+    idempotency.complete(
+      "key",
+      "fp",
+      { status: 200, headers: [], body: Buffer.from("ok") },
+      99,
+    ),
+    /no longer pending/,
+  );
+  replies.push(1);
+  await idempotency.abort("key", "fp");
+  const idemCalls = actions.filter((action) => action.command === "eval").slice(-3);
+  assert.ok(idemCalls.every((call) => call.keys[0] === "rustify:idempotency:key"));
+
+  const cache = new RedisResponseCacheStore({ client, prefix: "cache" });
+  const cached = {
+    status: 200,
+    headers: [{ name: "content-type", value: "text/plain" }],
+    body: Buffer.from("cached"),
+    storedAt: Date.now(),
+    expiresAt: Date.now() + 60_000,
+  };
+  await cache.put("k", cached);
+  assert.equal(data.has("cache:response-cache:k"), true);
+  const loaded = await cache.get("k");
+  assert.equal(loaded.status, 200);
+  assert.deepEqual(loaded.headers, [{ name: "content-type", value: "text/plain" }]);
+  assert.deepEqual(loaded.body, Buffer.from("cached"));
+  await cache.put("expired", { ...cached, expiresAt: 1 });
+  assert.equal(data.has("cache:response-cache:expired"), false);
+  assert.equal(await cache.get("missing"), undefined);
+  assert.throws(
+    () => new RedisSessionStore({ client: {}, prefix: "x" }),
+    /must expose get/,
   );
 });

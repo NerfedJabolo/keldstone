@@ -824,6 +824,29 @@ const store = new SqlSessionStore({ client: sqlClient, dialect: "postgres" });
 await store.purgeExpired();
 ```
 
+Redis-backed stores mirror the `rustify-redis` crate's default `rustify:`
+namespace and Lua scripts. Wrap a Redis client with `get(key)`,
+`set(key, value, { px? })`, `del(key)`, and `eval(script, keys, args)`:
+
+```ts
+import {
+  RedisIdempotencyStore,
+  RedisRateLimitStore,
+  RedisResponseCacheStore,
+  RedisSessionStore,
+} from "rustify-node";
+
+const sessions = new RedisSessionStore({ client: redis, prefix: "app" });
+const limits = new RedisRateLimitStore({ client: redis });
+const idempotencyStore = new RedisIdempotencyStore({ client: redis });
+const cacheStore = new RedisResponseCacheStore({ client: redis });
+```
+
+Sessions and response-cache entries store JSON with millisecond expiry;
+idempotency and response-cache wire payloads use the Rust base64 header/body
+format so both runtimes can share keys. Redis Cluster and Sentinel discovery are
+left to the application's client.
+
 Store failures produce a sanitized 500 response. Session cookies default to
 `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, and a 24-hour lifetime.
 Session loading runs before routing and middleware, so `ctx.session` is
