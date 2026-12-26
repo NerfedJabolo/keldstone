@@ -156,24 +156,27 @@ mod multipart_tests {
     use super::*;
     use std::path::Path;
 
+    use tokio::io::AsyncReadExt;
+
     async fn upload(ctx: RawCtx<()>) -> Result<Text<String>, MultipartError> {
         let form = MultipartForm::from_request(
             &ctx.request,
             MultipartLimits::default().memory_threshold(32),
         )
         .await?;
-        let file = form.files.first().ok_or(MultipartError::Malformed)?;
-        let bytes = file.read_all().await.map_err(MultipartError::Io)?;
+        let file = form.file("file").ok_or(MultipartError::Malformed)?;
+        let mut bytes = Vec::new();
+        let mut reader = file.open().await.map_err(MultipartError::Io)?;
+        reader
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(MultipartError::Io)?;
         let spilled = matches!(file.data(), UploadData::File { .. });
         let path = file
             .path()
             .map(|path| path.display().to_string())
             .unwrap_or_default();
-        let note = form
-            .fields
-            .first()
-            .and_then(|field| field.text().ok())
-            .unwrap_or("none");
+        let note = form.text("note").unwrap_or("none");
         Ok(Text(format!(
             "note={note};file={};len={};spilled={spilled};path={path}",
             file.file_name().unwrap_or("none"),
@@ -275,6 +278,32 @@ mod multipart_tests {
         server.stop().await;
     }
 
+    #[tokio::test]
+    async fn malformed_multipart_body_returns_bad_request() {
+        let mut app = App::new(());
+        app.post("/upload")
+            .stream_request_body()
+            .handle_raw(upload)
+            .unwrap();
+        let server = TestServer::start_with_config(
+            app,
+            ServerConfig::default().with_streaming_request_bodies(),
+        )
+        .await;
+
+        let body = b"--broken\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nunterminated";
+        let response = send(
+            server.addr,
+            "POST",
+            "/upload",
+            &[("Content-Type", "multipart/form-data; boundary=broken")],
+            body,
+        )
+        .await;
+        assert_eq!(response.status, 400);
+        server.stop().await;
+    }
+
     fn multipart_body(file_len: usize) -> (String, Vec<u8>) {
         let boundary = "rustify-boundary".to_owned();
         let file = "x".repeat(file_len);
@@ -354,12 +383,15 @@ mod compression_tests {
 #[cfg(feature = "websocket")]
 mod websocket_tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use futures_util::{SinkExt, StreamExt};
-    use rustify::websocket::{WebSocketError, accept};
-    use rustify::{Message, WebSocket};
+    use rustify::websocket::{WebSocketError, accept, accept_with_options};
+    use rustify::{ManagedWebSocket, Message, WebSocket, WebSocketOptions, WebSocketSessionError};
     use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::ClientRequestBuilder;
 
     async fn websocket_echo(ctx: RawCtx<()>) -> Result<Response, WebSocketError> {
         accept(&ctx.request, |mut socket: WebSocket| async move {
@@ -372,6 +404,50 @@ mod websocket_tests {
                 }
             }
         })
+    }
+
+    async fn managed_echo(ctx: RawCtx<()>) -> Result<Response, WebSocketError> {
+        accept_with_options(
+            &ctx.request,
+            WebSocketOptions::new().protocols(["chat", "superchat"]),
+            |mut socket: ManagedWebSocket| async move {
+                while let Ok(Some(message)) = socket.recv().await {
+                    if message.is_close() {
+                        let _ = socket.close().await;
+                        break;
+                    }
+                    if let Message::Text(text) = message {
+                        let reply = format!("echo:{text}");
+                        if socket.send(Message::Text(reply.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    async fn managed_idle(ctx: RawCtx<Arc<AtomicBool>>) -> Result<Response, WebSocketError> {
+        let flag = ctx.state().clone();
+        accept_with_options(
+            &ctx.request,
+            WebSocketOptions::new()
+                .idle_timeout(Duration::from_millis(100))
+                .heartbeat_interval(Duration::from_millis(25)),
+            move |mut socket: ManagedWebSocket| async move {
+                loop {
+                    match socket.recv().await {
+                        Ok(Some(_)) => {}
+                        Ok(None) => break,
+                        Err(WebSocketSessionError::IdleTimeout) => {
+                            flag.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            },
+        )
     }
 
     #[tokio::test]
@@ -405,6 +481,79 @@ mod websocket_tests {
 
         let response = send(server.addr, "GET", "/ws", &[], b"").await;
         assert_eq!(response.status, 400);
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn websocket_rejects_an_unsupported_version() {
+        let mut app = App::new(());
+        app.get("/ws").handle_raw(websocket_echo).unwrap();
+        let server = TestServer::start(app).await;
+
+        let response = send(
+            server.addr,
+            "GET",
+            "/ws",
+            &[
+                ("Connection", "Upgrade"),
+                ("Upgrade", "websocket"),
+                ("Sec-WebSocket-Version", "8"),
+                ("Sec-WebSocket-Key", "AAAAAAAAAAAAAAAAAAAAAA=="),
+            ],
+            b"",
+        )
+        .await;
+        assert_eq!(response.status, 426);
+        assert_eq!(response.header("sec-websocket-version"), Some("13"));
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn websocket_managed_session_selects_a_subprotocol() {
+        let mut app = App::new(());
+        app.get("/ws").handle_raw(managed_echo).unwrap();
+        let server = TestServer::start(app).await;
+        let request =
+            ClientRequestBuilder::new(format!("ws://{}/ws", server.addr).parse().unwrap())
+                .with_sub_protocol("superchat")
+                .with_sub_protocol("chat");
+        let (mut client, response) = connect_async(request)
+            .await
+            .expect("websocket connect failed");
+        assert_eq!(
+            response.headers().get("sec-websocket-protocol").unwrap(),
+            "chat"
+        );
+        client
+            .send(Message::Text("hello".into()))
+            .await
+            .expect("websocket send failed");
+        let message = tokio::time::timeout(Duration::from_secs(1), client.next())
+            .await
+            .expect("websocket response timed out")
+            .expect("websocket stream ended")
+            .expect("websocket receive failed");
+        assert_eq!(message, Message::Text("echo:hello".into()));
+        let _ = client.close(None).await;
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn websocket_managed_session_times_out_when_idle() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut app = App::new(flag.clone());
+        app.get("/ws").handle_raw(managed_idle).unwrap();
+        let server = TestServer::start(app).await;
+        let (_client, _) = connect_async(format!("ws://{}/ws", server.addr))
+            .await
+            .expect("websocket connect failed");
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !flag.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("websocket idle timeout did not fire");
         server.stop().await;
     }
 }

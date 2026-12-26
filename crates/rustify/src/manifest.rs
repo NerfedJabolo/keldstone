@@ -309,6 +309,8 @@ pub(crate) struct RouteContract {
     pub summary: Option<String>,
     pub description: Option<String>,
     pub tags: Vec<String>,
+    #[cfg(feature = "openapi")]
+    pub security: Vec<rustify_core::InputSecurity>,
 }
 
 /// Validate a client operation id.

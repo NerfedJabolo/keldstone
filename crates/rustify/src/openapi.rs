@@ -11,7 +11,9 @@ use std::pin::Pin;
 
 use http::StatusCode;
 use http::header::{self, HeaderValue};
-use rustify_core::{InputConstraint, JsonSchemaDocument};
+use rustify_core::{
+    InputConstraint, InputPart, InputSecurity, InputSecurityScheme, JsonSchemaDocument,
+};
 use serde_json::{Map, Value, json};
 
 use crate::contract::InputFieldV2;
@@ -169,6 +171,7 @@ pub(crate) fn build_openapi(
     let mut operation_ids = BTreeSet::new();
     let mut paths = Map::new();
     let mut tags = BTreeSet::new();
+    let mut security_schemes = Map::new();
     let mut registry = SchemaRegistry::new();
 
     for route in ordered {
@@ -196,6 +199,25 @@ pub(crate) fn build_openapi(
                 "tags".to_owned(),
                 Value::Array(route.tags.iter().cloned().map(Value::String).collect()),
             );
+        }
+        if !route.security.is_empty() {
+            let mut required = Vec::new();
+            let mut optional = Vec::new();
+            for security in &route.security {
+                let Some((name, definition)) = security_scheme(security) else {
+                    continue;
+                };
+                security_schemes.entry(name.clone()).or_insert(definition);
+                if security.optional {
+                    optional.push(name);
+                } else {
+                    required.push(name);
+                }
+            }
+            let requirements = security_requirements(required, optional);
+            if !requirements.is_empty() {
+                operation.insert("security".to_owned(), Value::Array(requirements));
+            }
         }
 
         let mut parameters = Vec::new();
@@ -296,11 +318,18 @@ pub(crate) fn build_openapi(
     }
     root.insert("paths".to_owned(), Value::Object(paths));
     let schemas = registry.into_components();
+    let mut components = Map::new();
     if !schemas.is_empty() {
-        root.insert(
-            "components".to_owned(),
-            json!({"schemas": Value::Object(schemas)}),
+        components.insert("schemas".to_owned(), Value::Object(schemas));
+    }
+    if !security_schemes.is_empty() {
+        components.insert(
+            "securitySchemes".to_owned(),
+            Value::Object(security_schemes),
         );
+    }
+    if !components.is_empty() {
+        root.insert("components".to_owned(), Value::Object(components));
     }
 
     let document = Value::Object(root);
@@ -344,6 +373,51 @@ fn problem_response(description: &str) -> Value {
             }
         }
     })
+}
+
+fn security_scheme(security: &InputSecurity) -> Option<(String, Value)> {
+    match &security.scheme {
+        InputSecurityScheme::Bearer => Some((
+            "bearerAuth".to_owned(),
+            json!({"type": "http", "scheme": "bearer"}),
+        )),
+        InputSecurityScheme::Basic => Some((
+            "basicAuth".to_owned(),
+            json!({"type": "http", "scheme": "basic"}),
+        )),
+        InputSecurityScheme::ApiKey { part, name } => {
+            let location = match part {
+                InputPart::Header => "header",
+                InputPart::Query => "query",
+                InputPart::Cookie => "cookie",
+                InputPart::Path => return None,
+            };
+            Some((
+                format!("apiKey_{}_{}", location, sanitize_component(name)),
+                json!({"type": "apiKey", "in": location, "name": name}),
+            ))
+        }
+    }
+}
+
+fn security_requirements(required: Vec<String>, optional: Vec<String>) -> Vec<Value> {
+    if required.is_empty() && optional.is_empty() {
+        return Vec::new();
+    }
+    let mut objects = vec![Map::new()];
+    for name in required {
+        for object in &mut objects {
+            object.insert(name.clone(), Value::Array(Vec::new()));
+        }
+    }
+    for name in optional {
+        let mut with_optional = objects.clone();
+        for object in &mut with_optional {
+            object.insert(name.clone(), Value::Array(Vec::new()));
+        }
+        objects.extend(with_optional);
+    }
+    objects.into_iter().map(Value::Object).collect()
 }
 
 struct SchemaRegistry {
@@ -603,8 +677,12 @@ fetch(specUrl).then(response => {\n\
       section.appendChild(heading);\n\
       if (operation.summary) section.appendChild(el('p', operation.summary));\n\
       if (operation.description) section.appendChild(el('p', operation.description, 'meta'));\n\
+      const security = (operation.security || [])\n\
+        .map(requirement => Object.keys(requirement).join(' & ') || 'none')\n\
+        .join(' | ');\n\
       const metadata = [operation.operationId ? 'operationId: ' + operation.operationId : null,\n\
-        (operation.tags || []).length ? 'tags: ' + operation.tags.join(', ') : null]\n\
+        (operation.tags || []).length ? 'tags: ' + operation.tags.join(', ') : null,\n\
+        security ? 'security: ' + security : null]\n\
         .filter(Boolean).join(' · ');\n\
       if (metadata) section.appendChild(el('p', metadata, 'meta'));\n\
       const parameters = operation.parameters || [];\n\

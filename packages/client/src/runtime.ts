@@ -43,12 +43,33 @@ export interface RequestOptions {
 
 /** A query value accepted by the runtime. Arrays are repeated parameters. */
 export type QueryValue = string | number | boolean;
+/** A header/cookie value accepted by the runtime. */
+export type FieldValue = string | number | boolean;
+
+/** One generated field-validation rule from manifest version 2. */
+export interface FieldValidation {
+  name: string;
+  value: unknown;
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  format?: string;
+  allowedValues?: readonly string[];
+}
 
 /** Low-level description of one request produced by a generated client. */
 export interface RequestSpec {
   method: string;
   path: string;
   query?: Record<string, QueryValue | readonly QueryValue[] | undefined>;
+  /** Header input fields. Values are applied after client/per-call headers. */
+  headers?: Record<string, FieldValue | readonly FieldValue[] | undefined>;
+  /** Cookie input fields, assembled into a Cookie header. */
+  cookies?: Record<string, FieldValue | readonly FieldValue[] | undefined>;
+  /** Client-side contract validations from manifest version 2. */
+  validations?: readonly FieldValidation[];
   /** Present for routes whose input contract contains a body field. */
   body?: unknown;
   /** Exact success status declared by the contract. */
@@ -80,6 +101,17 @@ export class RustifyError extends Error {
     this.status = status;
     this.problem = problem;
     this.body = body;
+  }
+}
+
+/** A client-side validation failure for a manifest v2 field constraint. */
+export class ClientValidationError extends Error {
+  readonly field: string;
+
+  constructor(field: string, message: string) {
+    super(`invalid input field ${JSON.stringify(field)}: ${message}`);
+    this.name = "ClientValidationError";
+    this.field = field;
   }
 }
 
@@ -136,6 +168,10 @@ export function createTransport(options: ClientOptions): Transport {
       spec: RequestSpec,
       requestOptions?: RequestOptions,
     ): Promise<T> {
+      for (const validation of spec.validations ?? []) {
+        validateField(validation);
+      }
+
       let query = "";
       if (spec.query !== undefined) {
         const params = new URLSearchParams();
@@ -157,6 +193,8 @@ export function createTransport(options: ClientOptions): Transport {
       const url = query.length > 0 ? `${baseUrl}${spec.path}?${query}` : `${baseUrl}${spec.path}`;
       const hasBody = spec.body !== undefined;
       const headers = await resolveHeaders(requestOptions, hasBody);
+      applyFieldHeaders(headers, spec.headers);
+      applyCookies(headers, spec.cookies);
 
       let body: string | undefined;
       if (hasBody) {
@@ -208,6 +246,199 @@ export function createTransport(options: ClientOptions): Transport {
   };
 }
 
+function applyFieldHeaders(
+  headers: Headers,
+  values: RequestSpec["headers"],
+): void {
+  if (values === undefined) {
+    return;
+  }
+  for (const [name, value] of Object.entries(values)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        headers.append(name, String(item));
+      }
+    } else {
+      headers.set(name, String(value));
+    }
+  }
+}
+
+function applyCookies(
+  headers: Headers,
+  values: RequestSpec["cookies"],
+): void {
+  if (values === undefined) {
+    return;
+  }
+  const pairs: string[] = [];
+  const existing = headers.get("cookie");
+  if (existing !== null && existing.length > 0) {
+    pairs.push(existing);
+  }
+  for (const [name, value] of Object.entries(values)) {
+    if (value === undefined) {
+      continue;
+    }
+    const items = Array.isArray(value) ? value : [value];
+    for (const item of items) {
+      pairs.push(`${name}=${String(item)}`);
+    }
+  }
+  if (pairs.length > 0) {
+    headers.set("cookie", pairs.join("; "));
+  }
+}
+
+function validateField(validation: FieldValidation): void {
+  const value = validation.value;
+  if (value === undefined) {
+    return;
+  }
+  const fail = (message: string): never => {
+    throw new ClientValidationError(validation.name, message);
+  };
+  if (Array.isArray(value)) {
+    if (validation.minLength !== undefined && value.length < validation.minLength) {
+      fail(`must contain at least ${validation.minLength} items`);
+    }
+    if (validation.maxLength !== undefined && value.length > validation.maxLength) {
+      fail(`must contain at most ${validation.maxLength} items`);
+    }
+    for (const item of value) {
+      validateScalar(item, validation, fail);
+    }
+    return;
+  }
+  if (
+    validation.minLength !== undefined &&
+    (typeof value !== "string" || value.length < validation.minLength)
+  ) {
+    fail(`must be a string of at least ${validation.minLength} characters`);
+  }
+  if (
+    validation.maxLength !== undefined &&
+    (typeof value !== "string" || value.length > validation.maxLength)
+  ) {
+    fail(`must be a string of at most ${validation.maxLength} characters`);
+  }
+  validateScalar(value, validation, fail);
+}
+
+function validateScalar(
+  value: unknown,
+  validation: FieldValidation,
+  fail: (message: string) => never,
+): void {
+  if (
+    (validation.minimum !== undefined || validation.maximum !== undefined) &&
+    typeof value !== "number"
+  ) {
+    fail("must be a number");
+  }
+  if (validation.minimum !== undefined && (value as number) < validation.minimum) {
+    fail(`must be at least ${validation.minimum}`);
+  }
+  if (validation.maximum !== undefined && (value as number) > validation.maximum) {
+    fail(`must be at most ${validation.maximum}`);
+  }
+  if (validation.pattern !== undefined) {
+    if (typeof value !== "string") {
+      fail("must be a string matching the required pattern");
+    }
+    try {
+      if (!new RegExp(validation.pattern).test(value)) {
+        fail(`must match ${JSON.stringify(validation.pattern)}`);
+      }
+    } catch (error) {
+      if (error instanceof ClientValidationError) {
+        throw error;
+      }
+      // Rust regex syntax may not translate exactly; the server remains
+      // authoritative when the client cannot evaluate the pattern.
+    }
+  }
+  if (validation.format !== undefined) {
+    if (typeof value !== "string" || !matchesFormat(validation.format, value)) {
+      fail(`must match format ${JSON.stringify(validation.format)}`);
+    }
+  }
+  if (
+    validation.allowedValues !== undefined &&
+    (typeof value !== "string" ||
+      !validation.allowedValues.includes(value))
+  ) {
+    fail(`must be one of ${JSON.stringify(validation.allowedValues)}`);
+  }
+}
+
+function matchesFormat(format: string, value: string): boolean {
+  switch (format) {
+    case "email":
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+    case "uuid":
+      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        value,
+      );
+    case "ip":
+      return isIPv4(value) || isIPv6(value);
+    case "ipv4":
+      return isIPv4(value);
+    case "ipv6":
+      return isIPv6(value);
+    default:
+      return false;
+  }
+}
+
+function isIPv4(value: string): boolean {
+  const parts = value.split(".");
+  if (parts.length !== 4) {
+    return false;
+  }
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part) || /^0\d/.test(part)) {
+      return false;
+    }
+    return Number(part) <= 255;
+  });
+}
+
+function isIPv6(value: string): boolean {
+  if (value.includes("%") || !value.includes(":")) {
+    return false;
+  }
+  const halves = value.toLowerCase().split("::");
+  if (halves.length > 2) {
+    return false;
+  }
+  if (halves.length === 2 && halves[0] === "" && halves[1] === "") {
+    return true;
+  }
+  const left = halves[0] === "" ? [] : halves[0].split(":");
+  const right =
+    halves.length === 2
+      ? halves[1] === ""
+        ? []
+        : halves[1].split(":")
+      : [];
+  let groups = [...left, ...right];
+  const last = groups[groups.length - 1];
+  if (last !== undefined && last.includes(".")) {
+    if (!isIPv4(last)) {
+      return false;
+    }
+    groups = [...groups.slice(0, -1), "0", "0"];
+  }
+  if (!groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))) {
+    return false;
+  }
+  return halves.length === 2 ? groups.length < 8 : groups.length === 8;
+}
+
 async function errorFromResponse(response: Response): Promise<RustifyError> {
   const text = await response.text();
   let body: unknown = text;
@@ -257,4 +488,3 @@ function isProblemDetails(value: unknown): value is ProblemDetails {
     typeof candidate.status === "number"
   );
 }
-

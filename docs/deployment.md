@@ -48,6 +48,10 @@ Do not bake secrets into the image. Supply database URLs, signing keys, and
 session keys through the platform's secret mechanism and environment
 variables read by your application.
 
+The `full` starter adds SQLx and Askama. It defaults to an in-memory SQLite
+database for local use; set `DATABASE_URL` to a persistent SQLite file for a
+small single-host deployment.
+
 ## Health probes
 
 ```rust
@@ -64,6 +68,19 @@ Readiness checks are synchronous. Keep a background task that probes the
 database/cache and updates an `AtomicBool` or similar state; do not run an
 async query inside the check closure. Use liveness for process restarts and
 readiness for load-balancer membership.
+
+## Shared state
+
+In-process sessions and rate-limit buckets are appropriate for a single
+instance. For multiple replicas, use the opt-in `rustify-redis` crate:
+
+- `RedisSessionStore` for shared sessions;
+- `RedisRateLimitStore` for a shared fixed-window limiter.
+
+Both stores share a `redis::aio::ConnectionManager`; rate-limit store errors
+fail open, so monitor Redis availability and reflect it in readiness if rate
+limiting is a control requirement. Redis Cluster and Sentinel discovery are
+not bundled.
 
 ## Reverse proxy and TLS boundaries
 
@@ -142,7 +159,9 @@ The starter handles SIGINT and SIGTERM via the same graceful-shutdown hook, so
 Run migrations as a separate deploy step with your SQLx migration runner.
 `rustify-sqlx` wraps a pool and does not schedule migrations automatically.
 Use one migrator instance per deployment rather than starting a migration from
-every replica.
+every replica. The `full` starter runs its bundled demo migration at startup
+only to make local development zero-config; move that step to deployment
+migrations for production.
 
 ## Operational checklist
 
@@ -150,8 +169,11 @@ every replica.
 - enable `SecurityHeaders` and configure trusted proxies;
 - expose liveness/readiness endpoints;
 - choose `metrics` + your exporter/OpenTelemetry provider if needed;
-- use the `sessions` shared store for multi-instance deployments;
+- use `rustify-redis` for shared sessions/rate limits in multi-instance
+  deployments;
 - set multipart and engine body limits to match the largest intended upload;
 - review graceful-shutdown and body/write timeouts;
-- keep the Node client generator on the manifest-v1 pipeline until coordinated
-  manifest-v2 client support is released.
+- generate clients from the starter's manifest v2 and review client-side
+  constraint failures as early validation;
+- bridge `rustify.request` tracing spans to your OpenTelemetry subscriber when
+  distributed tracing is required.

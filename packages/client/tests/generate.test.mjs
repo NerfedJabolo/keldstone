@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { complexManifest } from "./fixtures.mjs";
+import { complexManifest, complexManifestV2 } from "./fixtures.mjs";
 import {
   ClientGenerationError,
   generateClient,
@@ -83,8 +83,17 @@ function routeById(manifest, operationId) {
 
 test("rejects unsupported or unsafe manifests instead of approximating them", () => {
   const wrongVersion = structuredClone(complexManifest);
-  wrongVersion.version = 2;
+  wrongVersion.version = 3;
   assertGenerationError(wrongVersion, /unsupported manifest version/);
+
+  const missingHeaders = structuredClone(complexManifestV2);
+  delete missingHeaders.routes[0].input.headers;
+  assertGenerationError(missingHeaders, /headers must be an array/);
+
+  const invalidConstraint = structuredClone(complexManifestV2);
+  routeById(invalidConstraint, "getUser").input.path[0].constraints[0].value =
+    "one";
+  assertGenerationError(invalidConstraint, /must be a finite number/);
 
   const unsafeInteger = structuredClone(complexManifest);
   routeById(unsafeInteger, "getUser").input.path[0].schema.format = "uint64";
@@ -122,6 +131,25 @@ test("rejects unsupported or unsafe manifests instead of approximating them", ()
   const typeCollision = structuredClone(complexManifest);
   routeById(typeCollision, "createUser").operationId = "get_user";
   assertGenerationError(typeCollision, /generated type name .* collides/);
+});
+
+test("manifest v2 emits docs, headers, cookies, and validation rules", () => {
+  const code = generateClient(complexManifestV2);
+  assert.match(code, /version 2\. Do not edit it by hand/);
+  assert.match(code, /Get one user/);
+  assert.match(code, /Returns one user by id\./);
+  assert.match(code, /Tags: users, read/);
+  assert.match(code, /"x-request-id"\?: string;/);
+  assert.match(code, /session\?: string;/);
+  assert.match(code, /headers: \{/);
+  assert.match(code, /cookies: \{/);
+  assert.match(code, /validations: \[/);
+  assert.match(code, /minimum: 1/);
+  assert.match(code, /maximum: 10/);
+  assert.match(code, /minLength: 2/);
+  assert.match(code, /maxLength: 4/);
+  assert.match(code, /allowedValues: \["a","b"\]/);
+  assert.match(code, /format: "uuid"/);
 });
 
 function compileGenerated(clientCode, consumerCode) {
@@ -335,6 +363,87 @@ test("generated clients typecheck and execute against HTTP", async () => {
     assert.deepEqual(JSON.parse(requests[1].body), {
       name: "Ada",
     });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("version 2 clients send headers/cookies and enforce constraints locally", async () => {
+  const { directory, clientJs } = compileGenerated(
+    generateClient(complexManifestV2),
+    consumer,
+  );
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, headers: req.headers });
+    if (req.method === "GET" && req.url === "/users/1?tags=a&verbose=true") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: 1 }));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.equal(typeof address, "object");
+  assert.notEqual(address, null);
+
+  try {
+    const module = await import(pathToFileURL(clientJs).href);
+    const client = module.createClient({
+      baseUrl: `http://127.0.0.1:${address.port}`,
+    });
+    const user = await client.getUser({
+      id: 1,
+      tags: ["a"],
+      verbose: true,
+      "x-request-id": "req-1",
+      session: "00000000-0000-0000-0000-000000000000",
+    });
+    assert.equal(user.id, 1);
+    assert.equal(requests[0].headers["x-request-id"], "req-1");
+    assert.equal(
+      requests[0].headers.cookie,
+      "session=00000000-0000-0000-0000-000000000000",
+    );
+
+    await assert.rejects(
+      client.getUser({ id: 11 }),
+      (error) =>
+        error instanceof module.ClientValidationError &&
+        error.field === "id" &&
+        /at most 10/.test(error.message),
+    );
+    await assert.rejects(
+      client.getUser({ id: 1, tags: ["a", "b", "c", "d", "e"] }),
+      (error) =>
+        error instanceof module.ClientValidationError &&
+        error.field === "tags",
+    );
+    await assert.rejects(
+      client.getUser({ id: 1, tags: ["c"] }),
+      (error) =>
+        error instanceof module.ClientValidationError &&
+        error.field === "tags" &&
+        /must be one of/.test(error.message),
+    );
+    await assert.rejects(
+      client.getUser({ id: 1, "x-request-id": "x" }),
+      (error) =>
+        error instanceof module.ClientValidationError &&
+        error.field === "x-request-id",
+    );
+    await assert.rejects(
+      client.getUser({ id: 1, session: "not-a-uuid" }),
+      (error) =>
+        error instanceof module.ClientValidationError &&
+        error.field === "session",
+    );
+    assert.equal(requests.length, 1);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

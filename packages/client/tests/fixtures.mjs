@@ -249,3 +249,56 @@ export const complexManifest = {
     }
   ]
 };
+
+function toVersion2() {
+  const manifest = structuredClone(complexManifest);
+  manifest.version = 2;
+  for (const route of manifest.routes) {
+    route.summary = null;
+    route.description = null;
+    route.tags = [];
+    route.input.headers = [];
+    route.input.cookies = [];
+    for (const field of route.input.path) {
+      field.constraints = [];
+    }
+    for (const field of route.input.query) {
+      field.constraints = [];
+    }
+  }
+  const getUser = manifest.routes.find(
+    (route) => route.operationId === "getUser",
+  );
+  getUser.summary = "Get one user";
+  getUser.description = "Returns one user by id.";
+  getUser.tags = ["users", "read"];
+  getUser.input.path[0].constraints = [
+    { kind: "minimum", value: 1 },
+    { kind: "maximum", value: 10 },
+  ];
+  getUser.input.query[0].constraints = [
+    { kind: "max_length", value: 4 },
+    { kind: "in", values: ["a", "b"] },
+  ];
+  getUser.input.headers = [
+    {
+      name: "x-request-id",
+      optional: true,
+      repeated: false,
+      schema: { kind: "string" },
+      constraints: [{ kind: "min_length", value: 2 }],
+    },
+  ];
+  getUser.input.cookies = [
+    {
+      name: "session",
+      optional: true,
+      repeated: false,
+      schema: { kind: "string" },
+      constraints: [{ kind: "format", value: "uuid" }],
+    },
+  ];
+  return manifest;
+}
+
+export const complexManifestV2 = toVersion2();

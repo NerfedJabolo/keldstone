@@ -3,7 +3,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg| arg == "--openapi") {
         print!("{}", app.openapi_json()?);
     } else {
-        print!("{}", app.contract_manifest_json()?);
+        print!("{}", app.contract_manifest_v2_json()?);
     }
     Ok(())
 }

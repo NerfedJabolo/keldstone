@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 #[allow(unused_imports)]
 use support::TestServer;
 
-use rustify::{App, Created, Ctx, Input, Json, JsonSchema};
+use rustify::{App, Created, Ctx, Input, Json, JsonSchema, NoContent};
 
 mod support;
 
@@ -56,6 +56,10 @@ async fn create_thing(_ctx: Ctx<CreateThing, ()>) -> Created<Thing> {
             value: "created".to_owned(),
         },
     })
+}
+
+async fn group_ping(_ctx: Ctx<(), ()>) -> NoContent {
+    NoContent
 }
 
 fn build_app() -> App<()> {
@@ -155,10 +159,78 @@ fn manifest_v2_exports_constraints_headers_cookies_and_route_metadata() {
     assert_eq!(serde_json::from_str::<Value>(&pretty).unwrap(), json);
 }
 
+#[test]
+fn group_tags_are_inherited_by_routes() {
+    let mut app = App::new(());
+    app.group("/v1", |group| {
+        group.tag("v1");
+        group.tags(["admin", "internal"]);
+        group.get("/ping").input::<()>().handle(group_ping)?;
+        Ok(())
+    })
+    .unwrap();
+    let metadata = app
+        .route_metadata()
+        .iter()
+        .find(|metadata| metadata.template() == "/v1/ping")
+        .unwrap();
+    assert_eq!(
+        metadata.tags(),
+        &["v1".to_owned(), "admin".to_owned(), "internal".to_owned()]
+    );
+    #[cfg(feature = "openapi")]
+    {
+        let api = app.openapi().unwrap();
+        assert_eq!(
+            api.document()["paths"]["/v1/ping"]["get"]["tags"],
+            json!(["v1", "admin", "internal"])
+        );
+    }
+}
+
 #[cfg(feature = "openapi")]
 mod openapi_tests {
     use super::*;
     use rustify::{OpenApiDocs, OpenApiInfo};
+
+    #[cfg(feature = "auth")]
+    use rustify::auth::{ApiKey, BasicCredentials, BearerToken};
+
+    #[cfg(feature = "auth")]
+    #[derive(Input)]
+    struct BearerApiKeyInput {
+        #[input(header = "authorization")]
+        bearer: BearerToken,
+        #[input(header = "x-api-key")]
+        api_key: ApiKey,
+    }
+
+    #[cfg(feature = "auth")]
+    #[derive(Input)]
+    struct BasicInput {
+        #[input(header = "authorization")]
+        credentials: BasicCredentials,
+    }
+
+    #[cfg(feature = "auth")]
+    async fn secured_bearer(_ctx: Ctx<BearerApiKeyInput, ()>) -> Json<Thing> {
+        Json(Thing {
+            id: 1,
+            nested: Nested {
+                value: "secured".to_owned(),
+            },
+        })
+    }
+
+    #[cfg(feature = "auth")]
+    async fn secured_basic(_ctx: Ctx<BasicInput, ()>) -> Json<Thing> {
+        Json(Thing {
+            id: 2,
+            nested: Nested {
+                value: "secured".to_owned(),
+            },
+        })
+    }
 
     #[test]
     fn openapi_export_contains_parameters_constraints_and_components() {
@@ -223,6 +295,38 @@ mod openapi_tests {
             serde_json::from_str::<Value>(&app.openapi_json().unwrap()).unwrap(),
             *app.openapi().unwrap().document()
         );
+    }
+
+    #[cfg(feature = "auth")]
+    #[test]
+    fn openapi_infers_auth_extractor_security_schemes() {
+        let mut app = App::new(());
+        app.get("/secured")
+            .input::<BearerApiKeyInput>()
+            .handle(secured_bearer)
+            .unwrap();
+        app.get("/basic")
+            .input::<BasicInput>()
+            .handle(secured_basic)
+            .unwrap();
+        let api = app.openapi().unwrap();
+        let doc = api.document();
+        let schemes = &doc["components"]["securitySchemes"];
+        assert_eq!(schemes["bearerAuth"]["type"], "http");
+        assert_eq!(schemes["bearerAuth"]["scheme"], "bearer");
+        assert_eq!(schemes["basicAuth"]["type"], "http");
+        assert_eq!(schemes["basicAuth"]["scheme"], "basic");
+        assert_eq!(schemes["apiKey_header_x-api-key"]["type"], "apiKey");
+        assert_eq!(schemes["apiKey_header_x-api-key"]["in"], "header");
+        assert_eq!(schemes["apiKey_header_x-api-key"]["name"], "x-api-key");
+
+        let secured = &doc["paths"]["/secured"]["get"]["security"];
+        assert_eq!(
+            secured,
+            &json!([{"bearerAuth": [], "apiKey_header_x-api-key": []}])
+        );
+        let basic = &doc["paths"]["/basic"]["get"]["security"];
+        assert_eq!(basic, &json!([{"basicAuth": []}]));
     }
 
     #[tokio::test]

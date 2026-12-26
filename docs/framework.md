@@ -23,7 +23,10 @@ compression through server/compression configuration, plus the optional
 
 Post-M6 Wave 5 adds the opt-in `batteries` meta-feature, the `rustify` CLI and
 starter templates, and the `rustify-sqlx`/`rustify-templates` integration
-crates.
+crates. The follow-up adds manifest-v2 client consumption, OpenAPI auth/group
+metadata, a full-stack starter, Redis stores, request tracing spans, and
+managed WebSocket/multipart helpers; see
+[ADR 0019](adr/0019-wave5-follow-up-hardening.md).
 
 ## Quick start
 
@@ -184,8 +187,9 @@ struct Search {
 - Constraint violations use the stable issue codes `minimum`, `maximum`,
   `min_length`, `max_length`, `enum`, `pattern`, and `format` with the normal
   field pointer. `garde` issues use code `invalid` below `#/body`.
-- Scalar constraints are server-side validation only. Manifest version 1 does
-  not encode them, and generated clients do not reproduce them.
+- Scalar constraints are encoded in manifest version 2 and reproduced by
+  generated v2 clients as client-side checks. Manifest version 1 omits them,
+  and the Rust server remains authoritative.
 
 Registration compares the contract's path fields with the pattern parameters.
 Missing and extra names are returned as `RouteError::PathContractMismatch`.
@@ -337,7 +341,8 @@ app.get("/users/{id}")
 
 `RouteMetadata` exposes the name, summary, description, and tags. Typed route
 builders accept `.summary(...)`, `.description(...)`, `.tag(...)`, and
-`.tags(...)`.
+`.tags(...)`. Groups also accept `.tag(...)` and `.tags(...)` before routes are
+registered; nested groups inherit the group tags.
 
 ## Guards
 
@@ -473,6 +478,8 @@ let app = App::new(())
   `x-request-id` (or `RequestIdConfig::header_name`). The id is inserted into
   typed and raw request extensions as `RequestId`. A valid incoming header can
   be trusted with `accept_incoming(true)`; the default ignores client values.
+  The resolved id is also recorded in the tracing span/event when tracing is
+  enabled.
   Response headers are applied to every response, including routing errors and
   CORS preflights.
 - **CORS:** `OPTIONS` requests with `Origin` and
@@ -489,9 +496,12 @@ let app = App::new(())
   `Accept-Encoding` value that accepts gzip. `Vary: Accept-Encoding` is added
   to eligible responses. Streaming bodies pass through unchanged. Compression
   runs synchronously on the request task.
-- **Tracing:** emits one `tracing` info event per completed request with
-  `method`, `path`, `status`, `latency_ms`, and optional `request_id` fields.
-  Install a subscriber to collect it. The default is disabled.
+- **Tracing:** opens a `rustify.request` span with `method`, `path`, optional
+  `request_id`, and records `status` and `latency_ms`; it also emits one
+  `tracing` info completion event with the same fields. Install a subscriber
+  to collect spans/events. A `tracing-opentelemetry` layer can bridge the
+  spans to OpenTelemetry; no SDK or exporter is bundled. The default is
+  disabled.
 
 With all built-ins disabled, the default typed path remains allocation-free
 apart from the erased handler future. Enabling a built-in opts into the
@@ -571,7 +581,8 @@ let mut app = App::new(()).layer(
 Handlers read the request-scoped `Session` extension and use typed `get`/`set`,
 `remove`, `clear`, or `destroy`. Sessions are lazy: a new cookie and store
 record are written only when data is changed. The memory store is bounded and
-evicts expired/oldest entries; implement `SessionStore` for shared stores.
+evicts expired/oldest entries; implement `SessionStore` for shared stores or
+use the opt-in `rustify-redis` crate's `RedisSessionStore`.
 Session cookies default to `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure`, and
 a 24-hour absolute TTL, all configurable on `Sessions`.
 
@@ -608,6 +619,9 @@ async fn me(ctx: Ctx<Auth, ()>) -> rustify::Text<String> {
 Basic credentials decode base64 and split on the first colon. API keys reject
 empty values. Debug formatting redacts secrets. Insert an application user
 object into extensions from a guard or middleware when a principal is needed.
+Canonical `BearerToken`, `BasicCredentials`, and `ApiKey` header/query/cookie
+fields also produce OpenAPI security schemes and operation requirements when
+`openapi` is enabled.
 
 ### Security headers and trusted proxies
 
@@ -638,11 +652,14 @@ let app = App::new(())
     .layer(rustify::RateLimit::new(100, std::time::Duration::from_secs(60)));
 ```
 
-The limiter is fixed-window and in-memory, with a bounded key map. Keys use a
-configured header when present, otherwise trusted/peer client IP. Responses
-carry `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`; rejected
-requests return 429 Problem Details with `Retry-After`. Use `key_header` for a
-per-API-key limit and `max_entries` to bound remembered keys.
+The default limiter is fixed-window and in-memory, with a bounded key map.
+Keys use a configured header when present, otherwise trusted/peer client IP.
+Responses carry `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`;
+rejected requests return 429 Problem Details with `Retry-After`. Use
+`key_header` for a per-API-key limit and `max_entries` (default memory store
+only) to bound remembered keys.
+`with_store` accepts an async `RateLimitStore` (for example
+`rustify_redis::RedisRateLimitStore`); store errors fail open.
 
 ### Server-Sent Events
 
@@ -700,8 +717,10 @@ The document is OpenAPI 3.1 and includes path/query/header/cookie parameters
 with constraints, JSON request bodies, declared success responses, 400 and
 default Problem Details responses, operation ids, summaries/descriptions, and
 tags. Nested schema `$defs` are hoisted into `components.schemas` and
-references are rewritten. Raw routes, raw/text responses, and HEAD/OPTIONS
-routes are excluded.
+references are rewritten. Canonical auth extractors produce
+`components.securitySchemes` and per-operation `security` requirements.
+Group tags are inherited by routes and appear in the operation tags. Raw
+routes, raw/text responses, and HEAD/OPTIONS routes are excluded.
 
 `OpenApi` and `OpenApiDocs` implement `RawHandler`. The docs page is a
 self-contained viewer with no external assets; it fetches the configured JSON
@@ -714,8 +733,9 @@ docs route should be served separately/protected).
 The additive contract manifest v2 is available through
 `App::contract_manifest_v2()` / `contract_manifest_v2_json()`. Version 2 adds
 header/cookie fields, field constraints, and route summary/description/tags.
-`App::contract_manifest()` remains manifest version 1 and is still the format
-consumed by the current generated Node/TypeScript clients.
+`App::contract_manifest()` remains manifest version 1 for compatibility.
+`rustify-client`/`rustify-client-gen` consume both versions, and current
+starters export v2 by default.
 
 ## Observability and health
 
@@ -740,7 +760,9 @@ Enable `otel` (which implies `metrics`) to also record the OpenTelemetry
 `http.server.request.count` counter and `http.server.request.duration`
 histogram with method, route, and status attributes. Initialize your own
 OpenTelemetry global meter provider and exporter. Rustify does not bundle an
-SDK, exporter, or provider lifecycle.
+SDK, exporter, or provider lifecycle. `with_tracing(TracingConfig::new())`
+additionally emits `rustify.request` spans and completion events; bridge those
+with a `tracing-opentelemetry` subscriber when OpenTelemetry traces are needed.
 
 Enable `health` for liveness and readiness routes:
 
@@ -819,17 +841,21 @@ async fn upload(ctx: rustify::RawCtx<()>) -> Result<rustify::Text<String>, Multi
             .memory_threshold(256 * 1024),
     )
     .await?;
-    let file = form.files.first().ok_or(MultipartError::Malformed)?;
-    Ok(rustify::Text(format!("{} bytes", file.read_all().await.map_err(MultipartError::Io)?.len())))
+    let file = form.file("file").ok_or(MultipartError::Malformed)?;
+    let note = form.text("note").unwrap_or("none");
+    let bytes = file.read_all().await.map_err(MultipartError::Io)?;
+    Ok(rustify::Text(format!("note={note}; {} bytes", bytes.len())))
 }
 ```
 
 `MultipartLimits` bounds total, per-part, and non-file field bytes plus part
 count. File parts up to `memory_threshold` stay in memory; larger parts spill
-to a temporary file removed when the `Upload` drops. `Upload::path` exposes the
-temporary path for streaming consumers. `MultipartError` converts to a
-Problem Details response. The server body limit is an outer hard bound; raise
-it if `max_total_bytes` is larger.
+to a temporary file removed when the `Upload` drops. `MultipartForm::field`,
+`text`, `file`, and `files_named` provide named accessors. `Upload::path`
+exposes the temporary path, and `Upload::open` returns an async reader for
+pass-through streaming. `MultipartError` converts to a Problem Details
+response. The server body limit is an outer hard bound; raise it if
+`max_total_bytes` is larger.
 
 ### Streaming compression
 
@@ -870,9 +896,36 @@ app.get("/ws").handle_raw(echo)?;
 `accept` validates the HTTP/1.1 `Connection`/`Upgrade`, version, key, and empty
 body, writes `101 Switching Protocols`, and hands the connection to the
 handler after the response head. `accept_with_config` supplies a
-`WebSocketConfig` for frame/message limits. HTTP/2 extended CONNECT,
-subprotocol selection, and WebSocket extension negotiation are not exposed.
-HTTP/1.1 and TLS listeners use the same upgrade path.
+`WebSocketConfig` for frame/message limits.
+
+For subprotocol selection, heartbeats, or idle timeouts, use the managed
+session API:
+
+```rust
+use rustify::websocket::{WebSocketOptions, accept_with_options};
+use rustify::{ManagedWebSocket, Message, Response, WebSocketError};
+
+async fn managed(ctx: rustify::RawCtx<()>) -> Result<Response, WebSocketError> {
+    accept_with_options(
+        &ctx.request,
+        WebSocketOptions::new()
+            .protocols(["chat", "superchat"])
+            .idle_timeout(std::time::Duration::from_secs(60))
+            .heartbeat_interval(std::time::Duration::from_secs(20)),
+        |mut socket: ManagedWebSocket| async move {
+            while let Ok(Some(Message::Text(text))) = socket.recv().await {
+                let _ = socket.send(Message::Text(format!("echo:{text}").into())).await;
+            }
+        },
+    )
+}
+```
+
+Subprotocols are selected in server preference order from the client's
+offered list. `ManagedWebSocket::recv` sends pings while waiting and returns
+`WebSocketSessionError::IdleTimeout` when configured; use `send` and `close`
+for output. HTTP/1.1 and TLS listeners use the same upgrade path. HTTP/2
+extended CONNECT and WebSocket extension negotiation remain unsupported.
 
 ### Cooperative cancellation
 
@@ -1079,41 +1132,48 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 - Input constraints cover numeric `min`/`max`, `String`/`Vec` length, and the
   `in` allow-list by default. `pattern`, `format`, and nested body validation
   require the optional `validation` feature.
-- Scalar constraints are not encoded in manifest version 1 or enforced by the
-  generated TypeScript client; the server still enforces them. Header and
-  cookie fields are available to the server and contract metadata but are not
-  yet emitted in manifest version 1.
+- Scalar constraints and header/cookie fields are available in manifest v2
+  and in generated v2 clients; manifest v1 omits them, and the Rust server
+  remains authoritative.
 - `TestClient` and `TestServer` require the optional `testing` feature.
 - Static files support single byte ranges; multiple ranges are served in full,
   `If-Range` is not implemented, and directory listings are not provided.
 - Sessions use an absolute TTL without sliding expiration or key rotation by
-  default; the bundled store is in-process and bounded by entry count. CSRF
-  uses a session token and request header only.
+  default; the bundled store is in-process and bounded by entry count.
+  `rustify-redis` provides opt-in shared session and rate-limit stores over
+  one `ConnectionManager` (not Cluster/Sentinel discovery). CSRF uses a
+  session token and request header only.
 - Trusted-proxy support uses exact peer IPs and `X-Forwarded-For`/
   `X-Forwarded-Proto`; RFC `Forwarded` parsing and CIDR policy lists are not
-  implemented. Rate limiting is a fixed-window in-memory limiter.
+  implemented. Rate limiting has a bounded fixed-window in-memory default and
+  a pluggable `RateLimitStore`; custom store errors fail open.
 - SSE does not implement replay from `Last-Event-ID`; event streams are
   application-owned.
 - OpenAPI export includes schema-bearing typed routes only; raw routes,
-  raw/text responses, and HEAD/OPTIONS are excluded, and security schemes are
-  not inferred from auth extractors. The docs viewer is self-contained rather
-  than a full Swagger UI/Redoc replacement.
-- Manifest v2 is additive; current Node/TypeScript clients still consume
-  manifest v1. Metrics are in-process route-template Prometheus metrics.
-  Health checks are synchronous, and the `otel` feature requires an
-  application-configured meter provider.
+  raw/text responses, and HEAD/OPTIONS are excluded. Security schemes are
+  inferred for canonical auth extractors, not custom auth types, and the docs
+  viewer is self-contained rather than a full Swagger UI/Redoc replacement.
+- Manifest v1 remains supported and manifest v2 is consumed by
+  `rustify-client`/`rustify-client-gen`; starters export v2 by default.
+  Metrics are in-process route-template Prometheus metrics. Health checks are
+  synchronous, and the `otel` feature requires an application-configured meter
+  provider. Tracing spans can be bridged with `tracing-opentelemetry`; no
+  OpenTelemetry SDK/exporter is bundled.
 - `batteries` is opt-in and pulls the full web dependency surface. The CLI
   `dev` command runs `cargo run` rather than watching files; export commands
   use an explicit file or the starter `src/bin/export.rs` convention. Client
-  generation requires Node.js and still targets manifest v1.
+  generation requires Node.js and accepts manifest v1/v2.
 - `rustify-sqlx` is a pool wrapper (drivers, migrations, and transactions are
-  application-owned). `rustify-templates` wraps Askama/MiniJinja rendering;
-  loading/reloading and asset pipelines remain application concerns.
+  application-owned; the full starter includes one migration example).
+  `rustify-templates` wraps Askama/MiniJinja rendering; loading/reloading and
+  asset pipelines remain application concerns.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies are buffered by default. Streaming bodies require the server
   opt-in and an explicit streaming raw route; typed bodies remain buffered.
-  WebSockets are HTTP/1.1/TLS only (no HTTP/2 extended CONNECT or subprotocol
-  negotiation), and multipart storage is bounded memory/temp-file spooling.
+  WebSockets are HTTP/1.1/TLS only (no HTTP/2 extended CONNECT or extension
+  negotiation); subprotocol selection and managed idle/heartbeat sessions are
+  available. Multipart storage is bounded memory/temp-file spooling with named
+  accessors and async readers.
 - Streaming compression is gzip-only, opt-in, and not applied to SSE; buffered
   compression policy is unchanged.
 - Native TLS and HTTP/2 are feature-gated behind `tls` and `http2`; HTTP/1.1

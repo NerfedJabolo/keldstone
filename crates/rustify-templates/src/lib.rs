@@ -166,4 +166,18 @@ mod minijinja_tests {
         };
         assert_eq!(body.as_ref(), b"<h1>Hello Rust</h1>");
     }
+
+    #[test]
+    fn missing_template_maps_to_a_safe_problem_response() {
+        let templates = Templates::new();
+        let error = templates.render("missing", ()).unwrap_err();
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let rustify::ResponseBody::Full(body) = response.into_body() else {
+            panic!("expected full body");
+        };
+        let text = std::str::from_utf8(body.as_ref()).unwrap();
+        assert!(text.contains("template rendering failed"));
+        assert!(!text.contains("missing"));
+    }
 }

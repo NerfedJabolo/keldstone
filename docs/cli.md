@@ -15,17 +15,23 @@ cargo run -p rustify-cli -- --help
 ```sh
 rustify new my-api
 rustify new my-site --template web
+rustify new my-app --template full
 ```
 
 The `api` template creates a typed JSON route with OpenAPI metadata and an
 exporter. The `web` template adds a static `public/` site, health endpoints,
-and a typed status API. Both include:
+and a typed status API. The `full` template adds SQLx SQLite, a migration,
+Askama rendering, a page route, and a typed users API. All templates include:
 
 - `Cargo.toml` using `rustify` with the opt-in `batteries` feature;
-- `src/lib.rs` with `pub fn app() -> App<()>`;
+- `src/lib.rs` with an app builder (the full template takes a SQLx database);
 - `src/main.rs` with `ServerConfig`, graceful shutdown, and `RUSTIFY_ADDR`;
-- `src/bin/export.rs` supporting `--manifest` and `--openapi`;
+- `src/bin/export.rs` exporting manifest v2 by default and supporting `--openapi`;
 - `README.md`, `.gitignore`, `.dockerignore`, and a multi-stage `Dockerfile`.
+
+The full template runs its demo migration and seed row at startup and defaults
+to an in-memory SQLite database. Set `DATABASE_URL` for a persistent SQLite
+file; production deployments should run migrations as a separate step.
 
 `rustify new` refuses to overwrite an existing target directory. `JsonSchema`
 derives need `schemars` in the generated project, which the templates include.
@@ -86,8 +92,10 @@ The generator is resolved in this order:
 4. `rustify-client-gen` on `PATH`.
 
 The CLI only wraps the existing Node generator; see the
-[client guide](client.md). The current generated client still consumes
-manifest version 1, not the additive v2 export.
+[client guide](client.md). The generator accepts manifest versions 1 and 2;
+starter exporters emit v2 by default, including header/cookie metadata and
+client-side constraint checks. The `--manifest`/`--openapi` export convention
+is unchanged.
 
 ## Limitations
 
@@ -97,3 +105,5 @@ manifest version 1, not the additive v2 export.
 - Starter projects use published crate versions and therefore need normal
   Cargo registry access.
 - Client generation requires Node.js and the `rustify-client` package's CLI.
+- The full starter's in-memory SQLite default is for local development; set
+  `DATABASE_URL` and use an external migration step for production.

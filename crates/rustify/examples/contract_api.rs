@@ -168,6 +168,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let app = build_app();
             print!("{}", app.contract_manifest_json()?);
         }
+        "manifest-v2" => {
+            let app = build_app();
+            print!("{}", app.contract_manifest_v2_json()?);
+        }
         "serve" => {
             let address = std::env::args()
                 .nth(2)
@@ -179,7 +183,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             server.serve().await?;
         }
         _ => {
-            eprintln!("usage: contract_api [manifest | serve <address>]");
+            eprintln!("usage: contract_api [manifest | manifest-v2 | serve <address>]");
             std::process::exit(2);
         }
     }

@@ -137,15 +137,17 @@ pub use multipart::{
 #[cfg(feature = "openapi")]
 pub use openapi::{OpenApi, OpenApiDocs, OpenApiError, OpenApiInfo};
 #[cfg(feature = "rate-limit")]
-pub use rate_limit::RateLimit;
+pub use rate_limit::{
+    RateLimit, RateLimitDecision, RateLimitStore, RateLimitStoreError, RateLimitStoreFuture,
+};
 pub use raw::{RawCtx, RawHandler, RawRequest};
 pub use response::{Bytes, Created, Html, IntoResponse, Json, NoContent, Redirect, Text};
 pub use rustify_core::{
     FromInput, Input, InputBody, InputBound, InputConstraint, InputContract, InputError,
-    InputField, InputFieldConstraints, InputPart, JsonSchemaDocument, LengthConstraint,
-    NumericConstraint, PathParams, PatternError, ProblemDetails, QueryParams, RawInput,
-    RequestFields, ResponseContract, RouteConflict, Scalar, ValidationErrors, ValidationIssue,
-    ValueInConstraint,
+    InputField, InputFieldConstraints, InputPart, InputSecurity, InputSecurityScheme,
+    JsonSchemaDocument, LengthConstraint, NumericConstraint, PathParams, PatternError,
+    ProblemDetails, QueryParams, RawInput, RequestFields, ResponseContract, RouteConflict, Scalar,
+    ValidationErrors, ValidationIssue, ValueInConstraint,
 };
 pub use rustify_derive::Input;
 #[cfg(feature = "http2")]
@@ -170,14 +172,15 @@ pub use sse::{Sse, SseEvent};
 #[cfg(feature = "static-files")]
 pub use static_files::{StaticFileError, StaticFiles};
 #[cfg(feature = "websocket")]
-pub use websocket::{Message, WebSocket, WebSocketConfig, WebSocketError};
+pub use websocket::{
+    ManagedWebSocket, Message, WebSocket, WebSocketConfig, WebSocketError, WebSocketOptions,
+    WebSocketSessionError,
+};
 
 /// Commonly used Rustify types for route modules and applications.
 pub mod prelude {
     #[cfg(feature = "metrics")]
     pub use crate::Metrics;
-    #[cfg(feature = "rate-limit")]
-    pub use crate::RateLimit;
     #[cfg(feature = "static-files")]
     pub use crate::StaticFiles;
     #[cfg(feature = "auth")]
@@ -195,11 +198,16 @@ pub mod prelude {
     #[cfg(feature = "health")]
     pub use crate::{Health, Liveness};
     #[cfg(feature = "websocket")]
-    pub use crate::{Message, WebSocket, WebSocketError};
+    pub use crate::{
+        ManagedWebSocket, Message, WebSocket, WebSocketError, WebSocketOptions,
+        WebSocketSessionError,
+    };
     #[cfg(feature = "multipart")]
     pub use crate::{MultipartError, MultipartForm, MultipartLimits, Upload, UploadData};
     #[cfg(feature = "openapi")]
     pub use crate::{OpenApi, OpenApiDocs, OpenApiError, OpenApiInfo};
+    #[cfg(feature = "rate-limit")]
+    pub use crate::{RateLimit, RateLimitDecision, RateLimitStore, RateLimitStoreError};
     #[cfg(feature = "security")]
     pub use crate::{SecurityHeaders, TrustedProxies};
     #[cfg(feature = "sessions")]

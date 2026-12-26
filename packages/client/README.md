@@ -3,7 +3,7 @@
 Fetch runtime and TypeScript client generator for Rustify contract manifests.
 
 ```sh
-cargo run -p rustify --example contract_api -- manifest > manifest.json
+cargo run -p rustify --example contract_api -- manifest-v2 > manifest.json
 rustify-client-gen manifest.json client.ts
 ```
 
@@ -25,4 +25,6 @@ try {
 The generated client imports its runtime from `rustify-client`. The runtime
 uses the platform `fetch` API and has no Node.js dependency. The repository's
 `docs/client.md` documents the full client guide, manifest format, supported
-schema subset, and server-side contract requirements.
+schema subset, and server-side contract requirements. Manifest versions 1 and
+2 are accepted; v2 adds generated header/cookie inputs and local constraint
+checks.

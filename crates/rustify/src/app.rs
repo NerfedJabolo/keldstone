@@ -18,6 +18,7 @@ use rustify_core::{
 use rustify_http::{
     Request, RequestBodyError, Response, ServerConfig, Service, TargetKind, TransportConfig,
 };
+use tracing::Instrument;
 
 use crate::cancellation::{CancellationToken, cancel_streaming_response_on_drop};
 use crate::error::{ErrorContext, ErrorHook};
@@ -60,6 +61,7 @@ struct TraceContext {
     started: Instant,
     method: Method,
     path: String,
+    span: tracing::Span,
 }
 
 /// Public metadata for one registered route.
@@ -521,6 +523,7 @@ impl<S> App<S> {
             app: self,
             prefix,
             layers: None,
+            tags: Vec::new(),
         };
         configure(&mut group)
     }
@@ -719,15 +722,32 @@ impl<S> App<S> {
     {
         #[cfg(feature = "metrics")]
         let metrics_started = self.metrics.as_ref().map(|_| Instant::now());
-        let trace = self.tracing.as_ref().map(|_| TraceContext {
-            started: Instant::now(),
-            method: request.method().clone(),
-            path: String::from_utf8_lossy(request.path()).into_owned(),
-        });
         let request_id = self
             .request_id
             .as_ref()
             .map(|config| config.resolve(&request));
+        let trace = self.tracing.as_ref().map(|_| {
+            let started = Instant::now();
+            let method = request.method().clone();
+            let path = String::from_utf8_lossy(request.path()).into_owned();
+            let span = tracing::info_span!(
+                "rustify.request",
+                method = %method,
+                path = %path,
+                request_id = tracing::field::Empty,
+                status = tracing::field::Empty,
+                latency_ms = tracing::field::Empty,
+            );
+            if let Some(request_id) = &request_id {
+                span.record("request_id", request_id.as_str());
+            }
+            TraceContext {
+                started,
+                method,
+                path,
+                span,
+            }
+        });
 
         let mut extensions = Extensions::new();
         let cancellation = self.cancellation.then(CancellationToken::new);
@@ -756,29 +776,37 @@ impl<S> App<S> {
                 .as_ref()
                 .is_some_and(|_| request_accepts_gzip(&request));
 
+        let trace_span = trace.as_ref().map(|trace| trace.span.clone());
         let pipeline = AssertUnwindSafe(async move {
-            if self.middlewares.is_empty() {
-                match preflight {
-                    Some(response) => response,
-                    None => self.dispatch_route(request, extensions).await,
+            let future = async move {
+                if self.middlewares.is_empty() {
+                    match preflight {
+                        Some(response) => response,
+                        None => self.dispatch_route(request, extensions).await,
+                    }
+                } else {
+                    let ctx = RequestContext::new(request, self.state.as_ref(), extensions, None);
+                    let mut next = NextHttp::new(move |ctx| {
+                        let (request, extensions) = ctx.into_parts();
+                        Box::pin(async move {
+                            match preflight {
+                                Some(response) => response,
+                                None => self.dispatch_route(request, extensions).await,
+                            }
+                        })
+                    });
+                    for middleware in self.middlewares.iter().rev() {
+                        let middleware = middleware.as_ref();
+                        let inner = next;
+                        next = NextHttp::new(move |ctx| middleware.call(ctx, inner));
+                    }
+                    next.run(ctx).await
                 }
+            };
+            if let Some(span) = trace_span {
+                future.instrument(span).await
             } else {
-                let ctx = RequestContext::new(request, self.state.as_ref(), extensions, None);
-                let mut next = NextHttp::new(move |ctx| {
-                    let (request, extensions) = ctx.into_parts();
-                    Box::pin(async move {
-                        match preflight {
-                            Some(response) => response,
-                            None => self.dispatch_route(request, extensions).await,
-                        }
-                    })
-                });
-                for middleware in self.middlewares.iter().rev() {
-                    let middleware = middleware.as_ref();
-                    let inner = next;
-                    next = NextHttp::new(move |ctx| middleware.call(ctx, inner));
-                }
-                next.run(ctx).await
+                future.await
             }
         });
         let mut response =
@@ -879,6 +907,9 @@ impl<S> App<S> {
             return;
         };
         let latency_ms = trace.started.elapsed().as_secs_f64() * 1000.0;
+        trace.span.record("status", u64::from(status.as_u16()));
+        trace.span.record("latency_ms", latency_ms);
+        let _entered = trace.span.enter();
         if let Some(request_id) = request_id {
             tracing::info!(
                 method = %trace.method,
@@ -1293,6 +1324,8 @@ where
                             summary: summary.clone(),
                             description: description.clone(),
                             tags: tags.clone(),
+                            #[cfg(feature = "openapi")]
+                            security: C::security_metadata(),
                         }),
                         _ => None,
                     }
@@ -1339,6 +1372,7 @@ pub struct Group<'a, S> {
     app: &'a mut App<S>,
     prefix: String,
     layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    tags: Vec<String>,
 }
 
 impl<S> Group<'_, S> {
@@ -1356,6 +1390,22 @@ impl<S> Group<'_, S> {
             .unwrap_or_default();
         layers.push(Arc::new(middleware));
         self.layers = Some(Arc::from(layers));
+        self
+    }
+
+    /// Add an OpenAPI/documentation tag inherited by routes in this group.
+    pub fn tag(&mut self, tag: impl Into<String>) -> &mut Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    /// Add OpenAPI/documentation tags inherited by routes in this group.
+    pub fn tags<I, T>(&mut self, tags: I) -> &mut Self
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<String>,
+    {
+        self.tags.extend(tags.into_iter().map(Into::into));
         self
     }
 
@@ -1412,7 +1462,7 @@ impl<S> Group<'_, S> {
             name: None,
             summary: None,
             description: None,
-            tags: Vec::new(),
+            tags: self.tags.clone(),
             stream_request_body: false,
         }
     }
@@ -1427,6 +1477,7 @@ impl<S> Group<'_, S> {
             app: &mut *self.app,
             prefix,
             layers: self.layers.clone(),
+            tags: self.tags.clone(),
         };
         configure(&mut group)
     }

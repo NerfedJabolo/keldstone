@@ -12,8 +12,9 @@ pub mod router;
 pub use contract::{InputBody, InputContract, InputField, JsonSchemaDocument, ResponseContract};
 pub use input::{
     FromInput, Input, InputBound, InputConstraint, InputError, InputFieldConstraints, InputPart,
-    LengthConstraint, NumericConstraint, PathParams, QueryParams, RawInput, RequestFields, Scalar,
-    ValueInConstraint, decode_json_body, decode_path_params, parse_query,
+    InputSecurity, InputSecurityScheme, LengthConstraint, NumericConstraint, PathParams,
+    QueryParams, RawInput, RequestFields, Scalar, ValueInConstraint, decode_json_body,
+    decode_path_params, parse_query,
 };
 pub use problem::{ProblemDetails, ValidationErrors, ValidationIssue};
 pub use router::{

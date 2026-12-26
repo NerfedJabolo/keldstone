@@ -15,7 +15,8 @@ rustify dev
 
 The API starter has a typed JSON route, OpenAPI metadata, an exporter, and a
 Dockerfile. Use `rustify new my-site --template web` for a static site with
-health endpoints and a typed status route.
+health endpoints and a typed status route, or
+`rustify new my-app --template full` for SQLx, Askama, and a migration.
 
 ## Export API artifacts
 
@@ -26,9 +27,9 @@ rustify client client.ts
 ```
 
 The commands use the starter's `src/bin/export.rs`; see the
-[CLI guide](cli.md) for the convention and fallbacks. The current generated
-TypeScript client consumes manifest v1. Export OpenAPI from the same
-application with `App::openapi()` when the API surface changes.
+[CLI guide](cli.md) for the convention and fallbacks. Starter exporters emit
+manifest v2; the generated TypeScript client accepts v1 and v2. Export OpenAPI
+from the same application with `App::openapi()` when the API surface changes.
 
 ## JSON API with typed inputs
 
@@ -63,6 +64,31 @@ app.get("/users/{id}")
     .handle(get_user)?;
 ```
 
+## OpenAPI auth and group tags
+
+Canonical auth extractors generate OpenAPI security schemes automatically, and
+group tags are inherited by routes registered afterwards:
+
+```rust
+use rustify::auth::BearerToken;
+
+#[derive(Input)]
+struct Auth {
+    #[input(header = "authorization")]
+    token: BearerToken,
+}
+
+let mut app = App::new(());
+app.group("/v1", |group| {
+    group.tag("v1");
+    group.get("/me")
+        .input::<Auth>()
+        .operation_id("getMe")
+        .handle(me)?;
+    Ok(())
+})?;
+```
+
 ## Security headers and trusted proxies
 
 ```rust
@@ -90,6 +116,24 @@ HTTP development. Use a shared `SessionStore` in multi-instance deployments.
 Add `BearerToken`, `BasicCredentials`, or `ApiKey` fields to `#[derive(Input)]`
 structs for authentication inputs.
 
+For multi-instance sessions and rate limiting, use `rustify-redis`:
+
+```rust
+use rustify::RateLimit;
+use rustify_redis::{RedisRateLimitStore, RedisSessionStore};
+
+let sessions = rustify::Sessions::new(
+    RedisSessionStore::connect("redis://127.0.0.1:6379").await?.prefix("my-app"),
+    rustify::sessions::Key::from(&[9u8; 64]),
+);
+let limiter = RateLimit::new(100, std::time::Duration::from_secs(60))
+    .with_store(
+        RedisRateLimitStore::connect("redis://127.0.0.1:6379")
+            .await?
+            .prefix("my-app"),
+    );
+```
+
 ## Streaming upload with multipart
 
 ```toml
@@ -108,8 +152,9 @@ async fn upload(ctx: rustify::RawCtx<()>) -> Result<rustify::Text<String>, Multi
             .memory_threshold(256 * 1024),
     )
     .await?;
-    let file = form.files.first().ok_or(MultipartError::Malformed)?;
-    Ok(rustify::Text(format!("{} bytes", file.len())))
+    let file = form.file("file").ok_or(MultipartError::Malformed)?;
+    let note = form.text("note").unwrap_or("none");
+    Ok(rustify::Text(format!("note={note}; {} bytes", file.len())))
 }
 
 app.post("/upload")
@@ -121,14 +166,17 @@ Start the server with
 `ServerConfig::default().with_streaming_request_bodies()` to avoid buffering
 the whole upload. Larger configured multipart limits also need a matching
 engine body limit. Multipart files spill to temporary files above
-`memory_threshold` and are deleted when the `Upload` drops.
+`memory_threshold` and are deleted when the `Upload` drops. Use
+`Upload::open` for a pass-through async reader.
 
 ## Server-sent events and WebSockets
 
 SSE handlers return `rustify::Sse` from a stream; enable the `sse` feature (or
 `batteries`). WebSocket handlers return a response from
 `rustify::websocket::accept`; enable `websocket`. WebSockets are HTTP/1.1/TLS
-only; HTTP/2 extended CONNECT is not implemented.
+only; HTTP/2 extended CONNECT is not implemented. Use
+`accept_with_options` with `WebSocketOptions` for subprotocol selection,
+heartbeats, and idle timeouts.
 
 For cooperative background work, enable `.with_cancellation()` and capture
 the request `CancellationToken` from extensions. Streaming response drop and
@@ -155,7 +203,8 @@ read an atomic or a precomputed pool state in the check closure.
 Add `rustify-sqlx` and a SQLx driver, put `Database<DB>` in application state,
 and call `db.pool()` from handlers. `DbError` maps SQLx failures to a safe 500
 Problem Details response. See the
-[integration guide](integrations.md#sqlx).
+[integration guide](integrations.md#sqlx). The `full` starter is a complete
+SQLx + Askama + migration example.
 
 ## Templates
 

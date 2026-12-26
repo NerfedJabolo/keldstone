@@ -1,9 +1,12 @@
 import {
   MANIFEST_VERSION,
+  MANIFEST_VERSION_V2,
   type ContractManifest,
+  type ManifestConstraint,
   type ManifestField,
   type ManifestInput,
   type ManifestRoute,
+  type ManifestVersion,
   type Schema,
 } from "./manifest.js";
 
@@ -28,7 +31,7 @@ export class ClientGenerationError extends Error {
 }
 
 /**
- * Generate a typed fetch client from a version 1 contract manifest.
+ * Generate a typed fetch client from a version 1 or version 2 contract manifest.
  *
  * The input is validated before code is emitted. Unsupported schema kinds,
  * malformed manifests, and name collisions throw ClientGenerationError.
@@ -90,7 +93,7 @@ function generateValidated(manifest: ContractManifest): string {
         : `input: ${inputTypeName}, options?: RequestOptions`;
 
     methodDeclarations.push(
-      `  ${route.operationId}(${inputParameter}): Promise<${returnType}>;`,
+      `${routeDocumentation(route)}  ${route.operationId}(${inputParameter}): Promise<${returnType}>;`,
     );
 
     if (inputTypeName !== null) {
@@ -127,6 +130,32 @@ function generateValidated(manifest: ContractManifest): string {
     if (bodyName !== null) {
       specLines.push(`        body: ${access("input", bodyName)},`);
     }
+    if (route.input.headers.length > 0) {
+      specLines.push("        headers: {");
+      for (const field of route.input.headers) {
+        specLines.push(
+          `          ${propertyName(field.name)}: ${access("input", field.name)},`,
+        );
+      }
+      specLines.push("        },");
+    }
+    if (route.input.cookies.length > 0) {
+      specLines.push("        cookies: {");
+      for (const field of route.input.cookies) {
+        specLines.push(
+          `          ${propertyName(field.name)}: ${access("input", field.name)},`,
+        );
+      }
+      specLines.push("        },");
+    }
+    const validations = validationLines(route);
+    if (validations.length > 0) {
+      specLines.push("        validations: [");
+      for (const validation of validations) {
+        specLines.push(`          ${validation},`);
+      }
+      specLines.push("        ],");
+    }
     specLines.push(`        expectedStatus: ${expectedStatus},`);
     specLines.push(`        expectBody: ${expectBody},`);
 
@@ -149,7 +178,7 @@ function generateValidated(manifest: ContractManifest): string {
     'import { createTransport } from "rustify-client";',
     'import type { ClientOptions, RequestOptions } from "rustify-client";',
     "",
-    'export { RustifyError } from "rustify-client";',
+    'export { ClientValidationError, RustifyError } from "rustify-client";',
     "export type {",
     "  ClientOptions,",
     "  ProblemDetails,",
@@ -184,45 +213,106 @@ function generateValidated(manifest: ContractManifest): string {
 function collectInputFields(
   route: ManifestRoute,
   location: string,
-): Array<{
-  name: string;
-  optional: boolean;
-  repeated: boolean;
-  schema: Schema;
-}> {
-  const fields: Array<{
-    name: string;
-    optional: boolean;
-    repeated: boolean;
-    schema: Schema;
-  }> = [];
+): ManifestField[] {
+  const fields: ManifestField[] = [];
   const names = new Set<string>();
 
   const add = (
-    name: string,
-    optional: boolean,
-    repeated: boolean,
-    schema: Schema,
+    field: ManifestField,
   ) => {
-    if (names.has(name)) {
+    if (names.has(field.name)) {
       throw new ClientGenerationError(
-        `${location}: duplicate input field ${JSON.stringify(name)}`,
+        `${location}: duplicate input field ${JSON.stringify(field.name)}`,
       );
     }
-    names.add(name);
-    fields.push({ name, optional, repeated, schema });
+    names.add(field.name);
+    fields.push(field);
   };
 
   for (const field of route.input.path) {
-    add(field.name, false, false, field.schema);
+    add(field);
   }
   for (const field of route.input.query) {
-    add(field.name, field.optional, field.repeated, field.schema);
+    add(field);
+  }
+  for (const field of route.input.headers) {
+    add(field);
+  }
+  for (const field of route.input.cookies) {
+    add(field);
   }
   if (route.input.body !== null) {
-    add(route.input.body.name, false, false, route.input.body.schema);
+    add({
+      name: route.input.body.name,
+      optional: false,
+      repeated: false,
+      schema: route.input.body.schema,
+      constraints: [],
+    });
   }
   return fields;
+}
+
+function routeDocumentation(route: ManifestRoute): string {
+  const lines: string[] = [];
+  if (route.summary !== undefined && route.summary.length > 0) {
+    lines.push(route.summary);
+  }
+  if (route.description !== undefined && route.description.length > 0) {
+    lines.push(route.description);
+  }
+  if (route.tags !== undefined && route.tags.length > 0) {
+    lines.push(`Tags: ${route.tags.join(", ")}`);
+  }
+  if (lines.length === 0) {
+    return "";
+  }
+  const escaped = lines.flatMap((line) =>
+    line
+      .replace(/\*\//g, "*\\/")
+      .split(/\r?\n/)
+      .map((part) => `   * ${part}`),
+  );
+  return `  /**\n${escaped.join("\n")}\n   */\n`;
+}
+
+function validationLines(route: ManifestRoute): string[] {
+  const lines: string[] = [];
+  const fields = [
+    ...route.input.path,
+    ...route.input.query,
+    ...route.input.headers,
+    ...route.input.cookies,
+  ];
+  for (const field of fields) {
+    if (field.constraints.length === 0) {
+      continue;
+    }
+    const constraints = field.constraints.map(renderConstraint).join(", ");
+    lines.push(
+      `{ name: ${stringLiteral(field.name)}, value: ${access("input", field.name)}, ${constraints} }`,
+    );
+  }
+  return lines;
+}
+
+function renderConstraint(constraint: ManifestConstraint): string {
+  switch (constraint.kind) {
+    case "minimum":
+      return `minimum: ${constraint.value}`;
+    case "maximum":
+      return `maximum: ${constraint.value}`;
+    case "min_length":
+      return `minLength: ${constraint.value}`;
+    case "max_length":
+      return `maxLength: ${constraint.value}`;
+    case "pattern":
+      return `pattern: ${stringLiteral(constraint.value)}`;
+    case "format":
+      return `format: ${stringLiteral(constraint.value)}`;
+    case "in":
+      return `allowedValues: ${JSON.stringify(constraint.values)}`;
+  }
 }
 
 function compilePath(route: ManifestRoute, location: string): string {
@@ -373,21 +463,29 @@ function validateManifest(value: unknown): ContractManifest {
   if (!isRecord(value)) {
     throw new ClientGenerationError("manifest must be a JSON object");
   }
-  if (value.version !== MANIFEST_VERSION) {
+  if (
+    value.version !== MANIFEST_VERSION &&
+    value.version !== MANIFEST_VERSION_V2
+  ) {
     throw new ClientGenerationError(
-      `unsupported manifest version ${String(value.version)}; expected ${MANIFEST_VERSION}`,
+      `unsupported manifest version ${String(value.version)}; expected ${MANIFEST_VERSION} or ${MANIFEST_VERSION_V2}`,
     );
   }
+  const version: ManifestVersion = value.version;
   if (!Array.isArray(value.routes)) {
     throw new ClientGenerationError("manifest routes must be an array");
   }
   const routes = value.routes.map((route, index) =>
-    validateRoute(route, `routes[${index}]`),
+    validateRoute(route, `routes[${index}]`, version),
   );
-  return { version: MANIFEST_VERSION, routes };
+  return { version, routes };
 }
 
-function validateRoute(value: unknown, location: string): ManifestRoute {
+function validateRoute(
+  value: unknown,
+  location: string,
+  version: ManifestVersion,
+): ManifestRoute {
   if (!isRecord(value)) {
     throw new ClientGenerationError(`${location} must be an object`);
   }
@@ -397,8 +495,14 @@ function validateRoute(value: unknown, location: string): ManifestRoute {
     value.operationId,
     `${location}.operationId`,
   );
-  const input = validateInput(value.input, `${location}.input`);
+  const input = validateInput(value.input, `${location}.input`, version);
   const response = validateResponse(value.response, `${location}.response`);
+  const summary = optionalString(value.summary, `${location}.summary`);
+  const description = optionalString(
+    value.description,
+    `${location}.description`,
+  );
+  const tags = optionalStringArray(value.tags, `${location}.tags`);
 
   if (method === "HEAD" || method === "OPTIONS") {
     throw new ClientGenerationError(
@@ -410,10 +514,23 @@ function validateRoute(value: unknown, location: string): ManifestRoute {
       `${method} ${path}: GET routes with a JSON body are not supported`,
     );
   }
-  return { method, path, operationId, input, response };
+  return {
+    method,
+    path,
+    operationId,
+    ...(summary === undefined ? {} : { summary }),
+    ...(description === undefined ? {} : { description }),
+    ...(tags === undefined ? {} : { tags }),
+    input,
+    response,
+  };
 }
 
-function validateInput(value: unknown, location: string): ManifestInput {
+function validateInput(
+  value: unknown,
+  location: string,
+  version: ManifestVersion,
+): ManifestInput {
   if (!isRecord(value)) {
     throw new ClientGenerationError(`${location} must be an object`);
   }
@@ -424,11 +541,23 @@ function validateInput(value: unknown, location: string): ManifestInput {
   }
 
   const path = value.path.map((field, index) =>
-    validateField(field, `${location}.path[${index}]`, true),
+    validateField(field, `${location}.path[${index}]`, true, version),
   );
   const query = value.query.map((field, index) =>
-    validateField(field, `${location}.query[${index}]`, false),
+    validateField(field, `${location}.query[${index}]`, false, version),
   );
+  const headers =
+    version === MANIFEST_VERSION_V2
+      ? requireFieldArray(value.headers, `${location}.headers`).map((field, index) =>
+          validateField(field, `${location}.headers[${index}]`, false, version),
+        )
+      : [];
+  const cookies =
+    version === MANIFEST_VERSION_V2
+      ? requireFieldArray(value.cookies, `${location}.cookies`).map((field, index) =>
+          validateField(field, `${location}.cookies[${index}]`, false, version),
+        )
+      : [];
 
   let body: ManifestInput["body"] = null;
   if (value.body !== null && value.body !== undefined) {
@@ -441,13 +570,14 @@ function validateInput(value: unknown, location: string): ManifestInput {
     };
   }
 
-  return { path, query, body };
+  return { path, query, headers, cookies, body };
 }
 
 function validateField(
   value: unknown,
   location: string,
   isPath: boolean,
+  version: ManifestVersion,
 ): ManifestField {
   if (!isRecord(value)) {
     throw new ClientGenerationError(`${location} must be an object`);
@@ -465,7 +595,116 @@ function validateField(
     optional,
     repeated,
     schema: validateSchema(value.schema, `${location}.schema`),
+    constraints:
+      version === MANIFEST_VERSION_V2
+        ? validateConstraints(value.constraints, `${location}.constraints`)
+        : [],
   };
+}
+
+function requireFieldArray(value: unknown, location: string): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new ClientGenerationError(`${location} must be an array`);
+  }
+  return value;
+}
+
+function validateConstraints(
+  value: unknown,
+  location: string,
+): ManifestConstraint[] {
+  if (!Array.isArray(value)) {
+    throw new ClientGenerationError(`${location} must be an array`);
+  }
+  return value.map((entry, index) => {
+    const entryLocation = `${location}[${index}]`;
+    if (!isRecord(entry)) {
+      throw new ClientGenerationError(`${entryLocation} must be an object`);
+    }
+    const kind = requireString(entry.kind, `${entryLocation}.kind`);
+    switch (kind) {
+      case "minimum":
+        return {
+          kind,
+          value: requireFiniteNumber(entry.value, `${entryLocation}.value`),
+        };
+      case "maximum":
+        return {
+          kind,
+          value: requireFiniteNumber(entry.value, `${entryLocation}.value`),
+        };
+      case "min_length": {
+        const length = requireInteger(entry.value, `${entryLocation}.value`);
+        if (length < 0) {
+          throw new ClientGenerationError(
+            `${entryLocation}.value must not be negative`,
+          );
+        }
+        return { kind, value: length };
+      }
+      case "max_length": {
+        const length = requireInteger(entry.value, `${entryLocation}.value`);
+        if (length < 0) {
+          throw new ClientGenerationError(
+            `${entryLocation}.value must not be negative`,
+          );
+        }
+        return { kind, value: length };
+      }
+      case "pattern":
+        return {
+          kind,
+          value: requireString(entry.value, `${entryLocation}.value`),
+        };
+      case "format":
+        return {
+          kind,
+          value: requireString(entry.value, `${entryLocation}.value`),
+        };
+      case "in": {
+        if (!Array.isArray(entry.values) || entry.values.length === 0) {
+          throw new ClientGenerationError(
+            `${entryLocation}.values must be a non-empty array`,
+          );
+        }
+        return {
+          kind,
+          values: entry.values.map((item, itemIndex) =>
+            requireString(item, `${entryLocation}.values[${itemIndex}]`),
+          ),
+        };
+      }
+      default:
+        throw new ClientGenerationError(
+          `${entryLocation}: unsupported constraint kind ${JSON.stringify(kind)}`,
+        );
+    }
+  });
+}
+
+function optionalString(
+  value: unknown,
+  location: string,
+): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  return requireString(value, location);
+}
+
+function optionalStringArray(
+  value: unknown,
+  location: string,
+): string[] | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new ClientGenerationError(`${location} must be an array`);
+  }
+  return value.map((item, index) =>
+    requireString(item, `${location}[${index}]`),
+  );
 }
 
 function validateResponse(
@@ -607,3 +846,9 @@ function requireInteger(value: unknown, location: string): number {
   return value;
 }
 
+function requireFiniteNumber(value: unknown, location: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new ClientGenerationError(`${location} must be a finite number`);
+  }
+  return value;
+}

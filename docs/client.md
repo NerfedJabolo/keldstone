@@ -1,10 +1,11 @@
-# Typed TypeScript client (v1.0)
+# Typed TypeScript client
 
-The M3 client pipeline has three parts:
+The client pipeline has three parts:
 
 1. Rust route contracts and schema-bearing response wrappers.
 2. A deterministic, versioned contract manifest exported without a socket.
-3. A generated TypeScript fetch client backed by the `rustify-client` runtime.
+3. A generated TypeScript fetch client backed by the `rustify-client` runtime,
+   for manifest versions 1 and 2.
 
 The server has no Node.js dependency. The generator runs in Node.js and consumes
 only the manifest.
@@ -14,7 +15,7 @@ only the manifest.
 With a Rust app that has schema-bearing routes:
 
 ```rust
-let json = app.contract_manifest_json()?;
+let json = app.contract_manifest_v2_json()?;
 std::fs::write("contract-manifest.json", json)?;
 ```
 
@@ -22,7 +23,8 @@ The repository's [contract API example](../crates/rustify/examples/contract_api.
 implements this as a command:
 
 ```sh
-cargo run -p rustify --example contract_api -- manifest > contract-manifest.json
+cargo run -p rustify --example contract_api -- manifest-v2 > contract-manifest.json
+cargo run -p rustify --example contract_api -- manifest > contract-manifest-v1.json
 ```
 
 Generate and use the client:
@@ -70,9 +72,10 @@ artifact, not a runtime JSON Schema interpreter.
   and any custom scalar/enum used by path or query fields.
 - `Json<T>` and `Created<T>` require `T: JsonSchema` and declare a 200 or 201
   success response. `NoContent` declares 204 with no body.
-- `#[derive(Input)]` emits path, query, and body schema metadata alongside the
-  decoder. Query/path optional and repeated flags come from the input parser,
-  not from JSON Schema.
+- `#[derive(Input)]` emits path, query, header, cookie, and body schema
+  metadata alongside the decoder. Query/path optional and repeated flags come
+  from the input parser, not from JSON Schema. Header/cookie fields and scalar
+  constraints are included in manifest v2.
 - Raw `Response` handlers, raw routes, and custom response wrappers without a
   response contract do not declare successful response metadata, so they are
   excluded from generated clients.
@@ -82,11 +85,12 @@ The generated client does not validate responses at runtime. Types describe
 what the declared Rust response wrapper sends; the server is trusted to follow
 its own contract.
 
-## Manifest version 1
+## Manifest versions
 
-`App::contract_manifest()` returns the typed `ContractManifest`; JSON export is
-deterministic. Routes are sorted by path and method, input fields are sorted by
-name, and object properties are sorted by name. Route order does not depend on
+`App::contract_manifest()` returns manifest version 1 and
+`App::contract_manifest_v2()` returns version 2; JSON export is deterministic
+in both. Routes are sorted by path and method, input fields are sorted by name,
+and object properties are sorted by name. Route order does not depend on
 registration order.
 
 The top-level shape is:
@@ -125,6 +129,21 @@ appear. The manifest's schema tags are:
 
 `string`, `integer`, `number`, `boolean`, `null`, `enum`, `array`, `object`,
 `map`, `union`, and `nullable`.
+
+Version 2 keeps the version-1 fields and adds:
+
+- route `summary`, `description`, and `tags` (including tags inherited from
+  route groups);
+- `input.headers` and `input.cookies`, using the same field shape as `path` and
+  `query`;
+- a `constraints` array on every path/query/header/cookie field, with kinds
+  `minimum`, `maximum`, `min_length`, `max_length`, `pattern`, `format`, and
+  `in`.
+
+The generator accepts both versions. Starter exporters and `rustify client`
+use version 2 by default; version 1 remains supported for existing
+manifests. Generated input types include header/cookie properties, and v2
+constraints are checked client-side before the request is sent.
 
 ### Operation ids
 
@@ -210,22 +229,25 @@ contract names in the same input object.
 - Client options accept `baseUrl`, a custom `fetch`, and default headers,
   optionally produced asynchronously per request. Per-call options accept
   `signal` and headers.
+- For v2 header/cookie inputs, header values are set as headers (arrays append
+  repeated values) and cookie values are assembled into a `Cookie` header.
+- Present v2 field constraints are checked before `fetch`. Failures throw
+  `ClientValidationError` with the field name; `minimum`/`maximum`,
+  `minLength`/`maxLength`, `pattern`, `format`, and allowed-values constraints
+  are supported. Array values use length constraints for the array and scalar
+  constraints per element. Rust regex/filter details can be approximated
+  client-side; the server remains authoritative.
 
 Generated code imports the runtime from `rustify-client`. The runtime uses the
 platform fetch API, so the same client works in browsers and current Node.js
-LTS releases.
+LTS releases. Generated modules re-export `RustifyError` and
+`ClientValidationError`.
 
-Server-side scalar constraints (`min`, `max`, `min_len`, `max_len` on Rust
-path/query fields) are not encoded in manifest version 1 and are not enforced
-by generated clients. The Rust server still validates them and returns a
-`RustifyError` with a 400 Problem Details body.
-
-Post-M6 Wave 3 adds additive manifest version 2 through
-`App::contract_manifest_v2()` / `contract_manifest_v2_json()`. Version 2
-includes path/query/header/cookie fields, field constraints, and route
-summary/description/tags. The current Node/TypeScript client packages continue
-to consume manifest version 1; v2 is available for a coordinated generated
-client release.
+Manifest version 1 still omits scalar constraints and header/cookie fields, so
+v1-generated clients rely on the Rust server for those checks. Manifest
+version 2 includes the metadata and the generated client applies the local
+checks above; the server still validates every request and returns a
+`RustifyError` with a 400 Problem Details body on failure.
 
 ## Evidence and current limitations
 
@@ -235,12 +257,14 @@ unions, non-string maps, recursion, and GET bodies.
 
 The TypeScript tests cover:
 
-- runtime query/header/body/error behavior;
-- generated type shape, validation failures, and method code;
+- runtime query/header/body/error behavior and v2 header/cookie/constraint
+  handling;
+- generated type shape (including v2 docs/header/cookie fields), validation
+  failures, and method code;
 - typechecking a consumer program against the generated client;
 - execution of a generated client against an HTTP server;
-- a full end-to-end call from a generated client to the real Rust example
-  server, using the manifest emitted by that same Rust app.
+- a full end-to-end call from generated v1 and v2 clients to the real Rust
+  example server, using manifests emitted by that same Rust app.
 
 The current client generator has these limitations:
 
@@ -248,5 +272,6 @@ The current client generator has these limitations:
 - no schema references or recursive types (schemas are inlined);
 - no runtime validation of response bodies;
 - no incremental generation mode or watch mode;
-- no route-group or app-wide middleware metadata in the client contract; group
-  prefixes are flattened into route paths.
+- route-group tags are inherited in manifest v2 route tags; group prefixes are
+  flattened into route paths and middleware behavior is outside the client
+  contract.

@@ -560,8 +560,41 @@ mod security_rate_limit_tests {
     use std::time::Duration;
 
     use rustify::{
-        App, ClientIp, Ctx, NoContent, RateLimit, SecurityHeaders, Text, TrustedProxies,
+        App, ClientIp, Ctx, NoContent, RateLimit, RateLimitDecision, RateLimitStore,
+        RateLimitStoreError, RateLimitStoreFuture, SecurityHeaders, Text, TrustedProxies,
     };
+
+    struct RejectingStore;
+
+    impl RateLimitStore for RejectingStore {
+        fn decide<'a>(
+            &'a self,
+            _key: &'a str,
+            _limit: u32,
+            _window: Duration,
+        ) -> RateLimitStoreFuture<'a> {
+            Box::pin(async {
+                Ok(RateLimitDecision {
+                    allowed: false,
+                    remaining: 0,
+                    reset_seconds: 1,
+                })
+            })
+        }
+    }
+
+    struct FailingStore;
+
+    impl RateLimitStore for FailingStore {
+        fn decide<'a>(
+            &'a self,
+            _key: &'a str,
+            _limit: u32,
+            _window: Duration,
+        ) -> RateLimitStoreFuture<'a> {
+            Box::pin(async { Err(RateLimitStoreError::new("store unavailable")) })
+        }
+    }
 
     async fn ok(_ctx: Ctx<(), ()>) -> NoContent {
         NoContent
@@ -683,6 +716,30 @@ mod security_rate_limit_tests {
         .await;
         assert_eq!(response.status, 204);
 
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn rate_limit_accepts_a_pluggable_store() {
+        let mut app = App::new(())
+            .layer(RateLimit::new(2, Duration::from_secs(60)).with_store(RejectingStore));
+        app.get("/").input::<()>().handle(ok).unwrap();
+        let server = TestServer::start(app).await;
+        let response = send(server.addr, "GET", "/", &[], b"").await;
+        assert_eq!(response.status, 429);
+        assert_eq!(response.header("ratelimit-remaining"), Some("0"));
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn rate_limit_store_errors_fail_open() {
+        let mut app =
+            App::new(()).layer(RateLimit::new(2, Duration::from_secs(60)).with_store(FailingStore));
+        app.get("/").input::<()>().handle(ok).unwrap();
+        let server = TestServer::start(app).await;
+        let response = send(server.addr, "GET", "/", &[], b"").await;
+        assert_eq!(response.status, 204);
+        assert!(response.header("ratelimit-limit").is_none());
         server.stop().await;
     }
 }

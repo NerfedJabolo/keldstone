@@ -172,6 +172,17 @@ impl Upload {
             UploadData::File { path, .. } => tokio::fs::read(path).await,
         }
     }
+
+    /// Open the upload as an async reader for pass-through streaming.
+    ///
+    /// In-memory uploads clone their bytes; spooled uploads stream from the
+    /// temporary file until the upload is dropped.
+    pub async fn open(&self) -> io::Result<Box<dyn tokio::io::AsyncRead + Unpin + Send + 'static>> {
+        match &self.data {
+            UploadData::Memory(bytes) => Ok(Box::new(std::io::Cursor::new(bytes.clone()))),
+            UploadData::File { path, .. } => Ok(Box::new(tokio::fs::File::open(path).await?)),
+        }
+    }
 }
 
 impl Drop for Upload {
@@ -275,6 +286,29 @@ impl IntoResponse for MultipartError {
 }
 
 impl MultipartForm {
+    /// Find the first non-file field with `name`.
+    pub fn field(&self, name: &str) -> Option<&MultipartField> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+
+    /// Read the first UTF-8 non-file field with `name`.
+    pub fn text(&self, name: &str) -> Option<&str> {
+        self.field(name).and_then(|field| field.text().ok())
+    }
+
+    /// Iterate over file uploads with `name`.
+    pub fn files_named<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a Upload> + 'a {
+        let name = name.to_owned();
+        self.files
+            .iter()
+            .filter(move |upload| upload.field_name() == name)
+    }
+
+    /// Find the first file upload with `name`.
+    pub fn file(&self, name: &str) -> Option<&Upload> {
+        self.files_named(name).next()
+    }
+
     /// Parse a multipart body from a raw request.
     ///
     /// When the request has a streamed body, parts are consumed as the stream

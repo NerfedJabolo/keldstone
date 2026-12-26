@@ -6,7 +6,7 @@ Generated with `rustify new --template web`.
 rustify dev
 rustify routes
 rustify openapi
-rustify client contract-manifest.json client.ts
+rustify client client.ts
 ```
 
 The static site lives in `public/`. `RUSTIFY_ADDR` selects the listen address

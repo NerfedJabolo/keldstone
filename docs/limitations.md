@@ -9,7 +9,8 @@ adapter TLS/HTTP2 follow-up, and post-M6 Waves 1–5. The [M6 plan](m6-tls-http2
 [ADR 0016](adr/0016-wave3-openapi-metrics-and-docs.md) and
 [ADR 0017](adr/0017-wave4-streaming-uploads-and-websockets.md) and
 [ADR 0018](adr/0018-wave5-batteries-cli-and-integrations.md), remain the
-detailed references.
+detailed references. Follow-up gaps 3–8 are covered by
+[ADR 0019](adr/0019-wave5-follow-up-hardening.md).
 
 ## Transport and protocol
 
@@ -46,49 +47,66 @@ detailed references.
 - Input constraints cover numeric `min`/`max`, `String`/`Vec` length, and `in`
   allow-lists by default. `pattern`/`format` (email, UUID, IP) and nested
   `garde` body validation require the `validation` feature.
-- Scalar constraints are not encoded in manifest version 1 or enforced by the
-  generated TypeScript client; the Rust server still enforces them. Header
-  and cookie fields are not emitted in manifest version 1.
+- Scalar constraints and header/cookie fields are emitted in manifest v2 and
+  checked by the generated TypeScript client for the canonical metadata.
+  Manifest v1 omits them, and the Rust server remains authoritative for all
+  validation. Client checks are best-effort where Rust regex/format syntax
+  does not translate exactly to JavaScript.
 - Raw route handlers receive owned request snapshots rather than a borrowed
   zero-copy view.
 - Request bodies are buffered by default. Streaming request bodies require
   `ServerConfig` opt-in and an explicit streaming raw route; typed/JSON bodies
   remain buffered. WebSockets are HTTP/1.1/TLS only (no HTTP/2 extended
-  CONNECT, subprotocol selection, or extension negotiation), and streamed
-  multipart files are bounded memory/temp-file spooling.
+  CONNECT or extension negotiation); subprotocol selection and managed
+  idle-timeout/heartbeat sessions are available. Streamed multipart files use
+  bounded memory/temp-file spooling with named accessors and async reader
+  access.
 - Streaming compression is gzip-only, opt-in, and skipped for SSE; buffered
   compression policy is unchanged.
 - Static files support single byte ranges; multiple ranges are served in full,
   `If-Range` is not implemented, and directory listings are not provided.
   Precompressed siblings are assumed to be valid `.br`/`.gz` content.
 - Sessions use an absolute TTL without sliding expiration or key rotation;
-  `MemorySessionStore` is in-process and bounded by entry count. CSRF is
-  header-only and session-backed.
+  `MemorySessionStore` is in-process and bounded by entry count, while the
+  opt-in `rustify-redis` crate adds Redis-backed shared session and
+  rate-limit stores. Each store uses one `ConnectionManager`; Redis Cluster
+  and Sentinel discovery are not provided. CSRF is header-only and
+  session-backed.
 - Trusted-proxy handling uses exact peer IPs and `X-Forwarded-For`/
   `X-Forwarded-Proto`, not RFC `Forwarded` or CIDR policy lists. Rate limiting
-  is a fixed-window in-memory limiter.
+  is a fixed-window limiter with a bounded in-memory default and a pluggable
+  `RateLimitStore`. Custom store errors fail open.
 - SSE does not implement replay from `Last-Event-ID`.
 - `TestClient`/`TestServer` require the optional `testing` feature.
 - OpenAPI export covers schema-bearing typed routes; raw routes, raw/text
-  responses, and HEAD/OPTIONS routes are excluded. It does not infer security
-  schemes from auth extractors, and the built-in docs page is a compact
-  self-contained viewer rather than a full Swagger UI/Redoc replacement.
-- Manifest v2 is additive; the current Node/TypeScript client packages still
-  consume manifest v1 and do not yet generate from v2 constraints/header/cookie
-  metadata.
+  responses, and HEAD/OPTIONS routes are excluded. Security schemes are
+  inferred for canonical `BearerToken`, `BasicCredentials`, and `ApiKey`
+  input fields; custom auth types are not inferred, and the built-in
+  docs page is a compact self-contained viewer rather than a full Swagger
+  UI/Redoc replacement.
+- Manifest v1 remains supported; manifest v2 is consumed by `rustify-client`
+  and `rustify-client-gen` and exported by the starter templates. Version 2
+  adds header/cookie fields, constraints, and route summary/description/tags.
+  Group tags are inherited by later routes; group prefixes remain flattened
+  into route paths.
 - Metrics are route-template Prometheus metrics held in-process; they are not a
   multi-process aggregation store. Health checks are synchronous. OpenTelemetry
   metrics require the application to configure a global meter provider; no SDK
-  or exporter is bundled.
+  or exporter is bundled. Tracing emits optional `rustify.request` spans and
+  completion events with request-id, status, and latency fields; OpenTelemetry
+  tracing requires a subscriber layer such as `tracing-opentelemetry`.
 - `batteries` is an opt-in meta-feature and pulls the complete web dependency
-  surface. The CLI `dev` command runs `cargo run` and is not a watcher.
+  surface. The CLI `dev` command runs `cargo run` and is not a watcher. `new`
+  supports the `api`, `web`, and `full` starters; the full starter runs its
+  demo migration at startup.
 - `rustify routes`/`openapi`/`client` rely on an explicit file or the starter
   `src/bin/export.rs` convention. Client generation requires Node.js and the
-  `rustify-client` CLI; the generated client still consumes manifest v1.
-- `rustify-sqlx` is a thin pool wrapper; drivers, migrations, and transaction
-  policy remain application-owned. `rustify-templates` is a thin response
-  layer; template loading/reloading and asset pipelines remain application or
-  reverse-proxy concerns.
+  `rustify-client` CLI; starters export manifest v2 by default, while v1
+  manifests remain accepted.
+- `rustify-sqlx` is a thin pool wrapper; drivers and transaction policy remain
+  application-owned (the full starter provides one migration example).
+  `rustify-templates` is a thin response layer; template loading/reloading and
+  asset pipelines remain application or reverse-proxy concerns.
 - Peer-FIN cancellation of an already-running handler is not implemented;
   when cooperative cancellation is enabled, handler timeout/panic and streaming
   response drop cancel the request `CancellationToken`.
@@ -116,11 +134,15 @@ detailed references.
 
 ## Generated TypeScript client
 
+- The generator consumes manifest versions 1 and 2. Version 2 adds generated
+  header/cookie inputs, local constraint checks, and doc comments; version 1 is
+  retained for compatibility.
 - No generated operations for raw routes, HEAD, or OPTIONS.
 - No schema references or recursive types; schemas are inlined.
 - No runtime validation of response bodies.
 - No incremental generation or watch mode.
-- Route-group and app-middleware metadata is not part of the generated client
-  contract; group prefixes appear only in the manifest route paths.
+- Route-group tags are inherited into manifest v2 route tags; route-group
+  prefixes and middleware behavior are not part of the generated client
+  contract.
 - Any HTTPS or HTTP/2 behavior comes from the JavaScript runtime's `fetch`
   implementation, not a Rustify-specific client transport layer.

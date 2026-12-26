@@ -66,7 +66,7 @@ jobs:
             cargo clippy -p rustify --all-targets --features "$feature" -- -D warnings
           done
           cargo clippy -p rustify --all-targets --features otel -- -D warnings
-          cargo test -p rustify --test wave3 --features openapi,metrics,health
+          cargo test -p rustify --test wave3 --features openapi,metrics,health,auth
       - name: Wave 4 feature matrix
         run: |
           cargo clippy -p rustify --all-targets --features multipart -- -D warnings
@@ -80,6 +80,8 @@ jobs:
           cargo test -p rustify-cli
           cargo test -p rustify-sqlx --features sqlite
           cargo test -p rustify-templates --all-features
+      - name: Starter and CLI smoke
+        run: bash scripts/test-starters.sh
       - name: HTTP/2 conformance (h2spec 2.6.0)
         run: bash scripts/h2spec.sh
       - name: Fuzz feature compiles
@@ -91,6 +93,33 @@ jobs:
         run: node scripts/update-h1-status.mjs && git diff --exit-code docs/http11-requirements.md
       - name: Docs
         run: cargo doc --workspace --no-deps
+
+  redis:
+    name: Redis stores
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Redis store tests
+        env:
+          RUSTIFY_REDIS_URL: redis://127.0.0.1:6379
+        run: cargo test -p rustify-redis --all-features
+      - name: Redis store clippy
+        run: cargo clippy -p rustify-redis --all-targets --all-features -- -D warnings
 
   client:
     name: TypeScript client

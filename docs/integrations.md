@@ -1,7 +1,7 @@
 # Official integrations
 
-The main Rustify crate stays lean. Two separate crates provide official SQLx
-and template-engine hooks.
+The main Rustify crate stays lean. Separate opt-in crates provide official SQLx,
+template-engine, and Redis integrations.
 
 ## SQLx
 
@@ -44,6 +44,12 @@ policy remain application-owned.
 
 ```sh
 cargo run -p rustify-sqlx --example sqlite --features sqlite
+```
+
+The CLI `full` starter combines this wrapper with Askama and one migration:
+
+```sh
+rustify new my-app --template full
 ```
 
 ## Templates
@@ -90,3 +96,45 @@ Rendering returns `rustify::Html<String>`; rendering failures become a safe
 Both engines are thin response integrations. Template loading/reloading,
 asset hashing, minification, and cache headers remain application or reverse
 proxy concerns.
+
+## Redis stores
+
+```toml
+[dependencies]
+rustify-redis = "1.0.0"
+```
+
+The crate enables both the `sessions` and `rate-limit` features by default and
+uses one `redis::aio::ConnectionManager` per store; select either feature with
+`default-features = false` when only one store is needed:
+
+```rust
+use rustify::sessions::{Key, Sessions};
+use rustify::RateLimit;
+use rustify_redis::{RedisRateLimitStore, RedisSessionStore};
+
+let session_store = RedisSessionStore::connect("redis://127.0.0.1:6379")
+    .await?
+    .prefix("my-app");
+let sessions = Sessions::new(session_store, Key::from(&[7u8; 64]));
+
+let rate_store = RedisRateLimitStore::connect("redis://127.0.0.1:6379")
+    .await?
+    .prefix("my-app");
+let limiter = RateLimit::new(100, std::time::Duration::from_secs(60))
+    .with_store(rate_store);
+```
+
+`RedisSessionStore` implements `SessionStore`; `RedisRateLimitStore` implements
+`RateLimitStore` and uses an atomic Redis script for the fixed window. Store
+errors are returned to session handling and fail open for rate limiting.
+The stores currently use a single connection manager; Redis Cluster and
+Sentinel discovery are not included.
+
+## Tracing and OpenTelemetry
+
+`App::with_tracing(TracingConfig::new())` opens a `rustify.request` tracing
+span and emits a completion event containing method, path, request id, status,
+and latency. Enable `otel` for metrics and attach a tracing subscriber (for
+example `tracing-opentelemetry`) when OpenTelemetry spans are desired. Rustify
+does not install a subscriber or bundle an OpenTelemetry SDK/exporter.

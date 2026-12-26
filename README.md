@@ -87,6 +87,16 @@ generation), official `rustify-sqlx` and `rustify-templates` crates, and a
 cookbook/deployment guide. See
 [ADR 0018](docs/adr/0018-wave5-batteries-cli-and-integrations.md).
 
+The Wave 5 follow-up closes the remaining integration gaps: CI compiles the
+starter templates and exercises the CLI, the TypeScript generator and CLI
+consume manifest v2, OpenAPI infers security schemes from canonical auth
+extractors and inherits group tags, a full-stack SQLx/Askama starter ships, and
+the opt-in `rustify-redis` crate adds shared session/rate-limit stores.
+Tracing now emits request spans with request-id correlation, and managed
+WebSocket/multipart helpers cover subprotocols, idle heartbeats, and async
+upload reads. See
+[ADR 0019](docs/adr/0019-wave5-follow-up-hardening.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -127,6 +137,7 @@ cookbook/deployment guide. See
 - [ADR 0016: Wave 3 API export, OpenAPI, and observability](docs/adr/0016-wave3-openapi-metrics-and-docs.md)
 - [ADR 0017: Wave 4 streaming I/O, uploads, and WebSockets](docs/adr/0017-wave4-streaming-uploads-and-websockets.md)
 - [ADR 0018: Wave 5 batteries, CLI, and official integrations](docs/adr/0018-wave5-batteries-cli-and-integrations.md)
+- [ADR 0019: Post-Wave 5 follow-up hardening](docs/adr/0019-wave5-follow-up-hardening.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)
@@ -159,10 +170,11 @@ cookbook/deployment guide. See
 | `crates/rustify` | Public facade: context, guards/layers, handlers, and server lifecycle |
 | `crates/rustify-derive` | Input contract decode and schema metadata derive |
 | `crates/rustify-node` | Experimental N-API bridge from the M5 Node adapter spike |
+| `crates/rustify-redis` | Official opt-in Redis session and rate-limit stores |
 | `packages/client` | `rustify-client` fetch runtime and `rustify-client-gen` TypeScript generator |
 | `packages/node` | `rustify-node` Node-native TypeScript adapter (HTTP/HTTPS/HTTP2) and Standard Schema validation |
 | `benchmarks` | Baseline servers and benchmark tooling |
-| `fuzz` | Coverage-guided targets for H1 parsing, bodies, queries/routes, and H2 semantic conversion |
+| `fuzz` | Coverage-guided targets for H1 parsing, bodies, queries/routes, H2 semantics, and WebSocket handshakes |
 | `docs` | ADRs, protocol scope, and recorded results |
 
 ## Development
@@ -179,6 +191,8 @@ cargo check -p rustify-http --features fuzz,http2
 cargo check --manifest-path fuzz/Cargo.toml --bins
 cargo test -p rustify-http --features tls,http2
 cargo test -p rustify --features tls,http2
+cargo test -p rustify-redis --all-features
+bash scripts/test-starters.sh
 bash scripts/h2spec.sh
 
 pnpm install
@@ -189,6 +203,8 @@ pnpm --filter rustify-node test
 
 `scripts/h2spec.sh` downloads the checksum-pinned h2spec 2.6.0 Linux binary
 and runs strict HTTP/2 conformance against the h2c example server.
+The Redis store tests exercise a live server when `RUSTIFY_REDIS_URL` is set
+and otherwise skip those integration assertions.
 
 Coverage-guided fuzzing uses the standalone `fuzz/` crate; see
 [fuzz/README.md](fuzz/README.md) for the nightly setup and commands.

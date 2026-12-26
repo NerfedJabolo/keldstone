@@ -1,11 +1,23 @@
 /**
  * Versioned Rustify contract manifest types.
  *
- * These types mirror the JSON produced by `App::contract_manifest`. The
- * generator validates version 1 manifests before emitting code.
+ * These types mirror the JSON produced by `App::contract_manifest` and
+ * `App::contract_manifest_v2`. The generator validates version 1 and version 2
+ * manifests before emitting code.
  */
 
 export const MANIFEST_VERSION = 1;
+export const MANIFEST_VERSION_V2 = 2;
+export type ManifestVersion = 1 | 2;
+
+export type ManifestConstraint =
+  | { kind: "minimum"; value: number }
+  | { kind: "maximum"; value: number }
+  | { kind: "min_length"; value: number }
+  | { kind: "max_length"; value: number }
+  | { kind: "pattern"; value: string }
+  | { kind: "format"; value: string }
+  | { kind: "in"; values: string[] };
 
 export type Schema =
   | { kind: "string" }
@@ -31,6 +43,7 @@ export interface ManifestField {
   optional: boolean;
   repeated: boolean;
   schema: Schema;
+  constraints: ManifestConstraint[];
 }
 
 export interface ManifestBody {
@@ -41,6 +54,8 @@ export interface ManifestBody {
 export interface ManifestInput {
   path: ManifestField[];
   query: ManifestField[];
+  headers: ManifestField[];
+  cookies: ManifestField[];
   body: ManifestBody | null;
 }
 
@@ -53,12 +68,14 @@ export interface ManifestRoute {
   method: string;
   path: string;
   operationId: string;
+  summary?: string;
+  description?: string;
+  tags?: string[];
   input: ManifestInput;
   response: ManifestResponse;
 }
 
 export interface ContractManifest {
-  version: number;
+  version: ManifestVersion;
   routes: ManifestRoute[];
 }
-

@@ -13,6 +13,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 rustify-core = { path = "../crates/rustify-core" }
 rustify-http = { path = "../crates/rustify-http", features = ["fuzz", "http2"] }
+rustify = { path = "../crates/rustify", features = ["websocket"] }
 
 [[bin]]
 name = "request_head"
@@ -38,6 +39,13 @@ bench = false
 [[bin]]
 name = "http2_semantics"
 path = "fuzz_targets/http2_semantics.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "websocket_handshake"
+path = "fuzz_targets/websocket_handshake.rs"
 test = false
 doc = false
 bench = false

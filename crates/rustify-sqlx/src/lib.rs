@@ -175,4 +175,17 @@ mod tests {
         let cloned = database.clone();
         assert_eq!(cloned.pool().size(), 1);
     }
+
+    #[test]
+    fn errors_map_to_a_safe_problem_response() {
+        let error = DbError::from(sqlx::Error::RowNotFound);
+        let response = error.into_response();
+        assert_eq!(response.status(), http::StatusCode::INTERNAL_SERVER_ERROR);
+        let rustify::ResponseBody::Full(body) = response.into_body() else {
+            panic!("expected full body");
+        };
+        let text = std::str::from_utf8(body.as_ref()).unwrap();
+        assert!(text.contains("database operation failed"));
+        assert!(!text.contains("RowNotFound"));
+    }
 }

@@ -1,6 +1,6 @@
 # Post-M6 Rustify roadmap
 
-- Status: Waves 1–5 implemented (post-M6 roadmap complete)
+- Status: Waves 1–5 and follow-up hardening implemented
 - Scope: Rust framework first; Node adapter parity remains a separate track
 
 ## Goal
@@ -48,8 +48,8 @@ security, and bounded-state decisions. Implemented features are optional
 ## Wave 3 — API documentation and operations (implemented)
 
 See [ADR 0016](adr/0016-wave3-openapi-metrics-and-docs.md) for the contract,
-OpenAPI, metrics, health, and OpenTelemetry decisions. Manifest v2 is additive;
-the existing TypeScript/Node client packages still consume manifest v1.
+OpenAPI, metrics, health, and OpenTelemetry decisions. Manifest v2 was additive
+at Wave 3; the follow-up adds generated-client consumption.
 
 - OpenAPI 3.1 export from the unified contract model, route metadata, error
   schemas, and docs UI.
@@ -81,6 +81,20 @@ and template crates, cookbook, and deployment guide are in place.
 - `rustify` CLI (`new`, `dev`, `routes`, OpenAPI export, client generation) and
   starter templates.
 - Official SQLx and template integrations, cookbook, and deployment examples.
+
+## Follow-up hardening (implemented)
+
+See [ADR 0019](adr/0019-wave5-follow-up-hardening.md). This closes the
+post-Wave-5 gaps without changing the default request path:
+
+- starter/CLI CI smoke checks, new fuzz target, and error-path tests;
+- manifest-v2 consumption and constraint checks in generated TypeScript
+  clients;
+- OpenAPI auth security schemes and inherited group tags;
+- a full-stack SQLx/Askama starter;
+- opt-in Redis shared stores and request tracing spans;
+- managed WebSocket subprotocol/idle/heartbeat support and multipart async
+  readers.
 
 ## Cross-cutting guardrails
 

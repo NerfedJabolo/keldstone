@@ -56,6 +56,11 @@ pub trait Input: Sized + Send + 'static {
         Vec::new()
     }
 
+    /// Authentication requirements inferred from recognized auth extractors.
+    fn security_metadata() -> Vec<InputSecurity> {
+        Vec::new()
+    }
+
     /// Decode and validate all fields.
     fn decode(raw: RawInput<'_>) -> Result<Self, ValidationErrors>;
 }
@@ -235,6 +240,31 @@ pub struct InputFieldConstraints {
     pub name: String,
     /// Constraints in declaration order.
     pub constraints: Vec<InputConstraint>,
+}
+
+/// Authentication scheme inferred from an input field type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputSecurityScheme {
+    /// HTTP bearer authentication.
+    Bearer,
+    /// HTTP basic authentication.
+    Basic,
+    /// API key in a header, query parameter, or cookie.
+    ApiKey {
+        /// Request part carrying the key.
+        part: InputPart,
+        /// Wire field name.
+        name: String,
+    },
+}
+
+/// One inferred authentication requirement for a route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputSecurity {
+    /// Authentication scheme.
+    pub scheme: InputSecurityScheme,
+    /// Whether the authentication input field was optional.
+    pub optional: bool,
 }
 
 /// Numeric bounds supported on path and query input fields.

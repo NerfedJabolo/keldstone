@@ -40,7 +40,8 @@ pub struct SessionStoreError {
 }
 
 impl SessionStoreError {
-    fn new(message: impl Into<String>) -> Self {
+    /// Create a store error.
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
         }

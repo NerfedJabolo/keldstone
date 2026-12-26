@@ -1,0 +1,24 @@
+[package]
+name = "rustify-redis"
+version.workspace = true
+edition.workspace = true
+description = "Official Redis-backed session and rate-limit stores for Rustify"
+
+[features]
+default = ["sessions", "rate-limit"]
+sessions = ["dep:rustify", "rustify/sessions", "dep:serde", "dep:serde_json"]
+rate-limit = ["dep:rustify", "rustify/rate-limit"]
+
+[dependencies]
+redis = { version = "0.32", default-features = false, features = ["tokio-comp", "connection-manager"] }
+rustify = { path = "../rustify", default-features = false, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+rustify = { path = "../rustify", features = ["sessions", "rate-limit"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

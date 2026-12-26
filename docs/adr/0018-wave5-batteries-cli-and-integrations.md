@@ -1,9 +1,9 @@
 # ADR 0018: Wave 5 batteries, CLI, and official integrations
 
-- Status: Accepted
+- Status: Accepted (follow-up gaps addressed by ADR 0019)
 - Date: 2026-12-26
 - Scope: Post-M6 Wave 5
-- Related: [ADR 0016](0016-wave3-openapi-metrics-and-docs.md), [ADR 0017](0017-wave4-streaming-uploads-and-websockets.md)
+- Related: [ADR 0016](0016-wave3-openapi-metrics-and-docs.md), [ADR 0017](0017-wave4-streaming-uploads-and-websockets.md), [ADR 0019](0019-wave5-follow-up-hardening.md)
 
 ## Context
 

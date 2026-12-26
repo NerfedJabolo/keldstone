@@ -57,7 +57,28 @@ test(
       "the checked-in TypeScript fixture must match the Rust manifest",
     );
 
+    const manifestV2Result = spawnSync(binary, ["manifest-v2"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.equal(
+      manifestV2Result.status,
+      0,
+      `manifest-v2 command failed:\n${manifestV2Result.stderr}`,
+    );
+    const manifestV2 = JSON.parse(manifestV2Result.stdout);
+    assert.equal(manifestV2.version, 2);
+    assert.ok(
+      manifestV2.routes.every(
+        (route) =>
+          Array.isArray(route.input.headers) &&
+          Array.isArray(route.input.cookies),
+      ),
+    );
+
     const { directory, clientJs } = compileGenerated(generateClient(manifest));
+    const v2Generated = compileGenerated(generateClient(manifestV2));
     const server = spawn(binary, ["serve", "127.0.0.1:0"], {
       cwd: repoRoot,
       stdio: ["ignore", "pipe", "pipe"],
@@ -102,6 +123,10 @@ test(
 
       const generated = await import(pathToFileURL(clientJs).href);
       const client = generated.createClient({ baseUrl });
+      const generatedV2 = await import(
+        pathToFileURL(v2Generated.clientJs).href
+      );
+      const clientV2 = generatedV2.createClient({ baseUrl });
 
       assert.deepEqual(
         await client.getUser({ id: 1, tags: ["a", "b"], verbose: true }),
@@ -143,6 +168,15 @@ test(
         },
       );
       assert.equal(await client.getEmpty(), undefined);
+      assert.equal(await clientV2.getEmpty(), undefined);
+      assert.deepEqual(await clientV2.getUser({ id: 1 }), {
+        email: null,
+        id: 1,
+        metadata: { source: "rustify" },
+        name: "Ada",
+        roles: ["Admin"],
+        status: { kind: "active", since: 2020 },
+      });
 
       await assert.rejects(
         client.getUser({ id: 0 }),
@@ -160,7 +194,7 @@ test(
         }
       }
       rmSync(directory, { recursive: true, force: true });
+      rmSync(v2Generated.directory, { recursive: true, force: true });
     }
   },
 );
-

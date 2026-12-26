@@ -10,14 +10,14 @@ const HELP: &str = "\
 Rustify developer CLI
 
 Usage:
-  rustify new <name> [--template api|web]
+  rustify new <name> [--template api|web|full]
   rustify dev [--bin <name>] [-- <app args...>]
   rustify routes [manifest.json]
   rustify openapi [input.json] [--out openapi.json]
   rustify client [manifest.json] [output.ts]
 
 Commands:
-  new       Create a starter project (api or web template)
+  new       Create a starter project (api, web, or full template)
   dev       Run `cargo run` in the current project
   routes    Print routes from a contract manifest or OpenAPI document
   openapi   Export or format an OpenAPI 3.1 document
@@ -66,10 +66,36 @@ const WEB_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+const FULL_FILES: &[(&str, &str)] = &[
+    ("Cargo.toml", include_str!("../templates/full/Cargo.toml")),
+    (".gitignore", include_str!("../templates/full/.gitignore")),
+    (
+        ".dockerignore",
+        include_str!("../templates/full/.dockerignore"),
+    ),
+    ("README.md", include_str!("../templates/full/README.md")),
+    ("Dockerfile", include_str!("../templates/full/Dockerfile")),
+    ("src/lib.rs", include_str!("../templates/full/src/lib.rs")),
+    ("src/main.rs", include_str!("../templates/full/src/main.rs")),
+    (
+        "src/bin/export.rs",
+        include_str!("../templates/full/src/bin/export.rs"),
+    ),
+    (
+        "migrations/0001_init.sql",
+        include_str!("../templates/full/migrations/0001_init.sql"),
+    ),
+    (
+        "templates/index.html",
+        include_str!("../templates/full/templates/index.html"),
+    ),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Template {
     Api,
     Web,
+    Full,
 }
 
 impl Template {
@@ -77,8 +103,9 @@ impl Template {
         match value {
             "api" => Ok(Self::Api),
             "web" => Ok(Self::Web),
+            "full" => Ok(Self::Full),
             other => Err(format!(
-                "unknown template `{other}`; expected `api` or `web`"
+                "unknown template `{other}`; expected `api`, `web`, or `full`"
             )),
         }
     }
@@ -87,6 +114,7 @@ impl Template {
         match self {
             Self::Api => API_FILES,
             Self::Web => WEB_FILES,
+            Self::Full => FULL_FILES,
         }
     }
 }
@@ -150,7 +178,8 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         }
         index += 1;
     }
-    let name = name.ok_or_else(|| "usage: rustify new <name> [--template api|web]".to_owned())?;
+    let name =
+        name.ok_or_else(|| "usage: rustify new <name> [--template api|web|full]".to_owned())?;
     validate_package_name(&name)?;
     let target = PathBuf::from(&name);
     create_project(&target, &name, template)?;
@@ -159,6 +188,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         match template {
             Template::Api => "api",
             Template::Web => "web",
+            Template::Full => "full",
         }
     );
     println!("Next:");
@@ -614,6 +644,21 @@ mod tests {
         let lib = fs::read_to_string(target.join("src/lib.rs")).unwrap();
         assert!(lib.contains("serve_static"));
         assert!(lib.contains("/health/live"));
+        fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
+    fn new_full_project_includes_sqlx_and_template_files() {
+        let target = temp_target("full");
+        create_project(&target, "demo-full", Template::Full).unwrap();
+        assert!(target.join("migrations/0001_init.sql").exists());
+        assert!(target.join("templates/index.html").exists());
+        let cargo = fs::read_to_string(target.join("Cargo.toml")).unwrap();
+        assert!(cargo.contains("rustify-sqlx"));
+        assert!(cargo.contains("rustify-templates"));
+        let lib = fs::read_to_string(target.join("src/lib.rs")).unwrap();
+        assert!(lib.contains("Askama"));
+        assert!(lib.contains("load_users"));
         fs::remove_dir_all(target).unwrap();
     }
 

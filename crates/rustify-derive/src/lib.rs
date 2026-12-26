@@ -483,6 +483,46 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             }
         })
         .collect::<Vec<_>>();
+    let security_metadata = specs
+        .iter()
+        .filter_map(|spec| {
+            let (kind, optional) = auth_field_kind(spec.ty)?;
+            let optional = quote!(#optional);
+            match (kind, spec.source) {
+                ("bearer", Source::Header) => Some(quote! {
+                    ::rustify::InputSecurity {
+                        scheme: ::rustify::InputSecurityScheme::Bearer,
+                        optional: #optional,
+                    }
+                }),
+                ("basic", Source::Header) => Some(quote! {
+                    ::rustify::InputSecurity {
+                        scheme: ::rustify::InputSecurityScheme::Basic,
+                        optional: #optional,
+                    }
+                }),
+                ("api_key", Source::Header | Source::Query | Source::Cookie) => {
+                    let part = match spec.source {
+                        Source::Header => quote!(::rustify::InputPart::Header),
+                        Source::Query => quote!(::rustify::InputPart::Query),
+                        Source::Cookie => quote!(::rustify::InputPart::Cookie),
+                        _ => unreachable!(),
+                    };
+                    let name = spec.name.as_str();
+                    Some(quote! {
+                        ::rustify::InputSecurity {
+                            scheme: ::rustify::InputSecurityScheme::ApiKey {
+                                part: #part,
+                                name: ::std::string::String::from(#name),
+                            },
+                            optional: #optional,
+                        }
+                    })
+                }
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
 
     let mut value_bindings = Vec::with_capacity(specs.len());
     let mut initializers = Vec::with_capacity(specs.len());
@@ -583,6 +623,10 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 ::std::vec![#(#constraint_metadata),*]
             }
 
+            fn security_metadata() -> ::std::vec::Vec<::rustify::InputSecurity> {
+                ::std::vec![#(#security_metadata),*]
+            }
+
             fn decode(
                 __rustify_raw: ::rustify::RawInput<'_>,
             ) -> ::core::result::Result<Self, ::rustify::ValidationErrors> {
@@ -590,6 +634,29 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
     })
+}
+
+fn auth_field_kind(ty: &Type) -> Option<(&'static str, bool)> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    let name = segment.ident.to_string();
+    if name == "Option" {
+        let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+            return None;
+        };
+        let syn::GenericArgument::Type(inner) = arguments.args.first()? else {
+            return None;
+        };
+        return auth_field_kind(inner).map(|(kind, _)| (kind, true));
+    }
+    match name.as_str() {
+        "BearerToken" => Some(("bearer", false)),
+        "BasicCredentials" => Some(("basic", false)),
+        "ApiKey" => Some(("api_key", false)),
+        _ => None,
+    }
 }
 
 fn metadata_constraints(constraints: &Constraints) -> Vec<TokenStream2> {

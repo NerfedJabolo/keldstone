@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased — post-M6 Wave 5 follow-up
+
+### Added
+
+- CI starter/CLI smoke checks covering the `api`, `web`, and `full` templates,
+  plus a `websocket_handshake` fuzz target and error-path tests for malformed
+  multipart bodies, template failures, safe SQLx errors, and WebSocket version
+  rejection.
+- Manifest v2 consumption in `rustify-client`/`rustify-client-gen`:
+  generated header/cookie inputs, constraint checks with
+  `ClientValidationError`, v2 route documentation, and v1 backward
+  compatibility; starter exporters now emit v2 by default.
+- OpenAPI security schemes and operation requirements inferred from canonical
+  `BearerToken`/`BasicCredentials`/`ApiKey` inputs, plus group tag inheritance.
+- `rustify new --template full` starter with SQLx SQLite, Askama rendering, a
+  migration, and a typed users API.
+- Opt-in `rustify-redis` crate with `RedisSessionStore`,
+  `RedisRateLimitStore`, and a pluggable `RateLimitStore` API.
+- `rustify.request` tracing spans with request-id/status/latency correlation;
+  OpenTelemetry tracing can be bridged through a subscriber such as
+  `tracing-opentelemetry`.
+- Managed WebSocket sessions (`WebSocketOptions`, `ManagedWebSocket`) with
+  subprotocol selection, idle timeouts, and heartbeats; multipart named
+  accessors and `Upload::open` async readers.
+- [ADR 0019](docs/adr/0019-wave5-follow-up-hardening.md).
+
+### Changed
+
+- `RateLimit::with_store` accepts async stores; store errors fail open while
+  the default bounded in-memory limiter keeps its existing behavior.
+- Starters export manifest v2; generated clients remain compatible with v1.
+- `rustify routes`/`openapi`/`client`, docs, and deployment guidance reflect
+  the new integrations and retained limitations (HTTP/2 extended CONNECT,
+  custom OpenAPI auth metadata, and single Redis connection-manager scope).
+
+### Verification
+
+- `scripts/test-starters.sh` compiles all starter templates against local
+  framework crates and exercises routes/OpenAPI/client export.
+- TypeScript tests cover v1/v2 generation, v2 header/cookie/constraint runtime
+  behavior, and v1/v2 Rust-to-client E2E calls.
+- Wave 3/4 tests cover OpenAPI security/group metadata, managed
+  WebSocket options, malformed multipart, and error paths.
+- Redis integration tests run against a real Redis service in the CI Redis job
+  (`RUSTIFY_REDIS_URL`); local runs skip them when the variable is unset.
+
 ## Unreleased — post-M6 Wave 5
 
 ### Added
