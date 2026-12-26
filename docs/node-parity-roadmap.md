@@ -247,7 +247,7 @@ row lands in the first commit of that release.
 | Request decompression | Yes (buffered, fallback, and raw streaming routes decode before middleware; streaming handlers consume decoded chunks incrementally) | 0.3 | Both |
 | Streaming request decompression | Yes (raw and multipart streams decode through bounded zlib transforms) | 0.5 | Both |
 | Handler error isolation via `onError` | Yes | — | Both |
-| Panic-equivalent failure isolation | Partial (JavaScript exceptions only) | — | Both |
+| Panic-equivalent failure isolation | Yes (thrown/rejected handler, middleware, stream, and WebSocket failures are isolated per request; Node process-level uncaught events remain runtime scope) | — | Both |
 | Template rendering | N/A (Node template ecosystem) | Eco | Eco |
 
 ### 5.4 Middleware and platform layers

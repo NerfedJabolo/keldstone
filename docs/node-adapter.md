@@ -585,7 +585,10 @@ are validated before they reach the Node transport. Transport-owned headers
 `Trailer`, and `Upgrade`) are supplied by Node rather than the handler. A
 handler can throw `HttpError(status, title, detail?)` to produce a Problem
 Details response. Other thrown values produce a sanitized 500 Problem Details
-response and are passed to `onError` when configured.
+response and are passed to `onError` when configured. Middleware rejections,
+raw streaming failures, and WebSocket handler failures are isolated per
+request: failing streams close their response/connection, failing WebSocket
+handlers close with 1011, and subsequent requests continue to be served.
 
 The adapter produces the shared Problem Details shape for:
 

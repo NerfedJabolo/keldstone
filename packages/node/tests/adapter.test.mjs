@@ -4088,6 +4088,61 @@ test("raw streaming requests decode before middleware and preserve streamed hand
   });
 });
 
+
+test("middleware, stream, and WebSocket failures are isolated per request", { timeout: 15_000 }, async () => {
+  const reported = [];
+  const server = createServer({
+    onError: (error) => reported.push(error),
+  });
+  server.use(async (ctx, next) => {
+    if (ctx.path === "/middleware-fail") {
+      throw new Error("middleware secret");
+    }
+    return next();
+  });
+  server.raw("POST", "/stream-fail", () =>
+    stream(
+      (async function* () {
+        yield "partial";
+        throw new Error("stream secret");
+      })(),
+    ),
+  );
+  server.websocket("/ws-fail", () => {
+    throw new Error("websocket secret");
+  });
+  server.get("/ok", () => json({ ok: true }));
+
+  await withServer(server, async (base, info) => {
+    let response = await fetch(`${base}/middleware-fail`);
+    assert.equal(response.status, 500);
+    assert.equal((await response.json()).title, "Internal Server Error");
+    response = await fetch(`${base}/ok`);
+    assert.equal(response.status, 200);
+
+    await assert.rejects(async () => {
+      const failed = await fetch(`${base}/stream-fail`, { method: "POST" });
+      assert.equal(failed.status, 200);
+      await failed.arrayBuffer();
+    });
+    response = await fetch(`${base}/ok`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+
+    const socket = new WebSocketClient(`ws://127.0.0.1:${info.port}/ws-fail`);
+    const closeCode = await new Promise((resolve, reject) => {
+      socket.once("close", (code) => resolve(code));
+      socket.once("error", reject);
+    });
+    assert.equal(closeCode, 1011);
+    response = await fetch(`${base}/ok`);
+    assert.equal(response.status, 200);
+    assert.ok(reported.some((error) => error.message === "middleware secret"));
+    assert.ok(reported.some((error) => error.message === "stream secret"));
+    assert.ok(reported.some((error) => error.message === "websocket secret"));
+  });
+});
+
 test("cooperative cancellation tokens observe timeouts and disconnects", { timeout: 15_000 }, async () => {
   let timedOut = false;
   const timeoutServer = createServer({
