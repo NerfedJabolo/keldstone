@@ -1,0 +1,357 @@
+//! Fresh N-API native transport for the Rustify Node adapter.
+//!
+//! Rust owns the listener and the HTTP engine. Every request is forwarded to
+//! the shared TypeScript application layer through a Promise-returning
+//! dispatch callback; application routing, middleware, validation, contracts,
+//! and response shaping stay in TypeScript. This crate deliberately contains
+//! no route table or application request decoding.
+
+use std::collections::HashMap;
+use std::net::TcpListener as StdTcpListener;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use http::StatusCode;
+use napi::bindgen_prelude::{AsyncTask, Buffer, Either, Function, Promise};
+use napi::threadsafe_function::ThreadsafeFunction;
+use napi::{Env, Result, Status, Task};
+use napi_derive::napi;
+use rustify_http::{Request, Response, ServerConfig, Service, serve};
+use tokio::sync::watch;
+
+type DispatchResult = Either<Promise<DispatchResponse>, DispatchResponse>;
+
+type DispatchTsfn = ThreadsafeFunction<
+    DispatchRequest,
+    DispatchResult,
+    DispatchRequest,
+    Status,
+    false,
+    false,
+    1024,
+>;
+
+static NEXT_SERVER_ID: AtomicU32 = AtomicU32::new(1);
+static SERVERS: LazyLock<Mutex<HashMap<u32, ServerControl>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Server options supplied at listen time.
+#[napi(object)]
+pub struct ListenOptions {
+    /// Bridge dispatch timeout in milliseconds. Defaults to 30 seconds.
+    pub timeout: Option<u32>,
+}
+
+/// The address and native server handle returned by [`listen`].
+#[napi(object)]
+pub struct ListenResult {
+    /// Bound address, for example `127.0.0.1:3000`.
+    pub address: String,
+    /// Resolved host.
+    pub host: String,
+    /// Resolved port.
+    pub port: u16,
+    /// Opaque server handle for [`close`].
+    pub server: u32,
+}
+
+/// One request handed to the TypeScript application layer.
+#[napi(object)]
+pub struct DispatchRequest {
+    /// Request method.
+    pub method: String,
+    /// Raw request target, including path and query.
+    pub target: String,
+    /// Flattened lower-case request headers (`name`, `value`, ...).
+    pub headers: Vec<String>,
+    /// Buffered request body, when non-empty.
+    pub body: Option<Buffer>,
+    /// Peer IP address, when the transport exposes one.
+    pub peer: Option<String>,
+}
+
+/// One response returned from the TypeScript application layer.
+#[napi(object)]
+pub struct DispatchResponse {
+    /// Final response status.
+    pub status: u16,
+    /// Flattened response headers (`name`, `value`, ...).
+    pub headers: Vec<String>,
+    /// Complete buffered response body.
+    pub body: Option<Buffer>,
+}
+
+struct NodeService {
+    dispatch: DispatchTsfn,
+    timeout: Duration,
+}
+
+impl Service for NodeService {
+    async fn call<'a>(&'a self, request: Request<'a>) -> Response {
+        let method = request.method().as_str().to_owned();
+        let target = latin1(request.raw_target());
+        let mut headers = Vec::with_capacity(request.headers().len() * 2);
+        for header in request.headers().iter() {
+            headers.push(latin1(header.name).to_ascii_lowercase());
+            headers.push(latin1(header.value));
+        }
+        let body = (!request.body().is_empty()).then(|| Buffer::from(request.body().to_vec()));
+        let peer = request.peer_addr().map(|address| address.ip().to_string());
+        let message = DispatchRequest {
+            method,
+            target,
+            headers,
+            body,
+            peer,
+        };
+
+        let dispatched = tokio::time::timeout(self.timeout, async {
+            match self.dispatch.call_async_catch(message).await? {
+                Either::A(promise) => promise.await,
+                Either::B(response) => Ok(response),
+            }
+        })
+        .await;
+
+        let response = match dispatched {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) if matches!(error.status, Status::QueueFull | Status::Closing) => {
+                return problem_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Service Unavailable",
+                    "the Node handler queue is saturated",
+                );
+            }
+            Ok(Err(_)) => {
+                return problem_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal Server Error",
+                    "the Node handler failed",
+                );
+            }
+            Err(_) => {
+                return problem_response(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Gateway Timeout",
+                    "the application handler exceeded its execution budget",
+                );
+            }
+        };
+        engine_response(response)
+    }
+}
+
+/// Start a Rust-owned HTTP listener and hand each request to `dispatch`.
+#[napi]
+pub fn listen(
+    host: String,
+    port: u16,
+    dispatch: Function<'_, (), DispatchResult>,
+    options: Option<ListenOptions>,
+) -> Result<ListenResult> {
+    let timeout = Duration::from_millis(u64::from(
+        options
+            .as_ref()
+            .and_then(|options| options.timeout)
+            .unwrap_or(30_000)
+            .max(1),
+    ));
+
+    let tsfn: DispatchTsfn = dispatch
+        .build_threadsafe_function::<DispatchRequest>()
+        .max_queue_size::<1024>()
+        .build_callback(|context| Ok(context.value))
+        .map_err(|error| napi::Error::from_reason(format!("build dispatch function: {error}")))?;
+
+    let listener = StdTcpListener::bind((host.as_str(), port))
+        .map_err(|error| napi::Error::from_reason(format!("bind {host}:{port}: {error}")))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| napi::Error::from_reason(format!("set nonblocking: {error}")))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|error| napi::Error::from_reason(format!("read listener address: {error}")))?;
+
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let (done_sender, done_receiver) = std::sync::mpsc::channel();
+    let service = Arc::new(NodeService {
+        dispatch: tsfn,
+        timeout,
+    });
+
+    let join = std::thread::Builder::new()
+        .name("rustify-node-native".to_owned())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(_) => {
+                    let _ = done_sender.send(());
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let listener = match tokio::net::TcpListener::from_std(listener) {
+                    Ok(listener) => listener,
+                    Err(_) => return,
+                };
+                let _ = serve(listener, service, ServerConfig::default(), shutdown_rx).await;
+            });
+            let _ = done_sender.send(());
+        })
+        .map_err(|error| napi::Error::from_reason(format!("start server thread: {error}")))?;
+
+    let mut servers = SERVERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let server = next_server_id(&servers);
+    servers.insert(
+        server,
+        ServerControl {
+            shutdown,
+            done: done_receiver,
+            join,
+        },
+    );
+    drop(servers);
+
+    Ok(ListenResult {
+        address: local_addr.to_string(),
+        host: local_addr.ip().to_string(),
+        port: local_addr.port(),
+        server,
+    })
+}
+
+/// Stop accepting connections, signal graceful shutdown, and resolve after the
+/// server thread has finished.
+#[napi]
+pub fn close(server: u32) -> AsyncTask<CloseTask> {
+    let control = SERVERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&server);
+    if let Some(control) = control {
+        let _ = control.shutdown.send(true);
+        AsyncTask::new(CloseTask {
+            done: Some(control.done),
+            join: Some(control.join),
+        })
+    } else {
+        AsyncTask::new(CloseTask {
+            done: None,
+            join: None,
+        })
+    }
+}
+
+struct ServerControl {
+    shutdown: watch::Sender<bool>,
+    done: std::sync::mpsc::Receiver<()>,
+    join: JoinHandle<()>,
+}
+
+/// Task that waits for one stopped server thread.
+pub struct CloseTask {
+    done: Option<std::sync::mpsc::Receiver<()>>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Task for CloseTask {
+    type Output = ();
+    type JsValue = ();
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        if let Some(done) = self.done.take() {
+            let _ = done.recv();
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+        Ok(())
+    }
+
+    fn resolve(&mut self, _env: Env, _output: Self::Output) -> Result<Self::JsValue> {
+        Ok(())
+    }
+}
+
+fn next_server_id(servers: &HashMap<u32, ServerControl>) -> u32 {
+    loop {
+        let id = NEXT_SERVER_ID.fetch_add(1, Ordering::Relaxed);
+        if id != 0 && !servers.contains_key(&id) {
+            return id;
+        }
+    }
+}
+
+fn latin1(bytes: &[u8]) -> String {
+    let mut value = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        value.push(byte as char);
+    }
+    value
+}
+
+fn problem_response(status: StatusCode, title: &str, detail: &str) -> Response {
+    let body = format!(
+        r#"{{"type":"about:blank","title":"{title}","status":{},"detail":"{detail}"}}"#,
+        status.as_u16()
+    )
+    .into_bytes();
+    let mut response = Response::new(status, body);
+    response
+        .headers_mut()
+        .append(CONTENT_TYPE, HeaderValue::from_static("application/problem+json"));
+    response
+}
+
+fn engine_response(response: DispatchResponse) -> Response {
+    let Some(status) = StatusCode::from_u16(response.status).ok() else {
+        return problem_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal Server Error",
+            "the Node handler returned an invalid status",
+        );
+    };
+    if response.headers.len() % 2 != 0 {
+        return problem_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal Server Error",
+            "the Node handler returned malformed headers",
+        );
+    }
+    let mut headers = Vec::with_capacity(response.headers.len() / 2);
+    let mut iterator = response.headers.into_iter();
+    while let (Some(name), Some(value)) = (iterator.next(), iterator.next()) {
+        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+            return problem_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                "the Node handler returned an invalid header name",
+            );
+        };
+        let Ok(value) = HeaderValue::from_str(&value) else {
+            return problem_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                "the Node handler returned an invalid header value",
+            );
+        };
+        headers.push((name, value));
+    }
+    let body = response
+        .body
+        .map(|buffer| buffer.to_vec())
+        .unwrap_or_default();
+    let mut result = Response::new(status, body);
+    for (name, value) in headers {
+        result.headers_mut().append(name, value);
+    }
+    result
+}

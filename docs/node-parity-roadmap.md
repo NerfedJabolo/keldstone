@@ -204,7 +204,7 @@ row lands in the first commit of that release.
 | Guards | Yes | 0.3 | Both |
 | Raw handlers | Yes | 0.3 | Both |
 | Fallback, method-not-allowed, and custom status handlers | Yes | 0.3 | Both |
-| Route metadata: name, summary, description, tags, operation id | No | 0.4 | Both |
+| Route metadata: name, summary, description, tags, operation id | Yes | 0.4 | Both |
 | Compile-time input contracts | Partial (TypeScript types + Standard Schema) | 0.4 | Both |
 | Percent-decoding and form-query rules | Yes | — | Both |
 | Request deadline, cancellation signal, in-flight bound | Yes | 0.3 | Both |
@@ -285,6 +285,7 @@ row lands in the first commit of that release.
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | HTTP/1.1 cleartext | Yes | — | Both |
+| Native-engine N-API transport | Partial (HTTP/1.1 listener and shared TypeScript dispatcher prototype; TLS/HTTP2/streaming/cancellation/gates pending) | 0.5 | Native |
 | HTTPS with Node TLS options | Yes | 0.5 (native mapping) | Both / Native |
 | HTTP/2 secure and prior-knowledge h2c | Yes | — | Both |
 | HTTP/1.1 `Upgrade: h2c` | No in Rustify | N/A | N/A |
@@ -318,7 +319,7 @@ row lands in the first commit of that release.
 | Standard JSON Schema / explicit contract schemas | Partial (explicit narrow contract schemas and manifests; raw JSON Schema support pending) | 0.4 | Both |
 | Generated TypeScript client from Node routes | Yes | 0.4 | Both |
 | Client generation parity tests against Node routes | Yes (shared manifest fixture e2e) | 0.4 | Both |
-| Test helpers for unit/integration parity | No | 0.4 | Both |
+| Test helpers for unit/integration parity | Yes | 0.4 | Both |
 | Shared Rust/Node fixture corpus in CI | Partial (shared manifest fixture used by Rust and Node client e2e; broader route/validation corpus pending) | Continuous | Both |
 | CLI/project scaffolding | No | 1.0 (decision) | Eco |
 

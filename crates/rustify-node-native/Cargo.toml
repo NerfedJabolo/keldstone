@@ -1,0 +1,25 @@
+[package]
+name = "rustify-node-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+description = "Fresh N-API native-engine transport for the Node adapter"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+http.workspace = true
+napi = "3"
+napi-derive = "3"
+rustify-http = { version = "1.0.0", path = "../rustify-http" }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "time"] }
+
+[build-dependencies]
+napi-build = "2"
+
+[lints.rust]
+unsafe_code = "allow"

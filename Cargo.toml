@@ -12,6 +12,7 @@ members = [
     "crates/rustify-derive",
     "crates/rustify-http",
     "crates/rustify-node",
+    "crates/rustify-node-native",
     "crates/rustify-redis",
     "crates/rustify-sqlx",
     "crates/rustify-templates",

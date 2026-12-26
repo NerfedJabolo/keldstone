@@ -107,6 +107,11 @@ export type {
   OpenApiApiKeyLocation,
   OpenApiDocument,
 } from "./openapi.js";
+export type {
+  NativeTransportDispatcher,
+  NativeTransportRequest,
+  NativeTransportResponse,
+} from "./native_transport.js";
 export {
   autoOperationId,
   ContractError,

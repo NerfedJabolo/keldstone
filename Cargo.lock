@@ -3366,6 +3366,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustify-node-native"
+version = "1.0.0"
+dependencies = [
+ "http",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "rustify-http",
+ "tokio",
+]
+
+[[package]]
 name = "rustify-redis"
 version = "1.0.0"
 dependencies = [

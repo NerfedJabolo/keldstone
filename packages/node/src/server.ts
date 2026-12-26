@@ -1,7 +1,7 @@
 import { Buffer, isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
-import type { EventEmitter } from "node:events";
+import { EventEmitter } from "node:events";
 import {
   createServer as createHttpServer,
   STATUS_CODES,
@@ -134,6 +134,11 @@ import { Health } from "./health.js";
 import { Metrics } from "./metrics.js";
 import type { RequestTraceEvent, RequestTracer } from "./tracing.js";
 import { TestClient } from "./testing.js";
+import type {
+  NativeTransportDispatcher,
+  NativeTransportRequest,
+  NativeTransportResponse,
+} from "./native_transport.js";
 import {
   buildOpenApi,
   type OpenApi as OpenApiDocument,
@@ -456,6 +461,7 @@ export class Server {
   readonly #tracing: RequestTracer | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: ServerTransport;
+  #schemeOverride: RequestScheme | undefined;
   readonly #https: HttpsOptions | undefined;
   readonly #middleware: Middleware[] = [];
   readonly #routes: InternalRoute[] = [];
@@ -593,6 +599,74 @@ export class Server {
   /** Create a real-listener test client for this server. */
   testClient(options: ListenOptions = {}): TestClient {
     return new TestClient(this, options);
+  }
+
+  /**
+   * Compile the route table for an external transport and return its request
+   * dispatcher. The native transport calls this before binding its listener.
+   */
+  createNativeDispatcher(
+    options: { scheme?: RequestScheme } = {},
+  ): NativeTransportDispatcher {
+    if (typeof options !== "object" || options === null) {
+      throw new TypeError("native dispatcher options must be an object");
+    }
+    if (
+      options.scheme !== undefined &&
+      options.scheme !== "http" &&
+      options.scheme !== "https"
+    ) {
+      throw new TypeError("native dispatcher scheme must be http or https");
+    }
+    if (this.#listening) {
+      throw new Error("the server has already been started");
+    }
+    if (this.#router === undefined) {
+      this.#prepareRouting();
+    }
+    this.#schemeOverride = options.scheme ?? "http";
+    this.#frozen = true;
+    this.#startTimeoutSweep();
+    return async (
+      request: NativeTransportRequest,
+    ): Promise<NativeTransportResponse> => {
+      const body =
+        request.body === undefined
+          ? undefined
+          : Buffer.from(request.body);
+      const syntheticRequest = new SyntheticRequest(
+        request.method,
+        request.target,
+        request.headers,
+        body,
+        request.peer,
+      );
+      const syntheticResponse = new SyntheticResponse();
+      try {
+        this.#handleRequest(
+          syntheticRequest as unknown as AdapterRequest,
+          syntheticResponse as unknown as AdapterResponse,
+        );
+      } catch (error) {
+        this.#reportError(error);
+        return {
+          status: 500,
+          headers: ["content-type", "application/problem+json"],
+          body: Buffer.from(
+            '{"type":"about:blank","title":"Internal Server Error","status":500}',
+          ),
+        };
+      }
+      const result = await syntheticResponse.result;
+      const headers: string[] = [];
+      for (const [name, value] of Object.entries(result.headers)) {
+        const values = Array.isArray(value) ? value : [value];
+        for (const entry of values) {
+          headers.push(name, String(entry));
+        }
+      }
+      return { status: result.status, headers, body: result.body };
+    };
   }
 
   /** Explicit contract route metadata for documentation and tooling. */
@@ -939,26 +1013,10 @@ export class Server {
     return this;
   }
 
-  /**
-   * Bind the HTTP listener and start serving. The route table is frozen after
-   * this succeeds.
-   */
-  async listen(options: ListenOptions = {}): Promise<ListenResult> {
-    if (typeof options !== "object" || options === null) {
-      throw new TypeError("listen options must be an object");
+  #prepareRouting(): void {
+    if (this.#router !== undefined) {
+      return;
     }
-    if (this.#frozen || this.#listening) {
-      throw new Error("the server has already been started");
-    }
-    const host = options.host ?? "127.0.0.1";
-    const port = options.port ?? 3000;
-    if (typeof host !== "string" || host.length === 0) {
-      throw new TypeError("host must be a nonempty string");
-    }
-    if (!Number.isInteger(port) || port < 0 || port > 65_535) {
-      throw new RangeError("port must be an integer from 0 to 65535");
-    }
-
     const router = new Router<number>();
     const compiledParams: string[][] = [];
     for (const [index, route] of this.#routes.entries()) {
@@ -1013,6 +1071,55 @@ export class Server {
       compiledWebSocketParams.push(pattern.params);
     }
 
+    this.#router = router;
+    this.#webSocketRouter = webSocketRouter;
+    this.#allowedMethods = expandAllowedMethods(
+      this.#routes.map((route) => route.method),
+    );
+    this.#routes.forEach((route, index) => {
+      route.paramNames = compiledParams[index];
+    });
+    this.#webSocketRoutes.forEach((route, index) => {
+      route.paramNames = compiledWebSocketParams[index];
+    });
+  }
+
+  #startTimeoutSweep(): void {
+    if (this.#timeoutSweep !== undefined) {
+      return;
+    }
+    const sweepInterval = Math.max(
+      1,
+      Math.min(25, Math.floor(this.#requestTimeoutMs / 4)),
+    );
+    this.#timeoutSweep = setInterval(() => {
+      this.#expireRequests();
+    }, sweepInterval);
+    this.#timeoutSweep.unref();
+  }
+
+  /**
+   * Bind the HTTP listener and start serving. The route table is frozen after
+   * this succeeds.
+   */
+  async listen(options: ListenOptions = {}): Promise<ListenResult> {
+    if (typeof options !== "object" || options === null) {
+      throw new TypeError("listen options must be an object");
+    }
+    if (this.#frozen || this.#listening) {
+      throw new Error("the server has already been started");
+    }
+    const host = options.host ?? "127.0.0.1";
+    const port = options.port ?? 3000;
+    if (typeof host !== "string" || host.length === 0) {
+      throw new TypeError("host must be a nonempty string");
+    }
+    if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+      throw new RangeError("port must be an integer from 0 to 65535");
+    }
+
+    this.#prepareRouting();
+
     const listener = (request: unknown, response: unknown) => {
       this.#handleRequest(
         request as AdapterRequest,
@@ -1056,17 +1163,6 @@ export class Server {
       );
     }
     this.#httpServer = server;
-    this.#router = router;
-    this.#webSocketRouter = webSocketRouter;
-    this.#allowedMethods = expandAllowedMethods(
-      this.#routes.map((route) => route.method),
-    );
-    this.#routes.forEach((route, index) => {
-      route.paramNames = compiledParams[index];
-    });
-    this.#webSocketRoutes.forEach((route, index) => {
-      route.paramNames = compiledWebSocketParams[index];
-    });
 
     try {
       await new Promise<void>((resolve, reject) => {
@@ -1104,14 +1200,7 @@ export class Server {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       throw new Error("the server did not bind a TCP address");
     }
-    const sweepInterval = Math.max(
-      1,
-      Math.min(25, Math.floor(this.#requestTimeoutMs / 4)),
-    );
-    this.#timeoutSweep = setInterval(() => {
-      this.#expireRequests();
-    }, sweepInterval);
-    this.#timeoutSweep.unref();
+    this.#startTimeoutSweep();
     this.#listening = true;
     this.#frozen = true;
     const formattedHost = address.address.includes(":")
@@ -1134,6 +1223,10 @@ export class Server {
     }
     const server = this.#httpServer;
     if (!this.#listening || server === undefined) {
+      if (this.#timeoutSweep !== undefined) {
+        clearInterval(this.#timeoutSweep);
+        this.#timeoutSweep = undefined;
+      }
       return;
     }
     this.#listening = false;
@@ -1967,6 +2060,9 @@ export class Server {
   }
 
   #directScheme(): RequestScheme {
+    if (this.#schemeOverride !== undefined) {
+      return this.#schemeOverride;
+    }
     return this.#transport === "https" || this.#transport === "http2"
       ? "https"
       : "http";
@@ -3056,6 +3152,221 @@ function schemaOrUndefined(
     );
   }
   return value;
+}
+
+class SyntheticRequest extends EventEmitter {
+  readonly method: string;
+  readonly url: string;
+  readonly httpVersion = "1.1";
+  readonly headers: Record<string, string | string[]>;
+  readonly rawHeaders: string[];
+  readonly socket?: { readonly remoteAddress?: string };
+  readonly stream?: { readonly endAfterHeaders?: boolean };
+  aborted = false;
+  destroyed = false;
+  readableEnded = false;
+  readonly #body: Buffer;
+  #started = false;
+  #ended = false;
+
+  constructor(
+    method: string,
+    target: string,
+    flatHeaders: readonly string[],
+    body: Buffer | undefined,
+    peer: string | undefined,
+  ) {
+    super();
+    if (flatHeaders.length % 2 !== 0) {
+      throw new TypeError("native request headers must be name/value pairs");
+    }
+    this.method = method;
+    this.url = target;
+    this.#body = body ?? Buffer.alloc(0);
+    this.socket = peer === undefined ? undefined : { remoteAddress: peer };
+    this.stream =
+      this.#body.length > 0 ? { endAfterHeaders: false } : undefined;
+    const headers: Record<string, string | string[]> = {};
+    const rawHeaders: string[] = [];
+    for (let index = 0; index < flatHeaders.length; index += 2) {
+      const name = flatHeaders[index];
+      const value = flatHeaders[index + 1] ?? "";
+      rawHeaders.push(name, value);
+      const lower = name.toLowerCase();
+      const existing = headers[lower];
+      if (existing === undefined) {
+        headers[lower] = value;
+      } else if (Array.isArray(existing)) {
+        existing.push(value);
+      } else {
+        headers[lower] = [existing, value];
+      }
+    }
+    this.headers = headers;
+    this.rawHeaders = rawHeaders;
+  }
+
+  override on(
+    eventName: string | symbol,
+    listener: (...args: unknown[]) => void,
+  ): this {
+    const result = super.on(eventName, listener);
+    this.#maybeStart();
+    return result;
+  }
+
+  override once(
+    eventName: string | symbol,
+    listener: (...args: unknown[]) => void,
+  ): this {
+    const result = super.once(eventName, listener);
+    this.#maybeStart();
+    return result;
+  }
+
+  resume(): this {
+    return this;
+  }
+
+  pause(): this {
+    return this;
+  }
+
+  abort(): void {
+    if (this.aborted) {
+      return;
+    }
+    this.aborted = true;
+    this.destroyed = true;
+    this.emit("aborted");
+  }
+
+  #maybeStart(): void {
+    if (this.#started) {
+      return;
+    }
+    if (
+      this.listenerCount("data") > 0 ||
+      this.listenerCount("end") > 0
+    ) {
+      this.#started = true;
+      queueMicrotask(() => {
+        this.#pump();
+      });
+    }
+  }
+
+  #pump(): void {
+    if (this.aborted || this.#ended) {
+      return;
+    }
+    this.#ended = true;
+    if (this.#body.length > 0) {
+      this.emit("data", this.#body);
+    }
+    this.readableEnded = true;
+    this.emit("end");
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<Buffer> {
+    if (this.#started || this.#ended) {
+      return;
+    }
+    this.#started = true;
+    if (this.#body.length > 0) {
+      yield this.#body;
+    }
+    this.#ended = true;
+    this.readableEnded = true;
+  }
+}
+
+class SyntheticResponse extends EventEmitter {
+  writableEnded = false;
+  destroyed = false;
+  #status = 500;
+  #headers: Record<string, string | string[]> = {};
+  readonly #chunks: Buffer[] = [];
+  readonly result: Promise<{
+    status: number;
+    headers: Record<string, string | string[]>;
+    body: Buffer;
+  }>;
+  readonly #resolve: (value: {
+    status: number;
+    headers: Record<string, string | string[]>;
+    body: Buffer;
+  }) => void;
+
+  constructor() {
+    super();
+    let resolve!: (value: {
+      status: number;
+      headers: Record<string, string | string[]>;
+      body: Buffer;
+    }) => void;
+    this.result = new Promise((resolvePromise) => {
+      resolve = resolvePromise;
+    });
+    this.#resolve = resolve;
+  }
+
+  writeHead(
+    status: number,
+    headers: Record<string, string | string[]>,
+  ): this {
+    this.#status = status;
+    const copied: Record<string, string | string[]> = {};
+    for (const [name, value] of Object.entries(headers)) {
+      copied[name] = Array.isArray(value) ? [...value] : value;
+    }
+    this.#headers = copied;
+    return this;
+  }
+
+  write(chunk: Uint8Array | string): boolean {
+    if (this.destroyed || this.writableEnded) {
+      return false;
+    }
+    this.#chunks.push(
+      typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk),
+    );
+    return true;
+  }
+
+  end(body?: Buffer): this {
+    if (this.writableEnded) {
+      return this;
+    }
+    if (body !== undefined) {
+      this.#chunks.push(body);
+    }
+    this.writableEnded = true;
+    this.#resolve({
+      status: this.#status,
+      headers: this.#headers,
+      body: Buffer.concat(this.#chunks),
+    });
+    this.emit("close");
+    return this;
+  }
+
+  destroy(): this {
+    if (this.destroyed) {
+      return this;
+    }
+    this.destroyed = true;
+    if (!this.writableEnded) {
+      this.writableEnded = true;
+      this.#resolve({
+        status: this.#status,
+        headers: this.#headers,
+        body: Buffer.concat(this.#chunks),
+      });
+    }
+    this.emit("close");
+    return this;
+  }
 }
 
 class BodyTooLargeError extends Error {}

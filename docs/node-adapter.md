@@ -1241,6 +1241,32 @@ uses the same shared `complexManifest` fixture as the Rust e2e test and runs the
 generated TypeScript client against a Node contract server. Raw Standard JSON
 Schema input remains to be wired.
 
+## Native-engine transport spike
+
+The 0.5 native-engine spike lives in two pieces:
+
+- `Server.createNativeDispatcher(options?)` compiles the route table and returns
+  a request dispatcher that runs the complete TypeScript application pipeline
+  (routing, middleware, validation, contracts, response shaping, and tracing).
+- `crates/rustify-node-native` is a fresh N-API crate whose Rust listener parses
+  HTTP requests and forwards them to that dispatcher. It does not contain a
+  route table or application decoding.
+
+The current prototype covers cleartext HTTP/1.1 with buffered request bodies
+and buffered response collection, including TypeScript timeouts and the normal
+404/405/error paths. Build and exercise it with:
+
+```sh
+cargo build -p rustify-node-native
+pnpm --filter rustify-node test:native
+```
+
+The native transport is not shipped or loaded by default. TLS/HTTP2 transport
+configuration, streaming request/response handoff, cancellation and backpressure
+across the bridge, HTTP/3, optional prebuilt packaging, protocol suites, and
+dedicated-host performance gates are still pending for the 0.5 spike. The
+pure-TypeScript runtime remains the default and portable fallback.
+
 ## Testing helpers
 
 Testing helpers drive a real loopback listener through the configured transport:

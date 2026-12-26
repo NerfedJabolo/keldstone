@@ -5574,3 +5574,106 @@ test("OpenAPI docs presets escape URLs for HTML and inline scripts", { timeout: 
     ),
   );
 });
+
+test("native dispatchers run the shared TypeScript pipeline", { timeout: 15_000 }, async () => {
+  const server = createServer({ requestId: true });
+  server.use(async (ctx, next) => {
+    const response = await next();
+    return withHeaders(response, { "x-middleware": "yes" });
+  });
+  server.get("/users/{id}", (ctx) =>
+    json({
+      id: ctx.params.id,
+      query: ctx.query,
+      header: ctx.headers["x-test"],
+      requestId: ctx.requestId,
+      scheme: ctx.scheme,
+    }),
+  );
+  server.post("/echo", {
+    body: z.any(),
+    handler: (ctx) => json({ body: ctx.body }),
+  });
+  server.get("/stream", () =>
+    stream(
+      (async function* () {
+        yield "a";
+        yield "b";
+      })(),
+    ),
+  );
+  const dispatch = server.createNativeDispatcher();
+  try {
+    let response = await dispatch({
+      method: "GET",
+      target: "/users/abc?x=1",
+      headers: ["host", "example.test", "x-test", "value"],
+      peer: "127.0.0.1",
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      id: "abc",
+      query: { x: "1" },
+      header: "value",
+      requestId: response.headers[response.headers.indexOf("x-request-id") + 1],
+      scheme: "http",
+    });
+    assert.equal(
+      response.headers[response.headers.indexOf("x-middleware") + 1],
+      "yes",
+    );
+
+    response = await dispatch({
+      method: "POST",
+      target: "/echo",
+      headers: [
+        "host",
+        "example.test",
+        "content-type",
+        "application/json",
+      ],
+      body: Buffer.from('{"value":1}'),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      body: { value: 1 },
+    });
+    assert.equal(
+      response.headers[response.headers.indexOf("content-type") + 1],
+      "application/json",
+    );
+
+    response = await dispatch({
+      method: "GET",
+      target: "/echo",
+      headers: ["host", "example.test"],
+    });
+    assert.equal(response.status, 405);
+    assert.equal(
+      response.headers[response.headers.indexOf("allow") + 1],
+      "OPTIONS, POST",
+    );
+
+    response = await dispatch({
+      method: "GET",
+      target: "/missing",
+      headers: ["host", "example.test"],
+    });
+    assert.equal(response.status, 404);
+
+    response = await dispatch({
+      method: "GET",
+      target: "/stream",
+      headers: ["host", "example.test"],
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.toString(), "ab");
+
+    assert.throws(
+      () => server.get("/late", () => "late"),
+      /frozen after listen/,
+    );
+  } finally {
+    await server.close();
+  }
+});
