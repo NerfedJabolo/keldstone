@@ -95,7 +95,7 @@ function pointerFor(
   part: InputPart,
   path: StandardSchemaV1.Issue["path"],
 ): string {
-  let pointer = `#/${part}`;
+  let pointer = `#/${part === "params" ? "path" : part}`;
   for (const key of pathKeysFor(path)) {
     pointer += `/${String(key).replaceAll("~", "~0").replaceAll("/", "~1")}`;
   }

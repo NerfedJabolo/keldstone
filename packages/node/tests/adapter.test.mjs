@@ -675,7 +675,7 @@ test("Standard Schema validators filter params, query, and body", { timeout: 15_
     const invalid = await response.json();
     assert.equal(invalid.title, "Bad Request");
     const pointers = invalid.errors.map((issue) => issue.pointer);
-    assert.ok(pointers.includes("#/params/id"));
+    assert.ok(pointers.includes("#/path/id"));
     assert.ok(pointers.includes("#/query/limit"));
     assert.ok(invalid.errors.every((issue) => issue.code === "invalid"));
 
@@ -711,7 +711,7 @@ test("Standard Schema validators filter params, query, and body", { timeout: 15_
 
     response = await fetch(`${base}/async/no`);
     assert.equal(response.status, 400);
-    assert.equal((await response.json()).errors[0].pointer, "#/params/value");
+    assert.equal((await response.json()).errors[0].pointer, "#/path/value");
   });
 });
 

@@ -320,7 +320,7 @@ row lands in the first commit of that release.
 | Generated TypeScript client from Node routes | Yes | 0.4 | Both |
 | Client generation parity tests against Node routes | Yes (shared manifest fixture e2e) | 0.4 | Both |
 | Test helpers for unit/integration parity | Yes | 0.4 | Both |
-| Shared Rust/Node fixture corpus in CI | Partial (shared manifest fixture used by Rust and Node client e2e; broader route/validation corpus pending) | Continuous | Both |
+| Shared Rust/Node fixture corpus in CI | Yes (shared manifest plus shared route, error, query- and path-validation, and body HTTP cases run against both real contract servers) | Continuous | Both |
 | CLI/project scaffolding | No | 1.0 (decision) | Eco |
 
 ### 5.7 Performance, packaging, and support

@@ -458,7 +458,11 @@ is created lazily and exposes `accept`, `contentType`, `bestOf(available)`, and
 `accepts(mediaType)`. Raw routes accept the same options. Invalid configured
 media types fail route registration.
 
-The adapter maps validator issue paths into `#/params`, `#/query`, `#/body`,
+Shared Rust/Node HTTP cases cover route, error, query and path validation, and
+body handling against both real contract servers, in addition to the shared
+contract manifest fixture.
+
+The adapter maps validator issue paths into `#/path`, `#/query`, `#/body`,
 `#/headers`, or `#/cookies`; validator-specific issue codes are not preserved,
 so every issue uses the stable code `invalid`. Validator output replaces the
 raw context values. Schema validation may be synchronous or asynchronous. Body

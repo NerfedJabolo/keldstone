@@ -1,4 +1,21 @@
+import { z } from "zod";
+
 import { createServer, empty, HttpError, json } from "../../dist/index.js";
+
+const idParams = z.object({
+  id: z.coerce.number().int().min(0).max(4_294_967_295),
+});
+const userQuery = z.object({
+  tags: z.preprocess(
+    (value) => (value === undefined ? [] : Array.isArray(value) ? value : [value]),
+    z.array(z.string()),
+  ),
+  verbose: z.enum(["true", "false"]).optional(),
+});
+const newUserBody = z.object({
+  email: z.string().nullable().optional(),
+  name: z.string(),
+});
 
 const userSchema = {
   kind: "object",
@@ -74,6 +91,8 @@ function buildApp() {
   const server = createServer();
 
   server.get("/users/{id}", {
+    params: idParams,
+    query: userQuery,
     contract: {
       operationId: "getUser",
       input: {
@@ -104,6 +123,7 @@ function buildApp() {
   });
 
   server.post("/users", {
+    body: newUserBody,
     contract: {
       operationId: "createUser",
       input: {
@@ -151,6 +171,7 @@ function buildApp() {
   });
 
   server.delete("/users/{id}", {
+    params: idParams,
     contract: {
       operationId: "deleteUser",
       input: {

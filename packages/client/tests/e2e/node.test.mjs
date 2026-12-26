@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { complexManifest } from "../fixtures.mjs";
+import { runContractCases } from "../contract_cases_runner.mjs";
 import { compileGenerated, packageRoot } from "../helpers.mjs";
 import { generateClient } from "../../dist/generate.js";
 
@@ -177,6 +178,7 @@ test(
         client.getUser({ id: 0 }),
         (error) => error instanceof generated.RustifyError && error.status === 404,
       );
+      await runContractCases(baseUrl);
     } finally {
       if (server.exitCode === null) {
         server.kill("SIGTERM");
