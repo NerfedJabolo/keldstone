@@ -10,7 +10,7 @@
 use std::net::SocketAddr;
 use std::ops::Deref;
 
-use http::Method;
+use http::{HeaderMap, Method};
 
 use crate::headers::{HeaderSpan, RequestHeaders};
 use crate::request_body::RequestBody;
@@ -195,6 +195,7 @@ pub struct Request<'a> {
     body_stream: Option<&'a RequestBody>,
     peer_addr: Option<SocketAddr>,
     early_data: bool,
+    trailers: Option<&'a HeaderMap>,
 }
 
 impl<'a> Request<'a> {
@@ -209,6 +210,7 @@ impl<'a> Request<'a> {
             body_stream: None,
             peer_addr,
             early_data: false,
+            trailers: None,
         }
     }
 
@@ -224,6 +226,7 @@ impl<'a> Request<'a> {
             body_stream: Some(body_stream),
             peer_addr,
             early_data: false,
+            trailers: None,
         }
     }
 
@@ -254,6 +257,7 @@ impl<'a> Request<'a> {
             body_stream: None,
             peer_addr: self.peer_addr,
             early_data: self.early_data,
+            trailers: self.trailers,
         }
     }
 
@@ -283,6 +287,7 @@ impl<'a> Request<'a> {
             body_stream: None,
             peer_addr: self.peer_addr,
             early_data: self.early_data,
+            trailers: self.trailers,
         }
     }
 
@@ -312,6 +317,7 @@ impl<'a> Request<'a> {
             body_stream: Some(body_stream),
             peer_addr: self.peer_addr,
             early_data: self.early_data,
+            trailers: self.trailers,
         }
     }
 
@@ -323,6 +329,21 @@ impl<'a> Request<'a> {
     /// Whether this request arrived in QUIC 0-RTT early data.
     pub fn is_early_data(&self) -> bool {
         self.early_data
+    }
+
+    /// Trailer fields received after the buffered request body, when present.
+    ///
+    /// Streaming requests do not expose trailers through this accessor because
+    /// the body has not finished when the request is handed to the handler.
+    pub fn trailers(&self) -> Option<&'a HeaderMap> {
+        self.trailers
+    }
+
+    pub(crate) fn with_trailers(mut self, trailers: &'a HeaderMap) -> Self {
+        if !trailers.is_empty() {
+            self.trailers = Some(trailers);
+        }
+        self
     }
 
     #[cfg(feature = "http3")]

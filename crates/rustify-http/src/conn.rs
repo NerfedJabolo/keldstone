@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
-use http::StatusCode;
+use http::{HeaderMap, StatusCode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -596,6 +596,7 @@ where
             return Ok(());
         }
 
+        let mut request_trailers: Option<HeaderMap> = None;
         match framing {
             BodyFraming::None => {
                 request_len = head_end;
@@ -698,6 +699,7 @@ where
                     }
                 };
 
+                request_trailers = Some(decoder.trailers().clone());
                 body_location = BodyLocation::Scratch;
                 request_len = head_end + raw_len;
             }
@@ -716,7 +718,11 @@ where
                 BodyLocation::Buffer { start, end } => &buffer.data[start..end],
                 BodyLocation::Scratch => body_scratch.as_slice(),
             };
-            service.call(Request::new(head, body, peer_addr)).await
+            let mut request = Request::new(head, body, peer_addr);
+            if let Some(trailers) = request_trailers.as_ref() {
+                request = request.with_trailers(trailers);
+            }
+            service.call(request).await
         };
         let upgrade = if response.status() == StatusCode::SWITCHING_PROTOCOLS {
             response.take_upgrade()

@@ -31,6 +31,8 @@ pub struct RawRequest {
     pub query: Option<String>,
     /// All request header fields in wire order.
     pub headers: HeaderMap,
+    /// Trailer fields received after the buffered request body.
+    pub trailers: HeaderMap,
     /// The buffered request body.
     pub body: Vec<u8>,
     /// The streamed request body for explicitly streaming raw routes.
@@ -75,6 +77,7 @@ impl RawRequest {
             path: path.to_owned(),
             query: query.map(str::to_owned),
             headers,
+            trailers: request.trailers().cloned().unwrap_or_default(),
             body: request.body().to_vec(),
             body_stream: request.body_stream().cloned(),
             peer_addr: request.peer_addr(),

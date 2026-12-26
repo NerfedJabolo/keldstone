@@ -28,6 +28,10 @@
 - Opt-in WebSocket `permessage-deflate` via `websocket-deflate`,
   `accept_deflate_with_options`, and `DeflateWebSocket`, with `ws-pmd`
   negotiation/codecs and bounded decompressed message sizes.
+- HTTP request/response trailers across HTTP/1.1 chunked, HTTP/2, and HTTP/3:
+  buffered `Request::trailers`, `RawRequest::trailers`, and
+  `Response::with_trailer`/`with_trailers` with bounded parser storage and
+  unsafe trailer-field filtering. Streaming request trailers are not exposed.
 - Optional `rustify-auth-jwt` `oidc` feature with OpenID Connect discovery,
   ID-token validation, nonce verification, safe algorithm filtering, and
   integration with `JwtAuthentication` through the new `TokenVerifier` trait.
@@ -37,8 +41,9 @@
 
 ### Limitations
 
-- HTTP/3 still excludes WebTransport, extended CONNECT, server push, and
-  trailer visibility; 0-RTT only dispatches safe methods and `Alt-Svc` is
+- HTTP/3 still excludes WebTransport, extended CONNECT, and server push;
+  buffered trailers are supported but streaming request trailers are not
+  exposed. 0-RTT only dispatches safe methods and `Alt-Svc` is
   configured without discovery. Interactive OAuth/OIDC login and
   authorization-server behavior remain out of scope; ID-token validation is
   available separately through the optional `oidc` feature.
@@ -74,10 +79,11 @@
 
 ### Limitations
 
-- No WebTransport, extended CONNECT, server push, 0-RTT, response trailers,
-  application-visible trailers, advanced QUIC transport tuning, or `Alt-Svc`
-  advertisement. `Expect` requests receive 417. The Node adapter and generated
-  TypeScript client do not gain an HTTP/3 transport.
+- No WebTransport, extended CONNECT, or server push. HTTP/3 request/response
+  trailers, safe-method 0-RTT, and the passive `AltSvc` middleware are added
+  in the later batteries-completion section. `Expect` requests receive 417.
+  The Node adapter and generated TypeScript client do not gain an HTTP/3
+  transport.
 
 ## Unreleased — post-M6 Wave 5 follow-up
 

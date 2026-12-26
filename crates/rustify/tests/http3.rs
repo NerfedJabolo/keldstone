@@ -8,7 +8,7 @@ use std::time::Duration;
 use bytes::{Buf, Bytes};
 use h3_quinn::quinn;
 use http::header::{self, HeaderValue};
-use http::{HeaderMap, Method, StatusCode};
+use http::{HeaderMap, HeaderName, Method, StatusCode};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustify::{
     App, Ctx, Http3Config, Input, RawCtx, Response, ResponseBody, ServerConfig, Timeouts,
@@ -53,6 +53,27 @@ async fn echo(ctx: RawCtx<()>) -> Response {
     Response::new(StatusCode::OK, ctx.request.body.clone())
 }
 
+async fn trailers_echo(ctx: RawCtx<()>) -> Response {
+    let request_trailer = ctx
+        .request
+        .trailers
+        .get("x-request-trailer")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("missing");
+    Response::new(
+        StatusCode::OK,
+        format!(
+            "{}|{request_trailer}",
+            String::from_utf8_lossy(&ctx.request.body)
+        )
+        .into_bytes(),
+    )
+    .with_trailer(
+        HeaderName::from_static("x-response-trailer"),
+        HeaderValue::from_static("from-response"),
+    )
+}
+
 async fn stream_echo(ctx: RawCtx<()>) -> Response {
     let body = ctx
         .request
@@ -94,6 +115,7 @@ fn app() -> App<()> {
         .stream_request_body()
         .handle_raw(stream_echo)
         .unwrap();
+    app.post("/trailers").handle_raw(trailers_echo).unwrap();
     app.get("/stream").handle_raw(streamed).unwrap();
     app
 }
@@ -287,6 +309,71 @@ async fn stop(handle: rustify::ServerHandle, task: JoinHandle<std::io::Result<()
         .expect("HTTP/3 server shutdown timed out")
         .expect("HTTP/3 server task panicked")
         .expect("HTTP/3 server returned an io error");
+}
+
+#[tokio::test]
+async fn h3_request_and_response_trailers_round_trip() {
+    let pki = test_pki();
+    let (addr, handle, server) = start_server(server_config(false), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+    let request = http::Request::builder()
+        .method(Method::POST)
+        .uri(format!("https://{}/trailers", client.authority))
+        .header("trailer", "x-request-trailer")
+        .body(())
+        .expect("build HTTP/3 trailer request");
+    let mut stream = timeout(IO_TIMEOUT, client.send.send_request(request))
+        .await
+        .expect("HTTP/3 request deadline")
+        .expect("send HTTP/3 request");
+    timeout(IO_TIMEOUT, stream.send_data(Bytes::from_static(b"hello")))
+        .await
+        .expect("HTTP/3 body deadline")
+        .expect("send HTTP/3 body");
+    let mut request_trailers = HeaderMap::new();
+    request_trailers.insert(
+        HeaderName::from_static("x-request-trailer"),
+        HeaderValue::from_static("from-request"),
+    );
+    timeout(IO_TIMEOUT, stream.send_trailers(request_trailers))
+        .await
+        .expect("HTTP/3 request trailer deadline")
+        .expect("send HTTP/3 request trailers");
+    timeout(IO_TIMEOUT, stream.finish())
+        .await
+        .expect("HTTP/3 finish deadline")
+        .expect("finish HTTP/3 request");
+    let response = timeout(IO_TIMEOUT, stream.recv_response())
+        .await
+        .expect("HTTP/3 response deadline")
+        .expect("receive HTTP/3 response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = Vec::new();
+    loop {
+        let chunk = timeout(IO_TIMEOUT, stream.recv_data())
+            .await
+            .expect("HTTP/3 response body deadline")
+            .expect("receive HTTP/3 response body");
+        let Some(mut chunk) = chunk else {
+            break;
+        };
+        let length = chunk.remaining();
+        body.extend_from_slice(&chunk.copy_to_bytes(length));
+    }
+    let trailers = timeout(IO_TIMEOUT, stream.recv_trailers())
+        .await
+        .expect("HTTP/3 response trailer deadline")
+        .expect("receive HTTP/3 response trailers")
+        .expect("response trailers");
+    assert_eq!(body, b"hello|from-request");
+    assert_eq!(
+        trailers
+            .get("x-response-trailer")
+            .and_then(|value| value.to_str().ok()),
+        Some("from-response")
+    );
+    drop(client);
+    stop(handle, server).await;
 }
 
 #[test]

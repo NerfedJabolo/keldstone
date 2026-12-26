@@ -49,7 +49,7 @@ recipients:
 | Request transfer codings | Only `chunked` as the final coding is supported for requests. Other codings receive 501 and close. |
 | HTTP/1.0 | No HTTP/1.0 keep-alive; close the connection after the response. Requests carrying `Transfer-Encoding` are rejected as faulty framing. |
 | `Expect` | Only `100-continue` is supported; other expectations receive 417. For HTTP/1.0 the expectation is ignored. |
-| Trailers | Parse the section with header limits and discard it. Never merge trailers into headers. |
+| Trailers | Parse the section with header limits; expose buffered trailers through `Request::trailers` but never merge them into semantic headers. |
 | `Upgrade` / `CONNECT` | CONNECT is rejected. An `Upgrade` header alone never switches protocols; the optional Wave 4 WebSocket path may return 101 only with an attached application upgrade handler. |
 | Request `Host` | For HTTP/1.1, require exactly one syntactically valid, non-empty Host, even when an absolute-form target carries an authority. |
 | Absolute-form scheme | Accept an absolute-form target only when its scheme matches the listener (the cleartext HTTP/1.1 engine accepts `http`). |
@@ -114,7 +114,7 @@ recipients:
 | H1-BODY-010 | 9110 §10.1.1 | For HTTP/1.1 requests with an indicated body and `Expect: 100-continue`, send 100 immediately after accepting the head, or send a final error. Never wait for the body before sending 100. HTTP/1.0 ignores the expectation. | Covered |
 | H1-BODY-011 | 9110 §10.1.1 | Unknown or malformed expectations receive 417 and close. A 100-continue expectation with no body does not receive 100. | Covered |
 | H1-BODY-012 | 9112 §6.3, §7 | Enforce the body limit while decoding, including chunked bodies. Once the limit is exceeded, stop buffering, send 413, and close. | Covered |
-| H1-BODY-013 | 9112 §7.1.3 | Present decoded chunked content to the application as the request body. Chunk metadata and trailers do not appear in the semantic headers. | Covered |
+| H1-BODY-013 | 9112 §7.1.3 | Present decoded chunked content to the application as the request body; validated buffered trailers are available separately, and chunk metadata never appears in semantic headers. | Covered |
 
 ## Chunked transfer coding
 
@@ -123,7 +123,7 @@ recipients:
 | H1-CHUNK-001 | 9112 §7.1 | Parse the full chunked grammar: hex chunk-size, optional extensions, CRLF, exact chunk-data, CRLF, repeating chunks, zero-size last chunk, trailer section, and final CRLF. | Covered |
 | H1-CHUNK-002 | 9112 §7.1, §7.1.3 | Reject malformed chunk sizes, overflow, missing CRLF after chunk data, and sign-prefixed or empty sizes with 400 and close. | Covered |
 | H1-CHUNK-003 | 9112 §7.1.1 | Ignore unrecognized chunk extensions after validating their grammar and enforcing a total extension-length limit. | Covered |
-| H1-CHUNK-004 | 9112 §7.1.2; 9110 §6.5 | Parse trailer fields with the same field syntax and limits as headers, then discard them. Never merge trailer fields into the header section. | Covered |
+| H1-CHUNK-004 | 9112 §7.1.2; 9110 §6.5 | Parse trailer fields with the same field syntax and limits as headers and retain them separately; never merge trailer fields into the header section. | Covered |
 | H1-CHUNK-005 | 9112 §7.1.2 | Framing fields in trailers, including Content-Length and Transfer-Encoding, must not change message framing or trigger a second body read. | Covered |
 | H1-CHUNK-006 | 9112 §7.1; 9110 §10.1.4 | The response writer sends chunked coding only to HTTP/1.1-or-later requests, terminates it with a zero chunk and final CRLF, and never uses it for HTTP/1.0 or for 1xx/204 responses. | Covered |
 
@@ -227,9 +227,9 @@ Recorded 2026-12-25:
   TLS transport outside it; connection code remains generic over Tokio byte
   streams.
 - **Request-body streaming** is an opt-in server mode with explicit raw routes;
-  bodies remain buffered by default. Request trailers are still drained and
-  not exposed, and multipart parsing is the optional framework `multipart`
-  feature.
+  bodies remain buffered by default. Buffered request trailers are exposed
+  through `Request::trailers` and are never merged into semantic headers;
+  multipart parsing is the optional framework `multipart` feature.
 - **Cache semantics, conditionals, range requests, content negotiation,
   authentication, redirects, and method semantics above the engine**: these
   belong to RFC 9110/9111 and the framework layer, not the HTTP/1.1 framing

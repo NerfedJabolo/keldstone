@@ -117,8 +117,8 @@ accepts explicit security-scheme metadata. The JWT crate also has an optional
 `oidc` feature for discovery and ID-token validation. The Redis companion also provides
 idempotency and response-cache stores. WebSocket permessage-deflate is
 available through `websocket-deflate`; safe-method HTTP/3 0-RTT and an
-`AltSvc` middleware are also available. HTTP trailers remain a documented
-limitation. See
+`AltSvc` middleware are also available, as are buffered request and response
+HTTP trailers across HTTP/1.1, HTTP/2, and HTTP/3. See
 [ADR 0021](docs/adr/0021-batteries-completion-and-auth-hardening.md).
 
 ## Direction

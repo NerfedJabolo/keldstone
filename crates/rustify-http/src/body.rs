@@ -5,6 +5,7 @@
 //! buffer. The connection advances its read buffer only after the response is
 //! finished, so request slices stay stable while a handler runs.
 
+use http::{HeaderMap, HeaderName, HeaderValue};
 use memchr::{memchr, memchr2};
 
 use crate::config::Limits;
@@ -36,6 +37,7 @@ pub(crate) struct ChunkedDecoder {
     pos: usize,
     trailer_bytes: usize,
     decoded: u64,
+    trailers: HeaderMap,
 }
 
 impl ChunkedDecoder {
@@ -45,6 +47,7 @@ impl ChunkedDecoder {
             pos: 0,
             trailer_bytes: 0,
             decoded: 0,
+            trailers: HeaderMap::new(),
         }
     }
 
@@ -169,6 +172,8 @@ impl ChunkedDecoder {
                     }
 
                     validate_trailer_line(&input[self.pos..line_end])?;
+                    let (name, value) = parse_trailer_line(&input[self.pos..line_end])?;
+                    self.trailers.append(name, value);
                     self.trailer_bytes = next_trailer_bytes;
                     self.pos = line_end + 2;
                     check_wire_limit(self.pos, limits)?;
@@ -179,6 +184,20 @@ impl ChunkedDecoder {
             }
         }
     }
+
+    pub(crate) fn trailers(&self) -> &HeaderMap {
+        &self.trailers
+    }
+}
+
+fn parse_trailer_line(line: &[u8]) -> Result<(HeaderName, HeaderValue), ProtocolError> {
+    let Some(colon) = line.iter().position(|&byte| byte == b':') else {
+        return Err(ProtocolError::bad_request());
+    };
+    let name = HeaderName::from_bytes(&line[..colon]).map_err(|_| ProtocolError::bad_request())?;
+    let value = HeaderValue::from_bytes(trim_ows(&line[colon + 1..]))
+        .map_err(|_| ProtocolError::bad_request())?;
+    Ok((name, value))
 }
 
 fn content_too_large() -> ProtocolError {

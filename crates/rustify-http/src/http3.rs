@@ -11,7 +11,7 @@ use h3::error::Code;
 use h3::server::RequestStream;
 use h3_quinn::quinn;
 use http::header::{self, CONTENT_LENGTH};
-use http::{HeaderValue, Method, Response as HttpResponse, StatusCode};
+use http::{HeaderMap, HeaderValue, Method, Response as HttpResponse, StatusCode};
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -424,18 +424,19 @@ async fn handle_h3_stream<V>(
         return;
     }
 
-    let body = match read_h3_body(&mut recv, body_deadline, config.limits.max_body_bytes).await {
-        H3BodyRead::Complete(body) => body,
-        H3BodyRead::TooLarge => {
-            reject_h3_stream(send, StatusCode::PAYLOAD_TOO_LARGE, is_head, write_timeout).await;
-            return;
-        }
-        H3BodyRead::TimedOut => {
-            reject_h3_stream(send, StatusCode::REQUEST_TIMEOUT, is_head, write_timeout).await;
-            return;
-        }
-        H3BodyRead::Error => return,
-    };
+    let (body, request_trailers) =
+        match read_h3_body(&mut recv, body_deadline, config.limits.max_body_bytes).await {
+            H3BodyRead::Complete(body, trailers) => (body, trailers),
+            H3BodyRead::TooLarge => {
+                reject_h3_stream(send, StatusCode::PAYLOAD_TOO_LARGE, is_head, write_timeout).await;
+                return;
+            }
+            H3BodyRead::TimedOut => {
+                reject_h3_stream(send, StatusCode::REQUEST_TIMEOUT, is_head, write_timeout).await;
+                return;
+            }
+            H3BodyRead::Error => return,
+        };
     let request = {
         let head = RequestHead::new(
             &method,
@@ -449,14 +450,18 @@ async fn handle_h3_stream<V>(
             query,
             Some(&authority),
         );
-        Request::new(head, &body, peer_addr).with_early_data(early_data)
+        let mut request = Request::new(head, &body, peer_addr).with_early_data(early_data);
+        if !request_trailers.is_empty() {
+            request = request.with_trailers(&request_trailers);
+        }
+        request
     };
     let response = service.call(request).await;
     let _ = send_h3_response(response, send, is_head, write_timeout).await;
 }
 
 enum H3BodyRead {
-    Complete(Vec<u8>),
+    Complete(Vec<u8>, HeaderMap),
     TooLarge,
     TimedOut,
     Error,
@@ -486,7 +491,7 @@ async fn read_h3_body(
     match timeout_at(deadline, recv.recv_trailers()).await {
         Err(_) => H3BodyRead::TimedOut,
         Ok(Err(_)) => H3BodyRead::Error,
-        Ok(Ok(_)) => H3BodyRead::Complete(body),
+        Ok(Ok(trailers)) => H3BodyRead::Complete(body, trailers.unwrap_or_default()),
     }
 }
 
@@ -566,10 +571,14 @@ where
     let status = response.status();
     let response_headers = response.headers().clone();
     let content_length_hint = response.content_length_hint();
+    let mut trailers = response.sanitized_trailers();
     let body = response.into_body();
 
     let no_content = status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED;
     let reset_content = status == StatusCode::RESET_CONTENT;
+    if no_content || reset_content || is_head {
+        trailers.clear();
+    }
     let (content_length, send_body) = if no_content {
         (None, SendBody::None)
     } else if reset_content {
@@ -654,6 +663,20 @@ where
                 None => break,
             }
         },
+    }
+
+    if !trailers.is_empty() {
+        match timeout(write_timeout, stream.send_trailers(trailers)).await {
+            Err(_) => {
+                stream.stop_stream(Code::H3_INTERNAL_ERROR);
+                return Err(H3SendError::Timeout);
+            }
+            Ok(Err(_)) => {
+                stream.stop_stream(Code::H3_INTERNAL_ERROR);
+                return Err(H3SendError::Stream);
+            }
+            Ok(Ok(())) => {}
+        }
     }
 
     match timeout(write_timeout, stream.finish()).await {

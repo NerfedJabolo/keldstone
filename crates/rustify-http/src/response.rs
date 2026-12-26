@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use futures_core::Stream;
-use http::StatusCode;
 use http::header::{self, HeaderName, HeaderValue};
+use http::{HeaderMap, StatusCode};
 use smallvec::SmallVec;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -166,6 +166,7 @@ pub struct Response {
     body: ResponseBody,
     content_length: Option<u64>,
     upgrade: Option<Upgrade>,
+    trailers: HeaderMap,
 }
 
 impl Response {
@@ -177,6 +178,7 @@ impl Response {
             body: body.into(),
             content_length: None,
             upgrade: None,
+            trailers: HeaderMap::new(),
         }
     }
 
@@ -193,6 +195,7 @@ impl Response {
             body: ResponseBody::Full(body.into()),
             content_length: None,
             upgrade: None,
+            trailers: HeaderMap::new(),
         }
     }
 
@@ -215,6 +218,49 @@ impl Response {
     /// Mutable response headers.
     pub fn headers_mut(&mut self) -> &mut ResponseHeaders {
         &mut self.headers
+    }
+
+    /// Add a trailer field emitted after the response body.
+    ///
+    /// Framing, hop-by-hop, authentication, content metadata, and cookie fields
+    /// are ignored when the response is written. HTTP/1.0 responses cannot carry
+    /// trailers and ignore them.
+    pub fn with_trailer(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.trailers.append(name, value);
+        self
+    }
+
+    /// Add a set of trailer fields emitted after the response body.
+    pub fn with_trailers(mut self, trailers: HeaderMap) -> Self {
+        for (name, value) in trailers {
+            if let Some(name) = name {
+                self.trailers.append(name, value);
+            }
+        }
+        self
+    }
+
+    /// Response trailer fields.
+    pub fn trailers(&self) -> &HeaderMap {
+        &self.trailers
+    }
+
+    /// Mutable response trailer fields.
+    pub fn trailers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.trailers
+    }
+
+    /// Copy of trailers with fields that must not appear in a trailer section removed.
+    #[cfg(any(feature = "http2", feature = "http3"))]
+    pub(crate) fn sanitized_trailers(&self) -> HeaderMap {
+        let mut trailers = HeaderMap::new();
+        for (name, value) in self.trailers.iter() {
+            if is_forbidden_trailer(name) {
+                continue;
+            }
+            trailers.append(name.clone(), value.clone());
+        }
+        trailers
     }
 
     /// Response body.
@@ -311,6 +357,21 @@ fn is_engine_managed_header(name: &HeaderName) -> bool {
     )
 }
 
+fn is_forbidden_trailer(name: &HeaderName) -> bool {
+    is_engine_managed_header(name)
+        || matches!(
+            name.as_str(),
+            "host"
+                | "content-encoding"
+                | "content-type"
+                | "content-range"
+                | "authorization"
+                | "proxy-authorization"
+                | "cookie"
+                | "set-cookie"
+        )
+}
+
 fn plan_response(response: &Response, context: &WriteContext) -> Plan {
     let status = response.status();
     if status == StatusCode::SWITCHING_PROTOCOLS && context.allow_upgrade {
@@ -324,6 +385,7 @@ fn plan_response(response: &Response, context: &WriteContext) -> Plan {
     let is_contentless = status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED;
     let is_reset = status == StatusCode::RESET_CONTENT;
     let stream_length = response.content_length_hint();
+    let has_trailers = !response.trailers.is_empty();
 
     let (length, mode) = if is_contentless {
         // 204 and 304 must not carry a body, Content-Length, or
@@ -343,6 +405,8 @@ fn plan_response(response: &Response, context: &WriteContext) -> Plan {
             ResponseBody::Stream(_) => stream_length,
         };
         (length, BodyMode::None)
+    } else if has_trailers && context.version == Version::Http11 {
+        (None, BodyMode::Chunked)
     } else {
         match &response.body {
             ResponseBody::Empty => (Some(0), BodyMode::None),
@@ -420,6 +484,17 @@ fn encode_head(
     out.extend_from_slice(b"\r\n");
 }
 
+fn sanitized_trailers(trailers: &HeaderMap) -> HeaderMap {
+    let mut sanitized = HeaderMap::new();
+    for (name, value) in trailers.iter() {
+        if is_forbidden_trailer(name) {
+            continue;
+        }
+        sanitized.append(name.clone(), value.clone());
+    }
+    sanitized
+}
+
 fn append_decimal(out: &mut Vec<u8>, mut value: u64) {
     let mut buffer = [0u8; 20];
     let mut index = buffer.len();
@@ -469,6 +544,7 @@ pub(crate) fn error_response(status: StatusCode) -> Response {
         body: ResponseBody::Full(Bytes::from(body)),
         content_length: None,
         upgrade: None,
+        trailers: HeaderMap::new(),
     }
 }
 
@@ -543,6 +619,7 @@ where
         body,
         content_length: _,
         upgrade: _,
+        trailers,
     } = response;
 
     scratch.clear();
@@ -607,36 +684,68 @@ where
             }
         }
         BodyMode::Chunked => {
-            let ResponseBody::Stream(mut stream) = body else {
-                return Err(internal_error("chunked body plan without a stream"));
-            };
             with_timeout(timeouts.write, async {
                 io.write_all(scratch).await?;
                 io.flush().await
             })
             .await?;
 
-            while let Some(item) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
-                let chunk = item?;
-                if chunk.is_empty() {
-                    continue;
+            match body {
+                ResponseBody::Empty => {}
+                ResponseBody::Full(chunk) => {
+                    if !chunk.is_empty() {
+                        scratch.clear();
+                        append_hex_size(scratch, chunk.len());
+                        with_timeout(timeouts.write, async {
+                            let mut parts = [
+                                IoSlice::new(scratch),
+                                IoSlice::new(&chunk),
+                                IoSlice::new(b"\r\n"),
+                            ];
+                            write_vectored_all(io, &mut parts).await?;
+                            io.flush().await
+                        })
+                        .await?;
+                    }
                 }
-                scratch.clear();
-                append_hex_size(scratch, chunk.len());
-                with_timeout(timeouts.write, async {
-                    let mut parts = [
-                        IoSlice::new(scratch),
-                        IoSlice::new(&chunk),
-                        IoSlice::new(b"\r\n"),
-                    ];
-                    write_vectored_all(io, &mut parts).await?;
-                    io.flush().await
-                })
-                .await?;
+                ResponseBody::Stream(mut stream) => {
+                    while let Some(item) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+                        let chunk = item?;
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        scratch.clear();
+                        append_hex_size(scratch, chunk.len());
+                        with_timeout(timeouts.write, async {
+                            let mut parts = [
+                                IoSlice::new(scratch),
+                                IoSlice::new(&chunk),
+                                IoSlice::new(b"\r\n"),
+                            ];
+                            write_vectored_all(io, &mut parts).await?;
+                            io.flush().await
+                        })
+                        .await?;
+                    }
+                }
             }
 
+            let trailers = sanitized_trailers(&trailers);
             with_timeout(timeouts.write, async {
-                io.write_all(b"0\r\n\r\n").await?;
+                if trailers.is_empty() {
+                    io.write_all(b"0\r\n\r\n").await?;
+                } else {
+                    scratch.clear();
+                    scratch.extend_from_slice(b"0\r\n");
+                    for (name, value) in trailers.iter() {
+                        scratch.extend_from_slice(name.as_str().as_bytes());
+                        scratch.extend_from_slice(b": ");
+                        scratch.extend_from_slice(value.as_bytes());
+                        scratch.extend_from_slice(b"\r\n");
+                    }
+                    scratch.extend_from_slice(b"\r\n");
+                    io.write_all(scratch).await?;
+                }
                 io.flush().await
             })
             .await?;

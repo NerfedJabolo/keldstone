@@ -49,7 +49,7 @@ the fuzz target and the `fuzz,http2` feature combination.
 | CONNECT / extended CONNECT | Rejected; no tunnel, extended CONNECT, or HTTP/2 WebSocket support |
 | HTTP/1.1 Upgrade | Not supported |
 | Request bodies | Buffered by default; opt-in streaming request bodies use bounded flow-controlled pumping |
-| Trailers | Request trailers drained and discarded; response trailers unavailable |
+| Trailers | Buffered request trailers exposed; response trailers emitted after the body |
 | Informational responses | `100-continue` matches H1; 101 is unsupported |
 | Handler cancellation | Peer RST_STREAM does not cancel an already-running handler in M6; ADR 0006 cancellation remains deferred |
 | Node adapter | No HTTP/2 or TLS changes in M6 |
@@ -96,7 +96,7 @@ the fuzz target and the `fuzz,http2` feature combination.
 |---|---|---|---|
 | H2-BODY-001 | 9113 §6.1; 8.1 | DATA is buffered only up to the configured decoded body limit; exceeding it yields 413 semantics and does not allocate unbounded memory. | Covered |
 | H2-BODY-002 | 9113 §5.2 | Received DATA capacity is released as buffered data is consumed; body buffering cannot deadlock the connection. | Covered |
-| H2-BODY-003 | 9113 §8.1 | Request trailers are drained and discarded; they are never merged into ordinary request headers. | Covered |
+| H2-BODY-003 | 9113 §8.1 | Buffered request trailers are exposed through `Request::trailers`; they are never merged into ordinary request headers. | Covered |
 | H2-BODY-004 | ADR 0012 | Per-stream body reading is bounded by the body-read deadline; timeout affects only that stream. | Covered |
 | H2-BODY-005 | 9113 §6.1 | Empty and fixed-length request bodies decode identically to their HTTP/1.1 semantic representation. | Covered |
 
@@ -170,7 +170,6 @@ later exposes a header-phase hook.
 - HTTP/3/QUIC.
 - Server push and priority scheduling.
 - CONNECT and extended CONNECT, HTTP/2 WebSockets, and HTTP/1.1 Upgrade.
-- Application-visible request/response trailers.
 - Per-stream TLS/HTTP2 metrics and performance parity claims.
 - Handler cancellation on peer reset beyond existing framework timeout behavior.
 - Node adapter TLS/HTTP2 (outside M6; the follow-up is recorded in ADR 0013).

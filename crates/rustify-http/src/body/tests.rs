@@ -108,11 +108,34 @@ fn h1_chunk_003_extensions_are_validated_and_ignored() {
 }
 
 #[test]
-fn h1_chunk_004_trailers_are_parsed_and_discarded() {
+fn h1_chunk_004_trailers_are_parsed_and_isolated() {
     let message = b"4\r\nWiki\r\n0\r\nContent-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n";
-    let (body, raw_len) = decode(message);
+    let mut decoder = ChunkedDecoder::new();
+    let mut body = Vec::new();
+    let outcome = decoder
+        .decode(message, &mut body, &Limits::default())
+        .expect("chunked body should decode");
+    assert_eq!(
+        outcome,
+        DecodeOutcome::Complete {
+            raw_len: message.len()
+        }
+    );
     assert_eq!(body, b"Wiki");
-    assert_eq!(raw_len, message.len());
+    assert_eq!(
+        decoder
+            .trailers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok()),
+        Some("99")
+    );
+    assert_eq!(
+        decoder
+            .trailers()
+            .get("transfer-encoding")
+            .and_then(|value| value.to_str().ok()),
+        Some("chunked")
+    );
 
     assert_eq!(
         error(

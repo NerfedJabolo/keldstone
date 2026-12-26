@@ -28,10 +28,11 @@ follow-up is covered by
   prior-knowledge h2c listener. There is no protocol sniffing and no HTTP/1.1
   `Upgrade: h2c`.
 - Server push, priority scheduling, CONNECT and extended CONNECT, HTTP/2
-  WebSockets, and application-visible request or response trailers are outside
-  the M6 HTTP/2 surface. Request trailers are drained and discarded. HTTP/1.1
-  WebSocket upgrades and opt-in streaming request bodies are Wave 4 features;
-  opt-in request-body streaming also works on HTTP/2.
+  WebSockets, and HTTP/2 request-trailer visibility for streaming bodies are
+  outside the current surface. Buffered request trailers and response trailers
+  are supported through the trailer APIs; streaming request trailers are not
+  exposed. HTTP/1.1 WebSocket upgrades and opt-in streaming request bodies are
+  Wave 4 features; opt-in request-body streaming also works on HTTP/2.
 - A per-stream `header_read` timeout has no direct h2 equivalent. M6 accepts
   the slow-HEADERS gap with header-list, stream, connection, idle, and
   handshake limits; see [the accepted limitation](http2-requirements.md#accepted-limitation-slow-headers).
@@ -40,7 +41,7 @@ follow-up is covered by
   behavior.
 - HTTP/3 is served over QUIC/UDP on the same port as the TCP listener when
   configured. It requires TLS 1.3 and does not implement WebTransport,
-  extended CONNECT, server push, request/response trailer visibility, advanced
+  extended CONNECT, server push, advanced
   QUIC transport tuning, or informational responses (`Expect` receives 417).
   QUIC 0-RTT is opt-in and only `GET`/`HEAD`/`OPTIONS` early requests are
   dispatched; other early requests receive 425 Too Early. `Alt-Svc` is exposed
@@ -69,7 +70,7 @@ follow-up is covered by
 - Request bodies are buffered by default. Streaming request bodies require
   `ServerConfig` opt-in and an explicit streaming raw route; typed/JSON bodies
   remain buffered. WebSockets are HTTP/1.1/TLS only (no HTTP/2 extended
-  CONNECT or extension negotiation); subprotocol selection and managed
+  CONNECT; the original managed API has no extension negotiation); subprotocol selection and managed
   idle-timeout/heartbeat sessions are available. Streamed multipart files use
   bounded memory/temp-file spooling with named accessors and async reader
   access. Typed URL-encoded and multipart form bodies cover text fields;
@@ -79,6 +80,13 @@ follow-up is covered by
   `accept_deflate_with_options` / `DeflateWebSocket` API (Soketto framing with
   the RFC 7692 `ws-pmd` negotiation and codec layer). The original managed
   Tungstenite API keeps its existing behavior without extension negotiation.
+- Request trailers are exposed after a buffered body (`Request::trailers`,
+  `RawRequest::trailers`) for HTTP/1.1 chunked, HTTP/2, and HTTP/3. Streaming
+  request bodies do not expose trailers because the body is not complete when
+  the handler starts. Response trailers are available on chunked HTTP/1.1,
+  HTTP/2, and HTTP/3 responses; framing, hop-by-hop, authentication, content
+  metadata, and cookie fields are ignored in trailer sections. HTTP/1.0
+  responses ignore trailers.
 - Response compression supports gzip, zlib-wrapped deflate, Brotli
   (`compression-brotli`), and Zstandard (`compression-zstd`), with opt-in
   streaming compression and skipped SSE. Request decompression

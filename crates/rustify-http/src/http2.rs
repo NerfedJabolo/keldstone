@@ -527,24 +527,26 @@ async fn handle_h2_stream<V>(
         return;
     }
 
-    let body = match read_h2_body(&mut recv, body_deadline, config.limits.max_body_bytes).await {
-        BodyRead::Complete(body) => body,
-        BodyRead::TooLarge => {
-            reject_h2_stream(
-                respond,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                is_head,
-                write_timeout,
-            )
-            .await;
-            return;
-        }
-        BodyRead::TimedOut => {
-            reject_h2_stream(respond, StatusCode::REQUEST_TIMEOUT, is_head, write_timeout).await;
-            return;
-        }
-        BodyRead::Error => return,
-    };
+    let (body, request_trailers) =
+        match read_h2_body(&mut recv, body_deadline, config.limits.max_body_bytes).await {
+            BodyRead::Complete(body, trailers) => (body, trailers),
+            BodyRead::TooLarge => {
+                reject_h2_stream(
+                    respond,
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    is_head,
+                    write_timeout,
+                )
+                .await;
+                return;
+            }
+            BodyRead::TimedOut => {
+                reject_h2_stream(respond, StatusCode::REQUEST_TIMEOUT, is_head, write_timeout)
+                    .await;
+                return;
+            }
+            BodyRead::Error => return,
+        };
 
     let (header_buffer, header_spans) = copy_request_headers(&headers);
 
@@ -571,7 +573,11 @@ async fn handle_h2_stream<V>(
             query,
             Some(authority.as_slice()),
         );
-        Request::new(head, &body, peer_addr)
+        let mut request = Request::new(head, &body, peer_addr);
+        if !request_trailers.is_empty() {
+            request = request.with_trailers(&request_trailers);
+        }
+        request
     };
     let response = service.call(request).await;
     let _ = send_h2_response(response, respond, is_head, write_timeout).await;
@@ -644,7 +650,7 @@ pub(crate) fn copy_request_headers(headers: &HeaderMap) -> (Vec<u8>, Vec<HeaderS
 }
 
 enum BodyRead {
-    Complete(Vec<u8>),
+    Complete(Vec<u8>, HeaderMap),
     TooLarge,
     TimedOut,
     Error,
@@ -715,7 +721,7 @@ async fn read_h2_body(recv: &mut RecvStream, deadline: Instant, max_body_bytes: 
     match timeout_at(deadline, recv.trailers()).await {
         Err(_) => BodyRead::TimedOut,
         Ok(Err(_)) => BodyRead::Error,
-        Ok(Ok(_)) => BodyRead::Complete(body),
+        Ok(Ok(trailers)) => BodyRead::Complete(body, trailers.unwrap_or_default()),
     }
 }
 
@@ -766,10 +772,15 @@ async fn send_h2_response(
     let status = response.status();
     let response_headers = response.headers().clone();
     let content_length_hint = response.content_length_hint();
+    let mut trailers = response.sanitized_trailers();
     let body = response.into_body();
 
     let no_content = status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED;
     let reset_content = status == StatusCode::RESET_CONTENT;
+    if no_content || reset_content || is_head {
+        trailers.clear();
+    }
+    let has_trailers = !trailers.is_empty();
     let (content_length, send_body) = if no_content {
         (None, SendBody::None)
     } else if reset_content {
@@ -800,7 +811,7 @@ async fn send_h2_response(
     let date = HeaderValue::from_bytes(&date).map_err(|_| H2SendError::InvalidHeader)?;
     http_response.headers_mut().insert(header::DATE, date);
 
-    let needs_body = !matches!(send_body, SendBody::None);
+    let needs_body = !matches!(send_body, SendBody::None) || has_trailers;
     let mut send = match respond.send_response(http_response, !needs_body) {
         Ok(send) => send,
         Err(_) => {
@@ -812,7 +823,8 @@ async fn send_h2_response(
     match send_body {
         SendBody::None => {}
         SendBody::Full(body) => {
-            if let Err(error) = send_body_bytes(&mut send, body, true, write_timeout).await {
+            if let Err(error) = send_body_bytes(&mut send, body, !has_trailers, write_timeout).await
+            {
                 send.send_reset(error.reset_reason());
                 return Err(error);
             }
@@ -838,11 +850,15 @@ async fn send_h2_response(
                     None => break,
                 }
             }
-            if send.send_data(Bytes::new(), true).is_err() {
+            if !has_trailers && send.send_data(Bytes::new(), true).is_err() {
                 send.send_reset(Reason::CANCEL);
                 return Err(H2SendError::H2);
             }
         }
+    }
+    if has_trailers && send.send_trailers(trailers).is_err() {
+        send.send_reset(Reason::INTERNAL_ERROR);
+        return Err(H2SendError::H2);
     }
 
     Ok(())

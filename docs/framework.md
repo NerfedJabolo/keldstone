@@ -827,6 +827,36 @@ middleware/inputs remain buffered. Incomplete bodies close the connection
 rather than reuse it. The engine body limit/body-read timeout still apply, and
 body errors map to 413/408/400 Problem Details when the framework auto-buffers.
 
+### HTTP trailers
+
+Buffered request trailers are copied into `RawRequest::trailers` on HTTP/1.1
+chunked, HTTP/2, and HTTP/3 requests. Streaming request bodies do not expose
+trailers because the body is still in flight when the handler starts.
+
+```rust
+use http::header::{HeaderName, HeaderValue};
+use rustify::{RawCtx, Response};
+
+async fn checksum(ctx: RawCtx<()>) -> Response {
+    let received = ctx
+        .request
+        .trailers
+        .get("x-checksum")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("missing");
+    Response::new(http::StatusCode::OK, received.as_bytes().to_vec())
+        .with_trailer(
+            HeaderName::from_static("x-result"),
+            HeaderValue::from_static("ok"),
+        )
+}
+```
+
+Response trailers are emitted after the body on HTTP/1.1 (which selects chunked
+framing when trailers are present), HTTP/2, and HTTP/3. Framing, hop-by-hop,
+authentication, content metadata, and cookie fields are ignored in trailer
+sections; HTTP/1.0 responses ignore trailers.
+
 ### Multipart uploads
 
 Enable `multipart` and parse a streaming or buffered request with explicit
@@ -927,8 +957,12 @@ Subprotocols are selected in server preference order from the client's
 offered list. `ManagedWebSocket::recv` sends pings while waiting and returns
 `WebSocketSessionError::IdleTimeout` when configured; use `send` and `close`
 for output. HTTP/1.1 and TLS listeners use the same upgrade path. HTTP/2
-extended CONNECT, HTTP/3 WebTransport/extended CONNECT, and WebSocket extension
-negotiation remain unsupported.
+extended CONNECT and HTTP/3 WebTransport/extended CONNECT remain unsupported.
+
+The opt-in `websocket-deflate` feature enables RFC 7692 `permessage-deflate`
+through `accept_deflate_with_options` and `DeflateWebSocket`, using Soketto
+framing with `ws-pmd` negotiation/codecs. The original `ManagedWebSocket`
+Tungstenite path does not negotiate extensions.
 
 ### Cooperative cancellation
 
@@ -1089,7 +1123,7 @@ let (server, handle) = app
 otherwise. The listener binds UDP on the same address and port as TCP, uses
 ALPN `h3`, and requires TLS 1.3 (the convenience `TlsConfig::from_pem`
 configuration supports it). TCP remains available for HTTP/1.1/HTTP/2
-fallback on the same port. QUIC early data/0-RTT is disabled.
+fallback on the same port.
 
 HTTP/3 requests use `Version::Http3` and `Scheme::Https` and flow through the
 same typed/raw routes, middleware, contracts, and OpenAPI metadata. Header
@@ -1100,12 +1134,17 @@ bodies use the existing `RequestBody` stream; otherwise they are buffered.
 Response bodies may stream. Server shutdown sends an HTTP/3 GOAWAY and drains
 within `Timeouts.shutdown_grace`.
 
-This first HTTP/3 surface does not implement WebTransport, extended CONNECT,
-server push, 0-RTT, response trailers, or application-visible request
-trailers. Requests with an `Expect` header receive 417 because informational
-responses are not sent. The server does not advertise `Alt-Svc`; configure
-protocol discovery at the application/proxy layer and expose both TCP and UDP
-443.
+QUIC early data is disabled by default; `Http3Config::allow_early_data(true)`
+enables it and dispatches only `GET`/`HEAD`/`OPTIONS` early requests, while
+other early requests receive 425 Too Early. Buffered request trailers are
+available through `RawRequest::trailers`, and response trailers are emitted
+after the body; streaming request trailers are not exposed.
+
+This HTTP/3 surface does not implement WebTransport, extended CONNECT, or
+server push. Requests with an `Expect` header receive 417 because informational
+responses are not sent. `Alt-Svc` is supplied by the passive `AltSvc`
+middleware rather than host/UDP discovery; expose both TCP and UDP 443 and
+configure the public routing contract.
 
 Runnable framework examples are
 [tls_http2.rs](../crates/rustify/examples/tls_http2.rs) and
@@ -1183,20 +1222,22 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 - `TestClient` and `TestServer` require the optional `testing` feature.
 - Static files support single byte ranges; multiple ranges are served in full,
   `If-Range` is not implemented, and directory listings are not provided.
-- Sessions use an absolute TTL without sliding expiration or key rotation by
-  default; the bundled store is in-process and bounded by entry count.
-  `rustify-redis` provides opt-in shared session and rate-limit stores over
-  one `ConnectionManager` (not Cluster/Sentinel discovery). CSRF uses a
-  session token and request header only.
-- Trusted-proxy support uses exact peer IPs and `X-Forwarded-For`/
-  `X-Forwarded-Proto`; RFC `Forwarded` parsing and CIDR policy lists are not
-  implemented. Rate limiting has a bounded fixed-window in-memory default and
-  a pluggable `RateLimitStore`; custom store errors fail open.
-- SSE does not implement replay from `Last-Event-ID`; event streams are
-  application-owned.
+- Sessions support absolute or sliding TTLs and previous-key rotation; the
+  bundled store is in-process and bounded by entry count. `rustify-redis`
+  provides opt-in shared session, rate-limit, idempotency, and response-cache
+  stores over one `ConnectionManager` (not Cluster/Sentinel discovery). CSRF
+  uses a session token and request header only.
+- Trusted-proxy support accepts exact peer IPs, CIDRs, RFC 7239 `Forwarded`,
+  and legacy `X-Forwarded-For`/`X-Forwarded-Proto` fallback. Rate limits support
+  fixed-window, sliding-window-counter, and token-bucket policies in memory
+  and Redis; custom store I/O errors fail open, while unsupported algorithms
+  fail with a safe server error.
+- SSE includes an `SseEventLog`/`Last-Event-ID` replay helper; live event
+  generation remains application-owned.
 - OpenAPI export includes schema-bearing typed routes only; raw routes,
   raw/text responses, and HEAD/OPTIONS are excluded. Security schemes are
-  inferred for canonical auth extractors, not custom auth types, and the docs
+  inferred for canonical auth extractors, or declared explicitly with
+  `OpenApiInfo::security_scheme` and `TypedRouteBuilder::security`; the docs
   viewer is self-contained rather than a full Swagger UI/Redoc replacement.
 - Manifest v1 remains supported and manifest v2 is consumed by
   `rustify-client`/`rustify-client-gen`; starters export v2 by default.
@@ -1215,16 +1256,22 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies are buffered by default. Streaming bodies require the server
   opt-in and an explicit streaming raw route; typed bodies remain buffered.
-  WebSockets are HTTP/1.1/TLS only (no HTTP/2 extended CONNECT or extension
-  negotiation); subprotocol selection and managed idle/heartbeat sessions are
-  available. Multipart storage is bounded memory/temp-file spooling with named
-  accessors and async readers.
-- Streaming compression is gzip-only, opt-in, and not applied to SSE; buffered
-  compression policy is unchanged.
+  Buffered request trailers are exposed through `RawRequest::trailers`; streaming
+  request trailers are not exposed. WebSockets are HTTP/1.1/TLS only (no HTTP/2
+  extended CONNECT); subprotocol selection and managed idle/heartbeat sessions
+  are available. Opt-in `websocket-deflate` adds `permessage-deflate` through
+  Soketto framing and `ws-pmd` codecs. Multipart storage is bounded memory/temp-
+  file spooling with named accessors and async readers.
+- Streaming compression is opt-in and supports gzip, deflate, Brotli
+  (`compression-brotli`), and Zstandard (`compression-zstd`) where enabled; SSE
+  is skipped. Request decompression is bounded and opt-in. The default buffered
+  compression policy remains gzip-only.
 - Native TLS, HTTP/2, and HTTP/3 are feature-gated behind `tls`, `http2`, and
   `http3`; HTTP/1.1 remains the default. Clear-text HTTP/2 is prior-knowledge
   only, HTTP/1.1 Upgrade to h2c is not supported, and HTTP/3 requires TLS 1.3,
   UDP exposure on the listener's port, and does not support WebTransport,
-  extended CONNECT, server push, 0-RTT, or trailers in this first surface.
+  extended CONNECT, or server push. Trailer visibility covers buffered
+  request/response paths; 0-RTT is opt-in for safe methods, and `AltSvc` is
+  available as passive response middleware.
 - Generated clients cover schema-bearing non-HEAD/OPTIONS routes only; see the
   [client guide](client.md) for the supported schema subset.

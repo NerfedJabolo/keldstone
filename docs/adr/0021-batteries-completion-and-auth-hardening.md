@@ -92,10 +92,14 @@ default dependency graph.
 
 ### Protocol and Redis limits
 
-- HTTP/3 continues to exclude WebTransport, extended CONNECT, server push,
-  and trailer visibility. Safe-method 0-RTT is opt-in and defaults off.
+- HTTP/3 continues to exclude WebTransport, extended CONNECT, and server push.
+  Safe-method 0-RTT is opt-in and defaults off.
   `Alt-Svc` is available as a passive response middleware; it does not
   discover the public hostname or UDP endpoint.
+- Buffered request trailers are exposed through `Request::trailers` and
+  `RawRequest::trailers` on HTTP/1.1 chunked, HTTP/2, and HTTP/3. Streaming
+  request trailers are not exposed. Response trailers are emitted on chunked
+  HTTP/1.1, HTTP/2, and HTTP/3 responses with unsafe trailer fields filtered.
 - WebSocket `permessage-deflate` is available through the opt-in
   `websocket-deflate` feature. Soketto's 0.8.1 deflate codec failed local
   round-trip validation, so Rustify uses Soketto framing with `ws-pmd` for
