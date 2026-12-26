@@ -33,6 +33,17 @@ export type {
 export { RequestBody, RequestBodyTooLargeError } from "./request_body.js";
 export { Accepted } from "./negotiation.js";
 export {
+  CookieJar,
+  CookieJarError,
+} from "./cookies.js";
+export type {
+  CookieAttributes,
+  CookieJarErrorCode,
+  CookieKey,
+  CookieManagerOptions,
+  CookieSameSite,
+} from "./cookies.js";
+export {
   RequestDecompressionError,
   resolveCompressionOptions,
   resolveRequestDecompressionOptions,

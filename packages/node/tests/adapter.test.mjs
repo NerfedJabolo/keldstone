@@ -12,6 +12,12 @@ import {
 import http from "node:http";
 import http2 from "node:http2";
 import https from "node:https";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  randomBytes,
+} from "node:crypto";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import * as zlib from "node:zlib";
@@ -114,6 +120,41 @@ function httpRequest(options) {
     }
     request.end();
   });
+}
+
+function cookieHeaderValue(setCookie) {
+  const pair = setCookie.split(";", 1)[0];
+  return pair.slice(pair.indexOf("=") + 1);
+}
+
+function encryptPrivateCookie(key, name, value) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(Buffer.from(name, "utf8"));
+  const ciphertext = Buffer.concat([
+    cipher.update(value, "utf8"),
+    cipher.final(),
+  ]);
+  return Buffer.concat([
+    nonce,
+    ciphertext,
+    cipher.getAuthTag(),
+  ]).toString("base64");
+}
+
+function decryptPrivateCookie(key, name, sealed) {
+  const data = Buffer.from(sealed, "base64");
+  const decipher = createDecipheriv(
+    "aes-256-gcm",
+    key,
+    data.subarray(0, 12),
+  );
+  decipher.setAAD(Buffer.from(name, "utf8"));
+  decipher.setAuthTag(data.subarray(data.length - 16));
+  return Buffer.concat([
+    decipher.update(data.subarray(12, data.length - 16)),
+    decipher.final(),
+  ]).toString("utf8");
 }
 
 function staticFixture() {
@@ -2707,4 +2748,166 @@ test("static indexes, SPA fallback, listings, root mounts, and groups work", { t
   } finally {
     fixture.cleanup();
   }
+});
+
+test("cookie jars support signed, private, rotating, and removable cookies", { timeout: 20_000 }, async () => {
+  const currentKey = Buffer.alloc(64, 7);
+  const previousKey = Buffer.alloc(64, 9);
+  const server = createServer({
+    cookies: {
+      signingKey: currentKey,
+      privateKey: currentKey,
+      previousPrivateKeys: [previousKey],
+    },
+  });
+  server.get("/plain/set", (ctx) => {
+    ctx.cookieJar.add("plain", "hello", {
+      path: "/",
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+      maxAge: 60,
+    });
+    return text("ok");
+  });
+  server.get("/plain/get", (ctx) =>
+    json({
+      value: ctx.cookieJar.get("plain") ?? null,
+      raw: ctx.cookies.plain ?? null,
+    }),
+  );
+  server.get("/plain/clear", (ctx) => {
+    ctx.cookieJar.remove("plain", { path: "/" });
+    return text("cleared");
+  });
+  server.get("/signed/set", (ctx) => {
+    ctx.cookieJar.addSigned("signed", "hello", {
+      path: "/",
+      httpOnly: true,
+    });
+    return text("ok");
+  });
+  server.get("/signed/get", (ctx) =>
+    json({
+      value: ctx.cookieJar.getSigned("signed") ?? null,
+      raw: ctx.cookieJar.get("signed") ?? null,
+    }),
+  );
+  server.get("/private/set", (ctx) => {
+    ctx.cookieJar.addPrivate("secret", "top secret", {
+      path: "/",
+      httpOnly: true,
+    });
+    return text("ok");
+  });
+  server.get("/private/get", (ctx) =>
+    json({
+      value: ctx.cookieJar.getPrivate("secret") ?? null,
+    }),
+  );
+
+  await withServer(server, async (_base, info) => {
+    const request = (requestPath, headers = {}) =>
+      httpRequest({
+        port: info.port,
+        path: requestPath,
+        headers,
+      });
+
+    let response = await request("/plain/set");
+    let setCookie = response.headers["set-cookie"];
+    assert.ok(Array.isArray(setCookie));
+    assert.equal(
+      setCookie[0],
+      "plain=hello; Max-Age=60; Path=/; HttpOnly; Secure; SameSite=Lax",
+    );
+
+    response = await request("/plain/get", {
+      cookie: "plain=hello",
+    });
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      value: "hello",
+      raw: "hello",
+    });
+
+    response = await request("/plain/clear");
+    setCookie = response.headers["set-cookie"];
+    assert.ok(
+      setCookie[0].startsWith(
+        "plain=; Max-Age=0; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+      ),
+    );
+
+    response = await request("/signed/set");
+    setCookie = response.headers["set-cookie"];
+    const signedValue = cookieHeaderValue(setCookie[0]);
+    assert.equal(
+      signedValue,
+      `${createHmac("sha256", currentKey.subarray(0, 32))
+        .update("hello")
+        .digest("base64")}hello`,
+    );
+    assert.ok(setCookie[0].includes("Path=/"));
+    assert.ok(setCookie[0].includes("HttpOnly"));
+
+    response = await request("/signed/get", {
+      cookie: `signed=${signedValue}`,
+    });
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      value: "hello",
+      raw: signedValue,
+    });
+
+    response = await request("/signed/get", {
+      cookie: `signed=${signedValue.slice(0, -1)}x`,
+    });
+    assert.equal(
+      JSON.parse(response.body.toString()).value,
+      null,
+    );
+
+    response = await request("/private/set");
+    setCookie = response.headers["set-cookie"];
+    const privateValue = cookieHeaderValue(setCookie[0]);
+    assert.ok(!setCookie[0].includes("top secret"));
+    assert.equal(
+      decryptPrivateCookie(
+        currentKey.subarray(32, 64),
+        "secret",
+        privateValue,
+      ),
+      "top secret",
+    );
+
+    response = await request("/private/get", {
+      cookie: `secret=${privateValue}`,
+    });
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      value: "top secret",
+    });
+
+    const rotatedValue = encryptPrivateCookie(
+      previousKey.subarray(32, 64),
+      "secret",
+      "top secret",
+    );
+    response = await request("/private/get", {
+      cookie: `secret=${rotatedValue}`,
+    });
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      value: "top secret",
+    });
+    const reissued = response.headers["set-cookie"];
+    assert.ok(Array.isArray(reissued));
+    const newPrivateValue = cookieHeaderValue(reissued[0]);
+    assert.notEqual(newPrivateValue, rotatedValue);
+    assert.equal(
+      decryptPrivateCookie(
+        currentKey.subarray(32, 64),
+        "secret",
+        newPrivateValue,
+      ),
+      "top secret",
+    );
+  });
 });

@@ -52,7 +52,9 @@ compression and bounded request decompression are available through the
 headers. `trustedProxies` honors `Forwarded` and `X-Forwarded-*` only from trusted
 peers and exposes `ctx.clientIp`, `ctx.peerIp`, and `ctx.scheme`. `serveStatic`
 mounts streaming static files with validators, byte ranges, precompressed
-variants, SPA fallback, and optional directory listings.
+variants, SPA fallback, and optional directory listings. The `cookies` option
+enables `ctx.cookieJar` with plain, signed, and AES-GCM private cookies and key
+rotation.
 
 ## TLS and HTTP/2
 

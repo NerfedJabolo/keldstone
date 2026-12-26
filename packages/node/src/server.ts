@@ -92,6 +92,13 @@ import {
   type TrustedProxiesSetting,
 } from "./proxy.js";
 import {
+  appendSetCookieHeaders,
+  CookieJar,
+  resolveCookieManagerOptions,
+  type CookieManagerOptions,
+  type ResolvedCookieManagerOptions,
+} from "./cookies.js";
+import {
   applyCorsHeaders,
   corsPreflightResponse,
   isCorsPreflight,
@@ -151,6 +158,8 @@ export interface ServerOptions {
   securityHeaders?: SecurityHeadersSetting;
   /** Trust peer addresses or CIDRs for `Forwarded`/`X-Forwarded-*` handling. */
   trustedProxies?: TrustedProxiesSetting;
+  /** Enable a request-scoped cookie jar and signed/private cookie keys. */
+  cookies?: CookieManagerOptions;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -232,6 +241,7 @@ interface RequestState {
   scheme: RequestScheme;
   clientIp?: string;
   peerIp?: string;
+  cookieJar?: CookieJar;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -298,6 +308,7 @@ interface RequestMeta {
   scheme?: RequestScheme;
   clientIp?: string;
   peerIp?: string;
+  cookieJar?: CookieJar;
 }
 
 interface NormalizedRequestId {
@@ -333,6 +344,7 @@ export class Server {
     | ResolvedSecurityHeadersOptions
     | undefined;
   readonly #trustedProxies: ResolvedTrustedProxies | undefined;
+  readonly #cookieOptions: ResolvedCookieManagerOptions | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -394,6 +406,10 @@ export class Server {
       options.trustedProxies === false
         ? undefined
         : resolveTrustedProxies(options.trustedProxies);
+    this.#cookieOptions =
+      options.cookies === undefined
+        ? undefined
+        : resolveCookieManagerOptions(options.cookies);
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -1243,6 +1259,16 @@ export class Server {
     request: AdapterRequest,
   ): RequestState {
     const meta = this.#requestMeta.get(response);
+    let cookieJar: CookieJar | undefined;
+    if (this.#cookieOptions !== undefined) {
+      cookieJar = new CookieJar(
+        buildCookies(request),
+        this.#cookieOptions,
+      );
+      if (meta !== undefined) {
+        meta.cookieJar = cookieJar;
+      }
+    }
     return {
       aborted: false,
       finished: false,
@@ -1258,6 +1284,7 @@ export class Server {
       scheme: meta?.scheme ?? this.#directScheme(),
       clientIp: meta?.clientIp,
       peerIp: meta?.peerIp,
+      cookieJar,
     };
   }
 
@@ -1703,6 +1730,13 @@ export class Server {
     varyAccept: boolean,
   ): Promise<void> {
     let final = result;
+    const cookieJar = this.#requestMeta.get(response)?.cookieJar;
+    if (cookieJar !== undefined) {
+      final = appendSetCookieHeaders(
+        final,
+        cookieJar.takeSetCookieHeaders(),
+      );
+    }
     if (this.#cors !== undefined) {
       final = applyCorsHeaders(
         final,
@@ -2534,6 +2568,10 @@ class RequestContext
     return this.#state.peerIp;
   }
 
+  get cookieJar(): CookieJar | undefined {
+    return this.#state.cookieJar;
+  }
+
   get accepted(): Accepted {
     return requestAccepted(this.#state, this.#request);
   }
@@ -2592,6 +2630,10 @@ class MiddlewareRequestContext implements MiddlewareContext {
 
   get peerIp(): string | undefined {
     return this.#state.peerIp;
+  }
+
+  get cookieJar(): CookieJar | undefined {
+    return this.#state.cookieJar;
   }
 
   get accepted(): Accepted {
@@ -2662,6 +2704,10 @@ class RawRequestContext implements RawContext {
 
   get peerIp(): string | undefined {
     return this.#state.peerIp;
+  }
+
+  get cookieJar(): CookieJar | undefined {
+    return this.#state.cookieJar;
   }
 
   get accepted(): Accepted {

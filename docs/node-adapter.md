@@ -91,6 +91,7 @@ Server options:
 | `cors` | off | CORS origins, methods, headers, credentials, and preflight max age. |
 | `securityHeaders` | off | Security response headers; `true` enables secure defaults. |
 | `trustedProxies` | off | Trust peer addresses/CIDRs for `Forwarded` and `X-Forwarded-*`. |
+| `cookies` | off | Enable a request cookie jar plus signed/private cookie keys. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -158,6 +159,8 @@ A handler is a function `(ctx) => result`, or an object with `params`,
   schema is configured;
 - `cookies`: parsed `Cookie` header values, or the validator output when a
   `cookies` schema is configured;
+- `cookieJar`: request-scoped cookie jar when the `cookies` server option is
+  enabled;
 - `files`: multipart file parts keyed by field name; empty for other content
   types;
 - `locals`: a request-scoped `Map` shared with middleware and guards;
@@ -614,6 +617,64 @@ falling back to the direct peer), `ctx.peerIp` (direct peer), and `ctx.scheme`
 (`"http"` or `"https"`). IPv4-mapped IPv6 peer addresses are normalized.
 Malformed forwarding values are ignored.
 
+## Cookies
+
+The `cookies` server option enables a request-scoped `ctx.cookieJar`:
+
+```ts
+import { randomBytes } from "node:crypto";
+import { createServer, text } from "rustify-node";
+
+const key = randomBytes(64);
+const previousKey = randomBytes(64);
+const server = createServer({
+  cookies: {
+    signingKey: key,
+    privateKey: key,
+    previousPrivateKeys: [previousKey],
+  },
+});
+
+server.get("/login", (ctx) => {
+  const jar = ctx.cookieJar;
+  if (jar === undefined) {
+    return text("cookie jar unavailable", { status: 500 });
+  }
+  jar.addSigned("user", "ada", {
+    path: "/",
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+    maxAge: 3600,
+  });
+  jar.addPrivate("token", "secret", { path: "/", httpOnly: true });
+  return text("ok");
+});
+```
+
+`CookieJar` exposes `get`, `getSigned`, `getPrivate`, `add`, `addSigned`,
+`addPrivate`, and `remove`. `get` returns a raw cookie value; `getSigned`
+verifies the signature; `getPrivate` decrypts and reissues a cookie verified
+with a previous private key using the current key. Missing signing/private keys
+throw `CookieJarError` from the corresponding add method and make verification
+return `undefined`. Cookie writes are emitted as `Set-Cookie` headers when the
+final response is written, preserving any `Set-Cookie` headers the handler
+returned. `remove` sends an empty value with `Max-Age=0` and a 1970 expiry using
+the supplied path/domain attributes.
+
+Cookie keys accept strings (UTF-8) or byte arrays. A 32-byte value is used
+directly. Values of at least 64 bytes are treated as Rust cookie-crate keys:
+the first 32 bytes sign and bytes 32–63 encrypt, so the same master key can be
+passed as both `signingKey` and `privateKey`. Signed values use
+`base64(HMAC-SHA256(value)) + value`; private values use
+`base64(nonce || AES-256-GCM(ciphertext, tag))` with the cookie name as
+additional authenticated data, matching the Rust cookie crate wire formats.
+Cookie attributes follow the maintained `cookie` package (`maxAge` in seconds,
+`expires`, `path`, `domain`, `httpOnly`, `secure`, `sameSite`, `partitioned`,
+`priority`).
+
+Raw `ctx.cookies` remains available without enabling the jar.
+
 ## Static files
 
 Mount a static-file service with `serveStatic`:
@@ -778,10 +839,10 @@ These describe `rustify-node` 0.2.0. The
 - Request bodies are buffered by default. Raw routes can opt into streaming
   request bodies; typed routes and multipart forms remain buffered. Streaming
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
-  resolution, buffered response compression, and buffered request decompression
-  are available. Streaming
-  compression, streaming request decompression, response trailers,
-  sessions/CSRF/flash, and WebSockets are still pending.
+  resolution, static files, cookie jars, buffered response compression, and
+  buffered request decompression are available. Streaming compression, streaming
+  request decompression, response trailers, sessions/CSRF/flash, and WebSockets
+  are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

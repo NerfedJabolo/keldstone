@@ -35,6 +35,11 @@ const server = createServer({
     headers: { "x-extra": "yes" },
   },
   trustedProxies: { loopback: true, cidrs: ["10.0.0.0/8"] },
+  cookies: {
+    signingKey: Buffer.alloc(64, 1),
+    privateKey: Buffer.alloc(64, 2),
+    previousPrivateKeys: [Buffer.alloc(64, 3)],
+  },
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {
@@ -79,6 +84,16 @@ server.serveStatic("/assets", {
   precompressed: true,
   directoryListing: true,
   cacheControl: "public, max-age=60",
+});
+server.get("/cookie", (ctx) => {
+  const jar = ctx.cookieJar;
+  if (jar === undefined) {
+    return json({ value: null });
+  }
+  jar.addSigned("signed", "hello", { path: "/", httpOnly: true });
+  jar.addPrivate("private", "secret", { path: "/", httpOnly: true });
+  const value: string | undefined = jar.getSigned("signed");
+  return json({ value: value ?? null });
 });
 server.get("/who", (ctx) => {
   const scheme: "http" | "https" = ctx.scheme;
