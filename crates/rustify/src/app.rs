@@ -37,7 +37,7 @@ use crate::middleware::{
     RequestId, RequestIdConfig, TracingConfig, compress_response,
 };
 #[cfg(feature = "openapi")]
-use crate::openapi::{OpenApi, OpenApiError, OpenApiInfo};
+use crate::openapi::{OpenApi, OpenApiError, OpenApiInfo, OpenApiSecurityRequirement};
 use crate::raw::{RawCtx, RawHandler, RawRequest};
 use crate::response::{
     IntoResponse, handler_timeout as handler_timeout_response, internal_server_error,
@@ -1235,6 +1235,8 @@ impl<'a, S> RouteBuilder<'a, S> {
             layers: Vec::new(),
             include_raw: false,
             operation_id: None,
+            #[cfg(feature = "openapi")]
+            explicit_security: Vec::new(),
         }
     }
 
@@ -1292,6 +1294,8 @@ pub struct TypedRouteBuilder<'a, S, C> {
     layers: Vec<Arc<dyn Layer<C, S>>>,
     include_raw: bool,
     operation_id: Option<String>,
+    #[cfg(feature = "openapi")]
+    explicit_security: Vec<OpenApiSecurityRequirement>,
 }
 
 impl<'a, S, C> TypedRouteBuilder<'a, S, C>
@@ -1379,6 +1383,17 @@ where
         self
     }
 
+    /// Add an explicit OpenAPI security requirement alternative.
+    ///
+    /// When any explicit requirement is present it replaces security inferred
+    /// from canonical auth input extractors for this route. Multiple calls add
+    /// OR alternatives; multiple schemes in one requirement are ANDed.
+    #[cfg(feature = "openapi")]
+    pub fn security(mut self, requirement: OpenApiSecurityRequirement) -> Self {
+        self.explicit_security.push(requirement);
+        self
+    }
+
     /// Validate and register the handler.
     ///
     /// Returns an error if the pattern is invalid, the contract's path fields
@@ -1401,6 +1416,8 @@ where
             layers,
             include_raw,
             operation_id,
+            #[cfg(feature = "openapi")]
+            explicit_security,
         } = self;
 
         let pattern = RoutePattern::parse(&path).map_err(RouteError::Pattern)?;
@@ -1429,6 +1446,8 @@ where
                             tags: tags.clone(),
                             #[cfg(feature = "openapi")]
                             security: C::security_metadata(),
+                            #[cfg(feature = "openapi")]
+                            explicit_security,
                         }),
                         _ => None,
                     }

@@ -4,7 +4,7 @@
 //! schema-bearing route contracts and v2 input metadata used by the client
 //! manifest.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -21,11 +21,12 @@ use crate::manifest::{RouteContract, bound_value};
 use crate::{RawCtx, RawHandler, Response};
 
 /// Information for the OpenAPI `info` object.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpenApiInfo {
     title: String,
     version: String,
     description: Option<String>,
+    security_schemes: Vec<(String, OpenApiSecurityScheme)>,
 }
 
 impl OpenApiInfo {
@@ -35,6 +36,7 @@ impl OpenApiInfo {
             title: title.into(),
             version: version.into(),
             description: None,
+            security_schemes: Vec::new(),
         }
     }
 
@@ -42,6 +44,180 @@ impl OpenApiInfo {
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
+    }
+
+    /// Define one named OpenAPI security scheme.
+    pub fn security_scheme(
+        mut self,
+        name: impl Into<String>,
+        scheme: OpenApiSecurityScheme,
+    ) -> Self {
+        self.security_schemes.push((name.into(), scheme));
+        self
+    }
+}
+
+/// Where an API key is carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenApiApiKeyLocation {
+    /// Request header.
+    Header,
+    /// Query parameter.
+    Query,
+    /// Cookie.
+    Cookie,
+}
+
+/// An OpenAPI security scheme definition.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OpenApiSecurityScheme {
+    /// An HTTP authentication scheme.
+    Http {
+        /// HTTP authentication scheme.
+        scheme: String,
+        /// Optional bearer token format hint.
+        bearer_format: Option<String>,
+    },
+    /// An API key in a header, query, or cookie.
+    ApiKey {
+        /// Parameter name.
+        name: String,
+        /// Parameter location.
+        location: OpenApiApiKeyLocation,
+    },
+    /// OAuth2 flows using the OpenAPI flows object.
+    OAuth2 {
+        /// Raw OpenAPI OAuth2 `flows` object.
+        flows: Value,
+    },
+    /// OpenID Connect discovery URL.
+    OpenIdConnect {
+        /// Discovery document URL.
+        url: String,
+    },
+    /// Escape hatch for an application-provided scheme object.
+    Raw(Value),
+}
+
+impl OpenApiSecurityScheme {
+    /// Bearer token scheme.
+    pub fn bearer() -> Self {
+        Self::Http {
+            scheme: "bearer".to_owned(),
+            bearer_format: None,
+        }
+    }
+
+    /// Basic authentication scheme.
+    pub fn basic() -> Self {
+        Self::Http {
+            scheme: "basic".to_owned(),
+            bearer_format: None,
+        }
+    }
+
+    /// API key scheme.
+    pub fn api_key(name: impl Into<String>, location: OpenApiApiKeyLocation) -> Self {
+        Self::ApiKey {
+            name: name.into(),
+            location,
+        }
+    }
+
+    /// OAuth2 scheme with an OpenAPI `flows` object.
+    pub fn oauth2(flows: Value) -> Self {
+        Self::OAuth2 { flows }
+    }
+
+    /// OpenID Connect scheme.
+    pub fn openid_connect(url: impl Into<String>) -> Self {
+        Self::OpenIdConnect { url: url.into() }
+    }
+
+    /// Raw OpenAPI scheme object.
+    pub fn raw(value: Value) -> Self {
+        Self::Raw(value)
+    }
+
+    fn to_value(&self) -> Value {
+        match self {
+            Self::Http {
+                scheme,
+                bearer_format,
+            } => {
+                let mut object = Map::new();
+                object.insert("type".to_owned(), Value::String("http".to_owned()));
+                object.insert("scheme".to_owned(), Value::String(scheme.clone()));
+                if let Some(format) = bearer_format {
+                    object.insert("bearerFormat".to_owned(), Value::String(format.clone()));
+                }
+                Value::Object(object)
+            }
+            Self::ApiKey { name, location } => json!({
+                "type": "apiKey",
+                "in": match location {
+                    OpenApiApiKeyLocation::Header => "header",
+                    OpenApiApiKeyLocation::Query => "query",
+                    OpenApiApiKeyLocation::Cookie => "cookie",
+                },
+                "name": name,
+            }),
+            Self::OAuth2 { flows } => json!({"type": "oauth2", "flows": flows}),
+            Self::OpenIdConnect { url } => {
+                json!({"type": "openIdConnect", "openIdConnectUrl": url})
+            }
+            Self::Raw(value) => value.clone(),
+        }
+    }
+}
+
+/// One OpenAPI security requirement object.
+///
+/// Schemes inside one requirement are ANDed; separate requirements are ORed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenApiSecurityRequirement {
+    schemes: BTreeMap<String, Vec<String>>,
+}
+
+impl OpenApiSecurityRequirement {
+    /// Create an empty requirement.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Require a scheme with no scopes.
+    pub fn scheme(mut self, name: impl Into<String>) -> Self {
+        self.schemes.entry(name.into()).or_default();
+        self
+    }
+
+    /// Require a scheme with scopes.
+    pub fn scopes<I, S>(mut self, name: impl Into<String>, scopes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.schemes
+            .insert(name.into(), scopes.into_iter().map(Into::into).collect());
+        self
+    }
+
+    fn is_empty(&self) -> bool {
+        self.schemes.is_empty()
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Object(
+            self.schemes
+                .iter()
+                .map(|(name, scopes)| {
+                    (
+                        name.clone(),
+                        Value::Array(scopes.iter().cloned().map(Value::String).collect()),
+                    )
+                })
+                .collect(),
+        )
     }
 }
 
@@ -158,6 +334,12 @@ pub(crate) fn build_openapi(
     contracts: &[RouteContract],
     info: OpenApiInfo,
 ) -> Result<OpenApi, OpenApiError> {
+    let OpenApiInfo {
+        title,
+        version,
+        description,
+        security_schemes: explicit_schemes,
+    } = info;
     let mut ordered: Vec<&RouteContract> = contracts
         .iter()
         .filter(|route| route.method != http::Method::HEAD && route.method != http::Method::OPTIONS)
@@ -172,6 +354,16 @@ pub(crate) fn build_openapi(
     let mut paths = Map::new();
     let mut tags = BTreeSet::new();
     let mut security_schemes = Map::new();
+    for (name, scheme) in explicit_schemes {
+        if security_schemes
+            .insert(name.clone(), scheme.to_value())
+            .is_some()
+        {
+            return Err(OpenApiError::new(format!(
+                "duplicate OpenAPI security scheme `{name}`"
+            )));
+        }
+    }
     let mut registry = SchemaRegistry::new();
 
     for route in ordered {
@@ -200,14 +392,43 @@ pub(crate) fn build_openapi(
                 Value::Array(route.tags.iter().cloned().map(Value::String).collect()),
             );
         }
-        if !route.security.is_empty() {
+        if !route.explicit_security.is_empty() {
+            let mut requirements = Vec::new();
+            for requirement in &route.explicit_security {
+                if requirement.is_empty() {
+                    return Err(OpenApiError::new(format!(
+                        "{} {}: explicit security requirement must name at least one scheme",
+                        route.method, route.path
+                    )));
+                }
+                for name in requirement.schemes.keys() {
+                    if !security_schemes.contains_key(name) {
+                        return Err(OpenApiError::new(format!(
+                            "{} {}: unknown security scheme `{name}`; define it with OpenApiInfo::security_scheme",
+                            route.method, route.path
+                        )));
+                    }
+                }
+                requirements.push(requirement.to_value());
+            }
+            operation.insert("security".to_owned(), Value::Array(requirements));
+        } else if !route.security.is_empty() {
             let mut required = Vec::new();
             let mut optional = Vec::new();
             for security in &route.security {
                 let Some((name, definition)) = security_scheme(security) else {
                     continue;
                 };
-                security_schemes.entry(name.clone()).or_insert(definition);
+                if let Some(existing) = security_schemes.get(&name) {
+                    if existing != &definition {
+                        return Err(OpenApiError::new(format!(
+                            "{} {}: inferred security scheme `{name}` conflicts with the explicit definition",
+                            route.method, route.path
+                        )));
+                    }
+                } else {
+                    security_schemes.insert(name.clone(), definition);
+                }
                 if security.optional {
                     optional.push(name);
                 } else {
@@ -307,9 +528,9 @@ pub(crate) fn build_openapi(
     let mut root = Map::new();
     root.insert("openapi".to_owned(), Value::String("3.1.0".to_owned()));
     let mut info_object = Map::new();
-    info_object.insert("title".to_owned(), Value::String(info.title));
-    info_object.insert("version".to_owned(), Value::String(info.version));
-    if let Some(description) = info.description {
+    info_object.insert("title".to_owned(), Value::String(title));
+    info_object.insert("version".to_owned(), Value::String(version));
+    if let Some(description) = description {
         info_object.insert("description".to_owned(), Value::String(description));
     }
     root.insert("info".to_owned(), Value::Object(info_object));

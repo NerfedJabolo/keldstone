@@ -167,7 +167,10 @@ pub use multipart::{
     MultipartError, MultipartField, MultipartForm, MultipartLimits, Upload, UploadData,
 };
 #[cfg(feature = "openapi")]
-pub use openapi::{OpenApi, OpenApiDocs, OpenApiError, OpenApiInfo};
+pub use openapi::{
+    OpenApi, OpenApiApiKeyLocation, OpenApiDocs, OpenApiError, OpenApiInfo,
+    OpenApiSecurityRequirement, OpenApiSecurityScheme,
+};
 #[cfg(feature = "rate-limit")]
 pub use rate_limit::{
     RateLimit, RateLimitAlgorithm, RateLimitDecision, RateLimitStore, RateLimitStoreError,
