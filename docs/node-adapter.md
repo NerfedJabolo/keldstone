@@ -205,6 +205,13 @@ TypeScript; malformed JSON produces a 400 Problem Details response with pointer
 uses pointer `#/body` and code `invalid_body`. XML DTD and entity declarations
 are rejected without entity expansion. Repeated form fields become arrays.
 
+Standard Schema issues are normalized: absent path/query/header/cookie values
+use `missing`; repeated scalar query/header/cookie values use `duplicate`;
+missing nested body properties use `invalid_value`; other validator failures use
+`invalid`. Parse failures keep `invalid_encoding`, `invalid_json`, and
+`invalid_body`. Path and query/body/form decoding issues retain their specific
+pointers.
+
 `headers`, `cookies`, and `signal` are materialized lazily. A handler that does
 not read them does not pay for building them. Middleware always receives raw
 headers and cookies; when a route has a `headers` or `cookies` schema, the
@@ -1649,7 +1656,8 @@ These describe `rustify-node` 0.2.0. The
   `createSniCallback` or the addon `sni` option.
 - Node routes export explicit contract manifests that generated clients can
   consume; routes without `contract` metadata are not inferred automatically.
-- Validator-specific issue codes and formats are not reinterpreted; all
-  validation issues use the code `invalid`, with messages and pointers kept.
+- Validator-specific issue codes and formats are normalized to `missing`,
+  `duplicate`, `invalid`, `invalid_value`, `invalid_encoding`, `invalid_json`,
+  or `invalid_body`, with messages and pointers kept.
 - The experimental N-API bridge in `crates/rustify-node` is not a supported
   shipping surface.

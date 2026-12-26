@@ -64,7 +64,7 @@ export async function validateRouteInputs(
       for (const issue of result.issues) {
         issues.push({
           pointer: pointerFor(part, issue.path),
-          code: "invalid",
+          code: issueCodeFor(part, issue.path, values[part]),
           message: issue.message,
         });
       }
@@ -76,22 +76,73 @@ export async function validateRouteInputs(
   return { values, issues };
 }
 
+function pathKeysFor(
+  path: StandardSchemaV1.Issue["path"],
+): PropertyKey[] {
+  if (path === undefined) {
+    return [];
+  }
+  return path.map((segment) =>
+    typeof segment === "object" &&
+    segment !== null &&
+    "key" in segment
+      ? segment.key
+      : (segment as PropertyKey),
+  );
+}
+
 function pointerFor(
   part: InputPart,
   path: StandardSchemaV1.Issue["path"],
 ): string {
   let pointer = `#/${part}`;
-  if (path === undefined) {
-    return pointer;
-  }
-  for (const segment of path) {
-    const key =
-      typeof segment === "object" &&
-      segment !== null &&
-      "key" in segment
-        ? segment.key
-        : segment;
+  for (const key of pathKeysFor(path)) {
     pointer += `/${String(key).replaceAll("~", "~0").replaceAll("/", "~1")}`;
   }
   return pointer;
+}
+
+function valueAtPath(
+  value: unknown,
+  keys: readonly PropertyKey[],
+): { found: boolean; value: unknown } {
+  let current = value;
+  for (const key of keys) {
+    if (Array.isArray(current)) {
+      const index = Number(key);
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) {
+        return { found: false, value: undefined };
+      }
+      current = current[index];
+      continue;
+    }
+    if (
+      typeof current !== "object" ||
+      current === null ||
+      !(key in current)
+    ) {
+      return { found: false, value: undefined };
+    }
+    current = (current as Record<PropertyKey, unknown>)[key];
+  }
+  return { found: true, value: current };
+}
+
+function issueCodeFor(
+  part: InputPart,
+  path: StandardSchemaV1.Issue["path"],
+  rawValue: unknown,
+): string {
+  const keys = pathKeysFor(path);
+  const { found, value } = valueAtPath(rawValue, keys);
+  if (!found || value === undefined) {
+    if (part === "body" && keys.length > 0) {
+      return "invalid_value";
+    }
+    return "missing";
+  }
+  if (part !== "body" && Array.isArray(value)) {
+    return "duplicate";
+  }
+  return "invalid";
 }

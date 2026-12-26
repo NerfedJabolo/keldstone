@@ -221,7 +221,7 @@ row lands in the first commit of that release.
 | Params/query/body Standard Schema validation | Yes | — | Both |
 | Header/cookie input schemas | Yes | 0.3 | Both |
 | Constraint metadata for contract emission | Yes (explicit route contract constraints) | 0.4 | Both |
-| Normalized validation issue codes | Partial | 0.4 | Both |
+| Normalized validation issue codes | Yes (missing, duplicate, invalid, invalid_value, invalid_encoding, invalid_json, invalid_body) | 0.4 | Both |
 | Configurable server/route body limits | Yes | 0.3 | Both |
 | Streaming request bodies | Yes (raw routes; typed/multipart remain buffered) | 0.3 | Both |
 | Request trailers | Partial (buffered HTTP/1.1 and HTTP/2 request trailers in Node-native and native bridge; streaming request and HTTP/3 coverage pending) | 0.5 | Both |

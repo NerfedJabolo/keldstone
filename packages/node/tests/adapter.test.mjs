@@ -3913,6 +3913,75 @@ test("route body limits override the server-wide limit", { timeout: 15_000 }, as
   });
 });
 
+
+test("validation issues expose missing, duplicate, and body invalid_value codes", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.get("/query", {
+    query: z.object({ page: z.coerce.number() }),
+    handler: (ctx) => json({ page: ctx.query.page }),
+  });
+  server.post("/body", {
+    body: z.object({ name: z.string() }),
+    handler: (ctx) => json({ name: ctx.body.name }),
+  });
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/query`);
+    assert.equal(response.status, 400);
+    let problem = await response.json();
+    assert.equal(problem.errors[0].pointer, "#/query/page");
+    assert.equal(problem.errors[0].code, "missing");
+
+    response = await fetch(`${base}/query?page=1&page=2`);
+    assert.equal(response.status, 400);
+    problem = await response.json();
+    assert.equal(problem.errors[0].pointer, "#/query/page");
+    assert.equal(problem.errors[0].code, "duplicate");
+
+    response = await fetch(`${base}/query?page=abc`);
+    assert.equal(response.status, 400);
+    problem = await response.json();
+    assert.equal(problem.errors[0].pointer, "#/query/page");
+    assert.equal(problem.errors[0].code, "invalid");
+
+    response = await fetch(`${base}/body`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+    assert.equal(response.status, 400);
+    problem = await response.json();
+    assert.equal(problem.errors[0].pointer, "#/body");
+    assert.equal(problem.errors[0].code, "missing");
+
+    response = await fetch(`${base}/body`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(response.status, 400);
+    problem = await response.json();
+    assert.equal(problem.errors[0].pointer, "#/body/name");
+    assert.equal(problem.errors[0].code, "invalid_value");
+
+    response = await fetch(`${base}/body`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"name":1}',
+    });
+    assert.equal(response.status, 400);
+    problem = await response.json();
+    assert.equal(problem.errors[0].pointer, "#/body/name");
+    assert.equal(problem.errors[0].code, "invalid");
+
+    response = await fetch(`${base}/body`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"name":"Ada"}',
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { name: "Ada" });
+  });
+});
+
 test("cooperative cancellation tokens observe timeouts and disconnects", { timeout: 15_000 }, async () => {
   let timedOut = false;
   const timeoutServer = createServer({
