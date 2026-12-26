@@ -40,7 +40,8 @@ form bodies and expose parsed request cookies as `ctx.cookies`; raw routes keep
 the original body bytes. Standard Schema validators can also validate `headers`
 and `cookies`, with validated values replacing the handler's context properties.
 Multipart text fields become `ctx.body` and file parts are exposed as
-`UploadedFile` values in `ctx.files`, with configurable size limits and spooling.
+`UploadedFile` values in `ctx.files`, with streamed parsing, configurable size
+limits, and incremental spooling.
 Raw routes can opt into `ctx.bodyStream` with server and route
 `streamRequestBodies: true`; typed routes remain buffered. `stream(asyncIterable)`
 returns a backpressured streaming response over HTTP/1.1 and HTTP/2; `sse(events)`

@@ -489,9 +489,11 @@ memory threshold stay in memory; larger files are spooled to a request-scoped
 temporary directory. `path` is valid while the handler is running and the
 directory is removed after the response is finalized. Multipart limits default
 to the server body limit for total/part bytes, 1 MiB for fields, 64 parts, and
-256 KiB for the memory threshold. The request body is still buffered up to
-`bodyLimitBytes` before multipart parsing; true streaming uploads remain on the
-[parity roadmap](node-parity-roadmap.md).
+256 KiB for the memory threshold. For uncompressed requests that middleware has not already read, multipart
+bodies are consumed incrementally through Busboy and file parts spill to disk
+as soon as they cross the memory threshold. Requests that use request
+decompression or were already buffered by middleware still fall back to
+buffered multipart parsing.
 
 ## Responses and errors
 

@@ -197,6 +197,7 @@ import {
 import {
   MultipartError,
   parseMultipart,
+  parseMultipartStream,
   resolveMultipartLimits,
   type MultipartLimits,
   type RawMultipartFiles,
@@ -2802,7 +2803,20 @@ export class Server {
 
     let bodyBuffer: Buffer | undefined;
     let bodyStream: RequestBody | undefined;
+    let body: unknown;
+    let files: RawMultipartFiles = EMPTY_FILES;
     const bodyLimitBytes = route.bodyLimitBytes ?? this.#bodyLimitBytes;
+    const contentTypeHeader = request.headers["content-type"];
+    const requestContentType = Array.isArray(contentTypeHeader)
+      ? contentTypeHeader[0]
+      : contentTypeHeader;
+    const streamMultipart =
+      !route.raw &&
+      !streamRaw &&
+      !state.bodyRead &&
+      requestEncoding === undefined &&
+      isMultipartFormData(requestContentType) &&
+      requestHasBody(request);
     if (streamRaw) {
       if (state.bodyRead) {
         if (state.bufferedBody !== undefined) {
@@ -2822,7 +2836,7 @@ export class Server {
       }
     } else if (state.bodyRead) {
       bodyBuffer = state.bufferedBody;
-    } else if (requestHasBody(request)) {
+    } else if (!streamMultipart && requestHasBody(request)) {
       try {
         bodyBuffer = await readRequestBody(request, bodyLimitBytes);
       } catch (error) {
@@ -2865,6 +2879,36 @@ export class Server {
     if (state.finished) {
       return undefined;
     }
+    if (streamMultipart) {
+      try {
+        const parsed = await parseMultipartStream(
+          request as unknown as AsyncIterable<Buffer>,
+          requestContentType ?? "",
+          this.#multipartLimits,
+          Math.min(this.#multipartLimits.maxTotalBytes, bodyLimitBytes),
+        );
+        if (state.finished) {
+          if (parsed.tempDirectory !== undefined) {
+            await removeTempDirectory(parsed.tempDirectory);
+          }
+          return undefined;
+        }
+        if (parsed.tempDirectory !== undefined) {
+          state.tempDirectories.push(parsed.tempDirectory);
+        }
+        body = parsed.fields;
+        files = parsed.files;
+      } catch (error) {
+        if (error instanceof MultipartError) {
+          this.#discardBody(request);
+          return problem(error.status, error.title, error.message);
+        }
+        throw error;
+      }
+    }
+    if (state.finished) {
+      return undefined;
+    }
     if (route.raw) {
       try {
         return await this.#callRawHandler(
@@ -2884,18 +2928,12 @@ export class Server {
         this.#discardBody(request);
       }
     }
-    let body: unknown;
-    let files: RawMultipartFiles = EMPTY_FILES;
     if (bodyBuffer !== undefined) {
-      const contentTypeHeader = request.headers["content-type"];
-      const contentType = Array.isArray(contentTypeHeader)
-        ? contentTypeHeader[0]
-        : contentTypeHeader;
-      if (isMultipartFormData(contentType)) {
+      if (isMultipartFormData(requestContentType)) {
         try {
           const parsed = await parseMultipart(
             bodyBuffer,
-            contentType ?? "",
+            requestContentType ?? "",
             this.#multipartLimits,
           );
           if (state.finished) {
@@ -2917,7 +2955,7 @@ export class Server {
           throw error;
         }
       } else {
-        const parsedBody = parseBody(bodyBuffer, contentType);
+        const parsedBody = parseBody(bodyBuffer, requestContentType);
         if (parsedBody.error !== undefined) {
           return parsedBody.error;
         }

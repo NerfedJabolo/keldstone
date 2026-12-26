@@ -5811,3 +5811,68 @@ test("structured XML, YAML, and MessagePack bodies round-trip", { timeout: 15_00
     assert.equal(problem.errors[0].code, "invalid_body");
   });
 });
+
+test("multipart uploads stream with chunked transfer encoding and incremental spooling", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    multipartLimits: { memoryThresholdBytes: 4 },
+  });
+  server.post("/upload", {
+    body: z.object({ note: z.string() }),
+    handler: async (ctx) => {
+      const entry = ctx.files.file;
+      if (entry === undefined || Array.isArray(entry)) {
+        throw new HttpError(400, "Bad Request", "one file is required");
+      }
+      const contents = await entry.readAll();
+      return json({
+        note: ctx.body.note,
+        size: entry.size,
+        spilled: entry.spilled,
+        contents: contents.toString("utf8"),
+      });
+    },
+  });
+  await withServer(server, async (base) => {
+    const { hostname, port } = new URL(base);
+    const boundary = "----rustify-streaming-multipart";
+    const response = await new Promise((resolve, reject) => {
+      const request = http.request(
+        {
+          host: hostname,
+          port: Number(port),
+          path: "/upload",
+          method: "POST",
+          headers: {
+            "content-type": `multipart/form-data; boundary=${boundary}`,
+          },
+        },
+        (incoming) => {
+          const chunks = [];
+          incoming.on("data", (chunk) => chunks.push(chunk));
+          incoming.on("end", () => {
+            resolve({
+              status: incoming.statusCode,
+              body: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      );
+      request.on("error", reject);
+      request.write(
+        `--${boundary}\r\nContent-Disposition: form-data; name="note"\r\n\r\nchunked\r\n`,
+      );
+      request.write(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="x.txt"\r\nContent-Type: text/plain\r\n\r\n`,
+      );
+      request.write("a".repeat(20));
+      request.end(`\r\n--${boundary}--\r\n`);
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body), {
+      note: "chunked",
+      size: 20,
+      spilled: true,
+      contents: "a".repeat(20),
+    });
+  });
+});
