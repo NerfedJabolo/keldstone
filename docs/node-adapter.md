@@ -83,12 +83,14 @@ Server options:
 | `requestTimeoutMs` | 30,000 | Deadline for a matched request; the server answers 504 and aborts `ctx.signal`. |
 | `maxInFlight` | 1,024 | Maximum matched requests being handled concurrently; excess requests receive 503. |
 | `onError` | none | Receives unexpected handler/validation failures. Responses stay sanitized. |
+| `bodyLimitBytes` | 16 MiB | Maximum buffered request-body size. |
+| `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
 
-Request bodies are buffered up to 16 MiB; a larger request receives 413
-Problem Details. The limit applies to both `Content-Length` and chunked
-bodies.
+Request bodies are buffered up to `bodyLimitBytes` (16 MiB by default); a
+larger request receives 413 Problem Details. The limit applies to both
+`Content-Length` and chunked bodies.
 
 ## TLS and HTTP/2
 
@@ -144,6 +146,8 @@ A handler is a function `(ctx) => result`, or an object with `params`,
   otherwise a `Buffer`; an empty body is `undefined`;
 - `headers`: lower-case request headers built from Node's raw header pairs;
   repeated fields become arrays;
+- `locals`: a request-scoped `Map` shared with middleware and guards;
+- `requestId`: the resolved request id when `requestId` is enabled;
 - `signal`: an `AbortSignal` created lazily when first accessed.
 
 Path and query decoding uses the same percent-decoding and form-query rules as
@@ -154,6 +158,71 @@ and code `invalid_json`.
 
 `headers` and `signal` are materialized lazily. A handler that does not read
 them does not pay for building them.
+
+### Route groups, middleware, guards, and locals
+
+Application middleware runs in registration order around matched and unmatched
+requests. Group middleware applies to routes registered after the group's `use`
+call and wraps route-level middleware; guards run after input validation and
+before the handler. All middleware, guards, and handlers share `ctx.locals`.
+
+```ts
+import {
+  createServer,
+  HttpError,
+  json,
+  withHeaders,
+} from "rustify-node";
+
+const server = createServer({
+  requestId: { header: "x-request-id", trustIncoming: true },
+});
+
+server.use(async (ctx, next) => {
+  ctx.locals.set("started", true);
+  return withHeaders(await next(), { "x-frame-options": "DENY" });
+});
+
+server.group("/api", (api) => {
+  api.use(async (_ctx, next) => next());
+  api.get("/users/{id}", {
+    guards: [
+      (ctx) => {
+        if (ctx.params.id === "blocked") {
+          throw new HttpError(403, "Forbidden");
+        }
+      },
+    ],
+    handler: (ctx) =>
+      json({
+        id: ctx.params.id,
+        requestId: ctx.requestId,
+        started: ctx.locals.get("started"),
+      }),
+  });
+});
+```
+
+Middleware is raw request middleware: its context exposes `method`, `path`,
+`headers`, `locals`, `requestId`, and `signal`. Call `await next()` for the
+downstream response or return a response directly to short-circuit. `withHeaders`
+returns a copy of a response with additional headers. A thrown `HttpError`
+becomes a Problem Details response.
+
+`requestId` accepts `true` for generated ids on `x-request-id`, or options:
+
+```ts
+createServer({
+  requestId: {
+    header: "x-request-id",
+    trustIncoming: true,
+    generate: () => crypto.randomUUID(),
+  },
+});
+```
+
+Client-supplied values are ignored unless `trustIncoming` is true. The id is
+available as `ctx.requestId` and is added to every response.
 
 ### Standard Schema validation
 

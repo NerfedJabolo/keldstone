@@ -2,6 +2,9 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 
 import type { RouteResponse } from "./response.js";
 
+/** Request-scoped values shared by middleware, guards, and handlers. */
+export type RequestLocals = Map<unknown, unknown>;
+
 /** Raw path parameters keyed by contract parameter name. */
 export type RawParams = Record<string, string>;
 
@@ -33,6 +36,10 @@ export interface RouteContext<Params = RawParams, Query = RawQuery, Body = unkno
   readonly query: Query;
   readonly body: Body;
   readonly headers: IncomingHeaders;
+  /** Request-scoped values shared by middleware, guards, and the handler. */
+  readonly locals: RequestLocals;
+  /** The resolved request id when request-id generation is enabled. */
+  readonly requestId?: string;
   /**
    * Aborts when the request's server-side deadline expires. The controller is
    * created lazily on first access.
@@ -42,6 +49,39 @@ export interface RouteContext<Params = RawParams, Query = RawQuery, Body = unkno
 
 /** A handler without Standard Schema validators. */
 export type Handler = (context: RouteContext) => HandlerResult;
+
+/** Context available to raw request middleware. */
+export interface MiddlewareContext {
+  readonly method: string;
+  readonly path: string;
+  readonly headers: IncomingHeaders;
+  /** Request-scoped values shared with downstream middleware and handlers. */
+  readonly locals: RequestLocals;
+  /** The resolved request id when request-id generation is enabled. */
+  readonly requestId?: string;
+  /** Aborts when the request deadline expires or the connection closes. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * Application, group, or route middleware.
+ *
+ * Middleware wraps the downstream pipeline by calling `next()` and returning
+ * its result, or short-circuits by returning a response itself.
+ */
+export type Middleware = (
+  context: MiddlewareContext,
+  next: () => Promise<RouteResponse>,
+) => HandlerResult | Promise<HandlerResult>;
+
+/**
+ * A typed guard that runs after input validation and before a route handler.
+ *
+ * Throw `HttpError` (or another error) to reject the request.
+ */
+export type RouteGuard<Params = unknown, Query = unknown, Body = unknown> = (
+  context: RouteContext<Params, Query, Body>,
+) => void | Promise<void>;
 
 /** Infer a Standard Schema output type, or use a raw fallback. */
 export type InferSchema<Schema, Fallback> =
@@ -59,6 +99,14 @@ export interface RouteOptions<
   query?: QuerySchema;
   /** Validator for the parsed JSON body or raw non-JSON body. */
   body?: BodySchema;
+  /** Route-level middleware, applied after group middleware and before handlers. */
+  middleware?: readonly Middleware[];
+  /** Guards run after validation and before the handler in registration order. */
+  guards?: readonly RouteGuard<
+    InferSchema<ParamsSchema, RawParams>,
+    InferSchema<QuerySchema, RawQuery>,
+    InferSchema<BodySchema, unknown>
+  >[];
   /** Handler invoked after validation. */
   handler: (
     context: RouteContext<

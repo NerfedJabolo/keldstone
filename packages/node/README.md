@@ -18,8 +18,16 @@ console.log(`listening on ${info.address}`);
 
 Routes use Rustify patterns (`{id}` and trailing `{*path}`), not Express
 `:`-style parameters. The route table freezes once `listen()` starts. Request
-bodies are buffered (16 MiB limit); handlers receive a typed context with lazy
-`headers` and `signal` properties. Handlers may be synchronous or asynchronous.
+bodies are buffered (16 MiB limit by default, configurable with
+`bodyLimitBytes`); handlers receive a typed context with lazy `headers` and
+`signal` properties. Handlers may be synchronous or asynchronous.
+
+Route groups and ordered application/group/route middleware are available
+through `server.group()` and `server.use()`/`group.use()`. Middleware, guards,
+and handlers share `ctx.locals`; guards run after validation. `withHeaders()`
+adds headers to a returned response, and `requestId` accepts or generates a
+request id exposed as `ctx.requestId`. See the
+[Node adapter guide](../../docs/node-adapter.md#route-groups-middleware-guards-and-locals).
 
 ## TLS and HTTP/2
 

@@ -1,4 +1,5 @@
 import { Buffer, isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import {
   createServer as createHttpServer,
@@ -22,6 +23,7 @@ import {
   isPromiseLike,
   problem,
   problemWithHeaders,
+  RESERVED_RESPONSE_HEADERS,
   responseParts,
   toRouteResponse,
   validationProblem,
@@ -45,7 +47,11 @@ import type {
   Handler,
   HandlerResult,
   IncomingHeaders,
+  Middleware,
+  MiddlewareContext,
+  RequestLocals,
   RouteContext,
+  RouteGuard,
   RouteOptions,
 } from "./types.js";
 import {
@@ -62,6 +68,15 @@ export interface ServerOptions {
   maxInFlight?: number;
   /** Called for unexpected handler and validation failures. */
   onError?: (error: unknown) => void;
+  /** Maximum buffered request-body size in bytes. Defaults to 16 MiB. */
+  bodyLimitBytes?: number;
+  /**
+   * Generate or accept a request id and add it to responses.
+   *
+   * The default header is `x-request-id`. Client values are ignored unless
+   * `trustIncoming` is enabled.
+   */
+  requestId?: boolean | RequestIdOptions;
   /**
    * TLS listener options. Enables HTTPS. With `http2: true` it enables secure
    * HTTP/2 with an HTTP/1.1 ALPN fallback.
@@ -76,6 +91,16 @@ export interface ServerOptions {
 
 /** TLS options passed to `node:https` or `node:http2`. */
 export type HttpsOptions = HttpsServerOptions;
+
+/** Configuration for generated request ids. */
+export interface RequestIdOptions {
+  /** Header to read or write. Defaults to `x-request-id`. */
+  header?: string;
+  /** Accept an incoming header value instead of always generating one. */
+  trustIncoming?: boolean;
+  /** Id generator. Defaults to `crypto.randomUUID()`. */
+  generate?: () => string;
+}
 
 /** Options for `Server.listen()`. */
 export interface ListenOptions {
@@ -100,6 +125,8 @@ interface InternalRoute extends SchemaSet {
   paramNames: string[];
   handler: InternalHandler;
   hasSchemas: boolean;
+  middleware: readonly Middleware[];
+  guards: readonly RouteGuard[];
 }
 
 interface RequestState {
@@ -109,6 +136,8 @@ interface RequestState {
   method: string;
   response: AdapterResponse;
   deadline: number;
+  locals: RequestLocals;
+  requestId?: string;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -162,9 +191,21 @@ interface ParsedBody {
   error?: RouteResponse;
 }
 
+interface RequestMeta {
+  requestId?: string;
+}
+
+interface NormalizedRequestId {
+  header: string;
+  trustIncoming: boolean;
+  generate: () => string;
+}
+
 const METHOD_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
 const EMPTY_HEADERS: IncomingHeaders = Object.freeze({});
-const BODY_LIMIT_BYTES = 16 * 1024 * 1024;
+const DEFAULT_BODY_LIMIT_BYTES = 16 * 1024 * 1024;
+const DEFAULT_REQUEST_ID_HEADER = "x-request-id";
 
 /**
  * A TypeScript-only Rustify server. Routes are registered before `listen()`;
@@ -174,9 +215,13 @@ export class Server {
   readonly #requestTimeoutMs: number;
   readonly #maxInFlight: number;
   readonly #onError: ((error: unknown) => void) | undefined;
+  readonly #bodyLimitBytes: number;
+  readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
+  readonly #middleware: Middleware[] = [];
   readonly #routes: InternalRoute[] = [];
+  readonly #requestMeta = new WeakMap<AdapterResponse, RequestMeta>();
   #listening = false;
   #frozen = false;
   #httpServer: AdapterServer | undefined;
@@ -193,6 +238,8 @@ export class Server {
     }
     this.#requestTimeoutMs = normalizeTimeout(options.requestTimeoutMs);
     this.#maxInFlight = normalizeLimit(options.maxInFlight);
+    this.#bodyLimitBytes = normalizeBodyLimit(options.bodyLimitBytes);
+    this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
     }
@@ -322,6 +369,41 @@ export class Server {
       throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
     }
     return this.#register(method.toUpperCase(), path, target);
+  }
+
+  /**
+   * Add application middleware. Application middleware runs for matched and
+   * unmatched requests in registration order and wraps group/route middleware.
+   */
+  use(middleware: Middleware): this {
+    if (this.#frozen) {
+      throw new Error("middleware cannot be registered after listen()");
+    }
+    if (typeof middleware !== "function") {
+      throw new TypeError("middleware must be a function");
+    }
+    this.#middleware.push(middleware);
+    return this;
+  }
+
+  /** Register routes behind a shared path prefix and middleware chain. */
+  group(prefix: string, configure: (group: RouteGroup) => void): this {
+    if (this.#frozen) {
+      throw new Error("groups cannot be registered after listen()");
+    }
+    if (typeof configure !== "function") {
+      throw new TypeError("group configure callback must be a function");
+    }
+    const group = new RouteGroup(
+      (method, path, target, middleware) => {
+        this.#register(method, path, target, middleware);
+      },
+      validateGroupPrefix(prefix),
+      [],
+      () => this.#assertOpen(),
+    );
+    configure(group);
+    return this;
   }
 
   /**
@@ -502,7 +584,18 @@ export class Server {
     return this.#closing;
   }
 
-  #register(method: string, path: string, target: unknown): this {
+  #assertOpen(): void {
+    if (this.#frozen) {
+      throw new Error("the route table is frozen after listen()");
+    }
+  }
+
+  #register(
+    method: string,
+    path: string,
+    target: unknown,
+    groupMiddleware: readonly Middleware[] = [],
+  ): this {
     if (this.#frozen) {
       throw new Error("the route table is frozen after listen()");
     }
@@ -517,6 +610,8 @@ export class Server {
     let paramsSchema: StandardSchemaV1 | undefined;
     let querySchema: StandardSchemaV1 | undefined;
     let bodySchema: StandardSchemaV1 | undefined;
+    let routeMiddleware: readonly Middleware[] = [];
+    let guards: readonly RouteGuard[] = [];
 
     if (typeof target === "function") {
       handler = target as InternalHandler;
@@ -530,10 +625,18 @@ export class Server {
         params?: unknown;
         query?: unknown;
         body?: unknown;
+        middleware?: unknown;
+        guards?: unknown;
       };
       paramsSchema = schemaOrUndefined(options.params, "params", method, path);
       querySchema = schemaOrUndefined(options.query, "query", method, path);
       bodySchema = schemaOrUndefined(options.body, "body", method, path);
+      routeMiddleware = middlewareList(
+        options.middleware,
+        method,
+        path,
+      );
+      guards = guardList(options.guards, method, path);
       handler = options.handler;
     } else {
       throw new TypeError(
@@ -553,12 +656,16 @@ export class Server {
         paramsSchema !== undefined ||
         querySchema !== undefined ||
         bodySchema !== undefined,
+      middleware: [...groupMiddleware, ...routeMiddleware],
+      guards,
     });
     return this;
   }
 
   #handleRequest(request: AdapterRequest, response: AdapterResponse): void {
     try {
+      const requestId = this.#resolveRequestId(request);
+      this.#requestMeta.set(response, { requestId });
       this.#routeRequest(request, response);
     } catch (error) {
       request.on("error", () => {});
@@ -581,17 +688,20 @@ export class Server {
       return;
     }
     if (target.asterisk) {
-      this.#discardBody(request);
       if (method === "OPTIONS") {
-        this.#writeResponse(
+        this.#respondImmediate(
+          request,
           response,
           method,
+          "*",
           empty(204, { allow: this.#allowedMethods.join(", ") }),
         );
       } else {
-        this.#writeResponse(
+        this.#respondImmediate(
+          request,
           response,
           method,
+          "*",
           validationProblem([
             {
               pointer: "#/path",
@@ -606,25 +716,32 @@ export class Server {
 
     const router = this.#router;
     if (router === undefined) {
-      this.#discardBody(request);
-      this.#writeResponse(
+      this.#respondImmediate(
+        request,
         response,
         method,
+        target.path,
         problem(500, "Internal Server Error"),
       );
       return;
     }
     const match = router.match(method, target.path);
     if (match.kind === "not-found") {
-      this.#discardBody(request);
-      this.#writeResponse(response, method, problem(404, "Not Found"));
+      this.#respondImmediate(
+        request,
+        response,
+        method,
+        target.path,
+        problem(404, "Not Found"),
+      );
       return;
     }
     if (match.kind === "method-not-allowed") {
-      this.#discardBody(request);
-      this.#writeResponse(
+      this.#respondImmediate(
+        request,
         response,
         method,
+        target.path,
         problemWithHeaders(
           405,
           "Method Not Allowed",
@@ -635,10 +752,11 @@ export class Server {
       return;
     }
     if (match.kind === "options") {
-      this.#discardBody(request);
-      this.#writeResponse(
+      this.#respondImmediate(
+        request,
         response,
         method,
+        target.path,
         empty(204, { Allow: match.allowed.join(", ") }),
       );
       return;
@@ -646,10 +764,11 @@ export class Server {
 
     const route = this.#routes[match.endpoint];
     if (route === undefined) {
-      this.#discardBody(request);
-      this.#writeResponse(
+      this.#respondImmediate(
+        request,
         response,
         method,
+        target.path,
         problem(500, "Internal Server Error"),
       );
       return;
@@ -668,7 +787,42 @@ export class Server {
       return;
     }
 
-    if (!route.hasSchemas && !requestHasBody(request)) {
+    const hasMiddleware =
+      this.#middleware.length > 0 || route.middleware.length > 0;
+    if (hasMiddleware) {
+      this.#startPipeline(
+        request,
+        response,
+        method,
+        target.path,
+        [
+          ...this.#middleware,
+          ...route.middleware,
+        ],
+        async (state) => {
+          try {
+            const result = await this.#processFound(
+              request,
+              route,
+              target.path,
+              target.query,
+              match.captures,
+              state,
+            );
+            return result ?? empty(204);
+          } catch (error) {
+            if (request.aborted || response.destroyed) {
+              throw error;
+            }
+            return this.#handleError(error);
+          }
+        },
+      );
+    } else if (
+      route.guards.length === 0 &&
+      !route.hasSchemas &&
+      !requestHasBody(request)
+    ) {
       this.#startBodylessRequest(
         request,
         response,
@@ -691,6 +845,95 @@ export class Server {
     }
   }
 
+  #newState(method: string, response: AdapterResponse): RequestState {
+    return {
+      aborted: false,
+      finished: false,
+      method,
+      response,
+      deadline: performance.now() + this.#requestTimeoutMs,
+      locals: new Map(),
+      requestId: this.#requestMeta.get(response)?.requestId,
+    };
+  }
+
+  #respondImmediate(
+    request: AdapterRequest,
+    response: AdapterResponse,
+    method: string,
+    path: string,
+    result: RouteResponse,
+  ): void {
+    if (this.#middleware.length === 0) {
+      this.#discardBody(request);
+      this.#writeResponse(response, method, result);
+      return;
+    }
+    if (this.#inFlight >= this.#maxInFlight) {
+      this.#discardBody(request);
+      this.#writeResponse(
+        response,
+        method,
+        problem(
+          503,
+          "Service Unavailable",
+          "the Node handler queue is saturated",
+        ),
+      );
+      return;
+    }
+    this.#startPipeline(
+      request,
+      response,
+      method,
+      path,
+      [...this.#middleware],
+      async () => result,
+    );
+  }
+
+  #startPipeline(
+    request: AdapterRequest,
+    response: AdapterResponse,
+    method: string,
+    path: string,
+    middleware: readonly Middleware[],
+    final: (state: RequestState) => Promise<RouteResponse>,
+  ): void {
+    this.#inFlight += 1;
+    const state = this.#newState(method, response);
+    this.#active.add(state);
+    const context = new MiddlewareRequestContext(state, request, method, path);
+    void runMiddlewareChain(middleware, context, () => final(state)).then(
+      (result) => {
+        if (state.finished) {
+          return;
+        }
+        if (request.aborted || response.destroyed) {
+          state.aborted = true;
+          state.controller?.abort();
+          this.#cancel(state);
+          return;
+        }
+        this.#discardBody(request);
+        this.#finish(state, result);
+      },
+      (error: unknown) => {
+        if (state.finished) {
+          return;
+        }
+        if (request.aborted || response.destroyed) {
+          state.aborted = true;
+          state.controller?.abort();
+          this.#cancel(state);
+        } else {
+          this.#discardBody(request);
+          this.#finish(state, this.#handleError(error));
+        }
+      },
+    );
+  }
+
   #startBodylessRequest(
     request: AdapterRequest,
     response: AdapterResponse,
@@ -701,13 +944,7 @@ export class Server {
     captures: readonly string[],
   ): void {
     this.#inFlight += 1;
-    const state: RequestState = {
-      aborted: false,
-      finished: false,
-      method,
-      response,
-      deadline: performance.now() + this.#requestTimeoutMs,
-    };
+    const state = this.#newState(method, response);
 
     let params: unknown;
     let paramsReady = true;
@@ -767,7 +1004,7 @@ export class Server {
         if (state.finished) {
           return;
         }
-        if (request.aborted || request.destroyed || response.destroyed) {
+        if (request.aborted || response.destroyed) {
           state.aborted = true;
           state.controller?.abort();
           this.#cancel(state);
@@ -783,7 +1020,7 @@ export class Server {
         if (state.finished) {
           return;
         }
-        if (request.aborted || request.destroyed || response.destroyed) {
+        if (request.aborted || response.destroyed) {
           state.aborted = true;
           state.controller?.abort();
           this.#cancel(state);
@@ -804,13 +1041,7 @@ export class Server {
     captures: readonly string[],
   ): void {
     this.#inFlight += 1;
-    const state: RequestState = {
-      aborted: false,
-      finished: false,
-      method,
-      response,
-      deadline: performance.now() + this.#requestTimeoutMs,
-    };
+    const state = this.#newState(method, response);
     this.#active.add(state);
 
     void this.#processFound(request, route, path, rawQuery, captures, state).then(
@@ -821,7 +1052,7 @@ export class Server {
       },
       (error: unknown) => {
         if (!state.finished) {
-          if (request.aborted || request.destroyed || response.destroyed) {
+          if (request.aborted || response.destroyed) {
             state.aborted = true;
             state.controller?.abort();
             this.#cancel(state);
@@ -910,7 +1141,7 @@ export class Server {
     let bodyBuffer: Buffer | undefined;
     if (requestHasBody(request)) {
       try {
-        bodyBuffer = await readRequestBody(request, BODY_LIMIT_BYTES);
+        bodyBuffer = await readRequestBody(request, this.#bodyLimitBytes);
       } catch (error) {
         if (error instanceof BodyTooLargeError) {
           this.#discardBody(request);
@@ -963,6 +1194,12 @@ export class Server {
       body,
       request,
     );
+    for (const guard of route.guards) {
+      await guard(context);
+      if (state.finished) {
+        return undefined;
+      }
+    }
     const result = route.handler(context);
     if (isPromiseLike(result)) {
       const resolved = await result;
@@ -996,10 +1233,20 @@ export class Server {
         parts.status === 204 ||
         parts.status === 205 ||
         parts.status === 304;
-      const writeHeaders =
-        this.#transport === "http2" || this.#transport === "h2c"
-          ? filterHttp2ResponseHeaders(parts.writeHeaders)
-          : parts.writeHeaders;
+      let writeHeaders: Record<string, string | string[]> = {
+        ...parts.writeHeaders,
+      };
+      const requestId = this.#requestMeta.get(response)?.requestId;
+      if (
+        requestId !== undefined &&
+        this.#requestId !== undefined &&
+        writeHeaders[this.#requestId.header] === undefined
+      ) {
+        writeHeaders[this.#requestId.header] = requestId;
+      }
+      if (this.#transport === "http2" || this.#transport === "h2c") {
+        writeHeaders = filterHttp2ResponseHeaders(writeHeaders);
+      }
       response.writeHead(parts.status, writeHeaders);
       if (noBody || parts.body === undefined) {
         response.end();
@@ -1016,6 +1263,34 @@ export class Server {
       this.#reportError(error);
     }
     return errorResponse(error);
+  }
+
+  #resolveRequestId(request: AdapterRequest): string | undefined {
+    const config = this.#requestId;
+    if (config === undefined) {
+      return undefined;
+    }
+    if (config.trustIncoming) {
+      const incoming = request.headers[config.header];
+      const candidate = Array.isArray(incoming) ? incoming[0] : incoming;
+      if (candidate !== undefined) {
+        const value = candidate.trim();
+        if (value.length > 0 && HEADER_VALUE.test(value)) {
+          return value;
+        }
+      }
+    }
+    const generated = config.generate();
+    if (typeof generated !== "string") {
+      throw new TypeError("requestId.generate must return a string");
+    }
+    const value = generated.trim();
+    if (value.length === 0 || !HEADER_VALUE.test(value)) {
+      throw new TypeError(
+        "requestId.generate must return a valid header value",
+      );
+    }
+    return value;
   }
 
   #reportError(error: unknown): void {
@@ -1299,29 +1574,392 @@ class RequestContext implements RouteContext<unknown, unknown, unknown> {
     return this.#headers;
   }
 
+  get locals(): RequestLocals {
+    return this.#state.locals;
+  }
+
+  get requestId(): string | undefined {
+    return this.#state.requestId;
+  }
+
   get signal(): AbortSignal {
-    const state = this.#state;
-    if (state.controller === undefined) {
-      state.controller = new AbortController();
-      if (
-        state.aborted ||
-        this.#request.aborted ||
-        state.response.destroyed
-      ) {
-        state.aborted = true;
-        state.controller.abort();
-      } else {
-        const onAbort = () => {
-          if (state.finished) {
-            return;
-          }
-          state.aborted = true;
-          state.controller?.abort();
-        };
-        this.#request.once("aborted", onAbort);
-        state.response.once("close", onAbort);
-      }
+    return requestSignal(this.#state, this.#request);
+  }
+}
+
+class MiddlewareRequestContext implements MiddlewareContext {
+  readonly method: string;
+  readonly path: string;
+  readonly #state: RequestState;
+  readonly #request: AdapterRequest;
+  #headers: IncomingHeaders | undefined;
+
+  constructor(
+    state: RequestState,
+    request: AdapterRequest,
+    method: string,
+    path: string,
+  ) {
+    this.#state = state;
+    this.#request = request;
+    this.method = method;
+    this.path = path;
+  }
+
+  get headers(): IncomingHeaders {
+    if (this.#headers === undefined) {
+      this.#headers = buildHeaders(this.#request.rawHeaders);
     }
-    return state.controller.signal;
+    return this.#headers;
+  }
+
+  get locals(): RequestLocals {
+    return this.#state.locals;
+  }
+
+  get requestId(): string | undefined {
+    return this.#state.requestId;
+  }
+
+  get signal(): AbortSignal {
+    return requestSignal(this.#state, this.#request);
+  }
+}
+
+function requestSignal(
+  state: RequestState,
+  request: AdapterRequest,
+): AbortSignal {
+  if (state.controller === undefined) {
+    state.controller = new AbortController();
+    if (state.aborted || request.aborted || state.response.destroyed) {
+      state.aborted = true;
+      state.controller.abort();
+    } else {
+      const onAbort = () => {
+        if (state.finished) {
+          return;
+        }
+        state.aborted = true;
+        state.controller?.abort();
+      };
+      request.once("aborted", onAbort);
+      state.response.once("close", onAbort);
+    }
+  }
+  return state.controller.signal;
+}
+
+async function runMiddlewareChain(
+  middleware: readonly Middleware[],
+  context: MiddlewareContext,
+  final: () => Promise<RouteResponse>,
+): Promise<RouteResponse> {
+  let index = -1;
+  const dispatch = async (position: number): Promise<RouteResponse> => {
+    if (position <= index) {
+      throw new Error("next() called multiple times");
+    }
+    index = position;
+    if (position === middleware.length) {
+      return final();
+    }
+    const result = await middleware[position](
+      context,
+      () => dispatch(position + 1),
+    );
+    return toRouteResponse(result);
+  };
+  return dispatch(0);
+}
+
+function normalizeBodyLimit(value: number | undefined): number {
+  if (value === undefined) {
+    return DEFAULT_BODY_LIMIT_BYTES;
+  }
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new RangeError("bodyLimitBytes must be a positive safe integer");
+  }
+  return value;
+}
+
+function normalizeRequestId(
+  value: boolean | RequestIdOptions | undefined,
+): NormalizedRequestId | undefined {
+  if (value === undefined || value === false) {
+    return undefined;
+  }
+  if (
+    value !== true &&
+    (typeof value !== "object" || value === null || Array.isArray(value))
+  ) {
+    throw new TypeError("requestId must be a boolean or options object");
+  }
+  const options = value === true ? {} : value;
+  const header = options.header ?? DEFAULT_REQUEST_ID_HEADER;
+  if (
+    typeof header !== "string" ||
+    !METHOD_TOKEN.test(header) ||
+    RESERVED_RESPONSE_HEADERS.has(header.toLowerCase())
+  ) {
+    throw new TypeError("requestId.header must be a valid non-reserved header name");
+  }
+  if (
+    options.trustIncoming !== undefined &&
+    typeof options.trustIncoming !== "boolean"
+  ) {
+    throw new TypeError("requestId.trustIncoming must be a boolean");
+  }
+  if (
+    options.generate !== undefined &&
+    typeof options.generate !== "function"
+  ) {
+    throw new TypeError("requestId.generate must be a function");
+  }
+  return {
+    header: header.toLowerCase(),
+    trustIncoming: options.trustIncoming ?? false,
+    generate: options.generate ?? randomUUID,
+  };
+}
+
+function middlewareList(
+  value: unknown,
+  method: string,
+  path: string,
+): readonly Middleware[] {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "function")) {
+    throw new TypeError(
+      `route ${method} ${path} middleware must be an array of functions`,
+    );
+  }
+  return [...value] as Middleware[];
+}
+
+function guardList(
+  value: unknown,
+  method: string,
+  path: string,
+): readonly RouteGuard[] {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "function")) {
+    throw new TypeError(
+      `route ${method} ${path} guards must be an array of functions`,
+    );
+  }
+  return [...value] as RouteGuard[];
+}
+
+function validateGroupPrefix(prefix: string): string {
+  if (typeof prefix !== "string") {
+    throw new TypeError("group prefix must be a string");
+  }
+  if (prefix.length === 0 || !prefix.startsWith("/")) {
+    throw new Error("group prefix must start with `/`");
+  }
+  if (prefix.length > 1 && prefix.endsWith("/")) {
+    throw new Error(
+      "group prefix must not end with `/` unless it is exactly `/`",
+    );
+  }
+  if (prefix.includes("{*")) {
+    throw new Error("group prefixes cannot contain catch-all parameters");
+  }
+  try {
+    parsePattern(prefix);
+  } catch (error) {
+    if (error instanceof RoutePatternError) {
+      throw new Error(
+        `invalid group prefix ${JSON.stringify(prefix)}: ${error.message}`,
+      );
+    }
+    throw error;
+  }
+  return prefix;
+}
+
+function joinGroupPrefix(parent: string, child: string): string {
+  const childPrefix = validateGroupPrefix(child);
+  if (childPrefix === "/") {
+    return parent;
+  }
+  if (parent === "/") {
+    return childPrefix;
+  }
+  return `${parent}${childPrefix}`;
+}
+
+function joinRoutePath(prefix: string, path: string): string {
+  return prefix === "/" ? path : `${prefix}${path}`;
+}
+
+type RegisterGroupRoute = (
+  method: string,
+  path: string,
+  target: unknown,
+  middleware: readonly Middleware[],
+) => void;
+
+/** A route group with a shared prefix and middleware chain. */
+export class RouteGroup {
+  readonly #register: RegisterGroupRoute;
+  readonly #prefix: string;
+  readonly #assertOpen: () => void;
+  #middleware: readonly Middleware[];
+
+  constructor(
+    register: RegisterGroupRoute,
+    prefix: string,
+    middleware: readonly Middleware[],
+    assertOpen: () => void,
+  ) {
+    this.#register = register;
+    this.#prefix = prefix;
+    this.#middleware = middleware;
+    this.#assertOpen = assertOpen;
+  }
+
+  /** Add middleware for routes subsequently registered in this group. */
+  use(middleware: Middleware): this {
+    this.#assertOpen();
+    if (typeof middleware !== "function") {
+      throw new TypeError("middleware must be a function");
+    }
+    this.#middleware = [...this.#middleware, middleware];
+    return this;
+  }
+
+  /** Create a nested group under this group's prefix. */
+  group(prefix: string, configure: (group: RouteGroup) => void): this {
+    this.#assertOpen();
+    if (typeof configure !== "function") {
+      throw new TypeError("group configure callback must be a function");
+    }
+    const child = new RouteGroup(
+      this.#register,
+      joinGroupPrefix(this.#prefix, prefix),
+      [...this.#middleware],
+      this.#assertOpen,
+    );
+    configure(child);
+    return this;
+  }
+
+  get<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    this.#registerRoute("GET", path, target);
+    return this;
+  }
+
+  post<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    this.#registerRoute("POST", path, target);
+    return this;
+  }
+
+  put<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    this.#registerRoute("PUT", path, target);
+    return this;
+  }
+
+  patch<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    this.#registerRoute("PATCH", path, target);
+    return this;
+  }
+
+  delete<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    this.#registerRoute("DELETE", path, target);
+    return this;
+  }
+
+  head<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    this.#registerRoute("HEAD", path, target);
+    return this;
+  }
+
+  options<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    this.#registerRoute("OPTIONS", path, target);
+    return this;
+  }
+
+  route<
+    ParamsSchema extends StandardSchemaV1 | undefined = undefined,
+    QuerySchema extends StandardSchemaV1 | undefined = undefined,
+    BodySchema extends StandardSchemaV1 | undefined = undefined,
+  >(
+    method: string,
+    path: string,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+  ): this {
+    if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
+      throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
+    }
+    this.#registerRoute(method.toUpperCase(), path, target);
+    return this;
+  }
+
+  #registerRoute(method: string, path: string, target: unknown): void {
+    this.#assertOpen();
+    if (typeof path !== "string") {
+      throw new TypeError("route path must be a string");
+    }
+    this.#register(
+      method,
+      joinRoutePath(this.#prefix, path),
+      target,
+      this.#middleware,
+    );
   }
 }

@@ -322,6 +322,27 @@ export function toRouteResponse(value: unknown): RouteResponse {
 }
 
 /**
+ * Return a copy of a response with additional headers.
+ *
+ * Existing headers are preserved and the new headers are appended. Reserved
+ * transport headers continue to be ignored by the response formatter.
+ */
+export function withHeaders(
+  response: RouteResponse,
+  headers: ResponseHeaders,
+): RouteResponse {
+  const parts = responseParts(response);
+  return makeResponse(
+    parts.status,
+    [
+      ...parts.headers.map((entry) => ({ ...entry })),
+      ...normalizeHeaders(headers),
+    ],
+    parts.body,
+  );
+}
+
+/**
  * Convert a thrown handler error to a response. Unknown errors are sanitized
  * to a generic 500 Problem Details response.
  */

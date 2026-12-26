@@ -13,6 +13,7 @@ import {
   problem,
   raw,
   redirect,
+  withHeaders,
 } from "../dist/index.js";
 
 const TLS_OPTIONS = {
@@ -747,4 +748,154 @@ test("secure HTTP/2 client reset aborts the handler signal", { timeout: 15_000 }
     await closeHttp2Session(client);
     await server.close();
   }
+});
+
+test("groups, middleware, guards, locals, and request ids", { timeout: 15_000 }, async () => {
+  const order = [];
+  const server = createServer({
+    bodyLimitBytes: 8,
+    requestId: { header: "x-trace-id" },
+  });
+  server.use(async (ctx, next) => {
+    order.push("app:before");
+    ctx.locals.set("trace", ctx.requestId);
+    const response = await next();
+    order.push("app:after");
+    return withHeaders(response, { "x-app": "yes" });
+  });
+  server.group("/api", (api) => {
+    api.use(async (ctx, next) => {
+      order.push("group:before");
+      const response = await next();
+      order.push("group:after");
+      return withHeaders(response, { "x-group": "yes" });
+    });
+    api.get("/users/{id}", {
+      middleware: [
+        async (ctx, next) => {
+          order.push("route:before");
+          const response = await next();
+          order.push("route:after");
+          return withHeaders(response, { "x-route": "yes" });
+        },
+      ],
+      guards: [
+        (ctx) => {
+          if (ctx.params.id === "blocked") {
+            throw new HttpError(403, "Forbidden");
+          }
+          ctx.locals.set("guard", ctx.params.id);
+        },
+      ],
+      handler: (ctx) =>
+        json({
+          id: ctx.params.id,
+          guard: ctx.locals.get("guard"),
+          requestId: ctx.requestId,
+          trace: ctx.locals.get("trace"),
+        }),
+    });
+    api.post("/echo", {
+      body: z.any(),
+      handler: (ctx) =>
+        json({ bytes: Buffer.isBuffer(ctx.body) ? ctx.body.length : -1 }),
+    });
+  });
+  server.group("/api", (api) => {
+    api.group("/v1", (v1) => {
+      v1.get("/ping", () => "pong");
+    });
+  });
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/api/users/42`, {
+      headers: { "x-trace-id": "ignored" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-app"), "yes");
+    assert.equal(response.headers.get("x-group"), "yes");
+    assert.equal(response.headers.get("x-route"), "yes");
+    const body = await response.json();
+    assert.equal(body.id, "42");
+    assert.equal(body.guard, "42");
+    assert.equal(body.trace, body.requestId);
+    assert.match(body.requestId, /^[0-9a-f-]{36}$/);
+    assert.equal(response.headers.get("x-trace-id"), body.requestId);
+    assert.deepEqual(order, [
+      "app:before",
+      "group:before",
+      "route:before",
+      "route:after",
+      "group:after",
+      "app:after",
+    ]);
+
+    order.length = 0;
+    response = await fetch(`${base}/api/users/blocked`);
+    assert.equal(response.status, 403);
+    assert.equal(response.headers.get("x-app"), "yes");
+    assert.equal(response.headers.get("x-group"), "yes");
+    assert.equal(response.headers.get("x-route"), "yes");
+    assert.deepEqual(await response.json(), {
+      type: "about:blank",
+      title: "Forbidden",
+      status: 403,
+    });
+    assert.deepEqual(order, [
+      "app:before",
+      "group:before",
+      "route:before",
+      "route:after",
+      "group:after",
+      "app:after",
+    ]);
+
+    response = await fetch(`${base}/api/v1/ping`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "pong");
+
+    response = await fetch(`${base}/api/echo`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "12345678",
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { bytes: 8 });
+
+    response = await fetch(`${base}/api/echo`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "123456789",
+    });
+    assert.equal(response.status, 413);
+
+    response = await fetch(`${base}/not-found`);
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("x-app"), "yes");
+    assert.ok(response.headers.get("x-trace-id"));
+  });
+});
+
+test("request ids can be fixed or trusted from incoming headers", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    requestId: {
+      header: "x-request-id",
+      trustIncoming: true,
+      generate: () => "generated-id",
+    },
+  });
+  server.get("/id", (ctx) => json({ id: ctx.requestId }));
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/id`, {
+      headers: { "x-request-id": "incoming-id" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-request-id"), "incoming-id");
+    assert.deepEqual(await response.json(), { id: "incoming-id" });
+
+    response = await fetch(`${base}/id`);
+    assert.equal(response.headers.get("x-request-id"), "generated-id");
+    assert.deepEqual(await response.json(), { id: "generated-id" });
+  });
 });

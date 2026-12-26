@@ -2,7 +2,7 @@
 
 **Status:** Approved for implementation  
 **Date:** 2026-12-26  
-**Baseline:** `rustify-node` 0.2.0 (pure TypeScript transport) against Rustify 1.0.x  
+**Baseline:** `rustify-node` 0.2.0 plus the 0.3 working-tree foundation  
 **Target:** `rustify-node` 1.0.0 full parity  
 **Architecture decision:** [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md)  
 **Supersedes:** the prior “parity deferred” planning position in [the Node adapter guide](node-adapter.md)
@@ -192,16 +192,16 @@ row lands in the first commit of that release.
 
 ### 5.1 Routing, dispatch, and request lifecycle
 
-| Capability | 0.2.0 | Target | Path |
+| Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | Static, parameter, and catch-all route patterns with priority/backtracking | Yes | — | Both |
 | Method helpers, arbitrary `route(method, path)`, method normalization | Yes | — | Both |
 | Automatic HEAD/OPTIONS, `Allow`, 405, and `OPTIONS *` | Yes | — | Both |
 | Duplicate-conflict detection and frozen registration after listen | Yes | — | Both |
-| Route groups and prefixes | No | 0.3 | Both |
-| App/group middleware ordering | No | 0.3 | Both |
-| Route-level middleware/layers | No | 0.3 | Both |
-| Guards | No | 0.3 | Both |
+| Route groups and prefixes | Yes | 0.3 | Both |
+| App/group middleware ordering | Yes | 0.3 | Both |
+| Route-level middleware/layers | Yes | 0.3 | Both |
+| Guards | Yes | 0.3 | Both |
 | Raw handlers | No | 0.3 | Both |
 | Fallback, method-not-allowed, and custom status handlers | No | 0.3 | Both |
 | Route metadata: name, summary, description, tags, operation id | No | 0.4 | Both |
@@ -212,7 +212,7 @@ row lands in the first commit of that release.
 
 ### 5.2 Inputs, bodies, and validation
 
-| Capability | 0.2.0 | Target | Path |
+| Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | JSON and `+json` body parsing | Yes | — | Both |
 | URL-encoded form bodies | No | 0.3 | Both |
@@ -222,16 +222,16 @@ row lands in the first commit of that release.
 | Header/cookie input schemas | No | 0.3 | Both |
 | Constraint metadata for contract emission | Partial | 0.4 | Both |
 | Normalized validation issue codes | Partial | 0.4 | Both |
-| Configurable server/route body limits | Partial (fixed 16 MiB) | 0.3 | Both |
+| Configurable server/route body limits | Yes (server-wide; route limits pending) | 0.3 | Both |
 | Streaming request bodies | No | 0.3 | Both |
 | Request trailers | No | 0.5 | Both |
 | Raw request-body access | Partial | 0.3 | Both |
-| Request-scoped state/extensions | No | 0.3 | Both |
-| Request id and correlation metadata | No | 0.3 | Both |
+| Request-scoped state/extensions | Yes | 0.3 | Both |
+| Request id and correlation metadata | Yes | 0.3 | Both |
 
 ### 5.3 Responses, errors, and context
 
-| Capability | 0.2.0 | Target | Path |
+| Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | JSON/text/raw/empty/redirect/problem helpers | Yes | — | Both |
 | Status and header validation | Yes | — | Both |
@@ -252,7 +252,7 @@ row lands in the first commit of that release.
 
 ### 5.4 Middleware and platform layers
 
-| Capability | 0.2.0 | Target | Path |
+| Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | CORS | No | 0.3 | Both |
 | Security headers | No | 0.3 | Both |
@@ -282,7 +282,7 @@ row lands in the first commit of that release.
 
 ### 5.5 Transport and protocol
 
-| Capability | 0.2.0 | Target | Path |
+| Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | HTTP/1.1 cleartext | Yes | — | Both |
 | HTTPS with Node TLS options | Yes | 0.5 (native mapping) | Both / Native |
@@ -309,7 +309,7 @@ row lands in the first commit of that release.
 
 ### 5.6 Contracts, code generation, and tests
 
-| Capability | 0.2.0 | Target | Path |
+| Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | Manifest versions 1, 2, and 3 from Node routes | No | 0.4 | Both |
 | OpenAPI 3.1 generation from Node routes | No | 0.4 | Both |
@@ -324,7 +324,7 @@ row lands in the first commit of that release.
 
 ### 5.7 Performance, packaging, and support
 
-| Capability | 0.2.0 | Target | Path |
+| Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | Dedicated-host JSON throughput/p99 parity | Partial (shared-host result only) | 1.0 | Both |
 | Dedicated-host TLS and HTTP/2 parity | No | 1.0 | Both |

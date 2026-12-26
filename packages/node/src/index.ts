@@ -4,6 +4,8 @@ export {
   type HttpsOptions,
   type ListenOptions,
   type ListenResult,
+  type RequestIdOptions,
+  type RouteGroup,
   type ServerOptions,
 } from "./server.js";
 export {
@@ -14,6 +16,7 @@ export {
   raw,
   redirect,
   text,
+  withHeaders,
 } from "./response.js";
 export type {
   HeaderEntry,
@@ -28,8 +31,12 @@ export type {
   HandlerResult,
   IncomingHeaders,
   InferSchema,
+  Middleware,
+  MiddlewareContext,
   RawParams,
   RawQuery,
+  RequestLocals,
   RouteContext,
+  RouteGuard,
   RouteOptions,
 } from "./types.js";

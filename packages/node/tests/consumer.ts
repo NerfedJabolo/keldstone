@@ -6,10 +6,39 @@ import {
   json,
   problem,
   text,
+  withHeaders,
   type HttpsOptions,
+  type Middleware,
 } from "../dist/index.js";
 
-const server = createServer();
+const server = createServer({
+  bodyLimitBytes: 1024,
+  requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
+});
+const traceMiddleware: Middleware = async (ctx, next) => {
+  const requestId: string | undefined = ctx.requestId;
+  ctx.locals.set("trace", requestId);
+  return withHeaders(await next(), { "x-test": "yes" });
+};
+server.use(traceMiddleware);
+server.group("/api", (api) => {
+  api.use(traceMiddleware);
+  api.get("/grouped/{id}", {
+    params: z.object({ id: z.coerce.number() }),
+    guards: [
+      (ctx) => {
+        const id: number = ctx.params.id;
+        void id;
+      },
+    ],
+    handler: (ctx) =>
+      json({
+        id: ctx.params.id,
+        local: ctx.locals.get("trace"),
+        requestId: ctx.requestId,
+      }),
+  });
+});
 
 server.get("/users/{id}", {
   params: z.object({ id: z.coerce.number() }),
