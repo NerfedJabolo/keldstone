@@ -48,6 +48,7 @@ import {
   OpenApiInfo,
   OpenApiSecurityScheme,
   OpenApiUi,
+  openTelemetryTracing,
   REDOC_SCRIPT_URL,
   SCALAR_SCRIPT_URL,
   SWAGGER_UI_CSS_URL,
@@ -5875,4 +5876,102 @@ test("multipart uploads stream with chunked transfer encoding and incremental sp
       contents: "a".repeat(20),
     });
   });
+});
+
+test("OpenTelemetry adapters emit request metrics and rustify.request spans", { timeout: 15_000 }, async () => {
+  const counters = [];
+  const histograms = [];
+  const instrumentOptions = [];
+  const meter = {
+    createCounter(name, options) {
+      instrumentOptions.push({ kind: "counter", name, options });
+      return {
+        add(value, attributes) {
+          counters.push({ name, value, attributes });
+        },
+      };
+    },
+    createHistogram(name, options) {
+      instrumentOptions.push({ kind: "histogram", name, options });
+      return {
+        record(value, attributes) {
+          histograms.push({ name, value, attributes });
+        },
+      };
+    },
+  };
+  const metrics = new Metrics({ openTelemetry: meter });
+  const spans = [];
+  const tracer = {
+    startSpan(name, options) {
+      const span = {
+        name,
+        options,
+        ended: false,
+        status: undefined,
+        attributes: { ...options.attributes },
+        setAttribute(key, value) {
+          this.attributes[key] = value;
+        },
+        setStatus(status) {
+          this.status = status;
+        },
+        end() {
+          this.ended = true;
+        },
+      };
+      spans.push(span);
+      return span;
+    },
+  };
+  metrics.record("GET", "/users/{id}", 200, 12.5);
+  assert.deepEqual(counters, [
+    {
+      name: "http.server.request.count",
+      value: 1,
+      attributes: {
+        "http.request.method": "GET",
+        "http.route": "/users/{id}",
+        "http.response.status_code": 200,
+      },
+    },
+  ]);
+  assert.deepEqual(histograms, [
+    {
+      name: "http.server.request.duration",
+      value: 0.0125,
+      attributes: {
+        "http.request.method": "GET",
+        "http.route": "/users/{id}",
+        "http.response.status_code": 200,
+      },
+    },
+  ]);
+  assert.deepEqual(
+    instrumentOptions.map((instrument) => [instrument.kind, instrument.name]),
+    [
+      ["counter", "http.server.request.count"],
+      ["histogram", "http.server.request.duration"],
+    ],
+  );
+
+  const server = createServer({
+    metrics: new Metrics({ openTelemetry: meter }),
+    tracing: openTelemetryTracing({ tracer }),
+  });
+  server.get("/users/{id}", (ctx) => json({ id: ctx.params.id }));
+  await withServer(server, async (base) => {
+    const response = await fetch(`${base}/users/42`);
+    assert.equal(response.status, 200);
+  });
+  assert.equal(counters.length, 2);
+  assert.equal(histograms.length, 2);
+  assert.equal(spans.length, 1);
+  assert.equal(spans[0].name, "rustify.request");
+  assert.equal(spans[0].ended, true);
+  assert.equal(spans[0].attributes.method, "GET");
+  assert.equal(spans[0].attributes.path, "/users/42");
+  assert.equal(spans[0].attributes.status, 200);
+  assert.equal(Math.round(spans[0].attributes.latency_ms * 1000) >= 0, true);
+  assert.equal(spans[0].options.startTime instanceof Date, true);
 });

@@ -271,7 +271,7 @@ row lands in the first commit of that release.
 | Metrics (Prometheus) | Yes | 0.4 | Both |
 | Health checks | Yes | 0.4 | Both |
 | Tracing/request logging | Yes | 0.4 | Both |
-| OpenTelemetry integration | No | 0.5 | Both |
+| OpenTelemetry integration | Yes (optional metrics bridge and Rust-compatible request span adapter; no SDK/exporter bundled) | 0.5 | Both |
 | Testing helpers | Yes (real loopback listener across all transports; no synthetic in-process dispatcher) | 0.4 | Both |
 | Redis session/rate-limit/idempotency/cache stores | No | 0.4 | Eco |
 | SQL session stores | No | 0.4 | Eco |
@@ -332,8 +332,8 @@ row lands in the first commit of that release.
 | Dedicated-host HTTP/3 parity | No | 1.0 | Native |
 | Pure-TypeScript install without native binary | Yes | — | Both |
 | Optional prebuilt native-engine package | No | 0.5 | Native |
-| Node 22+ as 1.0 baseline | No (currently declares Node 20+) | 1.0 | Both |
-| CI on all supported Node versions | Partial (22/24) | 1.0 | Both |
+| Node 22+ as 1.0 baseline | Yes (packages declare Node 22+) | 1.0 | Both |
+| CI on all supported Node versions | Yes (Node 22 and 24) | 1.0 | Both |
 
 ## 6. Verification strategy
 

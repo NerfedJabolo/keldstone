@@ -66,7 +66,9 @@ with response headers and custom stores. `serveLiveness`, `serveReadiness`, and
 `Health` add readiness endpoints, while `Metrics` records route-template request
 metrics and serves Prometheus text. `ctx.auth` parses Bearer, Basic, and API-key
 credentials, and `Principal` with authorization guards enforces roles/scopes.
-`tracing` receives final request events for logging. `responseCache` adds GET/HEAD
+`tracing` receives final request events for logging; optional OpenTelemetry
+adapters expose metrics and Rust-compatible request spans without bundling an
+SDK or exporter. `responseCache` adds GET/HEAD
 response caching, weak ETags, and conditional responses; `idempotency` deduplicates
 requests by `Idempotency-Key` with replay, conflict, and fingerprint checks.
 `TestClient`/`TestServer` provide request builders and responses over real
@@ -129,5 +131,5 @@ pnpm install
 pnpm --filter rustify-node test
 ```
 
-Node.js 20 or later is required. CI tests Node 22 and 24. The package has no
+Node.js 22 or later is required. CI tests Node 22 and 24. The package has no
 prebuilt platform binaries or native platform packages.

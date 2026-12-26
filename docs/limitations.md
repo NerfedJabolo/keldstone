@@ -217,8 +217,9 @@ define the architecture and release gates. The items below are current
 `rustify-node` 0.2.0 limitations, not the final target.
 
 - Request bodies are buffered by default; raw routes can opt into streaming
-  request bodies (`bodyStream`). Typed and multipart request bodies remain
-  buffered. Streaming responses, SSE, content negotiation, CORS, security
+  request bodies (`bodyStream`) and multipart forms stream when they are not
+  decompressed or already buffered by middleware. Typed buffered request bodies
+  remain buffered. Streaming responses, SSE, content negotiation, CORS, security
   headers, trusted-proxy resolution, static files, cookie jars, sessions, CSRF,
   flash messages, cooperative cancellation tokens, rate limiting, auth
   extractors, principals and authorization guards, health checks, Prometheus
@@ -227,7 +228,8 @@ define the architecture and release gates. The items below are current
   viewers, testing helpers, HTTP/1.1 WebSocket routes, buffered response
   compression, and buffered request decompression are available. Streaming compression,
   streaming request decompression, response trailers, WebSocket middleware/session
-  integration, and HTTP/2 WebSockets are still pending.
+  integration, and HTTP/2 WebSockets are still pending. Optional OpenTelemetry
+  metrics and request spans are available without bundling an SDK or exporter.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
   parser error codes, and HTTP/1.0 edge behavior do not carry over.
 - TLS and HTTP/2 use Node's built-in servers and OpenSSL/HTTP/2 stack.

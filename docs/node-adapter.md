@@ -45,7 +45,7 @@ recognized. Register routes before `listen()`; registration after the server
 starts throws because the route table is frozen.
 
 The package is `rustify-node` (version 0.2.0), an ESM package requiring
-Node.js 20 or later. It is pure TypeScript and has no prebuilt native binary.
+Node.js 22 or later. It is pure TypeScript and has no prebuilt native binary.
 Build and test it with:
 
 ```sh
@@ -1004,6 +1004,28 @@ a compact line such as `GET /users/42 200 1.23ms request_id=...`. WebSocket
 upgrade requests bypass the HTTP finalizer and are not reported as trace
 events.
 
+### OpenTelemetry
+
+OpenTelemetry support is an API bridge; no SDK or exporter is bundled. Pass a
+meter to `Metrics` to record `http.server.request.count` and
+`http.server.request.duration` with `http.request.method`, `http.route`, and
+`http.response.status_code` attributes, or pass `true` to use the global meter
+provider:
+
+```ts
+const metrics = new Metrics({ openTelemetry: true });
+const server = createServer({
+  metrics,
+  tracing: openTelemetryTracing(),
+});
+```
+
+`openTelemetryTracing()` returns a request tracer that emits one
+`rustify.request` server span with `method`, `path`, `status`, `latency_ms`,
+and optional `request_id` attributes, matching the Rust tracing span fields.
+Pass `{ tracer }` to use a specific tracer. Configure an OpenTelemetry provider
+and exporter in the application when remote export is required.
+
 ## Response caching
 
 Response caching is a middleware so it composes with app, group, or route
@@ -1514,7 +1536,7 @@ no HTTPS/HTTP2 parity claim is made.
 
 ## Packaging
 
-`rustify-node` 0.2.0 is an ESM package for Node.js 20 or later. Its npm payload is
+`rustify-node` 0.2.0 is an ESM package for Node.js 22 or later. Its npm payload is
 the compiled `dist` directory. There is no native binary, no N-API dependency,
 and no platform-package matrix to publish. This replaces the bridge plan's
 prebuilt-binary requirement; see ADR 0010.

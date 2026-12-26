@@ -155,6 +155,9 @@ export {
 } from "./testing.js";
 export type { TestHeaders } from "./testing.js";
 export { Metrics } from "./metrics.js";
+export type { MetricsOptions } from "./metrics.js";
+export { openTelemetryTracing } from "./opentelemetry.js";
+export type { OpenTelemetryTracingOptions } from "./opentelemetry.js";
 export {
   MemoryResponseCacheStore,
   ResponseCache,

@@ -1,4 +1,11 @@
 import {
+  metrics as otelMetrics,
+  type Counter,
+  type Histogram,
+  type Meter,
+} from "@opentelemetry/api";
+
+import {
   text,
   type RouteResponse,
 } from "./response.js";
@@ -31,9 +38,60 @@ function escapeLabel(value: string): string {
     .replaceAll("\n", "\\n");
 }
 
+/** Options for a metrics registry. */
+export interface MetricsOptions {
+  /**
+   * Enable OpenTelemetry metric instruments. Pass `true` to use the global
+   * meter provider, or pass a specific meter. Defaults to disabled.
+   */
+  openTelemetry?: boolean | Meter;
+}
+
+interface OpenTelemetryInstruments {
+  requests: Counter;
+  duration: Histogram;
+}
+
 /** Bounded in-process request metrics with a Prometheus text exporter. */
 export class Metrics {
   readonly #routes = new Map<string, Map<string, RouteMetricsData>>();
+  readonly #otel: OpenTelemetryInstruments | undefined;
+
+  constructor(options: MetricsOptions = {}) {
+    if (
+      typeof options !== "object" ||
+      options === null ||
+      Array.isArray(options)
+    ) {
+      throw new TypeError("metrics options must be an object");
+    }
+    if (options.openTelemetry === undefined || options.openTelemetry === false) {
+      this.#otel = undefined;
+    } else {
+      const meter =
+        options.openTelemetry === true
+          ? otelMetrics.getMeter("rustify")
+          : options.openTelemetry;
+      if (
+        typeof meter !== "object" ||
+        meter === null ||
+        typeof meter.createCounter !== "function" ||
+        typeof meter.createHistogram !== "function"
+      ) {
+        throw new TypeError("openTelemetry must be a meter or boolean");
+      }
+      this.#otel = {
+        requests: meter.createCounter("http.server.request.count", {
+          description: "Total HTTP requests handled",
+          unit: "requests",
+        }),
+        duration: meter.createHistogram("http.server.request.duration", {
+          description: "HTTP request duration",
+          unit: "s",
+        }),
+      };
+    }
+  }
 
   /** Record one completed request. Latency is in milliseconds. */
   record(
@@ -60,6 +118,15 @@ export class Metrics {
       if (seconds <= LATENCY_BUCKETS[index]) {
         data.buckets[index] += 1;
       }
+    }
+    if (this.#otel !== undefined) {
+      const attributes = {
+        "http.request.method": method,
+        "http.route": route,
+        "http.response.status_code": status,
+      };
+      this.#otel.requests.add(1, attributes);
+      this.#otel.duration.record(seconds, attributes);
     }
   }
 
