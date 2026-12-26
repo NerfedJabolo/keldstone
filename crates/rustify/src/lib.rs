@@ -55,6 +55,7 @@
 
 extern crate self as rustify;
 
+pub mod alt_svc;
 pub mod app;
 #[cfg(feature = "auth")]
 pub mod auth;
@@ -112,6 +113,7 @@ pub mod validation;
 #[cfg(feature = "websocket")]
 pub mod websocket;
 
+pub use alt_svc::AltSvc;
 pub use app::{
     App, DEFAULT_HANDLER_TIMEOUT, Group, RouteBuilder, RouteError, RouteMetadata,
     TypedRouteBuilder, serve,

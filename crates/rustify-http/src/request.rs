@@ -194,6 +194,7 @@ pub struct Request<'a> {
     body: &'a [u8],
     body_stream: Option<&'a RequestBody>,
     peer_addr: Option<SocketAddr>,
+    early_data: bool,
 }
 
 impl<'a> Request<'a> {
@@ -207,6 +208,7 @@ impl<'a> Request<'a> {
             body,
             body_stream: None,
             peer_addr,
+            early_data: false,
         }
     }
 
@@ -221,6 +223,7 @@ impl<'a> Request<'a> {
             body: &[],
             body_stream: Some(body_stream),
             peer_addr,
+            early_data: false,
         }
     }
 
@@ -250,6 +253,7 @@ impl<'a> Request<'a> {
             body,
             body_stream: None,
             peer_addr: self.peer_addr,
+            early_data: self.early_data,
         }
     }
 
@@ -278,6 +282,7 @@ impl<'a> Request<'a> {
             body,
             body_stream: None,
             peer_addr: self.peer_addr,
+            early_data: self.early_data,
         }
     }
 
@@ -306,12 +311,24 @@ impl<'a> Request<'a> {
             body: &[],
             body_stream: Some(body_stream),
             peer_addr: self.peer_addr,
+            early_data: self.early_data,
         }
     }
 
     /// The peer address of the connection, when it has one.
     pub fn peer_addr(&self) -> Option<SocketAddr> {
         self.peer_addr
+    }
+
+    /// Whether this request arrived in QUIC 0-RTT early data.
+    pub fn is_early_data(&self) -> bool {
+        self.early_data
+    }
+
+    #[cfg(feature = "http3")]
+    pub(crate) fn with_early_data(mut self, early_data: bool) -> Self {
+        self.early_data = early_data;
+        self
     }
 
     /// Consume the request and return its body.

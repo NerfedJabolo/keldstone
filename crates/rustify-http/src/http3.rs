@@ -43,6 +43,7 @@ type RecvStream = h3_quinn::RecvStream;
 pub struct Http3Config {
     pub(crate) max_concurrent_streams: u32,
     pub(crate) max_in_flight_requests: usize,
+    pub(crate) allow_early_data: bool,
 }
 
 impl Http3Config {
@@ -52,6 +53,7 @@ impl Http3Config {
         Self {
             max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
             max_in_flight_requests: DEFAULT_MAX_IN_FLIGHT_REQUESTS,
+            allow_early_data: false,
         }
     }
 
@@ -77,6 +79,17 @@ impl Http3Config {
         self.max_in_flight_requests = max;
         Ok(self)
     }
+
+    /// Allow QUIC 0-RTT early data.
+    ///
+    /// Early data is disabled by default. When enabled, only safe HTTP methods
+    /// (`GET`, `HEAD`, `OPTIONS`) are dispatched; other early requests receive
+    /// 425 Too Early. Applications using early data should also place
+    /// idempotency or replay protection in front of any state-changing route.
+    pub fn allow_early_data(mut self, allow: bool) -> Self {
+        self.allow_early_data = allow;
+        self
+    }
 }
 
 impl Default for Http3Config {
@@ -101,7 +114,7 @@ pub(crate) async fn serve_http3_transport<S>(
 where
     S: Service + Send + Sync + 'static,
 {
-    let mut server_config = transport.quic_server_config()?;
+    let mut server_config = transport.quic_server_config(http3.allow_early_data)?;
     server_config.max_incoming(config.limits.max_connections);
     let mut quic_transport = quinn::TransportConfig::default();
     quic_transport.max_concurrent_bidi_streams(http3.max_concurrent_streams.into());
@@ -270,12 +283,18 @@ async fn handle_h3_stream<V>(
         Ok(Ok(resolved)) => resolved,
         _ => return,
     };
+    let early_data = stream.is_0rtt();
     let body_deadline = Instant::now() + config.timeouts.body_read;
     let (parts, _) = request.into_parts();
     let method = parts.method;
     let uri = parts.uri;
     let headers = parts.headers;
     let is_head = method == Method::HEAD;
+
+    if early_data && !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        reject_h3_stream(stream, StatusCode::TOO_EARLY, is_head, write_timeout).await;
+        return;
+    }
 
     if method == Method::CONNECT {
         reject_h3_stream(stream, StatusCode::NOT_IMPLEMENTED, is_head, write_timeout).await;
@@ -375,7 +394,8 @@ async fn handle_h3_stream<V>(
             query,
             Some(&authority),
         );
-        let request = Request::new_streaming(head, &body_handle, peer_addr);
+        let request =
+            Request::new_streaming(head, &body_handle, peer_addr).with_early_data(early_data);
         let mut service_future = Box::pin(service.call(request));
         let mut pump_future = Box::pin(pump_h3_body(
             &mut recv,
@@ -429,7 +449,7 @@ async fn handle_h3_stream<V>(
             query,
             Some(&authority),
         );
-        Request::new(head, &body, peer_addr)
+        Request::new(head, &body, peer_addr).with_early_data(early_data)
     };
     let response = service.call(request).await;
     let _ = send_h3_response(response, send, is_head, write_timeout).await;

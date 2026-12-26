@@ -24,6 +24,7 @@
   token-bucket rate limits in memory.
 - Explicit OpenAPI security-scheme definitions and per-route requirement
   alternatives.
+- Safe-method opt-in HTTP/3 0-RTT and a passive `AltSvc` response middleware.
 - Redis stores for idempotency and response caching in `rustify-redis`; its
   test suite is now exercised by the CI Redis job.
 - [ADR 0021](docs/adr/0021-batteries-completion-and-auth-hardening.md).
@@ -32,8 +33,9 @@
 
 - WebSocket `permessage-deflate` is not exposed: the evaluated Soketto 0.8.1
   deflate path failed local client/server round-trip validation.
-- HTTP/3 still excludes WebTransport, extended CONNECT, server push, 0-RTT,
-  trailer visibility, and `Alt-Svc`; interactive OAuth/OIDC login and
+- HTTP/3 still excludes WebTransport, extended CONNECT, server push, and
+  trailer visibility; 0-RTT only dispatches safe methods and `Alt-Svc` is
+  configured without discovery. Interactive OAuth/OIDC login and
   authorization-server behavior remain out of scope.
 - Redis rate limiting now implements fixed-window, sliding-window-counter,
   and token-bucket algorithms.

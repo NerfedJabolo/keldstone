@@ -88,10 +88,13 @@ impl TlsConfig {
     /// policy are preserved. Advanced configurations supplied through
     /// [`TlsConfig::from_rustls`] must support TLS 1.3.
     #[cfg(feature = "http3")]
-    pub(crate) fn quic_server_config(&self) -> io::Result<quinn::crypto::rustls::QuicServerConfig> {
+    pub(crate) fn quic_server_config(
+        &self,
+        allow_early_data: bool,
+    ) -> io::Result<quinn::crypto::rustls::QuicServerConfig> {
         let mut config = (*self.inner).clone();
         config.alpn_protocols = vec![b"h3".to_vec()];
-        config.max_early_data_size = 0;
+        config.max_early_data_size = if allow_early_data { u32::MAX } else { 0 };
         quinn::crypto::rustls::QuicServerConfig::try_from(config).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,

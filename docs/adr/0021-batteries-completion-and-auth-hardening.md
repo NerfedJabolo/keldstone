@@ -87,7 +87,9 @@ default dependency graph.
 ### Protocol and Redis limits
 
 - HTTP/3 continues to exclude WebTransport, extended CONNECT, server push,
-  0-RTT, and trailer visibility. `Alt-Svc` advertisement is not generated.
+  and trailer visibility. Safe-method 0-RTT is opt-in and defaults off.
+  `Alt-Svc` is available as a passive response middleware; it does not
+  discover the public hostname or UDP endpoint.
 - WebSocket `permessage-deflate` is not exposed. The evaluated Soketto 0.8.1
   deflate path failed local client/server round-trip validation, and shipping
   an unvalidated compression path was rejected. Subprotocol selection, idle

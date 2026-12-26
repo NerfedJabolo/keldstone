@@ -40,10 +40,13 @@ follow-up is covered by
   behavior.
 - HTTP/3 is served over QUIC/UDP on the same port as the TCP listener when
   configured. It requires TLS 1.3 and does not implement WebTransport,
-  extended CONNECT, server push, 0-RTT, request/response trailer visibility,
-  advanced QUIC transport tuning, informational responses (`Expect` receives
-  417), or `Alt-Svc` advertisement. No external HTTP/3 conformance suite has
-  been run, and no HTTP/3 performance claim is made.
+  extended CONNECT, server push, request/response trailer visibility, advanced
+  QUIC transport tuning, or informational responses (`Expect` receives 417).
+  QUIC 0-RTT is opt-in and only `GET`/`HEAD`/`OPTIONS` early requests are
+  dispatched; other early requests receive 425 Too Early. `Alt-Svc` is exposed
+  as the passive `AltSvc` response middleware, but no hostname/UDP discovery
+  is performed. No external HTTP/3 conformance suite has been run, and no
+  HTTP/3 performance claim is made.
 - TLS/HTTP2 performance parity is not measured or claimed. The M6.4 baselines
   and dedicated-host gate protocol are in place, but the gate has not been
   executed and no optimization/fallback pass is authorized.

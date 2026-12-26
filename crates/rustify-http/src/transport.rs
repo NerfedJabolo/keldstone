@@ -117,14 +117,17 @@ impl TransportConfig {
     }
 
     #[cfg(feature = "http3")]
-    pub(crate) fn quic_server_config(&self) -> std::io::Result<quinn::ServerConfig> {
+    pub(crate) fn quic_server_config(
+        &self,
+        allow_early_data: bool,
+    ) -> std::io::Result<quinn::ServerConfig> {
         let tls = self.tls.as_ref().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "HTTP/3 requires a TLS configuration",
             )
         })?;
-        let crypto = tls.quic_server_config()?;
+        let crypto = tls.quic_server_config(allow_early_data)?;
         Ok(quinn::ServerConfig::with_crypto(std::sync::Arc::new(
             crypto,
         )))
