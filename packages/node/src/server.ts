@@ -99,6 +99,11 @@ import {
   type ResolvedCookieManagerOptions,
 } from "./cookies.js";
 import {
+  SessionManager,
+  type Session,
+  type SessionsOptions,
+} from "./sessions.js";
+import {
   applyCorsHeaders,
   corsPreflightResponse,
   isCorsPreflight,
@@ -160,6 +165,8 @@ export interface ServerOptions {
   trustedProxies?: TrustedProxiesSetting;
   /** Enable a request-scoped cookie jar and signed/private cookie keys. */
   cookies?: CookieManagerOptions;
+  /** Enable server-side sessions. */
+  sessions?: SessionsOptions;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -242,6 +249,7 @@ interface RequestState {
   clientIp?: string;
   peerIp?: string;
   cookieJar?: CookieJar;
+  session?: Session;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -309,6 +317,7 @@ interface RequestMeta {
   clientIp?: string;
   peerIp?: string;
   cookieJar?: CookieJar;
+  session?: Session;
 }
 
 interface NormalizedRequestId {
@@ -345,6 +354,7 @@ export class Server {
     | undefined;
   readonly #trustedProxies: ResolvedTrustedProxies | undefined;
   readonly #cookieOptions: ResolvedCookieManagerOptions | undefined;
+  readonly #sessionManager: SessionManager | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -410,6 +420,10 @@ export class Server {
       options.cookies === undefined
         ? undefined
         : resolveCookieManagerOptions(options.cookies);
+    this.#sessionManager =
+      options.sessions === undefined
+        ? undefined
+        : new SessionManager(options.sessions);
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -1019,11 +1033,45 @@ export class Server {
         this.#directScheme(),
         this.#trustedProxies,
       );
-      this.#requestMeta.set(response, { requestId, ...network });
-      this.#routeRequest(request, response);
+      const meta: RequestMeta = { requestId, ...network };
+      this.#requestMeta.set(response, meta);
+      if (this.#sessionManager !== undefined) {
+        void this.#openSessionAndRoute(request, response, meta);
+      } else {
+        this.#routeRequest(request, response);
+      }
     } catch (error) {
       request.on("error", () => {});
       request.resume();
+      this.#finalize(
+        request,
+        response,
+        request.method ?? "GET",
+        this.#handleError(error),
+        new Map(),
+      );
+    }
+  }
+
+  async #openSessionAndRoute(
+    request: AdapterRequest,
+    response: AdapterResponse,
+    meta: RequestMeta,
+  ): Promise<void> {
+    try {
+      const session = await this.#sessionManager!.open(
+        buildCookies(request),
+      );
+      if (request.aborted || response.destroyed) {
+        return;
+      }
+      meta.session = session;
+      this.#routeRequest(request, response);
+    } catch (error) {
+      if (request.aborted || response.destroyed) {
+        return;
+      }
+      this.#discardBody(request);
       this.#finalize(
         request,
         response,
@@ -1285,6 +1333,7 @@ export class Server {
       clientIp: meta?.clientIp,
       peerIp: meta?.peerIp,
       cookieJar,
+      session: meta?.session,
     };
   }
 
@@ -1730,7 +1779,19 @@ export class Server {
     varyAccept: boolean,
   ): Promise<void> {
     let final = result;
-    const cookieJar = this.#requestMeta.get(response)?.cookieJar;
+    const meta = this.#requestMeta.get(response);
+    if (this.#sessionManager !== undefined && meta?.session !== undefined) {
+      try {
+        const cookie = await this.#sessionManager.finish(meta.session);
+        if (cookie !== undefined) {
+          final = appendSetCookieHeaders(final, [cookie]);
+        }
+      } catch (error) {
+        this.#reportError(error);
+        final = problem(500, "Internal Server Error");
+      }
+    }
+    const cookieJar = meta?.cookieJar;
     if (cookieJar !== undefined) {
       final = appendSetCookieHeaders(
         final,
@@ -2572,6 +2633,10 @@ class RequestContext
     return this.#state.cookieJar;
   }
 
+  get session(): Session | undefined {
+    return this.#state.session;
+  }
+
   get accepted(): Accepted {
     return requestAccepted(this.#state, this.#request);
   }
@@ -2634,6 +2699,10 @@ class MiddlewareRequestContext implements MiddlewareContext {
 
   get cookieJar(): CookieJar | undefined {
     return this.#state.cookieJar;
+  }
+
+  get session(): Session | undefined {
+    return this.#state.session;
   }
 
   get accepted(): Accepted {
@@ -2708,6 +2777,10 @@ class RawRequestContext implements RawContext {
 
   get cookieJar(): CookieJar | undefined {
     return this.#state.cookieJar;
+  }
+
+  get session(): Session | undefined {
+    return this.#state.session;
   }
 
   get accepted(): Accepted {

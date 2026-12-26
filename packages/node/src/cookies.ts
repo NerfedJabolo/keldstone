@@ -135,14 +135,24 @@ export function resolveCookieManagerOptions(
   return { signingKey, privateKey, previousPrivateKeys };
 }
 
-function signValue(value: string, key: Buffer): string {
+/** Internal: resolve signing key material for session cookies. */
+export function resolveCookieSigningKey(
+  value: CookieKey,
+  label = "signing key",
+): Buffer {
+  return selectKey(value, "signing", label);
+}
+
+/** Internal: sign a cookie value with the Rust cookie-crate wire format. */
+export function signCookieValue(value: string, key: Buffer): string {
   const digest = createHmac("sha256", key)
     .update(value, "utf8")
     .digest("base64");
   return `${digest}${value}`;
 }
 
-function verifySignedValue(
+/** Internal: verify a cookie value signed with the Rust cookie-crate format. */
+export function verifyCookieValue(
   signed: string,
   key: Buffer,
 ): string | undefined {
@@ -269,7 +279,7 @@ export class CookieJar {
     if (raw === undefined || this.#signingKey === undefined) {
       return undefined;
     }
-    return verifySignedValue(raw, this.#signingKey);
+    return verifyCookieValue(raw, this.#signingKey);
   }
 
   /** Read and decrypt a private cookie, reissuing it after key rotation. */
@@ -314,7 +324,7 @@ export class CookieJar {
         "signed cookies require a signing key",
       );
     }
-    this.add(name, signValue(value, this.#signingKey), attributes);
+    this.add(name, signCookieValue(value, this.#signingKey), attributes);
   }
 
   /** Add or replace a private encrypted cookie. */

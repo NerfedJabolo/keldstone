@@ -54,7 +54,8 @@ peers and exposes `ctx.clientIp`, `ctx.peerIp`, and `ctx.scheme`. `serveStatic`
 mounts streaming static files with validators, byte ranges, precompressed
 variants, SPA fallback, and optional directory listings. The `cookies` option
 enables `ctx.cookieJar` with plain, signed, and AES-GCM private cookies and key
-rotation.
+rotation. The `sessions` option adds lazy server-side sessions with an in-memory
+store, sliding TTLs, and signing-key rotation.
 
 ## TLS and HTTP/2
 

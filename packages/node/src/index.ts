@@ -44,6 +44,16 @@ export type {
   CookieSameSite,
 } from "./cookies.js";
 export {
+  MemorySessionStore,
+  Session,
+  SessionManager,
+} from "./sessions.js";
+export type {
+  SessionRecord,
+  SessionsOptions,
+  SessionStore,
+} from "./sessions.js";
+export {
   RequestDecompressionError,
   resolveCompressionOptions,
   resolveRequestDecompressionOptions,

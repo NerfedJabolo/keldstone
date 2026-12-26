@@ -5,6 +5,7 @@ import type { RawMultipartFiles } from "./multipart.js";
 import type { CookieJar } from "./cookies.js";
 import type { Accepted } from "./negotiation.js";
 import type { RequestScheme } from "./proxy.js";
+import type { Session } from "./sessions.js";
 import type { RequestBody } from "./request_body.js";
 import type { RouteResponse } from "./response.js";
 
@@ -66,6 +67,8 @@ export interface RouteContext<
   readonly accepted: Accepted;
   /** Cookie jar when the `cookies` server option is enabled. */
   readonly cookieJar?: CookieJar;
+  /** Request-scoped session when the `sessions` server option is enabled. */
+  readonly session?: Session;
   /** Request-scoped values shared by middleware, guards, and the handler. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -94,6 +97,8 @@ export interface MiddlewareContext {
   readonly accepted: Accepted;
   /** Cookie jar when the `cookies` server option is enabled. */
   readonly cookieJar?: CookieJar;
+  /** Request-scoped session when the `sessions` server option is enabled. */
+  readonly session?: Session;
   /** Request-scoped values shared with downstream middleware and handlers. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -135,6 +140,8 @@ export interface RawContext {
   readonly accepted: Accepted;
   /** Cookie jar when the `cookies` server option is enabled. */
   readonly cookieJar?: CookieJar;
+  /** Request-scoped session when the `sessions` server option is enabled. */
+  readonly session?: Session;
   /** Request-scoped values shared by middleware, guards, and handlers. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */

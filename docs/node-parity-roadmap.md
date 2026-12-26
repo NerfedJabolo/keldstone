@@ -260,7 +260,7 @@ row lands in the first commit of that release.
 | Request limits: concurrency, timeout, body | Partial | 0.3 | Both |
 | Static files, ranges, `If-Range`, directory listings | Yes | 0.3 | Both |
 | Cookies, signed cookies, private cookies | Yes | 0.3 | Both |
-| Sessions, memory store, sliding TTL, key rotation | No | 0.3 | Both |
+| Sessions, memory store, sliding TTL, key rotation | Yes | 0.3 | Both |
 | CSRF | No | 0.3 | Both |
 | Flash messages | No | 0.3 | Both |
 | Auth extractors: Bearer, Basic, API key | No | 0.4 | Both |

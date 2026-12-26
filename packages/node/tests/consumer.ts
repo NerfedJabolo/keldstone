@@ -40,6 +40,13 @@ const server = createServer({
     privateKey: Buffer.alloc(64, 2),
     previousPrivateKeys: [Buffer.alloc(64, 3)],
   },
+  sessions: {
+    key: Buffer.alloc(64, 4),
+    ttlMs: 60_000,
+    sliding: true,
+    cookieName: "sid",
+    sameSite: "lax",
+  },
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {
@@ -84,6 +91,15 @@ server.serveStatic("/assets", {
   precompressed: true,
   directoryListing: true,
   cacheControl: "public, max-age=60",
+});
+server.get("/session", (ctx) => {
+  const session = ctx.session;
+  if (session === undefined) {
+    return json({ value: null });
+  }
+  session.set("value", "stored");
+  const value: unknown = session.get("value");
+  return json({ value, id: session.id });
 });
 server.get("/cookie", (ctx) => {
   const jar = ctx.cookieJar;

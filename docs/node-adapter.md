@@ -92,6 +92,7 @@ Server options:
 | `securityHeaders` | off | Security response headers; `true` enables secure defaults. |
 | `trustedProxies` | off | Trust peer addresses/CIDRs for `Forwarded` and `X-Forwarded-*`. |
 | `cookies` | off | Enable a request cookie jar plus signed/private cookie keys. |
+| `sessions` | off | Enable server-side sessions with a signed cookie and store. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -160,6 +161,8 @@ A handler is a function `(ctx) => result`, or an object with `params`,
 - `cookies`: parsed `Cookie` header values, or the validator output when a
   `cookies` schema is configured;
 - `cookieJar`: request-scoped cookie jar when the `cookies` server option is
+  enabled;
+- `session`: request-scoped session when the `sessions` server option is
   enabled;
 - `files`: multipart file parts keyed by field name; empty for other content
   types;
@@ -675,6 +678,64 @@ Cookie attributes follow the maintained `cookie` package (`maxAge` in seconds,
 
 Raw `ctx.cookies` remains available without enabling the jar.
 
+## Sessions
+
+The `sessions` server option enables lazy server-side sessions:
+
+```ts
+import { randomBytes } from "node:crypto";
+import {
+  MemorySessionStore,
+  createServer,
+  json,
+} from "rustify-node";
+
+const sessions = new MemorySessionStore({ maxEntries: 4096 });
+const server = createServer({
+  sessions: {
+    key: randomBytes(64),
+    previousKeys: [randomBytes(64)],
+    cookieName: "sid",
+    ttlMs: 24 * 60 * 60 * 1000,
+    sliding: false,
+    secure: true,
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    store: sessions,
+  },
+});
+
+server.get("/session", (ctx) => {
+  const session = ctx.session;
+  if (session === undefined) {
+    return json({ id: null });
+  }
+  const visits = (session.get("visits") ?? 0) + 1;
+  session.set("visits", visits);
+  return json({ id: session.id, visits });
+});
+```
+
+`Session` exposes `id`, `get(key)`, `set(key, value)`, `remove(key)`, `clear()`,
+`destroy()`, and `isDestroyed()`. Values are JSON-serialized on write and
+returned as fresh copies on read. Sessions are lazy: no cookie or store record
+is written until the first mutation. `destroy()` deletes the store record and
+sends a clearing `Set-Cookie` (`Max-Age=0`). Existing sessions are reissued when
+`sliding` is enabled or when the incoming cookie was verified with a previous
+signing key; sliding also extends the stored expiry. Signing keys accept the
+same 32-byte/64-byte material rules as cookie keys, and session cookies use the
+Rust cookie-crate signed format.
+
+The default store is a bounded in-memory store (4096 entries) that evicts
+expired entries and the least recently seen session at capacity. Supply a
+custom `SessionStore` with `load`, `save`, and `delete` for shared storage.
+Store failures produce a sanitized 500 response. Session cookies default to
+`Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, and a 24-hour lifetime.
+Session loading runs before routing and middleware, so `ctx.session` is
+available throughout the request pipeline. Sessions do not implicitly enable the
+cookie jar.
+
 ## Static files
 
 Mount a static-file service with `serveStatic`:
@@ -839,9 +900,9 @@ These describe `rustify-node` 0.2.0. The
 - Request bodies are buffered by default. Raw routes can opt into streaming
   request bodies; typed routes and multipart forms remain buffered. Streaming
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
-  resolution, static files, cookie jars, buffered response compression, and
-  buffered request decompression are available. Streaming compression, streaming
-  request decompression, response trailers, sessions/CSRF/flash, and WebSockets
+  resolution, static files, cookie jars, sessions, buffered response compression,
+  and buffered request decompression are available. Streaming compression,
+  streaming request decompression, response trailers, CSRF/flash, and WebSockets
   are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)

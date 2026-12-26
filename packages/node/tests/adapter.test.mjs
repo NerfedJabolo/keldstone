@@ -29,6 +29,7 @@ import {
   HttpError,
   json,
   problem,
+  MemorySessionStore,
   raw,
   redirect,
   lastEventId,
@@ -2909,5 +2910,192 @@ test("cookie jars support signed, private, rotating, and removable cookies", { t
       ),
       "top secret",
     );
+  });
+});
+
+test("sessions load lazily, persist, slide, rotate keys, expire, and destroy", { timeout: 20_000 }, async () => {
+  const currentKey = Buffer.alloc(64, 11);
+  const previousKey = Buffer.alloc(64, 12);
+  const store = new MemorySessionStore();
+
+  const server = createServer({
+    sessions: {
+      key: currentKey,
+      store,
+      ttlMs: 60_000,
+      secure: false,
+    },
+  });
+  server.get("/session/set", (ctx) => {
+    ctx.session.set("user", { name: "Ada", visits: 1 });
+    return json({ id: ctx.session.id });
+  });
+  server.get("/session/read", (ctx) =>
+    json({
+      id: ctx.session.id,
+      user: ctx.session.get("user") ?? null,
+    }),
+  );
+  server.get("/session/destroy", (ctx) => {
+    ctx.session.destroy();
+    return text("destroyed");
+  });
+
+  await withServer(server, async (_base, info) => {
+    const request = (requestPath, headers = {}) =>
+      httpRequest({ port: info.port, path: requestPath, headers });
+
+    let response = await request("/session/read");
+    assert.equal(response.headers["set-cookie"], undefined);
+    let body = JSON.parse(response.body.toString());
+    assert.equal(body.user, null);
+    const firstAnonymousId = body.id;
+
+    response = await request("/session/set");
+    let setCookie = response.headers["set-cookie"];
+    assert.ok(Array.isArray(setCookie));
+    const saved = JSON.parse(response.body.toString());
+    assert.notEqual(saved.id, firstAnonymousId);
+    const signedValue = cookieHeaderValue(setCookie[0]);
+    assert.equal(
+      signedValue,
+      `${createHmac("sha256", currentKey.subarray(0, 32))
+        .update(saved.id)
+        .digest("base64")}${saved.id}`,
+    );
+    assert.equal(
+      setCookie[0],
+      `session=${signedValue}; Max-Age=60; Path=/; HttpOnly; SameSite=Lax`,
+    );
+
+    response = await request("/session/read", {
+      cookie: `session=${signedValue}`,
+    });
+    assert.equal(response.headers["set-cookie"], undefined);
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      id: saved.id,
+      user: { name: "Ada", visits: 1 },
+    });
+
+    const oldServer = createServer({
+      sessions: {
+        key: previousKey,
+        store,
+        ttlMs: 60_000,
+        secure: false,
+      },
+    });
+    oldServer.get("/session/set", (ctx) => {
+      ctx.session.set("user", { name: "Old", visits: 2 });
+      return json({ id: ctx.session.id });
+    });
+    await withServer(oldServer, async (_base, oldInfo) => {
+      const oldResponse = await httpRequest({
+        port: oldInfo.port,
+        path: "/session/set",
+      });
+      const oldCookie = oldResponse.headers["set-cookie"][0];
+      const oldValue = cookieHeaderValue(oldCookie);
+      const rotatedServer = createServer({
+        sessions: {
+          key: currentKey,
+          previousKeys: [previousKey],
+          store,
+          ttlMs: 60_000,
+          secure: false,
+        },
+      });
+      rotatedServer.get("/session/read", (ctx) =>
+        json({ id: ctx.session.id, user: ctx.session.get("user") ?? null }),
+      );
+      await withServer(rotatedServer, async (_base, rotatedInfo) => {
+        const rotatedResponse = await httpRequest({
+          port: rotatedInfo.port,
+          path: "/session/read",
+          headers: { cookie: `session=${oldValue}` },
+        });
+        const rotatedBody = JSON.parse(rotatedResponse.body.toString());
+        assert.equal(rotatedBody.user.name, "Old");
+        const rotatedCookie = rotatedResponse.headers["set-cookie"];
+        assert.ok(Array.isArray(rotatedCookie));
+        assert.equal(
+          cookieHeaderValue(rotatedCookie[0]),
+          `${createHmac("sha256", currentKey.subarray(0, 32))
+            .update(rotatedBody.id)
+            .digest("base64")}${rotatedBody.id}`,
+        );
+      });
+    });
+
+    const sliding = createServer({
+      sessions: {
+        key: currentKey,
+        store,
+        ttlMs: 60_000,
+        sliding: true,
+        secure: false,
+      },
+    });
+    sliding.get("/session/read", (ctx) =>
+      json({ id: ctx.session.id, user: ctx.session.get("user") ?? null }),
+    );
+    await withServer(sliding, async (_base, slidingInfo) => {
+      const response = await httpRequest({
+        port: slidingInfo.port,
+        path: "/session/read",
+        headers: { cookie: `session=${signedValue}` },
+      });
+      assert.ok(Array.isArray(response.headers["set-cookie"]));
+      assert.equal(
+        cookieHeaderValue(response.headers["set-cookie"][0]),
+        signedValue,
+      );
+    });
+
+    response = await request("/session/destroy", {
+      cookie: `session=${signedValue}`,
+    });
+    setCookie = response.headers["set-cookie"];
+    assert.ok(Array.isArray(setCookie));
+    assert.equal(
+      setCookie[0],
+      "session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax",
+    );
+    response = await request("/session/read", {
+      cookie: `session=${signedValue}`,
+    });
+    body = JSON.parse(response.body.toString());
+    assert.equal(body.user, null);
+    assert.equal(response.headers["set-cookie"], undefined);
+  });
+
+  const shortLived = createServer({
+    sessions: {
+      key: currentKey,
+      ttlMs: 50,
+      secure: false,
+    },
+  });
+  shortLived.get("/set", (ctx) => {
+    ctx.session.set("value", "temporary");
+    return json({ id: ctx.session.id });
+  });
+  shortLived.get("/read", (ctx) =>
+    json({ value: ctx.session.get("value") ?? null }),
+  );
+  await withServer(shortLived, async (_base, info) => {
+    const setResponse = await httpRequest({
+      port: info.port,
+      path: "/set",
+    });
+    const cookie = setResponse.headers["set-cookie"][0];
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const response = await httpRequest({
+      port: info.port,
+      path: "/read",
+      headers: { cookie },
+    });
+    assert.equal(JSON.parse(response.body.toString()).value, null);
+    assert.equal(response.headers["set-cookie"], undefined);
   });
 });
