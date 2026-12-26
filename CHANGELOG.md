@@ -15,6 +15,9 @@
   export rejects file-bearing routes. OpenAPI merges file fields as binary
   request properties, and TypeScript v3 clients accept `Blob` values and
   serialize multipart `FormData`.
+- Optional `private-cookies` feature using `cookie`'s authenticated encryption:
+  separate encryption keys, `CookieJar::add_private`/`get_private`, and
+  previous-key rotation that reissues verified cookies under the current key.
 
 # Changelog
 

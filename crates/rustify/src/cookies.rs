@@ -24,13 +24,21 @@ use crate::{Middleware, NextHttp, RequestContext, ResponseFuture};
 pub struct CookieJar {
     inner: Arc<Mutex<RawCookieJar>>,
     key: Option<Arc<Key>>,
+    #[cfg(feature = "private-cookies")]
+    private_keys: Vec<Arc<Key>>,
 }
 
 impl CookieJar {
-    fn new(jar: RawCookieJar, key: Option<Arc<Key>>) -> Self {
+    fn new(
+        jar: RawCookieJar,
+        key: Option<Arc<Key>>,
+        #[cfg(feature = "private-cookies")] private_keys: Vec<Arc<Key>>,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(jar)),
             key,
+            #[cfg(feature = "private-cookies")]
+            private_keys,
         }
     }
 
@@ -68,6 +76,48 @@ impl CookieJar {
         }
     }
 
+    /// Look up and decrypt a private cookie.
+    ///
+    /// The current private key is tried first, then configured previous keys.
+    /// A cookie verified with a previous key is re-encrypted with the current
+    /// key and marked as a pending `Set-Cookie` change. Returns `None` when no
+    /// private key is configured or decryption fails.
+    #[cfg(feature = "private-cookies")]
+    pub fn get_private(&self, name: &str) -> Option<Cookie<'static>> {
+        let current = self.private_keys.first()?;
+        let mut jar = self.inner.lock().ok()?;
+        if let Some(cookie) = jar.private(current.as_ref()).get(name) {
+            return Some(cookie);
+        }
+        for key in self.private_keys.iter().skip(1) {
+            if let Some(cookie) = jar.private(key.as_ref()).get(name) {
+                let reissued = cookie.clone();
+                jar.private_mut(current.as_ref()).add(reissued);
+                return Some(cookie);
+            }
+        }
+        None
+    }
+
+    /// Add or replace a private cookie.
+    ///
+    /// The value is encrypted with authenticated encryption through the
+    /// maintained `cookie` crate. Returns [`CookieJarError::PrivateKeyMissing`]
+    /// when no private key is configured.
+    #[cfg(feature = "private-cookies")]
+    pub fn add_private(&self, cookie: impl Into<Cookie<'static>>) -> Result<(), CookieJarError> {
+        let key = self
+            .private_keys
+            .first()
+            .ok_or(CookieJarError::PrivateKeyMissing)?;
+        if let Ok(mut jar) = self.inner.lock() {
+            jar.private_mut(key.as_ref()).add(cookie);
+            Ok(())
+        } else {
+            Err(CookieJarError::Unavailable)
+        }
+    }
+
     /// Remove a cookie by name, path, and domain attributes.
     pub fn remove(&self, cookie: impl Into<Cookie<'static>>) {
         if let Ok(mut jar) = self.inner.lock() {
@@ -88,6 +138,8 @@ impl CookieJar {
 pub enum CookieJarError {
     /// Signed cookies require a key in [`CookieManager`].
     SigningKeyMissing,
+    /// Private cookies require an encryption key in [`CookieManager`].
+    PrivateKeyMissing,
     /// The shared jar lock could not be acquired.
     Unavailable,
 }
@@ -96,6 +148,9 @@ impl std::fmt::Display for CookieJarError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SigningKeyMissing => formatter.write_str("signed cookies require a signing key"),
+            Self::PrivateKeyMissing => {
+                formatter.write_str("private cookies require an encryption key")
+            }
             Self::Unavailable => formatter.write_str("cookie jar is unavailable"),
         }
     }
@@ -106,6 +161,8 @@ impl std::error::Error for CookieJarError {}
 /// Cookie parser and `Set-Cookie` writer middleware.
 pub struct CookieManager {
     key: Option<Arc<Key>>,
+    #[cfg(feature = "private-cookies")]
+    private_keys: Vec<Arc<Key>>,
 }
 
 impl Default for CookieManager {
@@ -117,12 +174,35 @@ impl Default for CookieManager {
 impl CookieManager {
     /// Create a cookie manager without signed-cookie support.
     pub fn new() -> Self {
-        Self { key: None }
+        Self {
+            key: None,
+            #[cfg(feature = "private-cookies")]
+            private_keys: Vec::new(),
+        }
     }
 
-    /// Enable signed cookies with the supplied signing/encryption key.
+    /// Enable signed cookies with the supplied signing key.
     pub fn with_signing_key(mut self, key: Key) -> Self {
         self.key = Some(Arc::new(key));
+        self
+    }
+
+    /// Enable private cookies with the supplied encryption key.
+    ///
+    /// The signing and encryption keys are intentionally separate builder
+    /// inputs so applications can rotate and isolate them independently.
+    #[cfg(feature = "private-cookies")]
+    pub fn with_private_key(mut self, key: Key) -> Self {
+        self.private_keys.insert(0, Arc::new(key));
+        self
+    }
+
+    /// Accept a previous private-cookie encryption key.
+    ///
+    /// Cookies verified by a previous key are re-encrypted with the current key.
+    #[cfg(feature = "private-cookies")]
+    pub fn with_previous_private_key(mut self, key: Key) -> Self {
+        self.private_keys.push(Arc::new(key));
         self
     }
 }
@@ -136,6 +216,13 @@ where
         mut ctx: RequestContext<'a, S>,
         next: NextHttp<'a, S>,
     ) -> ResponseFuture<'a> {
+        #[cfg(feature = "private-cookies")]
+        let jar = CookieJar::new(
+            request_cookie_jar(ctx.headers()),
+            self.key.clone(),
+            self.private_keys.clone(),
+        );
+        #[cfg(not(feature = "private-cookies"))]
         let jar = CookieJar::new(request_cookie_jar(ctx.headers()), self.key.clone());
         ctx.extensions_mut().insert(jar.clone());
         Box::pin(async move {

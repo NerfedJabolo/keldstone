@@ -1,7 +1,9 @@
 //! Typed URL-encoded and multipart form-body decoding.
 
 use http::StatusCode;
-use rustify_core::{BodyFormat, InputError, ProblemDetails, RawInput, ValidationIssue};
+#[cfg(feature = "form")]
+use rustify_core::InputError;
+use rustify_core::{BodyFormat, ProblemDetails, RawInput, ValidationIssue};
 use serde::de::DeserializeOwned;
 
 use crate::response::problem_response;

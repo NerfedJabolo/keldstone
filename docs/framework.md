@@ -627,6 +627,15 @@ let app = App::new(()).layer(CookieManager::new());
 for signed cookies. `rustify::cookies` re-exports `Cookie`, `Key`, and
 `SameSite`.
 
+Enable `private-cookies` for authenticated encryption through the maintained
+`cookie` crate's AES-256-GCM support. Use a separate encryption key:
+`CookieManager::new().with_private_key(key)`; `add_private`/`get_private`
+encrypt and decrypt values, while plaintext values never appear in
+`Set-Cookie`. Add `with_previous_private_key(key)` to rotate keys: a cookie
+verified with a previous key is re-encrypted with the current key and reissued.
+Signing and encryption keys are separate builder inputs so they can be rotated
+independently.
+
 Enable `sessions` (which implies `cookies`) for server-side sessions:
 
 ```rust

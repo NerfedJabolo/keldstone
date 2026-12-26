@@ -21,6 +21,7 @@ response-cache = ["dep:sha2"]
 idempotency = ["dep:sha2"]
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
 cookies = ["cookie/signed"]
+private-cookies = ["cookies", "cookie/private"]
 sessions = ["cookies"]
 csrf = ["sessions", "dep:subtle"]
 auth = ["dep:base64"]
@@ -38,6 +39,7 @@ websocket-deflate = ["websocket", "dep:soketto", "dep:tokio-util", "dep:ws-pmd",
 batteries = [
     "static-files",
     "cookies",
+    "private-cookies",
     "sessions",
     "csrf",
     "auth",
