@@ -185,6 +185,7 @@ import {
   compressResponse,
   createStreamCompressor,
   decompressRequestBody,
+  decompressRequestBodyStream,
   prepareStreamCompression,
   RequestDecompressionError,
   resolveCompressionOptions,
@@ -2755,7 +2756,7 @@ export class Server {
       this.#streamRequestBodies;
     const decompression = this.#requestDecompression;
     let requestEncoding: CompressionEncoding | undefined;
-    if (!streamRaw && decompression !== undefined) {
+    if (decompression !== undefined) {
       try {
         requestEncoding = resolveRequestEncoding(
           request.headers["content-encoding"],
@@ -2828,13 +2829,28 @@ export class Server {
       !route.raw &&
       !streamRaw &&
       !state.bodyRead &&
-      requestEncoding === undefined &&
       isMultipartFormData(requestContentType) &&
       requestHasBody(request);
     if (streamRaw) {
       if (state.bodyRead) {
         if (state.bufferedBody !== undefined) {
-          const buffered = state.bufferedBody;
+          let buffered = state.bufferedBody;
+          if (requestEncoding !== undefined && decompression !== undefined) {
+            try {
+              buffered = await decompressRequestBody(
+                buffered,
+                requestEncoding,
+                decompression.maxBodyBytes,
+              );
+            } catch (error) {
+              if (error instanceof RequestDecompressionError) {
+                this.#discardBody(request);
+                return problem(error.status, error.title, error.detail);
+              }
+              throw error;
+            }
+            this.#markDecoded(state);
+          }
           bodyStream = new RequestBody(
             (async function* () {
               yield buffered;
@@ -2843,10 +2859,16 @@ export class Server {
           );
         }
       } else if (requestHasBody(request)) {
-        bodyStream = new RequestBody(
-          request as unknown as AsyncIterable<Buffer>,
-          bodyLimitBytes,
-        );
+        let source = request as unknown as AsyncIterable<Buffer>;
+        if (requestEncoding !== undefined && decompression !== undefined) {
+          source = decompressRequestBodyStream(
+            source,
+            requestEncoding,
+            decompression.maxBodyBytes,
+          );
+          this.#markDecoded(state);
+        }
+        bodyStream = new RequestBody(source, bodyLimitBytes);
       }
     } else if (state.bodyRead) {
       bodyBuffer = state.bufferedBody;
@@ -2861,7 +2883,12 @@ export class Server {
         throw error;
       }
     }
-    if (requestEncoding !== undefined && decompression !== undefined) {
+    if (
+      !streamRaw &&
+      !streamMultipart &&
+      requestEncoding !== undefined &&
+      decompression !== undefined
+    ) {
       if (bodyBuffer === undefined) {
         this.#discardBody(request);
         return problem(
@@ -2883,24 +2910,30 @@ export class Server {
         }
         throw error;
       }
-      state.decodedRequest = true;
-      state.requestHeaders = undefined;
-      const meta = this.#requestMeta.get(state.response);
-      if (meta !== undefined) {
-        meta.decoded = true;
-      }
+      this.#markDecoded(state);
     }
     if (state.finished) {
       return undefined;
     }
     if (streamMultipart) {
       try {
+        let source = request as unknown as AsyncIterable<Buffer>;
+        if (requestEncoding !== undefined && decompression !== undefined) {
+          source = decompressRequestBodyStream(
+            source,
+            requestEncoding,
+            decompression.maxBodyBytes,
+          );
+        }
         const parsed = await parseMultipartStream(
-          request as unknown as AsyncIterable<Buffer>,
+          source,
           requestContentType ?? "",
           this.#multipartLimits,
           Math.min(this.#multipartLimits.maxTotalBytes, bodyLimitBytes),
         );
+        if (requestEncoding !== undefined && decompression !== undefined) {
+          this.#markDecoded(state);
+        }
         if (state.finished) {
           if (parsed.tempDirectory !== undefined) {
             await removeTempDirectory(parsed.tempDirectory);
@@ -2913,6 +2946,10 @@ export class Server {
         body = parsed.fields;
         files = parsed.files;
       } catch (error) {
+        if (error instanceof RequestDecompressionError) {
+          this.#discardBody(request);
+          return problem(error.status, error.title, error.detail);
+        }
         if (error instanceof MultipartError) {
           this.#discardBody(request);
           return problem(error.status, error.title, error.message);
@@ -3051,6 +3088,15 @@ export class Server {
     request.on("error", () => {});
     if (!request.readableEnded) {
       request.resume();
+    }
+  }
+
+  #markDecoded(state: RequestState): void {
+    state.decodedRequest = true;
+    state.requestHeaders = undefined;
+    const meta = this.#requestMeta.get(state.response);
+    if (meta !== undefined) {
+      meta.decoded = true;
     }
   }
 
@@ -3226,6 +3272,9 @@ export class Server {
         }
       }
       return response;
+    }
+    if (error instanceof RequestDecompressionError) {
+      return problem(error.status, error.title, error.detail);
     }
     if (
       error instanceof RequestBodyTooLargeError ||

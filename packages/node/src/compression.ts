@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import type { Transform } from "node:stream";
+import { Readable, type Transform } from "node:stream";
 import * as zlib from "node:zlib";
 
 import Negotiator from "negotiator";
@@ -644,4 +644,74 @@ export async function decompressRequestBody(
     );
   }
   return decompressAsync(encoding, body, maxBodyBytes);
+}
+
+/** Create a zlib transform for one supported request content coding. */
+export function createStreamDecompressor(
+  encoding: CompressionEncoding,
+): Transform {
+  switch (encoding) {
+    case "gzip":
+      return zlib.createGunzip();
+    case "deflate":
+      return zlib.createInflate();
+    case "br":
+      return zlib.createBrotliDecompress();
+    case "zstd":
+      return zlib.createZstdDecompress();
+  }
+}
+
+/**
+ * Decode one streamed request body with a bounded codec and decoded-size cap.
+ * Codec failures become 400 RequestDecompressionError values; exceeding the
+ * decoded cap becomes 413.
+ */
+export async function* decompressRequestBodyStream(
+  source: AsyncIterable<Buffer | Uint8Array>,
+  encoding: CompressionEncoding,
+  maxBodyBytes: number,
+): AsyncGenerator<Buffer> {
+  if (!encodingAvailable(encoding)) {
+    throw decompressionError(
+      415,
+      "Unsupported Media Type",
+      "unsupported request Content-Encoding",
+    );
+  }
+  const readable = Readable.from(source, { objectMode: false });
+  const decoder = createStreamDecompressor(encoding);
+  readable.on("error", (error) => decoder.destroy(error));
+  const decoded = readable.pipe(decoder);
+  let total = 0;
+  try {
+    for await (const chunk of decoded) {
+      const buffer = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(chunk as Uint8Array);
+      total += buffer.length;
+      if (total > maxBodyBytes) {
+        throw decompressionError(
+          413,
+          "Payload Too Large",
+          "decoded request body exceeds the configured limit",
+        );
+      }
+      if (buffer.length > 0) {
+        yield buffer;
+      }
+    }
+  } catch (error) {
+    if (error instanceof RequestDecompressionError) {
+      throw error;
+    }
+    throw decompressionError(
+      400,
+      "Bad Request",
+      "request body is not valid for its Content-Encoding",
+    );
+  } finally {
+    readable.destroy();
+    decoder.destroy();
+  }
 }

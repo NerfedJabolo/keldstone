@@ -883,9 +883,10 @@ The raw request body still obeys `bodyLimitBytes`; decoded bytes are bounded by
 zlib-wrapped `deflate`, `br`, and `zstd` when available. Stacked or unsupported
 codings return 415, malformed bodies return 400, and decoded bodies over the
 limit return 413. Successful decoding removes `Content-Encoding` and
-`Content-Length` from semantic handler/raw headers before body parsing. This
-buffered path applies to matched typed and buffered raw routes; streaming raw
-routes bypass buffered request decompression. Middleware runs before the body is
+`Content-Length` from semantic handler/raw headers before body parsing. Typed
+and buffered raw routes decode after their body read; raw streaming routes and
+streamed multipart forms decode through a zlib transform while their stream is
+consumed, including the decoded-size bound. Middleware runs before the body is
 decoded, so middleware reading headers before `next()` still sees the original
 `Content-Encoding`.
 

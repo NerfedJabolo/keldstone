@@ -640,7 +640,9 @@ export async function parseMultipartStream(
       }
     } catch (error) {
       settle(
-        error instanceof MultipartError
+        error instanceof MultipartError ||
+          (error instanceof Error &&
+            error.name === "RequestDecompressionError")
           ? error
           : new MultipartError(400, "Bad Request", "malformed multipart form data"),
       );

@@ -5953,6 +5953,118 @@ test("multipart uploads stream with chunked transfer encoding and incremental sp
   });
 });
 
+
+test("streaming raw and multipart requests decompress incrementally within bounds", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    streamRequestBodies: true,
+    multipartLimits: { memoryThresholdBytes: 4 },
+    requestDecompression: { maxBodyBytes: 1024 },
+  });
+  server.raw(
+    "POST",
+    "/upload",
+    async (ctx) => {
+      assert.equal(ctx.body, undefined);
+      assert.ok(ctx.bodyStream);
+      let total = 0;
+      for await (const chunk of ctx.bodyStream) {
+        total += chunk.length;
+      }
+      return json({ total });
+    },
+    { streamRequestBodies: true },
+  );
+  server.post("/form", {
+    body: z.object({ note: z.string() }),
+    handler: async (ctx) => {
+      const entry = ctx.files.file;
+      const contents = await entry.readAll();
+      return json({
+        note: ctx.body.note,
+        size: entry.size,
+        spilled: entry.spilled,
+        contents: contents.toString("utf8"),
+      });
+    },
+  });
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    const encoded = zlib.gzipSync(Buffer.from("hello streamed body"));
+    let response = await httpRequest({
+      port: info.port,
+      path: "/upload",
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        "content-encoding": "gzip",
+        "content-length": String(encoded.length),
+      },
+      body: encoded,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body.toString()), { total: 19 });
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/upload",
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        "content-encoding": "gzip",
+      },
+      body: Buffer.from("not gzip data"),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(
+      (await JSON.parse(response.body.toString())).detail,
+      "request body is not valid for its Content-Encoding",
+    );
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/upload",
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync(Buffer.alloc(2048, 1)),
+    });
+    assert.equal(response.status, 413);
+    assert.equal(
+      (await JSON.parse(response.body.toString())).detail,
+      "decoded request body exceeds the configured limit",
+    );
+
+    const boundary = "----rustify-compressed-multipart";
+    const multipart = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="note"\r\n\r\ncompressed\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="x.txt"\r\nContent-Type: text/plain\r\n\r\n` +
+        "compressed file\r\n" +
+        `--${boundary}--\r\n`,
+    );
+    response = await httpRequest({
+      port: info.port,
+      path: "/form",
+      method: "POST",
+      headers: {
+        "content-type": `multipart/form-data; boundary=${boundary}`,
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync(multipart),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      note: "compressed",
+      size: 15,
+      spilled: true,
+      contents: "compressed file",
+    });
+  } finally {
+    await server.close();
+  }
+});
+
 test("OpenTelemetry adapters emit request metrics and rustify.request spans", { timeout: 15_000 }, async () => {
   const counters = [];
   const histograms = [];

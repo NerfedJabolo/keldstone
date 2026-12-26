@@ -227,8 +227,8 @@ define the architecture and release gates. The items below are current
   contracts and manifest exports, OpenAPI 3.1 generation, OpenAPI HTML docs
   viewers, testing helpers, HTTP/1.1 WebSocket routes, buffered and opt-in
   streaming response compression, and buffered request decompression are
-  available. Streaming request decompression, response trailers, WebSocket middleware/session
-  integration, and HTTP/2 WebSockets are still pending. Optional OpenTelemetry
+  available. Response trailers, WebSocket middleware/session integration, and
+  HTTP/2 WebSockets are still pending. Optional OpenTelemetry
   metrics and request spans are available without bundling an SDK or exporter.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
   parser error codes, and HTTP/1.0 edge behavior do not carry over.
