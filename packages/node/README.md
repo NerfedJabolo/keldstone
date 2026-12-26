@@ -49,7 +49,8 @@ Accept negotiation and produces add `Vary: Accept`. Buffered response
 compression and bounded request decompression are available through the
 `compression` and `requestDecompression` server options. App-wide `cors` and
 `securityHeaders` options handle preflights, origin policies, and secure response
-headers.
+headers. `trustedProxies` honors `Forwarded` and `X-Forwarded-*` only from trusted
+peers and exposes `ctx.clientIp`, `ctx.peerIp`, and `ctx.scheme`.
 
 ## TLS and HTTP/2
 

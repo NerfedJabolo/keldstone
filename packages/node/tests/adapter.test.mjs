@@ -2226,3 +2226,122 @@ test("security headers apply defaults, HTTPS HSTS, and custom policies", { timeo
     assert.equal(response.headers.get("strict-transport-security"), null);
   });
 });
+
+test("trusted proxies resolve Forwarded and X-Forwarded metadata", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    trustedProxies: { loopback: true },
+  });
+  server.get("/who", (ctx) =>
+    json({
+      clientIp: ctx.clientIp ?? null,
+      peerIp: ctx.peerIp ?? null,
+      scheme: ctx.scheme,
+    }),
+  );
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/who`);
+    assert.equal(response.status, 200);
+    const baseline = await response.json();
+    assert.equal(baseline.scheme, "http");
+    assert.equal(baseline.clientIp, baseline.peerIp);
+
+    response = await fetch(`${base}/who`, {
+      headers: { forwarded: "for=203.0.113.9;proto=https" },
+    });
+    assert.deepEqual(await response.json(), {
+      clientIp: "203.0.113.9",
+      peerIp: baseline.peerIp,
+      scheme: "https",
+    });
+
+    response = await fetch(`${base}/who`, {
+      headers: {
+        forwarded: "for=198.51.100.2, for=127.0.0.1;proto=https",
+      },
+    });
+    let body = await response.json();
+    assert.equal(body.clientIp, "198.51.100.2");
+    assert.equal(body.scheme, "https");
+
+    response = await fetch(`${base}/who`, {
+      headers: {
+        forwarded: 'for="[2001:db8::1]:4711";proto=https',
+      },
+    });
+    body = await response.json();
+    assert.equal(body.clientIp, "2001:db8::1");
+    assert.equal(body.scheme, "https");
+
+    response = await fetch(`${base}/who`, {
+      headers: {
+        forwarded: "garbage",
+        "x-forwarded-for": "203.0.113.5",
+        "x-forwarded-proto": "https",
+      },
+    });
+    body = await response.json();
+    assert.equal(body.clientIp, baseline.peerIp);
+    assert.equal(body.scheme, "http");
+
+    response = await fetch(`${base}/who`, {
+      headers: {
+        "x-forwarded-for": "198.51.100.1, 127.0.0.1",
+        "x-forwarded-proto": "https",
+      },
+    });
+    body = await response.json();
+    assert.equal(body.clientIp, "198.51.100.1");
+    assert.equal(body.scheme, "https");
+
+    response = await fetch(`${base}/who`, {
+      headers: {
+        "x-forwarded-for": "bogus",
+        "x-forwarded-proto": "https",
+      },
+    });
+    body = await response.json();
+    assert.equal(body.clientIp, baseline.peerIp);
+    assert.equal(body.scheme, "https");
+  });
+
+  const untrusted = createServer({
+    trustedProxies: { addresses: ["192.0.2.1"] },
+  });
+  untrusted.get("/who", (ctx) =>
+    json({ clientIp: ctx.clientIp ?? null, peerIp: ctx.peerIp ?? null }),
+  );
+  await withServer(untrusted, async (base) => {
+    const response = await fetch(`${base}/who`, {
+      headers: { "x-forwarded-for": "203.0.113.5" },
+    });
+    const body = await response.json();
+    assert.equal(body.clientIp, body.peerIp);
+  });
+
+  const cidr = createServer({
+    trustedProxies: { cidrs: ["127.0.0.0/8"] },
+  });
+  cidr.get("/who", (ctx) => json({ clientIp: ctx.clientIp ?? null }));
+  await withServer(cidr, async (base) => {
+    const response = await fetch(`${base}/who`, {
+      headers: { "x-forwarded-for": "203.0.113.5" },
+    });
+    assert.equal((await response.json()).clientIp, "203.0.113.5");
+  });
+
+  const forwardedHsts = createServer({
+    trustedProxies: { loopback: true },
+    securityHeaders: true,
+  });
+  forwardedHsts.get("/secure", () => text("secure"));
+  await withServer(forwardedHsts, async (base) => {
+    const response = await fetch(`${base}/secure`, {
+      headers: { "x-forwarded-proto": "https", "x-forwarded-for": "203.0.113.5" },
+    });
+    assert.equal(
+      response.headers.get("strict-transport-security"),
+      "max-age=31536000; includeSubDomains",
+    );
+  });
+});

@@ -3,6 +3,7 @@ import type { Buffer } from "node:buffer";
 
 import type { RawMultipartFiles } from "./multipart.js";
 import type { Accepted } from "./negotiation.js";
+import type { RequestScheme } from "./proxy.js";
 import type { RequestBody } from "./request_body.js";
 import type { RouteResponse } from "./response.js";
 
@@ -45,6 +46,12 @@ export interface RouteContext<
 > {
   readonly method: string;
   readonly path: string;
+  /** Effective scheme after trusted-proxy processing. */
+  readonly scheme: RequestScheme;
+  /** Effective client IP; the direct peer when no proxy metadata applies. */
+  readonly clientIp?: string;
+  /** Direct peer IP when the transport exposes one. */
+  readonly peerIp?: string;
   readonly params: Params;
   readonly query: Query;
   readonly body: Body;
@@ -74,6 +81,9 @@ export type Handler = (context: RouteContext) => HandlerResult;
 export interface MiddlewareContext {
   readonly method: string;
   readonly path: string;
+  readonly scheme: RequestScheme;
+  readonly clientIp?: string;
+  readonly peerIp?: string;
   readonly headers: IncomingHeaders;
   /** Parsed request cookies. */
   readonly cookies: RawCookies;
@@ -102,6 +112,9 @@ export type Middleware = (
 export interface RawContext {
   readonly method: string;
   readonly path: string;
+  readonly scheme: RequestScheme;
+  readonly clientIp?: string;
+  readonly peerIp?: string;
   readonly params: RawParams;
   readonly query: RawQuery;
   /** The raw query string, without the leading `?`. */

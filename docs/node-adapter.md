@@ -90,6 +90,7 @@ Server options:
 | `requestDecompression` | off | Bounded decoding of encoded buffered request bodies. |
 | `cors` | off | CORS origins, methods, headers, credentials, and preflight max age. |
 | `securityHeaders` | off | Security response headers; `true` enables secure defaults. |
+| `trustedProxies` | off | Trust peer addresses/CIDRs for `Forwarded` and `X-Forwarded-*`. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -572,10 +573,38 @@ and the default `allowedHeaders` policy reflects any requested headers.
 - `Cross-Origin-Opener-Policy: same-origin`
 
 Pass an object to replace individual values, disable CSP or HSTS with `false`,
-or add/replace headers with `headers`. HSTS currently follows the direct
-transport (TLS); trusted-proxy `Forwarded` scheme handling is still pending.
+or add/replace headers with `headers`. HSTS uses the effective request scheme,
+including a trusted proxy's `Forwarded: proto=https` or `X-Forwarded-Proto`.
 Security headers apply to every final response, including errors and CORS
 preflights.
+
+## Trusted proxies
+
+Trusted-proxy processing is opt-in:
+
+```ts
+const server = createServer({
+  trustedProxies: {
+    loopback: true,
+    cidrs: ["10.0.0.0/8", "2001:db8::/32"],
+    addresses: ["192.0.2.10"],
+  },
+});
+```
+
+Only requests whose direct peer matches the configured addresses, CIDRs, or
+loopback addresses trust forwarding headers. `trustedProxies: true` trusts
+loopback peers. The standard RFC 7239 `Forwarded` header takes precedence over
+`X-Forwarded-For` and `X-Forwarded-Proto`. When a `Forwarded` header is present
+but invalid, both standard and legacy forwarding metadata are ignored for that
+request. Valid chains select the rightmost untrusted address, falling back to
+the leftmost address when every hop is trusted. Only IP identifiers are
+accepted for the client address; ports and bracketed IPv6 forms are parsed.
+
+Handlers, raw handlers, and middleware expose `ctx.clientIp` (effective client,
+falling back to the direct peer), `ctx.peerIp` (direct peer), and `ctx.scheme`
+(`"http"` or `"https"`). IPv4-mapped IPv6 peer addresses are normalized.
+Malformed forwarding values are ignored.
 
 ## Compression and decompression
 
@@ -706,10 +735,11 @@ These describe `rustify-node` 0.2.0. The
 
 - Request bodies are buffered by default. Raw routes can opt into streaming
   request bodies; typed routes and multipart forms remain buffered. Streaming
-  responses, SSE, content negotiation, CORS, security headers, buffered response
-  compression, and buffered request decompression are available. Streaming
-  compression, streaming request decompression, response trailers, trusted
-  proxies, static files, sessions/CSRF/flash, and WebSockets are still pending.
+  responses, SSE, content negotiation, CORS, security headers, trusted-proxy
+  resolution, buffered response compression, and buffered request decompression
+  are available. Streaming
+  compression, streaming request decompression, response trailers, static
+  files, sessions/CSRF/flash, and WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

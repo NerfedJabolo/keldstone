@@ -81,6 +81,13 @@ import {
   type MediaType,
 } from "./negotiation.js";
 import {
+  resolveRequestNetwork,
+  resolveTrustedProxies,
+  type RequestScheme,
+  type ResolvedTrustedProxies,
+  type TrustedProxiesSetting,
+} from "./proxy.js";
+import {
   applyCorsHeaders,
   corsPreflightResponse,
   isCorsPreflight,
@@ -138,6 +145,8 @@ export interface ServerOptions {
   cors?: CorsOptions;
   /** Security response headers; `true` enables the secure defaults. */
   securityHeaders?: SecurityHeadersSetting;
+  /** Trust peer addresses or CIDRs for `Forwarded`/`X-Forwarded-*` handling. */
+  trustedProxies?: TrustedProxiesSetting;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -216,6 +225,9 @@ interface RequestState {
   varyAccept: boolean;
   requestHeaders?: IncomingHeaders;
   decodedRequest: boolean;
+  scheme: RequestScheme;
+  clientIp?: string;
+  peerIp?: string;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -225,6 +237,9 @@ interface AdapterRequest {
   readonly url?: string;
   readonly headers: IncomingHttpHeaders;
   readonly rawHeaders: readonly string[];
+  readonly socket?: {
+    readonly remoteAddress?: string;
+  };
   readonly aborted: boolean;
   readonly destroyed: boolean;
   readonly readableEnded: boolean;
@@ -276,6 +291,9 @@ interface ParsedBody {
 interface RequestMeta {
   requestId?: string;
   decoded?: boolean;
+  scheme?: RequestScheme;
+  clientIp?: string;
+  peerIp?: string;
 }
 
 interface NormalizedRequestId {
@@ -310,6 +328,7 @@ export class Server {
   readonly #securityHeaders:
     | ResolvedSecurityHeadersOptions
     | undefined;
+  readonly #trustedProxies: ResolvedTrustedProxies | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -366,6 +385,11 @@ export class Server {
       options.securityHeaders === false
         ? undefined
         : resolveSecurityHeadersOptions(options.securityHeaders);
+    this.#trustedProxies =
+      options.trustedProxies === undefined ||
+      options.trustedProxies === false
+        ? undefined
+        : resolveTrustedProxies(options.trustedProxies);
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -952,7 +976,13 @@ export class Server {
   #handleRequest(request: AdapterRequest, response: AdapterResponse): void {
     try {
       const requestId = this.#resolveRequestId(request);
-      this.#requestMeta.set(response, { requestId });
+      const network = resolveRequestNetwork(
+        request.rawHeaders,
+        request.socket?.remoteAddress,
+        this.#directScheme(),
+        this.#trustedProxies,
+      );
+      this.#requestMeta.set(response, { requestId, ...network });
       this.#routeRequest(request, response);
     } catch (error) {
       request.on("error", () => {});
@@ -1191,6 +1221,7 @@ export class Server {
     response: AdapterResponse,
     request: AdapterRequest,
   ): RequestState {
+    const meta = this.#requestMeta.get(response);
     return {
       aborted: false,
       finished: false,
@@ -1198,12 +1229,21 @@ export class Server {
       response,
       deadline: performance.now() + this.#requestTimeoutMs,
       locals: new Map(),
-      requestId: this.#requestMeta.get(response)?.requestId,
+      requestId: meta?.requestId,
       request,
       tempDirectories: [],
       varyAccept: false,
       decodedRequest: false,
+      scheme: meta?.scheme ?? this.#directScheme(),
+      clientIp: meta?.clientIp,
+      peerIp: meta?.peerIp,
     };
+  }
+
+  #directScheme(): RequestScheme {
+    return this.#transport === "https" || this.#transport === "http2"
+      ? "https"
+      : "http";
   }
 
   #respondImmediate(
@@ -1654,7 +1694,8 @@ export class Server {
       final = applySecurityHeaders(
         final,
         this.#securityHeaders,
-        this.#transport === "https" || this.#transport === "http2",
+        (this.#requestMeta.get(response)?.scheme ?? this.#directScheme()) ===
+          "https",
       );
     }
     if (this.#compression !== undefined) {
@@ -2460,6 +2501,18 @@ class RequestContext
     return this.#state.requestId;
   }
 
+  get scheme(): RequestScheme {
+    return this.#state.scheme;
+  }
+
+  get clientIp(): string | undefined {
+    return this.#state.clientIp;
+  }
+
+  get peerIp(): string | undefined {
+    return this.#state.peerIp;
+  }
+
   get accepted(): Accepted {
     return requestAccepted(this.#state, this.#request);
   }
@@ -2506,6 +2559,18 @@ class MiddlewareRequestContext implements MiddlewareContext {
 
   get requestId(): string | undefined {
     return this.#state.requestId;
+  }
+
+  get scheme(): RequestScheme {
+    return this.#state.scheme;
+  }
+
+  get clientIp(): string | undefined {
+    return this.#state.clientIp;
+  }
+
+  get peerIp(): string | undefined {
+    return this.#state.peerIp;
   }
 
   get accepted(): Accepted {
@@ -2564,6 +2629,18 @@ class RawRequestContext implements RawContext {
 
   get requestId(): string | undefined {
     return this.#state.requestId;
+  }
+
+  get scheme(): RequestScheme {
+    return this.#state.scheme;
+  }
+
+  get clientIp(): string | undefined {
+    return this.#state.clientIp;
+  }
+
+  get peerIp(): string | undefined {
+    return this.#state.peerIp;
   }
 
   get accepted(): Accepted {

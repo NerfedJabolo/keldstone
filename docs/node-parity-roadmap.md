@@ -255,8 +255,8 @@ row lands in the first commit of that release.
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | CORS | Yes | 0.3 | Both |
-| Security headers | Yes (direct transport scheme; trusted-proxy scheme pending) | 0.3 | Both |
-| Trusted proxies and `Forwarded` handling | No | 0.3 | Both |
+| Security headers | Yes | 0.3 | Both |
+| Trusted proxies and `Forwarded` handling | Yes | 0.3 | Both |
 | Request limits: concurrency, timeout, body | Partial | 0.3 | Both |
 | Static files, ranges, `If-Range`, directory listings | No | 0.3 | Both |
 | Cookies, signed cookies, private cookies | Partial (raw Cookie header parsing; signed/private pending) | 0.3 | Both |

@@ -34,6 +34,7 @@ const server = createServer({
     contentSecurityPolicy: "default-src 'self'",
     headers: { "x-extra": "yes" },
   },
+  trustedProxies: { loopback: true, cidrs: ["10.0.0.0/8"] },
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {
@@ -70,6 +71,12 @@ server.raw("POST", "/streamed", async (ctx) => {
   }
   return json({ bytes: stream.bytesRead });
 }, { streamRequestBodies: true });
+server.get("/who", (ctx) => {
+  const scheme: "http" | "https" = ctx.scheme;
+  const clientIp: string | undefined = ctx.clientIp;
+  const peerIp: string | undefined = ctx.peerIp;
+  return json({ scheme, clientIp, peerIp });
+});
 server.get("/events", () =>
   sse(
     (async function* () {

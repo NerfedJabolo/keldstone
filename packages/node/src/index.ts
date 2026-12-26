@@ -46,6 +46,11 @@ export type {
   SecurityHeadersOptions,
   SecurityHeadersSetting,
 } from "./security_headers.js";
+export type {
+  RequestScheme,
+  TrustedProxiesOptions,
+  TrustedProxiesSetting,
+} from "./proxy.js";
 export {
   lastEventId,
   sse,
