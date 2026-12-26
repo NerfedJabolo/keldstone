@@ -44,7 +44,8 @@ for the transport pairing type itself:
 - `TransportConfig::http2(Http2Config)` enables HTTP/2. With TLS it negotiates
   ALPN; without TLS it creates a prior-knowledge h2c listener.
 - `TransportConfig::handshake_timeout(Duration)` sets the TLS/h2-preface
-  handshake deadline, defaulting to 10 seconds.
+  handshake deadline, defaulting to 10 seconds. It is compiled with the
+  transport features that can use it; M6.1 exposes it with `tls`.
 - `TlsConfig::from_pem_files(...)`, `TlsConfig::from_pem(...)`, and
   `TlsConfig::from_rustls(Arc<rustls::ServerConfig>)` are the initial TLS
   constructors. The conventional path is one certificate chain and key; the
@@ -53,12 +54,15 @@ for the transport pairing type itself:
   `max_concurrent_streams` and `max_in_flight_requests`. Both settings are
   validated before binding.
 
-The transport owns ALPN. When `tls` and `http2` are both enabled, it offers
-`h2` then `http/1.1`; an `Arc<rustls::ServerConfig>` supplied through
-`from_rustls` is normalized to that enabled protocol set when bound. TLS
-without `http2` offers only `http/1.1`. A missing ALPN selection dispatches to
-HTTP/1.1 when that protocol is enabled; an unsupported selection fails the
-handshake.
+M6.1 implements the TLS portion of this surface. The `Http2Config` type,
+`TransportConfig::http2`, and HTTP/2 protocol dispatch are added in M6.2.
+
+The transport owns ALPN. When TLS and HTTP/2 transport are both configured
+(M6.2), it offers `h2` then `http/1.1`; an `Arc<rustls::ServerConfig>`
+supplied through `from_rustls` is normalized to that enabled protocol set when
+bound. M6.1's TLS transport advertises only `http/1.1`. A missing ALPN
+selection dispatches to HTTP/1.1 when that protocol is enabled; an unsupported
+selection fails the handshake.
 
 `ServerConfig` gains no new fields. Existing HTTP/1.1 limits and timeouts keep
 their meanings and defaults. There is no public API change to the Node
@@ -153,6 +157,10 @@ The semantic seam is unchanged:
 - H2 stream errors become stream-local while H1 retains connection-level
   behavior. Protocol-specific tests and documentation must keep that
   distinction visible.
+- Every HTTP/1.1 connection exit now performs a best-effort transport
+  shutdown bounded by the write timeout before dropping the stream. For TLS
+  this sends `close_notify`; TCP behavior and the H1 close-drain semantics
+  remain unchanged.
 - No performance claim is made by this ADR.
 
 ## M6.0 validation

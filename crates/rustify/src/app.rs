@@ -15,7 +15,7 @@ use rustify_core::{
     RouteMatch, RoutePattern, Router, ValidationErrors, ValidationIssue, decode_path_params,
     expand_allowed_methods, parse_query,
 };
-use rustify_http::{Request, Response, ServerConfig, Service, TargetKind};
+use rustify_http::{Request, Response, ServerConfig, Service, TargetKind, TransportConfig};
 
 use crate::manifest::{
     ContractManifest, ManifestError, RouteContract, auto_operation_id, build_manifest,
@@ -533,6 +533,20 @@ where
         config: ServerConfig,
     ) -> std::io::Result<(crate::Server<S>, crate::ServerHandle)> {
         crate::Server::bind(addr, self, config).await
+    }
+
+    /// Bind a listener with an explicit transport and prepare a
+    /// [`Server`](crate::Server).
+    ///
+    /// The default [`TransportConfig`] preserves plain HTTP/1.1. With the
+    /// `tls` feature, `TransportConfig::tls` enables HTTP/1.1 over TLS.
+    pub async fn bind_transport<A: tokio::net::ToSocketAddrs>(
+        self,
+        addr: A,
+        config: ServerConfig,
+        transport: TransportConfig,
+    ) -> std::io::Result<(crate::Server<S>, crate::ServerHandle)> {
+        crate::Server::bind_transport(addr, self, config, transport).await
     }
 }
 

@@ -6,12 +6,15 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
+#[cfg(feature = "tls")]
+use tokio::time::timeout;
 use tokio::time::{Instant, timeout_at};
 
 use crate::config::ServerConfig;
 use crate::conn::serve_connection;
 use crate::request::Scheme;
 use crate::service::Service;
+use crate::transport::TransportConfig;
 
 /// Serve HTTP/1.1 on `listener` until `shutdown` becomes `true`.
 ///
@@ -27,11 +30,45 @@ pub async fn serve<S>(
     listener: TcpListener,
     service: Arc<S>,
     config: ServerConfig,
+    shutdown: watch::Receiver<bool>,
+) -> io::Result<()>
+where
+    S: Service + Send + Sync + 'static,
+{
+    serve_transport(
+        listener,
+        service,
+        config,
+        TransportConfig::default(),
+        shutdown,
+    )
+    .await
+}
+
+/// Serve an application protocol on `listener` with an explicit transport.
+///
+/// This is the transport-aware counterpart of [`serve`]. The default
+/// [`TransportConfig`] preserves plain HTTP/1.1 behavior. With the `tls`
+/// feature, a TLS configuration performs the handshake under the transport
+/// handshake deadline and then runs the existing HTTP/1.1 connection engine
+/// with `Scheme::Https`.
+pub async fn serve_transport<S>(
+    listener: TcpListener,
+    service: Arc<S>,
+    config: ServerConfig,
+    transport: TransportConfig,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()>
 where
     S: Service + Send + Sync + 'static,
 {
+    #[cfg(feature = "tls")]
+    let tls_acceptor = transport.tls_acceptor();
+    #[cfg(feature = "tls")]
+    let handshake_timeout = transport.handshake_timeout;
+    #[cfg(not(feature = "tls"))]
+    let _ = transport;
+
     let config = Arc::new(config);
     let semaphore = Arc::new(Semaphore::new(config.limits.max_connections));
     let mut connections: JoinSet<()> = JoinSet::new();
@@ -80,9 +117,34 @@ where
         let service = Arc::clone(&service);
         let config = Arc::clone(&config);
         let connection_shutdown = shutdown.clone();
+        #[cfg(feature = "tls")]
+        let connection_tls = tls_acceptor.clone();
 
         connections.spawn(async move {
             let _permit = permit;
+            #[cfg(feature = "tls")]
+            if let Some(acceptor) = connection_tls {
+                let mut handshake_shutdown = connection_shutdown.clone();
+                let handshake = tokio::select! {
+                    biased;
+                    _ = wait_for_shutdown(&mut handshake_shutdown) => return,
+                    result = timeout(handshake_timeout, acceptor.accept(stream)) => result,
+                };
+                let stream = match handshake {
+                    Ok(Ok(stream)) => stream,
+                    _ => return,
+                };
+                let _ = serve_connection(
+                    stream,
+                    service,
+                    config,
+                    connection_shutdown,
+                    Some(peer_addr),
+                    Scheme::Https,
+                )
+                .await;
+                return;
+            }
             let _ = serve_connection(
                 stream,
                 service,

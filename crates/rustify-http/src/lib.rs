@@ -21,6 +21,9 @@ mod request;
 mod response;
 mod server;
 mod service;
+#[cfg(feature = "tls")]
+mod tls;
+mod transport;
 #[cfg(all(test, feature = "tls", feature = "http2"))]
 mod transport_spike;
 
@@ -29,5 +32,8 @@ pub use error::{ProtocolError, ProtocolErrorKind};
 pub use headers::{Header, RequestHeaders, RequestHeadersIter};
 pub use request::{Request, RequestHead, Scheme, TargetKind, Version};
 pub use response::{Response, ResponseBody, ResponseHeaders, ResponseStream};
-pub use server::serve;
+pub use server::{serve, serve_transport};
 pub use service::Service;
+#[cfg(feature = "tls")]
+pub use tls::TlsConfig;
+pub use transport::TransportConfig;

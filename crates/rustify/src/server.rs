@@ -4,7 +4,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use rustify_http::ServerConfig;
+use rustify_http::{ServerConfig, TransportConfig};
 use tokio::net::{TcpListener, ToSocketAddrs};
 use tokio::sync::watch;
 
@@ -15,6 +15,7 @@ pub struct Server<S> {
     listener: TcpListener,
     app: App<S>,
     config: ServerConfig,
+    transport: TransportConfig,
     shutdown: watch::Receiver<bool>,
     local_addr: SocketAddr,
 }
@@ -38,6 +39,19 @@ where
         app: App<S>,
         config: ServerConfig,
     ) -> io::Result<(Self, ServerHandle)> {
+        Self::bind_transport(addr, app, config, TransportConfig::default()).await
+    }
+
+    /// Bind a listener and prepare to serve with an explicit transport.
+    ///
+    /// The default [`TransportConfig`] is plain HTTP/1.1. With the `tls`
+    /// feature, a TLS transport serves HTTP/1.1 over TLS with `Scheme::Https`.
+    pub async fn bind_transport<A: ToSocketAddrs>(
+        addr: A,
+        app: App<S>,
+        config: ServerConfig,
+        transport: TransportConfig,
+    ) -> io::Result<(Self, ServerHandle)> {
         let listener = TcpListener::bind(addr).await?;
         let local_addr = listener.local_addr()?;
         let (shutdown, receiver) = watch::channel(false);
@@ -47,6 +61,7 @@ where
                 listener,
                 app,
                 config,
+                transport,
                 shutdown: receiver,
                 local_addr,
             },
@@ -64,10 +79,11 @@ where
 
     /// Serve until the handle requests shutdown, then drain in-flight work.
     pub async fn serve(self) -> io::Result<()> {
-        rustify_http::serve(
+        rustify_http::serve_transport(
             self.listener,
             Arc::new(self.app),
             self.config,
+            self.transport,
             self.shutdown,
         )
         .await

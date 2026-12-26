@@ -37,8 +37,10 @@ a dedicated host; no engine optimization or fallback decision has been made.
 See the [Phase 0 readiness record](benchmarks/results/2026-12-26-performance-phase0-readiness.md).
 
 M6.0 (native TLS/HTTP2 foundation decisions, HTTP/2 requirements draft, and a
-rustls+h2 protocol spike) is complete. Public TLS/HTTP2 transport APIs are not
-exposed yet; M6.1 is next. See the [M6 plan](docs/m6-tls-http2-plan.md).
+rustls+h2 protocol spike) and M6.1 (feature-gated HTTP/1.1 over TLS) are
+complete. HTTP/2 transport is not exposed yet; M6.2 is next. See the
+[M6 plan](docs/m6-tls-http2-plan.md) and the
+[Rust framework guide](docs/framework.md).
 
 ## Direction
 
@@ -55,9 +57,9 @@ exposed yet; M6.1 is next. See the [M6 plan](docs/m6-tls-http2-plan.md).
   retained after its bounded optimization pass. The fallback policy replaces a
   bottleneck with a proven foundation instead of extending effort
   indefinitely.
-- **HTTP/1.1 cleartext first.** HTTP/2 and TLS come after the Rust and
-  TypeScript milestones. First-release deployments are expected behind a
-  TLS-terminating proxy.
+- **HTTP/1.1 first.** Native TLS is available behind the optional `tls`
+  feature; HTTP/2 follows in M6.2. Deployments can still terminate TLS at a
+  proxy.
 
 ## Documents
 
@@ -92,7 +94,7 @@ exposed yet; M6.1 is next. See the [M6 plan](docs/m6-tls-http2-plan.md).
 
 | Path | Purpose |
 |---|---|
-| `crates/rustify-http` | HTTP/1.1 parser, connection engine, limits, and raw dispatch |
+| `crates/rustify-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS transport |
 | `crates/rustify-core` | Router, typed input contracts, validation, and Problem Details |
 | `crates/rustify` | Public facade: context, guards/layers, handlers, and server lifecycle |
 | `crates/rustify-derive` | Input contract decode and schema metadata derive |

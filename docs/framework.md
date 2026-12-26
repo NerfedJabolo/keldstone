@@ -346,6 +346,34 @@ Streaming response bodies are produced after the handler returns its
 cancellation is not implemented; handler timeout is the first-release
 application cancellation mechanism (see ADR 0006).
 
+### TLS transport
+
+Native HTTP/1.1 over TLS is available behind the optional `tls` feature
+(`rustify = { features = ["tls"] }`):
+
+```rust
+use std::time::Duration;
+use rustify::{ServerConfig, TlsConfig, TransportConfig};
+
+let tls = TlsConfig::from_pem_files("cert.pem", "key.pem")?;
+let transport = TransportConfig::new()
+    .tls(tls)
+    .handshake_timeout(Duration::from_secs(10));
+let (server, handle) = app
+    .bind_transport("0.0.0.0:443", ServerConfig::default(), transport)
+    .await?;
+```
+
+`App::bind` remains plain HTTP/1.1; `App::bind_transport` and
+`Server::bind_transport` select the transport. TLS connections use TLS 1.2 or
+1.3, ALPN `http/1.1`, and the existing HTTP/1.1 engine with `Scheme::Https`.
+`TlsConfig::from_pem` accepts PEM bytes, while `from_rustls` is the escape
+hatch for an already-built `rustls::ServerConfig` (for example SNI or mTLS
+policy). The convenience API supports one certificate and does not reload
+certificates; HTTP/2 is not exposed yet.
+Low-level engine callers can use `rustify_http::serve_transport` with the same
+`TransportConfig`.
+
 ## Allocation evidence
 
 `crates/rustify/tests/allocation.rs` runs the typed framework on a
@@ -376,5 +404,7 @@ outstanding dedicated-host parity check in
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies remain fully buffered, as fixed by the M1 engine.
 - Built-in compression applies only to complete buffered responses.
+- Native TLS is feature-gated behind `tls`; HTTP/2 transport is not exposed
+  yet.
 - Generated clients cover schema-bearing non-HEAD/OPTIONS routes only; see the
   [client guide](client.md) for the supported schema subset.

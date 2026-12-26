@@ -4,6 +4,9 @@
 //! input constraints, shared application state, JSON response wrappers, RFC
 //! 9457 problem responses, and opt-in application built-ins.
 //!
+//! The optional `tls` feature adds HTTP/1.1 over TLS through `TlsConfig` and
+//! `TransportConfig`. HTTP/2 is not exposed yet.
+//!
 //! # Example
 //!
 //! ```no_run
@@ -68,8 +71,11 @@ pub use rustify_core::{
     ValidationErrors, ValidationIssue,
 };
 pub use rustify_derive::Input;
+#[cfg(feature = "tls")]
+pub use rustify_http::TlsConfig;
 pub use rustify_http::{
-    Limits, Response, ResponseBody, ResponseStream, Scheme, ServerConfig, Timeouts, Version,
+    Limits, Response, ResponseBody, ResponseStream, Scheme, ServerConfig, Timeouts,
+    TransportConfig, Version,
 };
 pub use schema::{JsonSchema, document_for};
 pub use server::{Server, ServerHandle};

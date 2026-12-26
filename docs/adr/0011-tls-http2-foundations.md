@@ -72,10 +72,11 @@ an unbounded protocol rewrite.
 
 ### 3. Protocol selection and cleartext HTTP/2
 
-- TLS with both features configured offers ALPN `h2` then `http/1.1` and
+- TLS with both protocols configured offers ALPN `h2` then `http/1.1` and
   selects HTTP/2 when the peer offers it. A client with no ALPN uses
   HTTP/1.1. A client offering only unsupported protocols fails the handshake
-  rather than being silently downgraded.
+  rather than being silently downgraded. M6.1 initially qualifies TLS with
+  HTTP/1.1 only; M6.2 adds the h2 ALPN path.
 - TLS without HTTP/2 serves HTTP/1.1 over TLS through the existing H1 engine
   with `Scheme::Https`.
 - h2c is available only as an explicitly configured prior-knowledge listener.

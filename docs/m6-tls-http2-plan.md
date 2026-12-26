@@ -1,10 +1,10 @@
 # M6 plan: native TLS and HTTP/2
 
-- Status: M6.0 complete; M6.1 not started
+- Status: M6.0 and M6.1 complete; M6.2 not started
 - Date: 2026-12-26
 - Scope: native TLS and HTTP/2 for the Rust server
-- M6.0 decisions and protocol spike are complete; no public transport API or
-  production TLS/HTTP2 engine is implemented yet
+- M6.1 implements the public transport seam and HTTP/1.1 over TLS behind the
+  `tls` feature; HTTP/2 transport is not exposed yet
 
 ## Confirmed decisions (2026-12-26)
 
@@ -41,6 +41,28 @@
 
 - Production crypto/HTTP2 dependencies and `Version::Http2` are feature-gated;
   no Node or TypeScript package changes were made.
+
+## M6.1 outcome (2026-12-26)
+
+- Public transport API implemented: `TransportConfig` (with `tls` and
+  `handshake_timeout`), `TlsConfig` (`from_pem_files`, `from_pem`,
+  `from_rustls`), `App::bind_transport`, `Server::bind_transport`, and
+  `rustify_http::serve_transport`.
+- The TLS transport uses rustls's default AWS-LC-RS provider, TLS 1.2/1.3,
+  ALPN `http/1.1`, and `Scheme::Https` through the existing HTTP/1.1 engine.
+- TLS handshake deadlines default to 10 seconds and are configurable; TLS
+  handshakes consume connection permits and failures do not stop the listener.
+- HTTP/1.1 connection exit now performs a best-effort transport shutdown so
+  TLS peers receive `close_notify` on normal, half-close, timeout, and error
+  paths. Existing H1 TCP behavior and close-drain semantics remain covered by
+  the unchanged H1 tests.
+- Engine TLS tests cover scheme/keepalive/request bodies, TLS 1.2/1.3, ALPN,
+  certificate/key loading failures, handshake timeout and untrusted clients,
+  limits, phase timeouts, streaming, client half-close, graceful shutdown, and
+  the `from_rustls` escape hatch. The framework test covers typed and raw
+  routes through `App::bind_transport`.
+- H1 cleartext tests and allocation budgets remain unchanged; no Node or
+  TypeScript package changes were made.
 
 ## Summary
 
@@ -322,7 +344,7 @@ Outcome (met): the backend choice, public API names, timeout/limit defaults,
 and crypto provider are settled; the spike validates the integration. The
 scope decisions in this document are recorded above.
 
-### M6.1 — Transport seam and HTTP/1.1 over TLS
+### M6.1 — Transport seam and HTTP/1.1 over TLS (complete)
 
 Deliverables:
 
@@ -333,9 +355,10 @@ Deliverables:
 - Certificate/key load failure tests and TLS integration tests.
 - H1 allocation/performance regression checks.
 
-Exit criteria: HTTP/1.1 over TLS passes the same route, limit, timeout,
-streaming, half-close, and shutdown tests as cleartext H1, plus TLS handshake,
-TLS 1.2/1.3, ALPN, and invalid-certificate cases.
+Outcome (met): HTTP/1.1 over TLS passes route, limit, timeout, streaming,
+half-close, and shutdown coverage in addition to TLS handshake, TLS 1.2/1.3,
+ALPN, certificate-loading, and untrusted-client cases. Allocation and H1
+regression tests remain green.
 
 ### M6.2 — HTTP/2 over TLS
 
@@ -460,9 +483,9 @@ it is shown to be deterministic in CI.
   The pinned `h2spec` job remains an M6.2 addition pending a deterministic CI
   invocation.
 
-## Next step: M6.1
+## Next step: M6.2
 
-Implement the transport seam and HTTP/1.1 over TLS. M6.0 validated the
-request/response mapping and produced the requirements and timeout/limit
-design; M6.1 turns that design into the public TLS transport API while
-preserving cleartext HTTP/1.1 behavior.
+Implement HTTP/2 over TLS and prior-knowledge h2c. The transport seam, TLS
+configuration, scheme handling, and HTTP/1.1-over-TLS behavior are in place;
+M6.2 adds the `Http2Config`/ALPN h2 path, stream lifecycle, HTTP/2 limits and
+timeouts, and the M6 requirements coverage.

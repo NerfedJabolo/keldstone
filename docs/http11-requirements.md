@@ -222,8 +222,9 @@ Recorded 2026-12-25:
   support is a later milestone.
 - **HTTP/2 and HTTP/3**: outside this engine's scope and tracked separately.
   The HTTP/2 connection preface is an unsupported version for this engine.
-- **TLS**: terminated outside the initial engine. Connection code is generic
-  over Tokio byte streams so a TLS stream can wrap it later.
+- **TLS**: not part of the HTTP/1.1 parser/engine scope. M6.1 adds an optional
+  TLS transport outside it; connection code remains generic over Tokio byte
+  streams.
 - **Request-body streaming, request trailers exposed to applications, and
   multipart parsing**: deferred. Request bodies are buffered within limits.
 - **Cache semantics, conditionals, range requests, content negotiation,

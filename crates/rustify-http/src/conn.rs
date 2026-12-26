@@ -287,7 +287,37 @@ where
 }
 
 /// Serve one accepted connection until close, error, or shutdown.
+///
+/// The inner loop uses the generic stream type. The outer wrapper performs a
+/// best-effort transport shutdown after every terminal outcome so TLS peers
+/// receive a clean close_notify instead of an unexpected EOF.
 pub(crate) async fn serve_connection<S, V>(
+    mut stream: S,
+    service: Arc<V>,
+    config: Arc<ServerConfig>,
+    shutdown_rx: watch::Receiver<bool>,
+    peer_addr: Option<SocketAddr>,
+    scheme: Scheme,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    V: Service,
+{
+    let result = serve_connection_inner(
+        &mut stream,
+        service,
+        Arc::clone(&config),
+        shutdown_rx,
+        peer_addr,
+        scheme,
+    )
+    .await;
+    let deadline = Instant::now() + config.timeouts.write;
+    let _ = timeout_at(deadline, stream.shutdown()).await;
+    result
+}
+
+async fn serve_connection_inner<S, V>(
     mut stream: S,
     service: Arc<V>,
     config: Arc<ServerConfig>,

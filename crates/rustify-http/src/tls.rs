@@ -1,0 +1,88 @@
+//! Rustls-backed TLS configuration for the Rust transport.
+
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use rustls::ServerConfig as RustlsServerConfig;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use tokio_rustls::TlsAcceptor;
+
+/// TLS certificate and key configuration.
+///
+/// The convenience constructors load one certificate chain and one private
+/// key. The chain may contain intermediate certificates. The private key can
+/// be PKCS#1, SEC1, or PKCS#8 PEM.
+///
+/// The transport owns ALPN negotiation and ignores any ALPN list already set
+/// in the rustls configuration. An already-built rustls configuration can be
+/// supplied with [`TlsConfig::from_rustls`] for advanced SNI/mTLS policy.
+#[derive(Clone)]
+pub struct TlsConfig {
+    inner: Arc<RustlsServerConfig>,
+}
+
+impl TlsConfig {
+    /// Use an already-built rustls server configuration.
+    ///
+    /// Rustify normalizes ALPN when the transport is created; certificate
+    /// verification and other rustls policy remain the caller's
+    /// responsibility.
+    pub fn from_rustls(config: Arc<RustlsServerConfig>) -> Self {
+        Self { inner: config }
+    }
+
+    /// Load a certificate chain and private key from PEM files.
+    pub fn from_pem_files(
+        cert_path: impl AsRef<Path>,
+        key_path: impl AsRef<Path>,
+    ) -> io::Result<Self> {
+        let cert_pem = std::fs::read(cert_path)?;
+        let key_pem = std::fs::read(key_path)?;
+        Self::from_pem(cert_pem, key_pem)
+    }
+
+    /// Build a configuration from PEM-encoded certificate-chain and key bytes.
+    ///
+    /// The convenience path uses rustls's default AWS-LC-RS provider and
+    /// protocol versions. It does not enable client authentication.
+    pub fn from_pem(cert_pem: impl AsRef<[u8]>, key_pem: impl AsRef<[u8]>) -> io::Result<Self> {
+        let certs = CertificateDer::pem_slice_iter(cert_pem.as_ref())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid("invalid TLS certificate chain PEM"))?;
+        if certs.is_empty() {
+            return Err(invalid(
+                "TLS certificate chain PEM contains no certificates",
+            ));
+        }
+        let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_slice(key_pem.as_ref())
+            .map_err(|_| invalid("invalid TLS private key PEM"))?;
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let builder = RustlsServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| invalid("unsupported TLS protocol configuration"))?;
+        let config = builder
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(|_| invalid("invalid TLS certificate chain or private key"))?;
+
+        Ok(Self {
+            inner: Arc::new(config),
+        })
+    }
+
+    pub(crate) fn acceptor(&self, alpn_protocols: &[&[u8]]) -> TlsAcceptor {
+        let mut config = (*self.inner).clone();
+        config.alpn_protocols = alpn_protocols
+            .iter()
+            .map(|protocol| protocol.to_vec())
+            .collect();
+        TlsAcceptor::from(Arc::new(config))
+    }
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
