@@ -1,11 +1,12 @@
 # M6 plan: native TLS and HTTP/2
 
-- Status: M6.0, M6.1, and M6.2 complete; M6.3 next
+- Status: M6.0–M6.3 complete; M6.4 deferred
 - Date: 2026-12-26
 - Scope: native TLS and HTTP/2 for the Rust server
 - M6.1 implements the public transport seam and HTTP/1.1 over TLS behind the
   `tls` feature; M6.2 adds feature-gated HTTP/2 over TLS and prior-knowledge
-  h2c
+  h2c; M6.3 completes hardening, documentation, fuzz coverage, and release
+  checks
 
 ## Confirmed decisions (2026-12-26)
 
@@ -99,6 +100,27 @@
   the expanded `http2`/`tls` feature checks.
 - No Node or TypeScript package changes, and no TLS/HTTP2 performance claim,
   were made.
+
+## M6.3 outcome (2026-12-26)
+
+- CI now covers default, `tls`, `http2`, `tls,http2`, and all-features
+  combinations with tests, clippy, docs, and fuzz-feature compilation. The
+  workspace all-features test, clippy, and rustdoc gates are explicit CI
+  steps.
+- A new `http2_semantics` fuzz target exercises Rustify's request header/target
+  conversion, outer-whitespace normalization, Host/authority comparison,
+  Expect parsing, and response-header sanitization. The fuzz crate and the
+  `fuzz,http2` library feature compile in CI; a short local campaign completed
+  without a crash artifact.
+- Runnable framework examples cover TLS with ALPN h2/h1 fallback
+  (`examples/tls_http2.rs`) and prior-knowledge h2c (`examples/h2c.rs`).
+- Final documentation adds a consolidated limitations page, links examples
+  and limitations from the README and framework guide, and updates status,
+  changelog, and README statements for the feature-gated release.
+- H1 cleartext tests, allocation budgets, and the H1 requirements matrix
+  remain unchanged. Node and TypeScript packages are unchanged.
+- No TLS/HTTP2 performance measurement or claim is included; M6.4 remains a
+  separate deferred track.
 
 ## Summary
 
@@ -415,7 +437,7 @@ Exit criteria: HTTP/2 routes behave identically to HTTP/1.1 for application
 semantics; configured limits/timeouts/shutdown are enforced; the full
 conformance suite for the documented scope passes.
 
-### M6.3 — Hardening, docs, and release
+### M6.3 — Hardening, docs, and release (complete)
 
 Deliverables:
 
@@ -431,7 +453,7 @@ Deliverables:
 Exit criteria: documented release checks pass, H1 cleartext remains
 unchanged, and no unqualified HTTPS/HTTP2 performance claim is published.
 
-### M6.4 — Performance measurement (separate pre-registered protocol)
+### M6.4 — Performance measurement (separate pre-registered protocol, deferred)
 
 Add hyper+rustls/h2 and Rustify+rustls/h2 benchmark baselines and a new
 pre-registered performance protocol. Do not reuse the H1 cleartext protocol
@@ -468,17 +490,22 @@ layer.
 ```sh
 cargo test --workspace
 cargo test --workspace --all-features
-cargo check -p rustify-http --features tls
-cargo check -p rustify-http --features http2
-cargo check -p rustify-http --features tls,http2
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo doc --workspace --no-deps --all-features
+cargo test -p rustify-http --features tls
+cargo test -p rustify-http --features http2
+cargo test -p rustify-http --features tls,http2
+cargo test -p rustify --features tls
+cargo test -p rustify --features http2
+cargo test -p rustify --features tls,http2
 cargo check -p rustify-http --features fuzz
+cargo check -p rustify-http --features fuzz,http2
+cargo check --manifest-path fuzz/Cargo.toml --bins
+bash scripts/h2spec.sh
 ```
 
 The existing requirements-matrix check and Node client/adapter jobs remain
-unchanged. A separate `h2spec` or TLS interoperability job may be added once
-it is shown to be deterministic in CI.
+unchanged. The pinned strict h2spec 2.6.0 job is part of CI.
 
 ### Performance checks
 
@@ -519,10 +546,8 @@ it is shown to be deterministic in CI.
 
   The pinned h2spec 2.6.0 job is now part of CI and passes all in-scope tests.
 
-## Next step: M6.3
+## Next step: M6.4
 
-Complete M6 hardening, final TLS/HTTP2 documentation and examples, and the
-release checklist. The transport API, HTTP/1.1 over TLS, HTTP/2 over TLS,
-prior-knowledge h2c, limits/timeouts, shutdown behavior, tests, and the pinned
-h2spec job are in place; M6.3 owns final hardening, documentation, and
-release preparation.
+M6.0–M6.3 functional and hardening scope is complete. M6.4 performance
+measurement remains deferred behind the pre-registered dedicated-host
+protocol. Node native transport is follow-up outside M6.

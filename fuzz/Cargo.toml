@@ -12,7 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 rustify-core = { path = "../crates/rustify-core" }
-rustify-http = { path = "../crates/rustify-http", features = ["fuzz"] }
+rustify-http = { path = "../crates/rustify-http", features = ["fuzz", "http2"] }
 
 [[bin]]
 name = "request_head"
@@ -31,6 +31,13 @@ bench = false
 [[bin]]
 name = "query_and_route"
 path = "fuzz_targets/query_and_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http2_semantics"
+path = "fuzz_targets/http2_semantics.rs"
 test = false
 doc = false
 bench = false

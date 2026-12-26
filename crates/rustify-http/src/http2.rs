@@ -25,7 +25,7 @@ use crate::config::ServerConfig;
 use crate::date::format_http_date;
 use crate::headers::{HeaderSpan, Span};
 use crate::request::{Request, RequestHead, Scheme, TargetKind, Version};
-use crate::response::{Response, ResponseBody, error_response};
+use crate::response::{Response, ResponseBody, ResponseHeaders, error_response};
 use crate::service::Service;
 
 const DEFAULT_MAX_CONCURRENT_STREAMS: u32 = 32;
@@ -417,14 +417,9 @@ async fn handle_h2_stream<V>(
     }
 
     let authority = authority.as_str().as_bytes().to_vec();
-    let mut hosts = headers.get_all(HOST).iter();
-    if let Some(host) = hosts.next() {
-        let conflicts = hosts.next().is_some()
-            || !trim_ows(host.as_bytes()).eq_ignore_ascii_case(authority.as_slice());
-        if conflicts {
-            reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
-            return;
-        }
+    if host_conflicts(&authority, &headers) {
+        reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+        return;
     }
 
     let Some(target) = uri
@@ -434,15 +429,7 @@ async fn handle_h2_stream<V>(
         reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
         return;
     };
-    let target_kind = if target == b"*" {
-        if method != Method::OPTIONS {
-            reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
-            return;
-        }
-        TargetKind::Asterisk
-    } else if target.starts_with(b"/") {
-        TargetKind::Origin
-    } else {
+    let Some(target_kind) = classify_target(&method, &target) else {
         reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
         return;
     };
@@ -504,21 +491,7 @@ async fn handle_h2_stream<V>(
         BodyRead::Error => return,
     };
 
-    let mut header_buffer = Vec::new();
-    let mut header_spans = Vec::new();
-    for (name, value) in headers.iter() {
-        let value = trim_ows(value.as_bytes());
-        let start = header_buffer.len();
-        header_buffer.extend_from_slice(name.as_str().as_bytes());
-        header_buffer.extend_from_slice(b": ");
-        let value_start = header_buffer.len();
-        header_buffer.extend_from_slice(value);
-        header_buffer.extend_from_slice(b"\r\n");
-        header_spans.push(HeaderSpan {
-            name: Span::new(start, value_start - 2),
-            value: Span::new(value_start, value_start + value.len()),
-        });
-    }
+    let (header_buffer, header_spans) = copy_request_headers(&headers);
 
     let (path_end, query) = match target.iter().position(|&byte| byte == b'?') {
         Some(index) => (&target[..index], Some(&target[index + 1..])),
@@ -549,13 +522,13 @@ async fn handle_h2_stream<V>(
     let _ = send_h2_response(response, respond, is_head, write_timeout).await;
 }
 
-enum ExpectState {
+pub(crate) enum ExpectState {
     None,
     Continue,
     Unsupported,
 }
 
-fn expect_state(headers: &HeaderMap) -> ExpectState {
+pub(crate) fn expect_state(headers: &HeaderMap) -> ExpectState {
     let mut continue_seen = false;
     for value in headers.get_all(header::EXPECT).iter() {
         for item in value.as_bytes().split(|&byte| byte == b',') {
@@ -574,6 +547,45 @@ fn expect_state(headers: &HeaderMap) -> ExpectState {
     } else {
         ExpectState::None
     }
+}
+
+pub(crate) fn host_conflicts(authority: &[u8], headers: &HeaderMap) -> bool {
+    let mut hosts = headers.get_all(HOST).iter();
+    match hosts.next() {
+        Some(host) => {
+            hosts.next().is_some() || !trim_ows(host.as_bytes()).eq_ignore_ascii_case(authority)
+        }
+        None => false,
+    }
+}
+
+pub(crate) fn classify_target(method: &Method, target: &[u8]) -> Option<TargetKind> {
+    if target == b"*" {
+        (method == Method::OPTIONS).then_some(TargetKind::Asterisk)
+    } else if target.starts_with(b"/") {
+        Some(TargetKind::Origin)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn copy_request_headers(headers: &HeaderMap) -> (Vec<u8>, Vec<HeaderSpan>) {
+    let mut buffer = Vec::new();
+    let mut spans = Vec::with_capacity(headers.len());
+    for (name, value) in headers.iter() {
+        let value = trim_ows(value.as_bytes());
+        let start = buffer.len();
+        buffer.extend_from_slice(name.as_str().as_bytes());
+        buffer.extend_from_slice(b": ");
+        let value_start = buffer.len();
+        buffer.extend_from_slice(value);
+        buffer.extend_from_slice(b"\r\n");
+        spans.push(HeaderSpan {
+            name: Span::new(start, value_start - 2),
+            value: Span::new(value_start, value_start + value.len()),
+        });
+    }
+    (buffer, spans)
 }
 
 enum BodyRead {
@@ -679,14 +691,7 @@ async fn send_h2_response(
 
     let mut http_response = HttpResponse::new(());
     *http_response.status_mut() = status;
-    for (name, value) in response_headers.iter() {
-        if is_h2_managed_response_header(name) {
-            continue;
-        }
-        http_response
-            .headers_mut()
-            .append(name.clone(), value.clone());
-    }
+    copy_h2_response_headers(&response_headers, http_response.headers_mut());
     if let Some(length) = content_length {
         let value =
             HeaderValue::from_str(&length.to_string()).map_err(|_| H2SendError::InvalidHeader)?;
@@ -750,7 +755,7 @@ impl From<h2::Error> for H2SendError {
     }
 }
 
-fn is_h2_managed_response_header(name: &HeaderName) -> bool {
+pub(crate) fn is_h2_managed_response_header(name: &HeaderName) -> bool {
     matches!(
         name.as_str(),
         "connection"
@@ -764,6 +769,15 @@ fn is_h2_managed_response_header(name: &HeaderName) -> bool {
             | "content-length"
             | "http2-settings"
     )
+}
+
+pub(crate) fn copy_h2_response_headers(headers: &ResponseHeaders, destination: &mut HeaderMap) {
+    for (name, value) in headers.iter() {
+        if is_h2_managed_response_header(name) {
+            continue;
+        }
+        destination.append(name.clone(), value.clone());
+    }
 }
 
 async fn send_body_bytes(

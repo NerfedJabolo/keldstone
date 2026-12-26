@@ -78,12 +78,14 @@ impl TransportConfig {
 
     #[cfg(feature = "tls")]
     pub(crate) fn tls_acceptor(&self) -> Option<TlsAcceptor> {
-        let mut protocols: Vec<&[u8]> = Vec::new();
         #[cfg(feature = "http2")]
-        if self.http2.is_some() {
-            protocols.push(b"h2".as_slice());
-        }
-        protocols.push(b"http/1.1".as_slice());
+        let protocols: Vec<&[u8]> = if self.http2.is_some() {
+            vec![b"h2".as_slice(), b"http/1.1".as_slice()]
+        } else {
+            vec![b"http/1.1".as_slice()]
+        };
+        #[cfg(not(feature = "http2"))]
+        let protocols: Vec<&[u8]> = vec![b"http/1.1".as_slice()];
         self.tls.as_ref().map(|tls| tls.acceptor(&protocols))
     }
 }

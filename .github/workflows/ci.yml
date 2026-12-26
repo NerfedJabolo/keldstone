@@ -25,20 +25,32 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
-      - name: M6 TLS and HTTP/2 feature checks
+      - name: Workspace all features
         run: |
-          cargo test -p rustify-http --features tls,http2
-          cargo clippy -p rustify-http --all-targets --features tls,http2 -- -D warnings
+          cargo test --workspace --all-features
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo doc --workspace --no-deps --all-features
+      - name: M6 feature matrix
+        run: |
+          cargo test -p rustify-http --features tls
+          cargo clippy -p rustify-http --all-targets --features tls -- -D warnings
           cargo test -p rustify-http --features http2
           cargo clippy -p rustify-http --all-targets --features http2 -- -D warnings
+          cargo test -p rustify-http --features tls,http2
+          cargo clippy -p rustify-http --all-targets --features tls,http2 -- -D warnings
           cargo test -p rustify --features tls
           cargo clippy -p rustify --all-targets --features tls -- -D warnings
+          cargo test -p rustify --features http2
+          cargo clippy -p rustify --all-targets --features http2 -- -D warnings
           cargo test -p rustify --features tls,http2
           cargo clippy -p rustify --all-targets --features tls,http2 -- -D warnings
       - name: HTTP/2 conformance (h2spec 2.6.0)
         run: bash scripts/h2spec.sh
       - name: Fuzz feature compiles
-        run: cargo check -p rustify-http --features fuzz
+        run: |
+          cargo check -p rustify-http --features fuzz
+          cargo check -p rustify-http --features fuzz,http2
+          cargo check --manifest-path fuzz/Cargo.toml --bins
       - name: Requirements matrix is current
         run: node scripts/update-h1-status.mjs && git diff --exit-code docs/http11-requirements.md
       - name: Docs

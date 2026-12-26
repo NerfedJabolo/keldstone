@@ -38,8 +38,10 @@ See the [Phase 0 readiness record](benchmarks/results/2026-12-26-performance-pha
 
 M6.0 (native TLS/HTTP2 foundation decisions, HTTP/2 requirements, and a
 rustls+h2 protocol spike), M6.1 (feature-gated HTTP/1.1 over TLS), and M6.2
-(feature-gated HTTP/2 over TLS and prior-knowledge h2c) are complete. M6.3
-(hardening, docs, and release preparation) is next. See the
+(feature-gated HTTP/2 over TLS and prior-knowledge h2c), and M6.3 (hardening,
+documentation, fuzz coverage, and release checks) are complete. M6.4
+performance measurement remains a separate pre-registered track, and Node
+native transport is follow-up outside M6. See the
 [M6 plan](docs/m6-tls-http2-plan.md) and the
 [Rust framework guide](docs/framework.md).
 
@@ -80,6 +82,7 @@ rustls+h2 protocol spike), M6.1 (feature-gated HTTP/1.1 over TLS), and M6.2
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [HTTP/2 requirements matrix](docs/http2-requirements.md)
 - [M6 TLS/HTTP2 plan](docs/m6-tls-http2-plan.md)
+- [Limitations and non-goals](docs/limitations.md)
 - [Rust framework guide](docs/framework.md)
 - [Typed TypeScript client guide](docs/client.md)
 - [Node.js adapter guide](docs/node-adapter.md)
@@ -104,7 +107,7 @@ rustls+h2 protocol spike), M6.1 (feature-gated HTTP/1.1 over TLS), and M6.2
 | `packages/client` | `rustify-client` fetch runtime and `rustify-client-gen` TypeScript generator |
 | `packages/node` | `rustify-node` Node-native TypeScript adapter and Standard Schema validation |
 | `benchmarks` | Baseline servers and benchmark tooling |
-| `fuzz` | Coverage-guided targets for request heads, chunked bodies, queries, and routes |
+| `fuzz` | Coverage-guided targets for H1 parsing, bodies, queries/routes, and H2 semantic conversion |
 | `docs` | ADRs, protocol scope, and recorded results |
 
 ## Development
@@ -117,6 +120,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo check -p rustify-http --features fuzz
+cargo check -p rustify-http --features fuzz,http2
+cargo check --manifest-path fuzz/Cargo.toml --bins
 cargo test -p rustify-http --features tls,http2
 cargo test -p rustify --features tls,http2
 bash scripts/h2spec.sh

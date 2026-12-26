@@ -412,6 +412,10 @@ both builder methods validate before returning the configuration.
 backpressure. HTTP/2 uses `Version::Http2` and `Scheme::Https` over TLS or
 `Scheme::Http` for h2c.
 
+Runnable framework examples are
+[tls_http2.rs](../crates/rustify/examples/tls_http2.rs) and
+[h2c.rs](../crates/rustify/examples/h2c.rs).
+
 ## Allocation evidence
 
 `crates/rustify/tests/allocation.rs` runs the typed framework on a
@@ -428,6 +432,8 @@ outstanding dedicated-host parity check in
 [the M4 gate report](../benchmarks/results/2026-12-25-m4-rust-v1-gate.md).
 
 ## Current limitations
+
+The consolidated list is in [Limitations and non-goals](limitations.md).
 
 - No route groups or user-defined application-wide middleware yet; built-in
   app layers are configured with `App::with_*`, and typed layers are

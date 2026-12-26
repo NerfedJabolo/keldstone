@@ -34,6 +34,10 @@ documented scope in strict mode; its server-push test is skipped because
 server push is disabled. The M6.0 spike module was removed in M6.2 once the
 production engine tests superseded it.
 
+M6.3 adds the `http2_semantics` fuzz target for Rustify-owned request
+conversion, header validation, and response-header sanitization; CI compiles
+the fuzz target and the `fuzz,http2` feature combination.
+
 ## Scope and deliberate policy
 
 | Topic | Rustify M6 policy |

@@ -18,6 +18,11 @@
   rejection, stream-local errors, idle close, and GOAWAY graceful shutdown.
 - ADR 0011, ADR 0012, the HTTP/2 requirements matrix, and pinned h2spec 2.6.0
   CI coverage (`scripts/h2spec.sh`).
+- A `http2_semantics` fuzz target covering Rustify-owned request conversion,
+  header validation, and response-header sanitization, beyond upstream
+  h2/rustls fuzzing.
+- Runnable TLS/HTTP2 and prior-knowledge h2c framework examples under
+  `crates/rustify/examples/`, plus a consolidated limitations page.
 
 ### Changed
 
@@ -25,7 +30,9 @@
   shutdown, so TLS peers receive `close_notify` on normal, half-close, timeout,
   and error paths. Existing H1 TCP behavior and allocation budgets are
   unchanged.
-- CI runs the expanded `tls`/`http2` feature matrix and the pinned h2spec job.
+- CI runs the full default/`tls`/`http2`/`tls,http2`/all-features matrix,
+  all-features rustdoc, fuzz-feature and fuzz-target compilation, and the
+  pinned strict h2spec job.
 - The Node adapter and generated TypeScript client are unchanged.
 
 ### Verification
@@ -33,7 +40,10 @@
 - `cargo test --workspace` and `cargo test --workspace --all-features` pass,
   including TLS and HTTP/2 engine/framework tests.
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
-  formatting, rustdoc, and the HTTP/1.1 requirements matrix remain clean.
+  formatting, rustdoc, fuzz-target compilation, and the HTTP/1.1 requirements
+  matrix remain clean.
+- A short local `http2_semantics` fuzz campaign completed without a crash
+  artifact.
 - h2spec 2.6.0 strict mode reports 147 tests, 146 passed, 1 skipped (disabled
   server push), 0 failed.
 
@@ -47,6 +57,7 @@
   gap and its compensating header/stream/connection/idle limits are recorded
   in ADR 0012 and the HTTP/2 requirements matrix.
 - No TLS/HTTP2 performance parity claim is made.
+- The consolidated limitation list is in [docs/limitations.md](docs/limitations.md).
 
 ## Unreleased — M5 Node adapter
 
