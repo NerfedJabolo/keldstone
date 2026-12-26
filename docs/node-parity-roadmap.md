@@ -179,7 +179,13 @@ keep the native-engine transport as the optional preview documented by ADR 0036.
 
 Gate: all core application/contract rows are `Yes` in the Node-native runtime;
 native-engine transport rows are documented exceptions under ADR 0036 and are
-not 1.0 blockers for the Node-native runtime.
+not 1.0 blockers for the Node-native runtime; dedicated-host Node-native
+JSON/TLS/HTTP2 performance evidence must also be recorded before 1.0
+certification.
+
+Certification status: all Node-native application/contract rows are `Yes`, and
+the only outstanding 1.0 item is dedicated-host performance evidence. See the
+[Node adapter parity certification status](node-parity-certification.md).
 
 ## 5. Parity matrix
 
