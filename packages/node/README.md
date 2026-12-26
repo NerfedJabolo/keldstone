@@ -29,6 +29,11 @@ adds headers to a returned response, and `requestId` accepts or generates a
 request id exposed as `ctx.requestId`. See the
 [Node adapter guide](../../docs/node-adapter.md#route-groups-middleware-guards-and-locals).
 
+Raw routes use `server.raw("POST", "/path", handler)` or `group.raw(...)`;
+their context exposes buffered bytes as `ctx.body` without JSON parsing.
+`server.fallback` and `server.methodNotAllowed` register app-wide raw handlers,
+with the computed method list available as `ctx.allowed` for 405 responses.
+
 ## TLS and HTTP/2
 
 Pass Node's HTTPS options and optionally enable HTTP/2 through the same server
@@ -58,6 +63,11 @@ await server.listen({ port: 8443 });
 TLS and HTTP/2 use Node's built-in servers and OpenSSL stack. The same routes,
 validation, response helpers, deadlines, and cancellation behavior apply.
 HTTP/2 pseudo-headers are not exposed in `ctx.headers`.
+
+Raw routes use `server.raw("POST", "/path", handler)` or `group.raw(...)`;
+their context exposes buffered bytes as `ctx.body` without JSON parsing.
+`server.fallback` and `server.methodNotAllowed` register app-wide raw handlers,
+with the computed method list available as `ctx.allowed` for 405 responses.
 
 The original M5 design used an N-API bridge. It missed the Fastify performance
 gate after the bridge spike and bounded redesign; the shipped adapter uses the

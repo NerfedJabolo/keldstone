@@ -35,6 +35,8 @@ export type {
   MiddlewareContext,
   RawParams,
   RawQuery,
+  RawContext,
+  RawHandler,
   RequestLocals,
   RouteContext,
   RouteGuard,

@@ -39,6 +39,19 @@ server.group("/api", (api) => {
       }),
   });
 });
+server.raw("GET", "/raw/{id}", (ctx) => {
+  const id: string = ctx.params.id;
+  const rawQuery: string | undefined = ctx.rawQuery;
+  return json({ id, rawQuery, body: ctx.body });
+});
+server.fallback((ctx) => json({ missing: ctx.path }, { status: 404 }));
+server.methodNotAllowed((ctx) => {
+  const allowed: readonly string[] | undefined = ctx.allowed;
+  return json({ allowed }, { status: 405 });
+});
+server.group("/raw-group", (api) => {
+  api.raw("GET", "/ping", () => "pong");
+});
 
 server.get("/users/{id}", {
   params: z.object({ id: z.coerce.number() }),

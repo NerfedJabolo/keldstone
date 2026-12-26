@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { Buffer } from "node:buffer";
 
 import type { RouteResponse } from "./response.js";
 
@@ -72,6 +73,32 @@ export interface MiddlewareContext {
 export type Middleware = (
   context: MiddlewareContext,
   next: () => Promise<RouteResponse>,
+) => HandlerResult | Promise<HandlerResult>;
+
+/** Context available to raw route handlers and fallback handlers. */
+export interface RawContext {
+  readonly method: string;
+  readonly path: string;
+  readonly params: RawParams;
+  readonly query: RawQuery;
+  /** The raw query string, without the leading `?`. */
+  readonly rawQuery?: string;
+  readonly headers: IncomingHeaders;
+  /** The buffered request body without JSON or form parsing. */
+  readonly body: Buffer | undefined;
+  /** The computed method list for a method-not-allowed handler. */
+  readonly allowed?: readonly string[];
+  /** Request-scoped values shared by middleware, guards, and handlers. */
+  readonly locals: RequestLocals;
+  /** The resolved request id when request-id generation is enabled. */
+  readonly requestId?: string;
+  /** Aborts when the request deadline expires or the connection closes. */
+  readonly signal: AbortSignal;
+}
+
+/** A raw route, fallback, or method-not-allowed handler. */
+export type RawHandler = (
+  context: RawContext,
 ) => HandlerResult | Promise<HandlerResult>;
 
 /**

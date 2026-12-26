@@ -800,6 +800,15 @@ test("groups, middleware, guards, locals, and request ids", { timeout: 15_000 },
       handler: (ctx) =>
         json({ bytes: Buffer.isBuffer(ctx.body) ? ctx.body.length : -1 }),
     });
+    api.post("/guard-fail", {
+      body: z.any(),
+      guards: [
+        () => {
+          throw new HttpError(409, "Conflict");
+        },
+      ],
+      handler: () => json({ ok: true }),
+    });
   });
   server.group("/api", (api) => {
     api.group("/v1", (v1) => {
@@ -869,6 +878,15 @@ test("groups, middleware, guards, locals, and request ids", { timeout: 15_000 },
     });
     assert.equal(response.status, 413);
 
+    response = await fetch(`${base}/api/guard-fail`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "guard",
+    });
+    assert.equal(response.status, 409);
+    assert.equal(response.headers.get("x-app"), "yes");
+    assert.equal(response.headers.get("x-group"), "yes");
+
     response = await fetch(`${base}/not-found`);
     assert.equal(response.status, 404);
     assert.equal(response.headers.get("x-app"), "yes");
@@ -897,5 +915,114 @@ test("request ids can be fixed or trusted from incoming headers", { timeout: 15_
     response = await fetch(`${base}/id`);
     assert.equal(response.headers.get("x-request-id"), "generated-id");
     assert.deepEqual(await response.json(), { id: "generated-id" });
+  });
+});
+
+test("raw routes, fallback handlers, and method-not-allowed handlers", { timeout: 15_000 }, async () => {
+  const server = createServer({ bodyLimitBytes: 64 });
+  server.use(async (_ctx, next) =>
+    withHeaders(await next(), { "x-app": "yes" }),
+  );
+  server.raw("POST", "/raw/{id}", (ctx) =>
+    json({
+      method: ctx.method,
+      path: ctx.path,
+      id: ctx.params.id,
+      query: ctx.query,
+      rawQuery: ctx.rawQuery,
+      body: ctx.body === undefined ? null : ctx.body.toString("utf8"),
+    }),
+  );
+  server.group("/group", (group) => {
+    group.use(async (_ctx, next) =>
+      withHeaders(await next(), { "x-group": "yes" }),
+    );
+    group.raw("GET", "/value", () => "grouped");
+  });
+  server.fallback((ctx) =>
+    json(
+      {
+        fallback: true,
+        path: ctx.path,
+        method: ctx.method,
+        body: ctx.body === undefined ? null : ctx.body.toString("utf8"),
+      },
+      { status: 404 },
+    ),
+  );
+  server.methodNotAllowed((ctx) =>
+    json(
+      {
+        allowed: ctx.allowed,
+        method: ctx.method,
+      },
+      { status: 405 },
+    ),
+  );
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/raw/42?x=1&x=2`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"not":"parsed"}',
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-app"), "yes");
+    assert.deepEqual(await response.json(), {
+      method: "POST",
+      path: "/raw/42",
+      id: "42",
+      query: { x: ["1", "2"] },
+      rawQuery: "x=1&x=2",
+      body: '{"not":"parsed"}',
+    });
+
+    response = await fetch(`${base}/group/value`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-group"), "yes");
+    assert.equal(await response.text(), "grouped");
+
+    response = await fetch(`${base}/raw/42`);
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get("allow"), "OPTIONS, POST");
+    assert.equal(response.headers.get("x-app"), "yes");
+    const methodNotAllowedBody = await response.json();
+    assert.deepEqual([...methodNotAllowedBody.allowed].sort(), [
+      "OPTIONS",
+      "POST",
+    ]);
+    assert.equal(methodNotAllowedBody.method, "GET");
+
+    response = await fetch(`${base}/missing`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "fallback body",
+    });
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("x-app"), "yes");
+    assert.deepEqual(await response.json(), {
+      fallback: true,
+      path: "/missing",
+      method: "POST",
+      body: "fallback body",
+    });
+  });
+
+  const plain = createServer();
+  plain.raw("GET", "/plain", () => "plain raw");
+  plain.fallback(() => json({ fallback: true }, { status: 404 }));
+  plain.methodNotAllowed(() => json({ method: true }, { status: 405 }));
+  await withServer(plain, async (base) => {
+    let response = await fetch(`${base}/plain`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "plain raw");
+
+    response = await fetch(`${base}/missing`);
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { fallback: true });
+
+    response = await fetch(`${base}/plain`, { method: "POST" });
+    assert.equal(response.status, 405);
+    assert.deepEqual(await response.json(), { method: true });
   });
 });

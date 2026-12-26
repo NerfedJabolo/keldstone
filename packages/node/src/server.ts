@@ -27,6 +27,7 @@ import {
   responseParts,
   toRouteResponse,
   validationProblem,
+  withHeaders,
 } from "./response.js";
 import type { RouteResponse } from "./response.js";
 import {
@@ -49,6 +50,10 @@ import type {
   IncomingHeaders,
   Middleware,
   MiddlewareContext,
+  RawContext,
+  RawHandler,
+  RawParams,
+  RawQuery,
   RequestLocals,
   RouteContext,
   RouteGuard,
@@ -123,7 +128,8 @@ interface InternalRoute extends SchemaSet {
   method: string;
   path: string;
   paramNames: string[];
-  handler: InternalHandler;
+  handler: InternalHandler | RawHandler;
+  raw: boolean;
   hasSchemas: boolean;
   middleware: readonly Middleware[];
   guards: readonly RouteGuard[];
@@ -222,6 +228,8 @@ export class Server {
   readonly #middleware: Middleware[] = [];
   readonly #routes: InternalRoute[] = [];
   readonly #requestMeta = new WeakMap<AdapterResponse, RequestMeta>();
+  #fallback: RawHandler | undefined;
+  #methodNotAllowed: RawHandler | undefined;
   #listening = false;
   #frozen = false;
   #httpServer: AdapterServer | undefined;
@@ -395,14 +403,56 @@ export class Server {
       throw new TypeError("group configure callback must be a function");
     }
     const group = new RouteGroup(
-      (method, path, target, middleware) => {
-        this.#register(method, path, target, middleware);
+      (method, path, target, middleware, raw) => {
+        if (raw) {
+          this.#registerRaw(method, path, target, middleware);
+        } else {
+          this.#register(method, path, target, middleware);
+        }
       },
       validateGroupPrefix(prefix),
       [],
       () => this.#assertOpen(),
     );
     configure(group);
+    return this;
+  }
+
+  /** Register a raw route that receives buffered bytes without JSON parsing. */
+  raw(method: string, path: string, handler: RawHandler): this {
+    if (this.#frozen) {
+      throw new Error("the route table is frozen after listen()");
+    }
+    if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
+      throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
+    }
+    this.#registerRaw(method.toUpperCase(), path, handler, []);
+    return this;
+  }
+
+  /** Set the raw handler for unmatched paths. */
+  fallback(handler: RawHandler): this {
+    if (this.#frozen) {
+      throw new Error("fallback handlers cannot be registered after listen()");
+    }
+    if (typeof handler !== "function") {
+      throw new TypeError("fallback handler must be a function");
+    }
+    this.#fallback = handler;
+    return this;
+  }
+
+  /** Set the raw handler for unsupported methods on matched paths. */
+  methodNotAllowed(handler: RawHandler): this {
+    if (this.#frozen) {
+      throw new Error(
+        "method-not-allowed handlers cannot be registered after listen()",
+      );
+    }
+    if (typeof handler !== "function") {
+      throw new TypeError("method-not-allowed handler must be a function");
+    }
+    this.#methodNotAllowed = handler;
     return this;
   }
 
@@ -656,8 +706,42 @@ export class Server {
         paramsSchema !== undefined ||
         querySchema !== undefined ||
         bodySchema !== undefined,
+      raw: false,
       middleware: [...groupMiddleware, ...routeMiddleware],
       guards,
+    });
+    return this;
+  }
+
+  #registerRaw(
+    method: string,
+    path: string,
+    handler: unknown,
+    groupMiddleware: readonly Middleware[] = [],
+  ): this {
+    if (this.#frozen) {
+      throw new Error("the route table is frozen after listen()");
+    }
+    if (typeof path !== "string") {
+      throw new TypeError("route path must be a string");
+    }
+    if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
+      throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
+    }
+    if (typeof handler !== "function") {
+      throw new TypeError(
+        `raw route ${method} ${path} needs a handler function`,
+      );
+    }
+    this.#routes.push({
+      method,
+      path,
+      paramNames: [],
+      handler: handler as RawHandler,
+      raw: true,
+      hasSchemas: false,
+      middleware: [...groupMiddleware],
+      guards: [],
     });
     return this;
   }
@@ -727,28 +811,51 @@ export class Server {
     }
     const match = router.match(method, target.path);
     if (match.kind === "not-found") {
-      this.#respondImmediate(
-        request,
-        response,
-        method,
-        target.path,
-        problem(404, "Not Found"),
-      );
+      if (this.#fallback !== undefined) {
+        this.#startRawGenerated(
+          request,
+          response,
+          method,
+          target.path,
+          target.query,
+          this.#fallback,
+        );
+      } else {
+        this.#respondImmediate(
+          request,
+          response,
+          method,
+          target.path,
+          problem(404, "Not Found"),
+        );
+      }
       return;
     }
     if (match.kind === "method-not-allowed") {
-      this.#respondImmediate(
-        request,
-        response,
-        method,
-        target.path,
-        problemWithHeaders(
-          405,
-          "Method Not Allowed",
-          undefined,
-          { Allow: match.allowed.join(", ") },
-        ),
-      );
+      if (this.#methodNotAllowed !== undefined) {
+        this.#startRawGenerated(
+          request,
+          response,
+          method,
+          target.path,
+          target.query,
+          this.#methodNotAllowed,
+          match.allowed,
+        );
+      } else {
+        this.#respondImmediate(
+          request,
+          response,
+          method,
+          target.path,
+          problemWithHeaders(
+            405,
+            "Method Not Allowed",
+            undefined,
+            { Allow: match.allowed.join(", ") },
+          ),
+        );
+      }
       return;
     }
     if (match.kind === "options") {
@@ -819,6 +926,7 @@ export class Server {
         },
       );
     } else if (
+      !route.raw &&
       route.guards.length === 0 &&
       !route.hasSchemas &&
       !requestHasBody(request)
@@ -934,6 +1042,143 @@ export class Server {
     );
   }
 
+  #startRawGenerated(
+    request: AdapterRequest,
+    response: AdapterResponse,
+    method: string,
+    path: string,
+    rawQuery: string | undefined,
+    handler: RawHandler,
+    allowed?: readonly string[],
+  ): void {
+    if (this.#inFlight >= this.#maxInFlight) {
+      this.#discardBody(request);
+      this.#writeResponse(
+        response,
+        method,
+        problem(
+          503,
+          "Service Unavailable",
+          "the Node handler queue is saturated",
+        ),
+      );
+      return;
+    }
+    this.#startPipeline(
+      request,
+      response,
+      method,
+      path,
+      [...this.#middleware],
+      async (state) => {
+        try {
+          const result = await this.#processFallback(
+            request,
+            handler,
+            path,
+            rawQuery,
+            state,
+            allowed,
+          );
+          return result ?? empty(204);
+        } catch (error) {
+          if (request.aborted || response.destroyed) {
+            throw error;
+          }
+          return this.#handleError(error);
+        }
+      },
+    );
+  }
+
+  async #processFallback(
+    request: AdapterRequest,
+    handler: RawHandler,
+    path: string,
+    rawQuery: string | undefined,
+    state: RequestState,
+    allowed?: readonly string[],
+  ): Promise<RouteResponse | undefined> {
+    if (state.finished) {
+      return undefined;
+    }
+    let query: RawQuery = {};
+    if (rawQuery !== undefined && rawQuery.length > 0) {
+      const queryResult = parseQuery(rawQuery);
+      if (queryResult.issue !== undefined) {
+        this.#discardBody(request);
+        return validationProblem([queryResult.issue]);
+      }
+      query = queryResult.query;
+    }
+    let bodyBuffer: Buffer | undefined;
+    if (requestHasBody(request)) {
+      try {
+        bodyBuffer = await readRequestBody(request, this.#bodyLimitBytes);
+      } catch (error) {
+        if (error instanceof BodyTooLargeError) {
+          this.#discardBody(request);
+          return problem(413, "Payload Too Large");
+        }
+        throw error;
+      }
+    }
+    if (state.finished) {
+      return undefined;
+    }
+    return this.#callRawHandler(
+      request,
+      state,
+      request.method ?? "GET",
+      path,
+      rawQuery,
+      {},
+      query,
+      bodyBuffer,
+      allowed,
+      handler,
+    );
+  }
+
+  async #callRawHandler(
+    request: AdapterRequest,
+    state: RequestState,
+    method: string,
+    path: string,
+    rawQuery: string | undefined,
+    params: RawParams,
+    query: RawQuery,
+    body: Buffer | undefined,
+    allowed: readonly string[] | undefined,
+    handler: RawHandler,
+  ): Promise<RouteResponse | undefined> {
+    const context = new RawRequestContext(
+      state,
+      request,
+      method,
+      path,
+      rawQuery,
+      params,
+      query,
+      body,
+      allowed,
+    );
+    const result = await handler(context);
+    if (state.finished) {
+      return undefined;
+    }
+    let response = toRouteResponse(result);
+    if (allowed !== undefined && responseParts(response).status === 405) {
+      const hasAllow = responseParts(response).headers.some(
+        (entry) => entry.name.toLowerCase() === "allow",
+      );
+      if (!hasAllow) {
+        response = withHeaders(response, { Allow: allowed.join(", ") });
+      }
+    }
+    return response;
+  }
+
   #startBodylessRequest(
     request: AdapterRequest,
     response: AdapterResponse,
@@ -984,7 +1229,7 @@ export class Server {
     );
     let result: HandlerResult;
     try {
-      result = route.handler(context);
+      result = (route.handler as InternalHandler)(context);
     } catch (error) {
       this.#finish(state, this.#handleError(error));
       return;
@@ -1153,6 +1398,20 @@ export class Server {
     if (state.finished) {
       return undefined;
     }
+    if (route.raw) {
+      return this.#callRawHandler(
+        request,
+        state,
+        request.method ?? route.method,
+        path,
+        rawQuery,
+        params as RawParams,
+        query as RawQuery,
+        bodyBuffer,
+        undefined,
+        route.handler as RawHandler,
+      );
+    }
     let body: unknown;
     if (bodyBuffer !== undefined) {
       const contentTypeHeader = request.headers["content-type"];
@@ -1200,7 +1459,7 @@ export class Server {
         return undefined;
       }
     }
-    const result = route.handler(context);
+    const result = (route.handler as InternalHandler)(context);
     if (isPromiseLike(result)) {
       const resolved = await result;
       if (state.finished) {
@@ -1626,6 +1885,60 @@ class MiddlewareRequestContext implements MiddlewareContext {
   }
 }
 
+class RawRequestContext implements RawContext {
+  readonly method: string;
+  readonly path: string;
+  readonly params: RawParams;
+  readonly query: RawQuery;
+  readonly rawQuery?: string;
+  readonly body: Buffer | undefined;
+  readonly allowed?: readonly string[];
+  readonly #state: RequestState;
+  readonly #request: AdapterRequest;
+  #headers: IncomingHeaders | undefined;
+
+  constructor(
+    state: RequestState,
+    request: AdapterRequest,
+    method: string,
+    path: string,
+    rawQuery: string | undefined,
+    params: RawParams,
+    query: RawQuery,
+    body: Buffer | undefined,
+    allowed: readonly string[] | undefined,
+  ) {
+    this.#state = state;
+    this.#request = request;
+    this.method = method;
+    this.path = path;
+    this.params = params;
+    this.query = query;
+    this.rawQuery = rawQuery;
+    this.body = body;
+    this.allowed = allowed;
+  }
+
+  get headers(): IncomingHeaders {
+    if (this.#headers === undefined) {
+      this.#headers = buildHeaders(this.#request.rawHeaders);
+    }
+    return this.#headers;
+  }
+
+  get locals(): RequestLocals {
+    return this.#state.locals;
+  }
+
+  get requestId(): string | undefined {
+    return this.#state.requestId;
+  }
+
+  get signal(): AbortSignal {
+    return requestSignal(this.#state, this.#request);
+  }
+}
+
 function requestSignal(
   state: RequestState,
   request: AdapterRequest,
@@ -1803,6 +2116,7 @@ type RegisterGroupRoute = (
   path: string,
   target: unknown,
   middleware: readonly Middleware[],
+  raw: boolean,
 ) => void;
 
 /** A route group with a shared prefix and middleware chain. */
@@ -1950,6 +2264,30 @@ export class RouteGroup {
     return this;
   }
 
+  /** Register a raw route inside this group. */
+  raw(method: string, path: string, handler: RawHandler): this {
+    this.#assertOpen();
+    if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
+      throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
+    }
+    if (typeof path !== "string") {
+      throw new TypeError("route path must be a string");
+    }
+    if (typeof handler !== "function") {
+      throw new TypeError(
+        `raw route ${method} ${path} needs a handler function`,
+      );
+    }
+    this.#register(
+      method.toUpperCase(),
+      joinRoutePath(this.#prefix, path),
+      handler,
+      this.#middleware,
+      true,
+    );
+    return this;
+  }
+
   #registerRoute(method: string, path: string, target: unknown): void {
     this.#assertOpen();
     if (typeof path !== "string") {
@@ -1960,6 +2298,7 @@ export class RouteGroup {
       joinRoutePath(this.#prefix, path),
       target,
       this.#middleware,
+      false,
     );
   }
 }

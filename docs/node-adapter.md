@@ -224,6 +224,41 @@ createServer({
 Client-supplied values are ignored unless `trustIncoming` is true. The id is
 available as `ctx.requestId` and is added to every response.
 
+### Raw routes, fallback, and method-not-allowed handlers
+
+`server.raw(method, path, handler)` and `group.raw(method, path, handler)`
+register raw routes. Raw handlers receive the buffered body as a `Buffer`
+without JSON parsing or Standard Schema validation, together with the decoded
+`params`, parsed `query`, `rawQuery`, lower-case `headers`, `locals`,
+`requestId`, and `signal`. Application and group middleware still wrap raw
+routes.
+
+```ts
+import { createServer, json } from "rustify-node";
+
+const server = createServer();
+server.raw("POST", "/raw/{id}", (ctx) =>
+  json({
+    id: ctx.params.id,
+    query: ctx.query,
+    bytes: ctx.body?.length ?? 0,
+  }),
+);
+server.fallback((ctx) => json({ missing: ctx.path }, { status: 404 }));
+server.methodNotAllowed((ctx) =>
+  json({ allowed: ctx.allowed }, { status: 405 }),
+);
+```
+
+Fallback handlers run for unmatched paths; method-not-allowed handlers run for
+unsupported methods on matched paths. Their raw contexts include the request
+body (where present), and method-not-allowed contexts include `allowed`. The
+computed `Allow` header is preserved on 405 responses unless the handler sets
+its own. Fallback and method-not-allowed handlers are app-wide.
+
+Status handlers are not yet exposed by the Node adapter; see the
+[parity roadmap](node-parity-roadmap.md).
+
 ### Standard Schema validation
 
 Any Standard Schema v1 validator (for example Zod) can be supplied for
