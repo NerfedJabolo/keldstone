@@ -81,6 +81,22 @@ export type {
   RedisStoreOptions,
 } from "./redis_store.js";
 export {
+  JwtError,
+  JwtVerifier,
+  jwtAuthentication,
+  oidcJwtVerifier,
+} from "./jwt.js";
+export type {
+  JwtAlgorithm,
+  JwtAuthenticationOptions,
+  JwtErrorCode,
+  JwtJwksOptions,
+  JwtTokenVerifier,
+  JwtVerifierOptions,
+  OidcJwtVerifierOptions,
+  VerifiedJwt,
+} from "./jwt.js";
+export {
   FlashError,
   FlashMessages,
   FLASH_SESSION_KEY,

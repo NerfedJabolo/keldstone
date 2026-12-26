@@ -70,7 +70,9 @@ limits. `rateLimit` policies support fixed, sliding-window, and token-bucket acc
 with response headers and custom stores. `serveLiveness`, `serveReadiness`, and
 `Health` add readiness endpoints, while `Metrics` records route-template request
 metrics and serves Prometheus text. `ctx.auth` parses Bearer, Basic, and API-key
-credentials, and `Principal` with authorization guards enforces roles/scopes.
+credentials; `Principal` with authorization guards enforces roles/scopes; and
+`JwtVerifier`, `oidcJwtVerifier`, and `jwtAuthentication` validate JWTs, JWKS,
+and OIDC ID tokens.
 `tracing` receives final request events for logging; `withTrailers` attaches
 response trailers and raw routes expose `ctx.trailers`; optional OpenTelemetry
 adapters expose metrics and Rust-compatible request spans without bundling an

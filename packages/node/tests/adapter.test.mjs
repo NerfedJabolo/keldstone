@@ -17,7 +17,9 @@ import {
   createCipheriv,
   createDecipheriv,
   createHmac,
+  generateKeyPairSync,
   randomBytes,
+  sign as cryptoSign,
 } from "node:crypto";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -44,6 +46,10 @@ import {
   Health,
   HttpError,
   idempotency,
+  JwtError,
+  JwtVerifier,
+  jwtAuthentication,
+  oidcJwtVerifier,
   Principal,
   requireAuthenticated,
   requireRole,
@@ -7550,4 +7556,296 @@ test("Redis stores serialize sessions, rate limits, idempotency, and cache entri
     () => new RedisSessionStore({ client: {}, prefix: "x" }),
     /must expose get/,
   );
+});
+
+test("JWT, JWKS, OIDC, and bearer middleware verify claims and principals", { timeout: 20_000 }, async () => {
+  const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const ed = generateKeyPairSync("ed25519");
+  const rsaJwk = {
+    ...rsa.publicKey.export({ format: "jwk" }),
+    kid: "rsa",
+    alg: "RS256",
+    use: "sig",
+  };
+  const ecJwk = {
+    ...ec.publicKey.export({ format: "jwk" }),
+    kid: "ec",
+    alg: "ES256",
+    use: "sig",
+  };
+  const edJwk = {
+    ...ed.publicKey.export({ format: "jwk" }),
+    kid: "ed",
+    alg: "EdDSA",
+    use: "sig",
+  };
+  const nowMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+  const now = () => nowMs;
+  const encode = (value) =>
+    Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+  const sign = (header, claims, key, algorithm) => {
+    const input = `${encode(header)}.${encode(claims)}`;
+    let signature;
+    if (algorithm === "RS256") {
+      signature = cryptoSign("sha256", Buffer.from(input), key);
+    } else if (algorithm === "ES256") {
+      signature = cryptoSign("sha256", Buffer.from(input), {
+        key,
+        dsaEncoding: "ieee-p1363",
+      });
+    } else if (algorithm === "EdDSA") {
+      signature = cryptoSign(null, Buffer.from(input), key);
+    } else if (algorithm === "HS256") {
+      signature = createHmac("sha256", key).update(input).digest();
+    } else {
+      throw new Error(`unsupported test algorithm ${algorithm}`);
+    }
+    return `${input}.${signature.toString("base64url")}`;
+  };
+  const nowSeconds = Math.floor(nowMs / 1000);
+  const baseClaims = {
+    iss: "https://issuer.example",
+    aud: "client",
+    sub: "ada",
+    exp: nowSeconds + 60,
+    nbf: nowSeconds - 1,
+    roles: ["admin", "editor"],
+    scope: "read write",
+  };
+  const verifier = new JwtVerifier({
+    jwks: { keys: [rsaJwk, ecJwk, edJwk] },
+    issuers: ["https://issuer.example"],
+    audiences: ["client"],
+    now,
+  });
+  const rsaToken = sign({ alg: "RS256", kid: "rsa", typ: "JWT" }, baseClaims, rsa.privateKey, "RS256");
+  let verified = await verifier.verify(rsaToken);
+  assert.equal(verified.subject, "ada");
+  assert.equal(verified.issuer, "https://issuer.example");
+  assert.deepEqual(verified.roles, ["admin", "editor"]);
+  assert.deepEqual(verified.scopes, ["read", "write"]);
+  assert.equal(verified.header.alg, "RS256");
+  verified = await verifier.verify(
+    sign({ alg: "ES256", kid: "ec" }, baseClaims, ec.privateKey, "ES256"),
+  );
+  assert.equal(verified.subject, "ada");
+  verified = await verifier.verify(
+    sign({ alg: "EdDSA", kid: "ed" }, baseClaims, ed.privateKey, "EdDSA"),
+  );
+  assert.equal(verified.subject, "ada");
+
+  const expectCode = (promise, code) =>
+    assert.rejects(promise, (error) => {
+      assert.ok(error instanceof JwtError);
+      assert.equal(error.code, code);
+      return true;
+    });
+  await expectCode(verifier.verify("not-a-jwt"), "invalid_token");
+  await expectCode(
+    verifier.verify(
+      sign(
+        { alg: "RS256", kid: "rsa" },
+        { ...baseClaims, exp: nowSeconds - 100 },
+        rsa.privateKey,
+        "RS256",
+      ),
+    ),
+    "invalid_token",
+  );
+  await expectCode(
+    verifier.verify(
+      sign(
+        { alg: "RS256", kid: "rsa" },
+        { ...baseClaims, nbf: nowSeconds + 100 },
+        rsa.privateKey,
+        "RS256",
+      ),
+    ),
+    "invalid_token",
+  );
+  await expectCode(
+    verifier.verify(
+      sign(
+        { alg: "RS256", kid: "rsa" },
+        { ...baseClaims, iss: "https://other.example" },
+        rsa.privateKey,
+        "RS256",
+      ),
+    ),
+    "invalid_token",
+  );
+  await expectCode(
+    verifier.verify(
+      sign(
+        { alg: "RS256", kid: "rsa" },
+        { ...baseClaims, aud: "other-client" },
+        rsa.privateKey,
+        "RS256",
+      ),
+    ),
+    "invalid_token",
+  );
+  await expectCode(
+    verifier.verify(
+      sign(
+        { alg: "RS256", kid: "rsa" },
+        { ...baseClaims, exp: undefined },
+        rsa.privateKey,
+        "RS256",
+      ),
+    ),
+    "invalid_token",
+  );
+  await expectCode(
+    verifier.verify(
+      sign({ alg: "RS256", kid: "rsa", jwk: rsaJwk }, baseClaims, rsa.privateKey, "RS256"),
+    ),
+    "invalid_token",
+  );
+  await expectCode(
+    verifier.verify(
+      sign({ alg: "RS256", kid: "missing" }, baseClaims, rsa.privateKey, "RS256"),
+    ),
+    "missing_key",
+  );
+  await expectCode(
+    verifier.verify(
+      sign({ alg: "HS256" }, baseClaims, "secret", "HS256"),
+    ),
+    "unsupported_algorithm",
+  );
+  const smallVerifier = new JwtVerifier({
+    jwks: { keys: [rsaJwk] },
+    maxTokenBytes: 10,
+    now,
+  });
+  await expectCode(smallVerifier.verify(rsaToken), "token_too_large");
+  assert.throws(
+    () => new JwtVerifier({}),
+    (error) => error instanceof JwtError && error.code === "invalid_configuration",
+  );
+  assert.throws(
+    () => new JwtVerifier({ jwks: { url: "http://issuer.example/jwks" } }),
+    /must use HTTPS/,
+  );
+
+  const hmacVerifier = new JwtVerifier({
+    secret: "shared-secret",
+    algorithms: ["HS256"],
+    issuers: ["https://issuer.example"],
+    audiences: ["client"],
+    now,
+  });
+  assert.equal(
+    (await hmacVerifier.verify(
+      sign({ alg: "HS256" }, baseClaims, "shared-secret", "HS256"),
+    )).subject,
+    "ada",
+  );
+
+  const fetchCalls = [];
+  const fetchMock = async (url) => {
+    fetchCalls.push(String(url));
+    let body;
+    if (String(url).endsWith("/.well-known/openid-configuration")) {
+      body = {
+        issuer: "https://issuer.example",
+        jwks_uri: "https://issuer.example/jwks",
+        id_token_signing_alg_values_supported: ["RS256", "ES256"],
+      };
+    } else if (String(url) === "https://issuer.example/jwks") {
+      body = { keys: [rsaJwk, ecJwk] };
+    } else {
+      throw new Error(`unexpected fetch ${String(url)}`);
+    }
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const oidc = await oidcJwtVerifier({
+    issuer: "https://issuer.example",
+    clientId: "client",
+    fetch: fetchMock,
+    now,
+  });
+  const nonceToken = sign(
+    { alg: "RS256", kid: "rsa" },
+    { ...baseClaims, nonce: "n-1" },
+    rsa.privateKey,
+    "RS256",
+  );
+  assert.equal((await oidc.verify(nonceToken, { nonce: "n-1" })).subject, "ada");
+  await expectCode(oidc.verify(nonceToken, { nonce: "wrong" }), "invalid_token");
+  assert.equal(fetchCalls[0], "https://issuer.example/.well-known/openid-configuration");
+  assert.equal(fetchCalls.filter((url) => url.endsWith("/jwks")).length, 1);
+  assert.equal(fetchCalls.filter((url) => url.endsWith("/jwks")).length, 1);
+  assert.throws(
+    () => new JwtVerifier({ jwks: { url: "http://issuer.example/jwks" } }),
+    /HTTPS/,
+  );
+
+  const server = createServer();
+  server.use(jwtAuthentication(verifier));
+  server.get("/me", (ctx) =>
+    json({
+      subject: ctx.principal?.subject ?? null,
+      roles: ctx.principal?.roles ?? [],
+      scopes: ctx.principal?.scopes ?? [],
+    }),
+  );
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/me`);
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get("www-authenticate"), "Bearer");
+    response = await fetch(`${base}/me`, {
+      headers: { authorization: "Bearer bad" },
+    });
+    assert.equal(response.status, 401);
+    assert.equal(
+      response.headers.get("www-authenticate"),
+      'Bearer error="invalid_token"',
+    );
+    response = await fetch(`${base}/me`, {
+      headers: { authorization: `Bearer ${rsaToken}` },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      subject: "ada",
+      roles: ["admin", "editor"],
+      scopes: ["read", "write"],
+    });
+  });
+
+  const optional = createServer();
+  optional.use(jwtAuthentication(verifier, { optional: true }));
+  optional.get("/me", (ctx) => json({ subject: ctx.principal?.subject ?? null }));
+  await withServer(optional, async (base) => {
+    let response = await fetch(`${base}/me`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { subject: null });
+    response = await fetch(`${base}/me`, {
+      headers: { authorization: "Bearer bad" },
+    });
+    assert.equal(response.status, 401);
+  });
+
+  const outageVerifier = new JwtVerifier({
+    jwks: { url: "https://issuer.example/jwks" },
+    fetch: async () => {
+      throw new Error("jwks down");
+    },
+    now,
+  });
+  const outage = createServer();
+  outage.use(jwtAuthentication(outageVerifier));
+  outage.get("/me", () => json({ ok: true }));
+  await withServer(outage, async (base) => {
+    const response = await fetch(`${base}/me`, {
+      headers: { authorization: `Bearer ${rsaToken}` },
+    });
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).detail, "JWT key set is unavailable");
+  });
 });

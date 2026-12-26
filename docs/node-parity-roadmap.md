@@ -275,7 +275,7 @@ row lands in the first commit of that release.
 | Testing helpers | Yes (real loopback listener across all transports; no synthetic in-process dispatcher) | 0.4 | Both |
 | Redis session/rate-limit/idempotency/cache stores | Yes (generic Redis client adapter with Rust-compatible keys, Lua scripts, and idempotency/cache wire format) | 0.4 | Eco |
 | SQL session stores | Yes (generic SQL client adapter for the Rust `rustify_sessions` table with PostgreSQL/MySQL/SQLite placeholders and optional transactions) | 0.4 | Eco |
-| JWT/JWKS/OIDC authentication adapter | No | Eco | Eco |
+| JWT/JWKS/OIDC authentication adapter | Yes (Node crypto JWT/JWKS verifier, OIDC discovery and nonce checks, static/remote JWKS caching, bearer middleware with Principal) | Eco | Eco |
 | Argon2id password hashing adapter | No | Eco | Eco |
 | Casbin authorization adapter | No | Eco | Eco |
 | SQLx-style database wrapper | N/A (Node database drivers) | Eco | Eco |

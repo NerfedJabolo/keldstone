@@ -1035,6 +1035,47 @@ the handler. `AuthorizationError` supports optional `detail` and a 401
 `WWW-Authenticate` challenge, and these controlled denials are not reported to
 `onError`.
 
+JWT/JWKS/OIDC verification uses Node's crypto primitives and mirrors the
+`rustify-auth-jwt` model:
+
+```ts
+import {
+  JwtVerifier,
+  jwtAuthentication,
+  oidcJwtVerifier,
+} from "rustify-node";
+
+const verifier = new JwtVerifier({
+  jwks: { url: "https://idp.example/.well-known/jwks.json" },
+  issuers: ["https://idp.example"],
+  audiences: ["my-client"],
+});
+
+const oidc = await oidcJwtVerifier({
+  issuer: "https://idp.example",
+  clientId: "my-client",
+});
+
+server.use(jwtAuthentication(verifier));
+// Or, for optional authentication:
+server.use(jwtAuthentication(verifier, { optional: true }));
+```
+
+The verifier supports HS256/384/512 (shared secret only), RS256/384/512,
+PS256/384/512, ES256/384/512, and EdDSA. JWKS defaults mirror the Rust adapter:
+RS256, ES256, and EdDSA; HMAC algorithms require an explicit secret. Remote
+JWKS requires HTTPS unless `allowInsecureJwksHttp` is set for local tests.
+Embedded `jwk`/`jku` headers are rejected, `exp` is required, optional `nbf` is
+checked, and issuer/audience claims require configured matches with a 30-second
+default leeway. Tokens are bounded (16 KiB default), JWKS documents are bounded
+(512 KiB), responses are cached with `Cache-Control` max-age handling, and
+unknown keys trigger a cooldown-limited refresh. Roles and scope claims accept
+arrays or comma/whitespace-separated strings; `oidcJwtVerifier` performs
+discovery, filters advertised asymmetric algorithms, and accepts per-call nonce
+verification. The bearer middleware installs a `Principal` and returns 401
+Problem Details with `WWW-Authenticate` for missing/invalid credentials, or 503
+when the JWKS is unavailable.
+
 ## Health and metrics
 
 Liveness and readiness endpoints use explicit JSON status bodies:
