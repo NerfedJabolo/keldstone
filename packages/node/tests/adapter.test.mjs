@@ -4161,6 +4161,271 @@ test("middleware, stream, and WebSocket failures are isolated per request", { ti
   });
 });
 
+
+test("HTTP/2 extended CONNECT WebSockets carry middleware context and frames", { timeout: 20_000 }, async () => {
+  const server = createServer({ http2: true });
+  server.use(async (ctx, next) => {
+    ctx.locals.set("ws-middleware", "seen");
+    return next();
+  });
+  server.websocket(
+    "/ws",
+    (socket, ctx) => {
+      socket.send(`ready:${ctx.locals.get("ws-middleware") ?? "missing"}`);
+      socket.on("message", (data) => {
+        socket.send(`echo:${data.toString()}`);
+      });
+    },
+    { protocols: ["chat"] },
+  );
+  server.websocket(
+    "/denied",
+    () => {},
+    {
+      middleware: [
+        async () => problem(403, "Forbidden", "WebSocket upgrade rejected"),
+      ],
+    },
+  );
+
+  const maskedTextFrame = (text) => {
+    const payload = Buffer.from(text, "utf8");
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const masked = Buffer.alloc(payload.length);
+    for (let index = 0; index < payload.length; index += 1) {
+      masked[index] = payload[index] ^ mask[index % 4];
+    }
+    if (payload.length < 126) {
+      return Buffer.concat([
+        Buffer.from([0x81, 0x80 | payload.length]),
+        mask,
+        masked,
+      ]);
+    }
+    const header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(payload.length, 2);
+    return Buffer.concat([header, mask, masked]);
+  };
+
+  await withServer(server, async (_base, info) => {
+    const client = http2.connect(`http://127.0.0.1:${info.port}`);
+    try {
+      await new Promise((resolve, reject) => {
+        client.once("connect", resolve);
+        client.once("error", reject);
+      });
+      const stream = client.request({
+        ":method": "CONNECT",
+        ":protocol": "websocket",
+        ":path": "/ws",
+        "sec-websocket-version": "13",
+        "sec-websocket-protocol": "chat",
+      });
+      const response = await new Promise((resolve, reject) => {
+        stream.once("response", resolve);
+        stream.once("error", reject);
+      });
+      assert.equal(response[":status"], 200);
+      assert.equal(response["sec-websocket-protocol"], "chat");
+      assert.equal(response["sec-websocket-accept"], undefined);
+
+      const messages = [];
+      const waiters = [];
+      let buffer = Buffer.alloc(0);
+      const wake = () => {
+        while (waiters.length > 0 && messages.length > 0) {
+          waiters.shift()(messages.shift());
+        }
+      };
+      const nextMessage = () =>
+        messages.length > 0
+          ? Promise.resolve(messages.shift())
+          : new Promise((resolve) => {
+              waiters.push(resolve);
+            });
+      const parseFrames = () => {
+        while (buffer.length >= 2) {
+          const first = buffer[0];
+          const second = buffer[1];
+          let offset = 2;
+          let length = second & 0x7f;
+          if (length === 126) {
+            if (buffer.length < 4) return;
+            length = buffer.readUInt16BE(2);
+            offset = 4;
+          } else if (length === 127) {
+            if (buffer.length < 10) return;
+            length = Number(buffer.readBigUInt64BE(2));
+            offset = 10;
+          }
+          const masked = (second & 0x80) !== 0;
+          if (masked) {
+            if (buffer.length < offset + 4) return;
+            offset += 4;
+          }
+          if (buffer.length < offset + length) return;
+          const payload = buffer
+            .subarray(offset, offset + length)
+            .toString("utf8");
+          buffer = buffer.subarray(offset + length);
+          if ((first & 0x0f) === 1) {
+            messages.push(payload);
+            wake();
+          }
+        }
+      };
+      stream.on("data", (chunk) => {
+        buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
+        parseFrames();
+      });
+      stream.on("error", () => {});
+
+      assert.equal(await nextMessage(), "ready:seen");
+      stream.write(maskedTextFrame("hello"));
+      assert.equal(await nextMessage(), "echo:hello");
+
+      const denied = client.request({
+        ":method": "CONNECT",
+        ":protocol": "websocket",
+        ":path": "/denied",
+        "sec-websocket-version": "13",
+      });
+      const deniedResponse = await new Promise((resolve, reject) => {
+        denied.once("response", resolve);
+        denied.once("error", reject);
+      });
+      assert.equal(deniedResponse[":status"], 403);
+      const deniedBody = await new Promise((resolve, reject) => {
+        const chunks = [];
+        denied.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        denied.once("end", () =>
+          resolve(Buffer.concat(chunks).toString("utf8")),
+        );
+        denied.once("error", reject);
+      });
+      assert.equal(JSON.parse(deniedBody).title, "Forbidden");
+      stream.close();
+      client.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      client.destroy();
+    }
+  });
+});
+
+
+test("HTTP/2 WebSockets negotiate permessage-deflate and compress frames", { timeout: 20_000 }, async () => {
+  const server = createServer({ http2: true });
+  server.websocket(
+    "/compressed",
+    (socket) => {
+      socket.on("message", (data) => {
+        socket.send(`echo:${data.toString()}`);
+      });
+    },
+    { perMessageDeflate: true },
+  );
+  await withServer(server, async (_base, info) => {
+    const client = http2.connect(`http://127.0.0.1:${info.port}`);
+    try {
+      await new Promise((resolve, reject) => {
+        client.once("connect", resolve);
+        client.once("error", reject);
+      });
+      const stream = client.request({
+        ":method": "CONNECT",
+        ":protocol": "websocket",
+        ":path": "/compressed",
+        "sec-websocket-version": "13",
+        "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+      });
+      const response = await new Promise((resolve, reject) => {
+        stream.once("response", resolve);
+        stream.once("error", reject);
+      });
+      assert.equal(response[":status"], 200);
+      assert.match(response["sec-websocket-extensions"] ?? "", /permessage-deflate/);
+
+      let buffer = Buffer.alloc(0);
+      const messages = [];
+      const waiters = [];
+      let compressedFrame = false;
+      const wake = () => {
+        while (waiters.length > 0 && messages.length > 0) {
+          waiters.shift()(messages.shift());
+        }
+      };
+      stream.on("data", (chunk) => {
+        buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
+        while (buffer.length >= 2) {
+          const first = buffer[0];
+          const second = buffer[1];
+          let offset = 2;
+          let length = second & 0x7f;
+          if (length === 126) {
+            if (buffer.length < 4) return;
+            length = buffer.readUInt16BE(2);
+            offset = 4;
+          } else if (length === 127) {
+            if (buffer.length < 10) return;
+            length = Number(buffer.readBigUInt64BE(2));
+            offset = 10;
+          }
+          if ((second & 0x80) !== 0) {
+            if (buffer.length < offset + 4) return;
+            offset += 4;
+          }
+          if (buffer.length < offset + length) return;
+          const payload = buffer.subarray(offset, offset + length);
+          buffer = buffer.subarray(offset + length);
+          if ((first & 0x0f) !== 1) continue;
+          const rsv1 = (first & 0x40) !== 0;
+          compressedFrame ||= rsv1;
+          messages.push(
+            rsv1
+              ? zlib
+                  .inflateRawSync(
+                    Buffer.concat([payload, Buffer.from([0, 0, 0xff, 0xff])]),
+                    { finishFlush: zlib.constants.Z_SYNC_FLUSH },
+                  )
+                  .toString("utf8")
+              : payload.toString("utf8"),
+          );
+          wake();
+        }
+      });
+      const nextMessage = () =>
+        messages.length > 0
+          ? Promise.resolve(messages.shift())
+          : new Promise((resolve) => waiters.push(resolve));
+
+      const text = "x".repeat(1500);
+      const compressed = zlib.deflateRawSync(Buffer.from(text), {
+        flush: zlib.constants.Z_SYNC_FLUSH,
+      });
+      const mask = Buffer.from([1, 2, 3, 4]);
+      const masked = Buffer.alloc(compressed.length);
+      for (let index = 0; index < compressed.length; index += 1) {
+        masked[index] = compressed[index] ^ mask[index % 4];
+      }
+      const header = Buffer.alloc(4);
+      header[0] = 0xc1;
+      header[1] = 0x80 | 126;
+      header.writeUInt16BE(compressed.length, 2);
+      stream.write(Buffer.concat([header, mask, masked]));
+      assert.equal(await nextMessage(), `echo:${text}`);
+      assert.equal(compressedFrame, true);
+      stream.close();
+      client.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      client.destroy();
+    }
+  });
+});
+
 test("cooperative cancellation tokens observe timeouts and disconnects", { timeout: 15_000 }, async () => {
   let timedOut = false;
   const timeoutServer = createServer({

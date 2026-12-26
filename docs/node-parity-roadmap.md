@@ -293,8 +293,8 @@ row lands in the first commit of that release.
 | WebTransport and HTTP/3 extended CONNECT | No in Rustify | N/A | N/A |
 | HTTP/1.1 WebSockets | Yes (dedicated routes with upgrade middleware, session/cookie/auth context, and handshake headers) | 0.3 | Both |
 | WebSocket `permessage-deflate` | Yes | 0.3 | Both |
-| HTTP/2 extended-CONNECT WebSockets | No | 0.5 | Both |
-| HTTP/2 WebSocket compression | No | 0.5 | Both |
+| HTTP/2 extended-CONNECT WebSockets | Yes in Node-native (RFC 8441 CONNECT on h2c and secure HTTP/2 (h2c e2e covered) with shared middleware/session/auth context); native preview remains a documented ADR 0036 exception | 0.5 | Both |
+| HTTP/2 WebSocket compression | Yes in Node-native (permessage-deflate negotiation and compressed frames); native preview remains a documented ADR 0036 exception | 0.5 | Both |
 | Request/response streaming and backpressure | Yes (raw and multipart request streams plus backpressured buffered/compressed response streams; typed bodies buffer like Rust) | 0.3 | Both |
 | Request/response trailers | Partial (native HTTP/1.1 and HTTP/2 buffered/streamed coverage; HTTP/3 e2e pending) | 0.5 | Native |
 | Engine header limits, parser behavior, and timeout phases | No | 1.0 | Native |

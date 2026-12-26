@@ -1616,7 +1616,9 @@ to WebSocket upgrade requests.
 
 ## WebSockets
 
-Register HTTP/1.1 WebSocket routes separately from the HTTP route table:
+Register WebSocket routes separately from the HTTP route table. HTTP/1.1
+upgrades work on all transports; with `http2: true` (h2c or secure HTTP/2) the
+same routes also accept RFC 8441 extended-CONNECT streams:
 
 ```ts
 const server = createServer();
@@ -1652,11 +1654,14 @@ with default message limits. `maxPayloadBytes` defaults to 16 MiB.
 connection with code 1001 when no frame arrives within the interval. Server
 shutdown terminates active WebSocket connections.
 
-Handshakes require GET over HTTP/1.1, `Connection: Upgrade`, `Upgrade:
-websocket`, WebSocket version 13, one valid 16-byte `Sec-WebSocket-Key`, and no
-body. Rejections use Problem Details: 405 with `Allow: GET` for wrong methods,
-426 with `Sec-WebSocket-Version: 13` for wrong versions, and 400 for invalid
-handshakes.
+HTTP/1.1 handshakes require GET, `Connection: Upgrade`, `Upgrade: websocket`,
+WebSocket version 13, one valid 16-byte `Sec-WebSocket-Key`, and no body.
+HTTP/2 handshakes use `:method CONNECT`, `:protocol websocket`, and version 13;
+successful responses use `:status 200` and no `Sec-WebSocket-Accept`.
+`perMessageDeflate` negotiates and compresses HTTP/2 frames through the same
+WebSocket implementation. Rejections use Problem Details: 405 with `Allow: GET`
+for wrong methods, 426 with `Sec-WebSocket-Version: 13` for wrong versions, and
+400 for invalid handshakes.
 
 WebSocket upgrades run application, group, and route `middleware` before the
 handshake. Middleware can reject with a normal Problem Details response, set
@@ -1664,9 +1669,8 @@ headers on an accepted handshake, populate `locals`/`principal`, and use the
 session, CSRF, flash, auth, and cookie-jar context. A session issued during the
 upgrade is persisted and attached as `Set-Cookie` on the handshake; session
 changes made by the WebSocket handler are persisted when the socket closes.
-HTTP/1.1 WebSocket routes do not run the server-level rate-limit, CORS, security
-header, metrics, or tracing layers; those apply to HTTP requests. HTTP/2
-extended-CONNECT WebSockets remain on the 0.5 roadmap.
+WebSocket routes do not run the server-level rate-limit, CORS, security
+header, metrics, or tracing layers; those apply to HTTP requests.
 
 ## Timeouts, cancellation, and backpressure
 
@@ -1768,11 +1772,12 @@ These describe `rustify-node` 0.2.0. The
   rate limiting, auth extractors, principals, authorization guards, health
   checks, Prometheus metrics, request tracing, response caching, idempotency,
   explicit route contracts and manifest exports, OpenAPI 3.1 generation, OpenAPI
-  HTML docs viewers, testing helpers, HTTP/1.1 WebSocket routes with upgrade
-  middleware/session context, buffered and streaming response compression,
-  buffered/streaming request decompression, and HTTP/1.1 request/response
-  trailers are available. HTTP/2/HTTP/3 trailer coverage and HTTP/2 WebSockets
-  are still pending.
+  HTML docs viewers, testing helpers, WebSocket routes over HTTP/1.1 and
+  HTTP/2 extended CONNECT with compression and upgrade middleware/session
+  context, buffered and streaming response compression,
+  buffered/streaming request decompression, and HTTP/1.1/HTTP/2 request and
+  response trailers are available. HTTP/3 trailer coverage and native-engine
+  HTTP/2 WebSocket forwarding remain documented exceptions.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

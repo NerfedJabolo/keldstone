@@ -229,10 +229,10 @@ define the architecture and release gates. The items below are current
   extractors, principals and authorization guards, health checks, Prometheus
   metrics, request tracing, response caching, idempotency, explicit route
   contracts and manifest exports, OpenAPI 3.1 generation, OpenAPI HTML docs
-  viewers, testing helpers, HTTP/1.1 WebSocket routes, buffered and opt-in
-  streaming response compression, and buffered request decompression are
-  available. HTTP/2/HTTP/3 trailer coverage and HTTP/2 WebSockets are still
-  pending. Optional OpenTelemetry
+  viewers, testing helpers, HTTP/1.1 and HTTP/2 extended-CONNECT WebSocket
+  routes, buffered and opt-in streaming response compression, and buffered
+  request decompression are available. Native preview HTTP/2 WebSocket
+  forwarding and HTTP/3 trailer coverage remain documented exceptions. Optional OpenTelemetry
   metrics and request spans are available without bundling an SDK or exporter.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
   parser error codes, and HTTP/1.0 edge behavior do not carry over.

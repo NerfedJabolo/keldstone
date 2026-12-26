@@ -15,6 +15,7 @@ import {
 import {
   createServer as createHttp2Server,
   createSecureServer as createSecureHttp2Server,
+  type ServerHttp2Stream,
 } from "node:http2";
 
 import { PassThrough, Readable, type Duplex } from "node:stream";
@@ -167,6 +168,7 @@ import {
   type WebSocketHandler,
   type WebSocketOptions,
 } from "./websocket.js";
+import { Http2WebSocketSocket } from "./websocket_h2.js";
 import {
   applyCorsHeaders,
   corsPreflightResponse,
@@ -1266,17 +1268,68 @@ export class Server {
         ) as unknown as AdapterServer;
         break;
       case "h2c":
-        server = createHttp2Server(listener) as unknown as AdapterServer;
+        server = (
+          this.#webSocketRoutes.length > 0
+            ? createHttp2Server(
+                { settings: { enableConnectProtocol: true } } as never,
+                listener,
+              )
+            : createHttp2Server(listener)
+        ) as unknown as AdapterServer;
         break;
       case "http2":
         server = createSecureHttp2Server(
           {
             ...(this.#https ?? {}),
             allowHTTP1: true,
-          },
+            ...(this.#webSocketRoutes.length > 0
+              ? {
+                  settings: {
+                    ...((this.#https as { settings?: Record<string, unknown> } | undefined)
+                      ?.settings ?? {}),
+                    enableConnectProtocol: true,
+                  },
+                }
+              : {}),
+          } as never,
           listener,
         ) as unknown as AdapterServer;
         break;
+    }
+    if (
+      this.#webSocketRoutes.length > 0 &&
+      (this.#transport === "h2c" || this.#transport === "http2")
+    ) {
+      const h2Server = server as unknown as {
+        listeners(event: "stream"): Array<
+          (
+            stream: ServerHttp2Stream,
+            headers: Record<string, string | string[] | undefined>,
+          ) => void
+        >;
+        removeAllListeners(event: "stream"): unknown;
+        on(
+          event: "stream",
+          listener: (
+            stream: ServerHttp2Stream,
+            headers: Record<string, string | string[] | undefined>,
+          ) => void,
+        ): unknown;
+      };
+      const [compatStreamListener] = h2Server.listeners("stream");
+      if (compatStreamListener !== undefined) {
+        h2Server.removeAllListeners("stream");
+        h2Server.on("stream", (stream, headers) => {
+          if (
+            headers[":method"] === "CONNECT" &&
+            headers[":protocol"] === "websocket"
+          ) {
+            this.#handleHttp2Upgrade(stream, headers);
+            return;
+          }
+          compatStreamListener.call(server, stream, headers);
+        });
+      }
     }
     if (this.#ocspResponse !== undefined) {
       const serverWithOcsp = server as unknown as {
@@ -1676,10 +1729,72 @@ export class Server {
     }
   }
 
+  #handleHttp2Upgrade(
+    stream: ServerHttp2Stream,
+    headers: Record<string, string | string[] | undefined>,
+  ): void {
+    const requestHeaders: Record<string, string | string[]> = {};
+    const rawHeaders: string[] = [];
+    for (const [name, value] of Object.entries(headers)) {
+      if (name.startsWith(":") || value === undefined) {
+        continue;
+      }
+      requestHeaders[name] = value;
+      if (Array.isArray(value)) {
+        for (const entry of value) {
+          rawHeaders.push(name, entry);
+        }
+      } else {
+        rawHeaders.push(name, value);
+      }
+    }
+    const authority = headers[":authority"];
+    if (typeof authority === "string" && requestHeaders.host === undefined) {
+      requestHeaders.host = authority;
+      rawHeaders.push("host", authority);
+    }
+    const path = typeof headers[":path"] === "string" ? headers[":path"] : "";
+    const sessionSocket = stream.session?.socket;
+    const request = {
+      method: "GET",
+      url: path,
+      httpVersion: "2.0",
+      headers: requestHeaders,
+      rawHeaders,
+      protocol:
+        typeof headers[":protocol"] === "string"
+          ? headers[":protocol"]
+          : undefined,
+      socket: {
+        remoteAddress: sessionSocket?.remoteAddress,
+        remotePort: sessionSocket?.remotePort,
+      },
+      aborted: false,
+      destroyed: false,
+      readableEnded: true,
+      stream: { endAfterHeaders: true },
+      on: () => request,
+      once: () => request,
+      off: () => request,
+      pause: () => request,
+      resume: () => request,
+    } as AdapterRequest;
+    const socket = new Http2WebSocketSocket(stream);
+    void this.#handleUpgrade(request, socket, Buffer.alloc(0), true).catch(
+      (error: unknown) => {
+        this.#reportError(error);
+        if (socket.writable) {
+          socket.destroy();
+        }
+      },
+    );
+  }
+
   async #handleUpgrade(
     request: AdapterRequest,
     socket: Duplex,
     head: Buffer,
+    http2 = false,
   ): Promise<void> {
     try {
       const target = parseTarget(request.url ?? "");
@@ -1713,7 +1828,7 @@ export class Server {
         );
         return;
       }
-      if (request.httpVersion !== "1.1") {
+      if (!http2 && request.httpVersion !== "1.1") {
         rejectUpgrade(
           socket,
           problem(
@@ -1725,8 +1840,9 @@ export class Server {
         return;
       }
       if (
-        !headerContainsToken(request.rawHeaders, "connection", "upgrade") ||
-        !headerContainsToken(request.rawHeaders, "upgrade", "websocket")
+        !http2 &&
+        (!headerContainsToken(request.rawHeaders, "connection", "upgrade") ||
+          !headerContainsToken(request.rawHeaders, "upgrade", "websocket"))
       ) {
         rejectUpgrade(
           socket,
@@ -1739,8 +1855,9 @@ export class Server {
         "content-length",
       );
       if (
-        contentLength.some((value) => value.trim() !== "0") ||
-        rawHeaderValues(request.rawHeaders, "transfer-encoding").length > 0
+        !http2 &&
+        (contentLength.some((value) => value.trim() !== "0") ||
+          rawHeaderValues(request.rawHeaders, "transfer-encoding").length > 0)
       ) {
         rejectUpgrade(
           socket,
@@ -1769,7 +1886,7 @@ export class Server {
         request.rawHeaders,
         "sec-websocket-key",
       );
-      if (keys.length !== 1 || !validWebSocketKey(keys[0])) {
+      if (!http2 && (keys.length !== 1 || !validWebSocketKey(keys[0]))) {
         rejectUpgrade(
           socket,
           problem(400, "Bad Request", "invalid WebSocket upgrade request"),
@@ -1947,7 +2064,9 @@ export class Server {
         cancellation: state.cancellation,
       };
       route.endpoint.accept(
-        request as unknown as IncomingMessage,
+        (http2
+          ? makeWebSocketUpgradeRequest(request)
+          : request) as unknown as IncomingMessage,
         socket,
         head,
         context,
@@ -5240,6 +5359,22 @@ function headerContainsToken(
       .split(",")
       .some((part) => part.trim().toLowerCase() === expected),
   );
+}
+
+function makeWebSocketUpgradeRequest(
+  request: AdapterRequest,
+): AdapterRequest {
+  return {
+    ...request,
+    method: "GET",
+    httpVersion: "1.1",
+    headers: {
+      ...request.headers,
+      connection: "Upgrade",
+      upgrade: "websocket",
+      "sec-websocket-key": Buffer.alloc(16, 1).toString("base64"),
+    },
+  } as AdapterRequest;
 }
 
 function validWebSocketKey(value: string): boolean {
