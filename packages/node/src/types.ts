@@ -52,6 +52,8 @@ export interface RouteContext<
 > {
   readonly method: string;
   readonly path: string;
+  /** Matched route template, when the route matched a registered pattern. */
+  readonly routeTemplate?: string;
   /** Effective scheme after trusted-proxy processing. */
   readonly scheme: RequestScheme;
   /** Effective client IP; the direct peer when no proxy metadata applies. */

@@ -35,6 +35,8 @@ import WebSocketClient from "ws";
 
 import {
   bodyLimit,
+  CasbinAuthorizer,
+  casbinGuard,
   ContractError,
   concurrencyLimit,
   createServer,
@@ -50,6 +52,9 @@ import {
   JwtVerifier,
   jwtAuthentication,
   oidcJwtVerifier,
+  MAX_PASSWORD_BYTES,
+  PasswordError,
+  PasswordHasher,
   Principal,
   requireAuthenticated,
   requireRole,
@@ -7848,4 +7853,99 @@ test("JWT, JWKS, OIDC, and bearer middleware verify claims and principals", { ti
     assert.equal(response.status, 503);
     assert.equal((await response.json()).detail, "JWT key set is unavailable");
   });
+});
+
+test("Argon2id password hashes use PHC strings, bounds, and rehash detection", { timeout: 15_000 }, async () => {
+  const hasher = new PasswordHasher({
+    memoryKiB: 1024,
+    iterations: 1,
+    parallelism: 1,
+  });
+  const hash = await hasher.hash("correct horse");
+  assert.match(hash, /^\$argon2id\$v=19\$m=1024,t=1,p=1\$/);
+  assert.equal(await hasher.verify("correct horse", hash), true);
+  assert.equal(await hasher.verify("wrong horse", hash), false);
+  assert.equal(hasher.verifySync("correct horse", hash), true);
+  assert.equal(hasher.verifySync("wrong horse", hash), false);
+  const syncHash = hasher.hashSync("synchronously");
+  assert.equal(hasher.verifySync("synchronously", syncHash), true);
+  assert.equal(await hasher.verify("synchronously", syncHash), true);
+  assert.equal(hasher.needsRehash(hash), false);
+  assert.equal(hasher.needsRehash(syncHash), false);
+  assert.equal(new PasswordHasher().needsRehash(hash), true);
+  assert.equal(hasher.needsRehash("not-a-phc-hash"), true);
+  assert.equal(await hasher.verify("correct horse", "not-a-phc-hash"), false);
+  assert.equal(hasher.verifySync("correct horse", "not-a-phc-hash"), false);
+  assert.equal(
+    await hasher.verify("wrong", "$argon2i$v=19$m=1024,t=1,p=1$AAAA$AAAA"),
+    false,
+  );
+
+  const tooLong = "a".repeat(MAX_PASSWORD_BYTES + 1);
+  await assert.rejects(hasher.hash(tooLong), (error) => {
+    assert.ok(error instanceof PasswordError);
+    assert.equal(error.code, "password_too_long");
+    return true;
+  });
+  assert.throws(() => hasher.hashSync(tooLong), /maximum supported length/);
+  assert.throws(
+    () => new PasswordHasher({ memoryKiB: 8, iterations: 1, parallelism: 1 }),
+    /exceed eight times/,
+  );
+  assert.throws(() => new PasswordHasher({ iterations: 0 }), /iterations/);
+});
+
+test("Casbin guards authorize matched route templates and fail closed", { timeout: 15_000 }, async () => {
+  const calls = [];
+  const enforcer = {
+    enforce(subject, object, method) {
+      calls.push({ subject, object, method });
+      if (subject === "throw") {
+        throw new Error("policy engine failed");
+      }
+      return (
+        subject === "ada" &&
+        object === "/users/{id}" &&
+        method === "GET"
+      );
+    },
+  };
+  const server = createServer();
+  server.use(async (ctx, next) => {
+    const user = ctx.headers["x-user"];
+    if (typeof user === "string" && user.length > 0) {
+      ctx.principal = new Principal(user);
+    }
+    return next();
+  });
+  server.get("/users/{id}", {
+    guards: [casbinGuard(enforcer)],
+    handler: (ctx) => json({ id: ctx.params.id }),
+  });
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/users/7`);
+    assert.equal(response.status, 401);
+    response = await fetch(`${base}/users/7`, {
+      headers: { "x-user": "ada" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { id: "7" });
+    assert.deepEqual(calls[0], {
+      subject: "ada",
+      object: "/users/{id}",
+      method: "GET",
+    });
+    response = await fetch(`${base}/users/7`, {
+      headers: { "x-user": "grace" },
+    });
+    assert.equal(response.status, 403);
+    response = await fetch(`${base}/users/7`, {
+      headers: { "x-user": "throw" },
+    });
+    assert.equal(response.status, 403);
+  });
+  assert.throws(
+    () => new CasbinAuthorizer({}),
+    /must expose enforce/,
+  );
 });

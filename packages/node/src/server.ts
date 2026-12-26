@@ -3482,6 +3482,7 @@ export class Server {
       cookiesValue,
       cookiesValidated,
       files,
+      route.path,
     );
     for (const guard of route.guards) {
       await guard(context);
@@ -4709,6 +4710,7 @@ class RequestContext
 {
   readonly method: string;
   readonly path: string;
+  readonly routeTemplate?: string;
   readonly body: unknown;
   readonly files: RawMultipartFiles;
   #params: unknown;
@@ -4739,11 +4741,13 @@ class RequestContext
     cookiesValue?: unknown,
     cookiesValidated = false,
     files: RawMultipartFiles = EMPTY_FILES,
+    routeTemplate?: string,
   ) {
     this.#state = state;
     this.#request = request;
     this.method = method;
     this.path = path;
+    this.routeTemplate = routeTemplate;
     this.#params = params;
     this.#paramsReady = paramsReady;
     this.#query = query;

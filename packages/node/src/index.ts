@@ -96,6 +96,17 @@ export type {
   OidcJwtVerifierOptions,
   VerifiedJwt,
 } from "./jwt.js";
+export { CasbinAuthorizer, casbinGuard } from "./casbin.js";
+export type { CasbinEnforcer } from "./casbin.js";
+export {
+  MAX_PASSWORD_BYTES,
+  PasswordError,
+  PasswordHasher,
+} from "./password.js";
+export type {
+  PasswordErrorCode,
+  PasswordHasherOptions,
+} from "./password.js";
 export {
   FlashError,
   FlashMessages,

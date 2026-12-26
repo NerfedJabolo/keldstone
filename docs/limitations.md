@@ -144,8 +144,9 @@ follow-up is covered by
   provider discovery and ID-token validation through `openidconnect`, with
   explicit nonce verification and safe asymmetric-algorithm filtering.
   Interactive OAuth/OIDC login flows and an authorization server are not
-  included. The Node adapter provides equivalent JWT/JWKS/OIDC verification and
-  bearer middleware through Node crypto. The idempotency middleware uses buffered responses and supports
+  included. The Node adapter provides equivalent JWT/JWKS/OIDC verification,
+  bearer middleware, Argon2id password hashing, and Casbin route guards. The
+  idempotency middleware uses buffered responses and supports
   memory or Redis stores; streaming responses and oversized responses are
   rejected rather than silently replayed.
 - `rustify-acme` is an optional experimental HTTP-01 provisioner. It uses

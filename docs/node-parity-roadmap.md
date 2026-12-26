@@ -276,8 +276,8 @@ row lands in the first commit of that release.
 | Redis session/rate-limit/idempotency/cache stores | Yes (generic Redis client adapter with Rust-compatible keys, Lua scripts, and idempotency/cache wire format) | 0.4 | Eco |
 | SQL session stores | Yes (generic SQL client adapter for the Rust `rustify_sessions` table with PostgreSQL/MySQL/SQLite placeholders and optional transactions) | 0.4 | Eco |
 | JWT/JWKS/OIDC authentication adapter | Yes (Node crypto JWT/JWKS verifier, OIDC discovery and nonce checks, static/remote JWKS caching, bearer middleware with Principal) | Eco | Eco |
-| Argon2id password hashing adapter | No | Eco | Eco |
-| Casbin authorization adapter | No | Eco | Eco |
+| Argon2id password hashing adapter | Yes (PHC Argon2id with OWASP defaults, random salts, sync/async APIs, bounds, rehash detection, Node crypto or optional argon2 fallback) | Eco | Eco |
+| Casbin authorization adapter | Yes (generic `enforce` enforcer adapter using principal, matched route template or path, and method; fail closed) | Eco | Eco |
 | SQLx-style database wrapper | N/A (Node database drivers) | Eco | Eco |
 
 ### 5.5 Transport and protocol

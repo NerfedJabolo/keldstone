@@ -1076,6 +1076,40 @@ verification. The bearer middleware installs a `Principal` and returns 401
 Problem Details with `WWW-Authenticate` for missing/invalid credentials, or 503
 when the JWKS is unavailable.
 
+Password hashing uses an Argon2id PHC adapter with OWASP baseline defaults
+(19 MiB, 2 iterations, 1 lane), random 16-byte salts, and the same 1024-byte
+password bound as `rustify-auth-password`:
+
+```ts
+import { PasswordHasher } from "rustify-node";
+
+const passwords = new PasswordHasher();
+const encoded = await passwords.hash("correct horse");
+const valid = await passwords.verify("correct horse", encoded);
+const rehash = passwords.needsRehash(encoded);
+```
+
+Async and synchronous `hash`/`verify` methods are available. Malformed hashes
+and wrong passwords verify as false; invalid parameters and oversized
+passwords throw `PasswordError`. Node 24.7+ uses built-in `crypto.argon2`; on
+older Node runtimes install the optional `argon2` package as a fallback.
+
+Application-owned Apache Casbin enforcers adapt through `CasbinAuthorizer`:
+
+```ts
+import { casbinGuard } from "rustify-node";
+
+server.get("/users/{id}", {
+  guards: [casbinGuard(enforcer)],
+  handler: (ctx) => json({ id: ctx.params.id }),
+});
+```
+
+The adapter calls `enforcer.enforce(subject, routeTemplate ?? path, method)`
+and fails closed: a missing principal becomes 401, and false or a thrown
+enforcer error becomes 403. Policy loading, adapters, and updates remain
+application-owned.
+
 ## Health and metrics
 
 Liveness and readiness endpoints use explicit JSON status bodies:

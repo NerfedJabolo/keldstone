@@ -72,7 +72,8 @@ with response headers and custom stores. `serveLiveness`, `serveReadiness`, and
 metrics and serves Prometheus text. `ctx.auth` parses Bearer, Basic, and API-key
 credentials; `Principal` with authorization guards enforces roles/scopes; and
 `JwtVerifier`, `oidcJwtVerifier`, and `jwtAuthentication` validate JWTs, JWKS,
-and OIDC ID tokens.
+and OIDC ID tokens; `PasswordHasher` provides Argon2id PHC hashing and
+`CasbinAuthorizer`/`casbinGuard` adapt application-owned policy engines.
 `tracing` receives final request events for logging; `withTrailers` attaches
 response trailers and raw routes expose `ctx.trailers`; optional OpenTelemetry
 adapters expose metrics and Rust-compatible request spans without bundling an
