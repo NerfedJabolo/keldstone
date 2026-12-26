@@ -222,8 +222,9 @@ define the architecture and release gates. The items below are current
   headers, trusted-proxy resolution, static files, cookie jars, sessions, CSRF,
   flash messages, cooperative cancellation tokens, rate limiting, auth
   extractors, principals and authorization guards, health checks, Prometheus
-  metrics, request tracing, HTTP/1.1 WebSocket routes, buffered response
-  compression, and buffered request decompression are available. Streaming compression,
+  metrics, request tracing, response caching, HTTP/1.1 WebSocket routes, buffered
+  response compression, and buffered request decompression are available.
+  Streaming compression,
   streaming request decompression, response trailers, WebSocket middleware/session
   integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,

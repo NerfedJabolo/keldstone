@@ -91,6 +91,11 @@ export {
 } from "./rate_limit.js";
 export { Health } from "./health.js";
 export { Metrics } from "./metrics.js";
+export {
+  MemoryResponseCacheStore,
+  ResponseCache,
+  responseCache,
+} from "./response_cache.js";
 export { formatRequestTrace } from "./tracing.js";
 export type {
   RateLimitAlgorithm,
@@ -103,6 +108,11 @@ export type {
   RequestTraceEvent,
   RequestTracer,
 } from "./tracing.js";
+export type {
+  CachedResponse,
+  ResponseCacheOptions,
+  ResponseCacheStore,
+} from "./response_cache.js";
 export type {
   WebSocketContext,
   WebSocketHandler,

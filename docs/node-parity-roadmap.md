@@ -266,7 +266,7 @@ row lands in the first commit of that release.
 | Auth extractors: Bearer, Basic, API key | Yes | 0.4 | Both |
 | Authorization/principals/guards | Yes | 0.4 | Both |
 | Rate limiting | Yes (memory backend and custom store interface; Redis ecosystem pending) | 0.4 | Both |
-| Response cache | No | 0.4 | Both |
+| Response cache | Yes (memory backend and custom store interface; Redis ecosystem pending) | 0.4 | Both |
 | Idempotency | No | 0.4 | Both |
 | Metrics (Prometheus) | Yes | 0.4 | Both |
 | Health checks | Yes | 0.4 | Both |

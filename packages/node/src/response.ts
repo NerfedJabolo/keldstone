@@ -346,6 +346,19 @@ export function responseParts(response: RouteResponse): ResponseParts {
   return response as unknown as ResponseParts;
 }
 
+/** Internal: build a buffered response from copied header entries. */
+export function responseFromSnapshot(
+  status: number,
+  headers: readonly HeaderEntry[],
+  body: Buffer | undefined,
+): RouteResponse {
+  return makeResponse(
+    status,
+    headers.map((entry) => ({ ...entry })),
+    body,
+  );
+}
+
 function mergedHeaderEntries(
   existing: readonly HeaderEntry[],
   overrides: HeaderEntry[],

@@ -1754,12 +1754,12 @@ export class Server {
               match.captures,
               state,
             );
-            return result ?? empty(204);
+            return this.#withRouteVary(result ?? empty(204), state);
           } catch (error) {
             if (request.aborted || response.destroyed) {
               throw error;
             }
-            return this.#handleError(error);
+            return this.#withRouteVary(this.#handleError(error), state);
           }
         },
       );
@@ -2200,6 +2200,16 @@ export class Server {
         }
       },
     );
+  }
+
+  #withRouteVary(
+    response: RouteResponse,
+    state: RequestState,
+  ): RouteResponse {
+    if (!state.varyAccept) {
+      return response;
+    }
+    return appendVaryHeader(response);
   }
 
   #finish(state: RequestState, result: RouteResponse): void {
@@ -3274,6 +3284,7 @@ class RequestContext
 class MiddlewareRequestContext implements MiddlewareContext {
   readonly method: string;
   readonly path: string;
+  readonly rawUrl: string;
   readonly #state: RequestState;
   readonly #request: AdapterRequest;
   #headers: IncomingHeaders | undefined;
@@ -3289,6 +3300,7 @@ class MiddlewareRequestContext implements MiddlewareContext {
     this.#request = request;
     this.method = method;
     this.path = path;
+    this.rawUrl = request.url ?? "";
   }
 
   get headers(): IncomingHeaders {
@@ -3558,6 +3570,24 @@ function requestAccepted(
     );
   }
   return state.accepted;
+}
+
+function appendVaryHeader(response: RouteResponse): RouteResponse {
+  const parts = responseParts(response);
+  const existing = parts.headers
+    .filter((header) => header.name.toLowerCase() === "vary")
+    .flatMap((header) => header.value.split(","))
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+  if (
+    existing.includes("*") ||
+    existing.some((value) => value.toLowerCase() === "accept")
+  ) {
+    return response;
+  }
+  return withResponseHeaders(response, {
+    vary: existing.length === 0 ? "Accept" : `${existing.join(", ")}, Accept`,
+  });
 }
 
 function appendVaryAccept(

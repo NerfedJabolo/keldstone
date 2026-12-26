@@ -100,6 +100,8 @@ export type Handler = (context: RouteContext) => HandlerResult;
 export interface MiddlewareContext {
   readonly method: string;
   readonly path: string;
+  /** The raw request target, including path and query. */
+  readonly rawUrl: string;
   readonly scheme: RequestScheme;
   readonly clientIp?: string;
   readonly peerIp?: string;

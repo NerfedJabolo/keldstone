@@ -40,6 +40,7 @@ import {
   MemorySessionStore,
   RateLimitStoreError,
   raw,
+  responseCache,
   redirect,
   lastEventId,
   sse,
@@ -4114,4 +4115,195 @@ test("tracing emits final request events and isolates callback failures", { time
     }),
     "GET /x 200 1.23ms",
   );
+});
+
+test("response cache serves hits, weak ETags, conditional GET, and HEAD", { timeout: 15_000 }, async () => {
+  let calls = 0;
+  const server = createServer();
+  server.use(responseCache({ ttlMs: 5_000 }));
+  server.get("/cached", () => {
+    calls += 1;
+    return json({ calls });
+  });
+
+  await withServer(server, async (base, info) => {
+    let response = await fetch(`${base}/cached`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { calls: 1 });
+    const etag = response.headers.get("etag");
+    assert.match(etag, /^W\/"[0-9a-f]{64}"$/);
+
+    response = await fetch(`${base}/cached`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { calls: 1 });
+    assert.equal(response.headers.get("etag"), etag);
+    assert.equal(response.headers.get("age"), "0");
+
+    const head = await fetch(`${base}/cached`, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), "");
+    assert.equal(Number(head.headers.get("content-length")), 11);
+    assert.equal(head.headers.get("etag"), etag);
+    assert.equal(calls, 1);
+
+    const conditional = await httpRequest({
+      port: info.port,
+      path: "/cached",
+      headers: { "if-none-match": etag },
+    });
+    assert.equal(conditional.status, 304);
+    assert.equal(conditional.body.length, 0);
+    assert.equal(conditional.headers.etag, etag);
+    assert.equal(calls, 1);
+
+    response = await fetch(`${base}/cached`, {
+      headers: { "cache-control": "no-cache" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { calls: 2 });
+
+    response = await fetch(`${base}/cached`);
+    assert.deepEqual(await response.json(), { calls: 1 });
+
+    response = await fetch(`${base}/cached`, {
+      headers: { range: "bytes=0-1" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { calls: 3 });
+  });
+});
+
+test("response cache respects Vary, authentication bypass, expiry, and store failures", { timeout: 15_000 }, async () => {
+  let calls = 0;
+  const server = createServer();
+  server.use(
+    responseCache({
+      ttlMs: 5_000,
+      varyHeaders: ["accept-language"],
+    }),
+  );
+  server.get("/vary", (ctx) => {
+    calls += 1;
+    return json({
+      calls,
+      language: ctx.headers["accept-language"] ?? null,
+    });
+  });
+
+  await withServer(server, async (base) => {
+    const request = (language) =>
+      fetch(`${base}/vary`, {
+        headers: { "accept-language": language },
+      });
+    assert.deepEqual(await (await request("en")).json(), {
+      calls: 1,
+      language: "en",
+    });
+    assert.deepEqual(await (await request("fr")).json(), {
+      calls: 2,
+      language: "fr",
+    });
+    assert.deepEqual(await (await request("en")).json(), {
+      calls: 1,
+      language: "en",
+    });
+  });
+
+  let unvariedCalls = 0;
+  const unvaried = createServer();
+  unvaried.use(responseCache({ ttlMs: 5_000 }));
+  unvaried.get("/vary", () => {
+    unvariedCalls += 1;
+    return json(
+      { calls: unvariedCalls },
+      { headers: { vary: "accept" } },
+    );
+  });
+  await withServer(unvaried, async (base) => {
+    await (await fetch(`${base}/vary`)).json();
+    await (await fetch(`${base}/vary`)).json();
+    assert.equal(unvariedCalls, 2);
+  });
+
+  let producedCalls = 0;
+  const produced = createServer();
+  produced.use(responseCache({ ttlMs: 5_000 }));
+  produced.get("/produced", {
+    produces: ["application/json"],
+    handler: () => {
+      producedCalls += 1;
+      return json({ calls: producedCalls });
+    },
+  });
+  await withServer(produced, async (base) => {
+    await (await fetch(`${base}/produced`)).json();
+    await (await fetch(`${base}/produced`)).json();
+    assert.equal(producedCalls, 2);
+  });
+
+  let authCalls = 0;
+  const auth = createServer();
+  auth.use(responseCache({ ttlMs: 5_000 }));
+  auth.get("/auth", () => {
+    authCalls += 1;
+    return json({ calls: authCalls });
+  });
+  await withServer(auth, async (base) => {
+    let response = await fetch(`${base}/auth`, {
+      headers: { authorization: "Bearer token" },
+    });
+    assert.deepEqual(await response.json(), { calls: 1 });
+    response = await fetch(`${base}/auth`, {
+      headers: { authorization: "Bearer token" },
+    });
+    assert.deepEqual(await response.json(), { calls: 2 });
+    response = await fetch(`${base}/auth`);
+    assert.deepEqual(await response.json(), { calls: 3 });
+    response = await fetch(`${base}/auth`);
+    assert.deepEqual(await response.json(), { calls: 3 });
+  });
+
+  const failingStore = createServer();
+  failingStore.use(
+    responseCache({
+      ttlMs: 5_000,
+      store: {
+        get() {
+          throw new Error("cache get failed");
+        },
+        put() {
+          throw new Error("cache put failed");
+        },
+      },
+    }),
+  );
+  let storeCalls = 0;
+  failingStore.get("/store", () => {
+    storeCalls += 1;
+    return json({ calls: storeCalls });
+  });
+  await withServer(failingStore, async (base) => {
+    let response = await fetch(`${base}/store`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { calls: 1 });
+    response = await fetch(`${base}/store`);
+    assert.deepEqual(await response.json(), { calls: 2 });
+  });
+
+  let expiryCalls = 0;
+  const expiring = createServer();
+  expiring.use(responseCache({ ttlMs: 80 }));
+  expiring.get("/expire", () => {
+    expiryCalls += 1;
+    return json({ calls: expiryCalls });
+  });
+  await withServer(expiring, async (base) => {
+    assert.deepEqual(await (await fetch(`${base}/expire`)).json(), {
+      calls: 1,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(await (await fetch(`${base}/expire`)).json(), {
+      calls: 2,
+    });
+  });
 });

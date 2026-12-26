@@ -990,6 +990,52 @@ a compact line such as `GET /users/42 200 1.23ms request_id=...`. WebSocket
 upgrade requests bypass the HTTP finalizer and are not reported as trace
 events.
 
+## Response caching
+
+Response caching is a middleware so it composes with app, group, or route
+middleware in the usual order:
+
+```ts
+import { createServer, json, responseCache } from "rustify-node";
+
+const server = createServer();
+server.use(
+  responseCache({
+    ttlMs: 60_000,
+    maxEntries: 1024,
+    maxBodyBytes: 1024 * 1024,
+    varyHeaders: ["accept-language"],
+  }),
+);
+server.get("/reports", () => json({ total: 42 }));
+```
+
+Only `GET` and `HEAD` are considered. The cache key includes the host, the raw
+request target (`ctx.rawUrl` on middleware contexts), configured `varyHeaders`,
+and—when `cacheAuthenticated` is enabled—`Authorization` and `Cookie`. Requests
+with `Range`, `Cache-Control: no-store`, or `Cache-Control: no-cache` bypass the
+cache. Authorization and Cookie requests bypass it unless `cacheAuthenticated`
+is true. Cache hits return the stored response with an `Age` header; `HEAD`
+shares a `GET` entry and still sends the stored `Content-Length`.
+
+A full 200 response without an ETag receives a weak ETag derived from its body.
+Matching `If-None-Match` requests return 304 with the stored headers and no
+body. Responses are stored only when they are complete buffered bodies within
+`maxBodyBytes`, are status 200, have an ETag, have no `Set-Cookie` or
+`Content-Range`, do not carry `Cache-Control: no-store`, `no-cache`, or
+`private`, and use only configured `Vary` headers. Negotiation routes add
+`Vary: Accept` before user middleware, so configure `varyHeaders: ["accept"]`
+to cache them. Entries expire after `ttlMs`; the memory store keeps at most
+`maxEntries` entries (1024 by default) and evicts the soonest-expiring entry.
+Custom `ResponseCacheStore` implementations receive `get(key)` and `put(key,
+cached)`; store failures fail open without breaking the response.
+
+Caching happens inside the middleware pipeline before status handlers, CORS,
+security headers, compression, request IDs, metrics, and tracing. Cached bodies
+are therefore stored uncompressed and still pass through final response shaping
+on every hit. `ResponseCache` exposes `.middleware()`; `responseCache(options)`
+is the shorthand factory.
+
 ## Rate limiting
 
 Rate limiting is configured app-wide with one policy or an array of policies:
@@ -1161,8 +1207,8 @@ These describe `rustify-node` 0.2.0. The
   resolution, static files, cookie jars, sessions, CSRF, flash messages,
   cooperative cancellation tokens, rate limiting, auth extractors, principals,
   authorization guards, health checks, Prometheus metrics, request tracing,
-  HTTP/1.1 WebSocket routes, buffered response compression, and buffered request
-  decompression are available. Streaming
+  response caching, HTTP/1.1 WebSocket routes, buffered response compression, and
+  buffered request decompression are available. Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header

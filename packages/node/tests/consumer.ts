@@ -20,6 +20,7 @@ import {
   requireAuthenticated,
   requireRole,
   requireScope,
+  responseCache,
   UploadedFile,
 } from "../dist/index.js";
 
@@ -100,6 +101,13 @@ server.raw("POST", "/streamed", async (ctx) => {
   }
   return json({ bytes: stream.bytesRead });
 }, { streamRequestBodies: true });
+server.use(
+  responseCache({
+    ttlMs: 10_000,
+    varyHeaders: ["accept-language"],
+    cacheAuthenticated: false,
+  }),
+);
 server.use(async (ctx, next) => {
   if (ctx.headers["x-user"] === "admin") {
     ctx.principal = new Principal("admin", {
