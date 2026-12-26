@@ -51,7 +51,9 @@ Accept negotiation and produces add `Vary: Accept`. Buffered and opt-in
 streaming response compression plus bounded buffered and streaming request
 decompression (including decoded-before-middleware buffered, fallback, and raw
 streaming routes) are available through the `compression` and
-`requestDecompression` server options. App-wide `cors` and
+`requestDecompression` server options. `AcmeProvisioner` and
+`ACME_HTTP01_ROUTE` add HTTP-01 certificate provisioning with account reuse and
+TLS install callbacks. App-wide `cors` and
 `securityHeaders` options handle preflights, origin policies, and secure response
 headers. `trustedProxies` honors `Forwarded` and `X-Forwarded-*` only from trusted
 peers and exposes `ctx.clientIp`, `ctx.peerIp`, and `ctx.scheme`. `serveStatic`

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -16,10 +16,13 @@ import https from "node:https";
 import {
   createCipheriv,
   createDecipheriv,
+  createHash,
   createHmac,
+  createPublicKey,
   generateKeyPairSync,
   randomBytes,
   sign as cryptoSign,
+  verify as cryptoVerify,
 } from "node:crypto";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -34,6 +37,9 @@ import { z } from "zod";
 import WebSocketClient from "ws";
 
 import {
+  ACME_HTTP01_ROUTE,
+  AcmeError,
+  AcmeProvisioner,
   bodyLimit,
   CasbinAuthorizer,
   casbinGuard,
@@ -4423,6 +4429,340 @@ test("HTTP/2 WebSockets negotiate permessage-deflate and compress frames", { tim
     } finally {
       client.destroy();
     }
+  });
+});
+
+
+test("ACME HTTP-01 provisioning completes orders and reuses account credentials", { timeout: 20_000 }, async () => {
+  let challengePort = 0;
+  let accountJwk;
+  let accountUrl = "";
+  let accountCreates = 0;
+  let jwsVerified = 0;
+  let nonceCounter = 0;
+  const nonces = new Set();
+  let authzStatus = "pending";
+  let challengeStatus = "pending";
+  let orderStatus = "pending";
+  let csrReceived;
+  let challengeBody;
+  const token = "token-abc";
+  const identifier = "example.test";
+  const certificatePem = readFileSync(
+    new URL("./fixtures/localhost-cert.pem", import.meta.url),
+    "utf8",
+  );
+  let base = "";
+
+  const issueNonce = () => {
+    const nonce = `nonce-${(nonceCounter += 1)}`;
+    nonces.add(nonce);
+    return nonce;
+  };
+  const readRequestBody = async (request) => {
+    const chunks = [];
+    for await (const chunk of request) {
+      chunks.push(Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  };
+  const send = (response, status, body, headers = {}) => {
+    response.writeHead(status, {
+      "replay-nonce": issueNonce(),
+      ...headers,
+    });
+    response.end(body);
+  };
+  const sendJson = (response, status, value, headers = {}) =>
+    send(response, status, JSON.stringify(value), {
+      "content-type": "application/json",
+      ...headers,
+    });
+
+  const mock = http.createServer(async (request, response) => {
+    try {
+      if (request.method === "GET" && request.url === "/directory") {
+        sendJson(response, 200, {
+          newNonce: `${base}/new-nonce`,
+          newAccount: `${base}/new-account`,
+          newOrder: `${base}/new-order`,
+        });
+        return;
+      }
+      if (request.method === "HEAD" && request.url === "/new-nonce") {
+        send(response, 200, "");
+        return;
+      }
+      if (request.method !== "POST") {
+        sendJson(response, 404, { type: "about:blank", status: 404 });
+        return;
+      }
+      const body = JSON.parse(await readRequestBody(request));
+      const protectedHeader = JSON.parse(
+        Buffer.from(body.protected, "base64url").toString("utf8"),
+      );
+      const payload =
+        body.payload === ""
+          ? undefined
+          : JSON.parse(
+              Buffer.from(body.payload, "base64url").toString("utf8"),
+            );
+      const expectedUrl = `${base}${request.url}`;
+      if (
+        protectedHeader.alg !== "ES256" ||
+        protectedHeader.url !== expectedUrl ||
+        !nonces.delete(protectedHeader.nonce)
+      ) {
+        sendJson(response, 400, { type: "about:blank", status: 400 });
+        return;
+      }
+      const jwk = protectedHeader.jwk ?? accountJwk;
+      if (jwk === undefined) {
+        sendJson(response, 400, { type: "about:blank", status: 400 });
+        return;
+      }
+      if (
+        protectedHeader.kid !== undefined &&
+        protectedHeader.kid !== accountUrl
+      ) {
+        sendJson(response, 403, { type: "about:blank", status: 403 });
+        return;
+      }
+      const publicKey = createPublicKey({ key: jwk, format: "jwk" });
+      const validSignature = cryptoVerify(
+        "sha256",
+        Buffer.from(`${body.protected}.${body.payload}`),
+        { key: publicKey, dsaEncoding: "ieee-p1363" },
+        Buffer.from(body.signature, "base64url"),
+      );
+      if (!validSignature) {
+        sendJson(response, 400, { type: "about:blank", status: 400 });
+        return;
+      }
+      jwsVerified += 1;
+
+      if (request.url === "/new-account") {
+        accountJwk = protectedHeader.jwk;
+        accountUrl = `${base}/account/1`;
+        accountCreates += 1;
+        sendJson(
+          response,
+          201,
+          { status: "valid" },
+          { location: accountUrl, "content-type": "application/json" },
+        );
+        return;
+      }
+      if (request.url === "/new-order") {
+        orderStatus = "pending";
+        authzStatus = "pending";
+        challengeStatus = "pending";
+        sendJson(
+          response,
+          201,
+          {
+            status: "pending",
+            identifiers: payload.identifiers,
+            authorizations: [`${base}/authz/1`],
+            finalize: `${base}/finalize/1`,
+          },
+          { location: `${base}/order/1` },
+        );
+        return;
+      }
+      if (request.url === "/authz/1") {
+        sendJson(response, 200, {
+          status: authzStatus,
+          identifier: { type: "dns", value: identifier },
+          challenges: [
+            {
+              type: "http-01",
+              url: `${base}/challenge/1`,
+              token,
+              status: challengeStatus,
+            },
+          ],
+        });
+        return;
+      }
+      if (request.url === "/challenge/1") {
+        const thumbprint = createHash("sha256")
+          .update(
+            JSON.stringify({
+              crv: accountJwk.crv,
+              kty: accountJwk.kty,
+              x: accountJwk.x,
+              y: accountJwk.y,
+            }),
+          )
+          .digest("base64url");
+        const expected = `${token}.${thumbprint}`;
+        let valid = false;
+        try {
+          const challenge = await fetch(
+            `http://127.0.0.1:${challengePort}/.well-known/acme-challenge/${token}`,
+          );
+          challengeBody = await challenge.text();
+          valid = challenge.ok && challengeBody === expected;
+        } catch {
+          valid = false;
+        }
+        authzStatus = valid ? "valid" : "invalid";
+        challengeStatus = valid ? "valid" : "invalid";
+        sendJson(response, 200, {
+          type: "http-01",
+          url: `${base}/challenge/1`,
+          token,
+          status: challengeStatus,
+        });
+        return;
+      }
+      if (request.url === "/finalize/1") {
+        csrReceived = payload?.csr;
+        orderStatus = "valid";
+        sendJson(response, 200, {
+          status: "valid",
+          certificate: `${base}/cert/1`,
+        });
+        return;
+      }
+      if (request.url === "/order/1") {
+        sendJson(response, 200, {
+          status: orderStatus,
+          ...(orderStatus === "valid"
+            ? { certificate: `${base}/cert/1` }
+            : {}),
+        });
+        return;
+      }
+      if (request.url === "/cert/1") {
+        send(
+          response,
+          200,
+          certificatePem,
+          { "content-type": "application/pem-certificate-chain" },
+        );
+        return;
+      }
+      sendJson(response, 404, { type: "about:blank", status: 404 });
+    } catch (error) {
+      response.writeHead(500, { "content-type": "text/plain" });
+      response.end(String(error));
+    }
+  });
+  await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
+  const address = mock.address();
+  base = `http://127.0.0.1:${address.port}`;
+  const installed = [];
+  let active;
+  const server = createServer();
+  server.raw("GET", ACME_HTTP01_ROUTE, (ctx) =>
+    active.challengeHandler()(ctx),
+  );
+
+  try {
+    await withServer(server, async (_base, info) => {
+      challengePort = info.port;
+      active = new AcmeProvisioner({
+        directoryUrl: `${base}/directory`,
+        domains: [identifier],
+        contacts: ["mailto:ops@example.test"],
+        termsOfServiceAgreed: true,
+        allowInsecureHttp: true,
+        pollIntervalMs: 5,
+        pollTimeoutMs: 2_000,
+        installCertificate: (certificate, key) => {
+          installed.push({ certificate, key });
+        },
+      });
+      const result = await active.provision();
+      assert.equal(result.certificatePem, certificatePem);
+      assert.match(result.privateKeyPem, /^-----BEGIN PRIVATE KEY-----/);
+      assert.equal(installed.length, 1);
+      assert.equal(installed[0].certificate, certificatePem);
+      assert.equal(installed[0].key, result.privateKeyPem);
+      assert.equal(accountCreates, 1);
+      assert.ok(jwsVerified >= 4);
+      assert.ok(csrReceived !== undefined);
+      assert.equal(Buffer.from(csrReceived, "base64url")[0], 0x30);
+      const csrCheck = spawnSync(
+        "openssl",
+        ["req", "-inform", "DER", "-verify", "-noout"],
+        { input: Buffer.from(csrReceived, "base64url") },
+      );
+      if (csrCheck.error?.code !== "ENOENT") {
+        assert.equal(
+          csrCheck.status,
+          0,
+          csrCheck.stderr?.toString("utf8") ?? "openssl rejected the CSR",
+        );
+      }
+      assert.match(challengeBody, /^token-abc\.[A-Za-z0-9_-]+$/);
+      const credentials = JSON.parse(result.accountCredentials);
+      assert.equal(credentials.accountUrl, `${base}/account/1`);
+      assert.match(credentials.privateKeyPem, /^-----BEGIN PRIVATE KEY-----/);
+      assert.equal(active.challenge(token), undefined);
+
+      // A second order reuses the saved account credentials.
+      active = new AcmeProvisioner({
+        directoryUrl: `${base}/directory`,
+        domains: [identifier],
+        termsOfServiceAgreed: true,
+        accountCredentials: result.accountCredentials,
+        allowInsecureHttp: true,
+        pollIntervalMs: 5,
+        pollTimeoutMs: 2_000,
+        installCertificate: (certificate, key) => {
+          installed.push({ certificate, key });
+        },
+      });
+      const second = await active.provision();
+      assert.equal(second.certificatePem, certificatePem);
+      assert.equal(accountCreates, 1);
+      assert.equal(installed.length, 2);
+    });
+  } finally {
+    await new Promise((resolve) => mock.close(resolve));
+  }
+
+  const noTerms = new AcmeProvisioner({
+    directoryUrl: "https://acme.invalid/directory",
+    domains: [identifier],
+  });
+  await assert.rejects(noTerms.provision(), (error) => {
+    assert.ok(error instanceof AcmeError);
+    assert.equal(error.code, "terms_not_agreed");
+    return true;
+  });
+  const noDomains = new AcmeProvisioner({
+    directoryUrl: "https://acme.invalid/directory",
+    domains: [],
+    termsOfServiceAgreed: true,
+  });
+  await assert.rejects(noDomains.provision(), (error) => {
+    assert.ok(error instanceof AcmeError);
+    assert.equal(error.code, "no_domains");
+    return true;
+  });
+  const wildcard = new AcmeProvisioner({
+    directoryUrl: "https://acme.invalid/directory",
+    domains: ["*.example.test"],
+    termsOfServiceAgreed: true,
+  });
+  await assert.rejects(wildcard.provision(), (error) => {
+    assert.ok(error instanceof AcmeError);
+    assert.equal(error.code, "invalid_domain");
+    return true;
+  });
+  const insecure = new AcmeProvisioner({
+    directoryUrl: "http://acme.invalid/directory",
+    domains: [identifier],
+    termsOfServiceAgreed: true,
+  });
+  await assert.rejects(insecure.provision(), (error) => {
+    assert.ok(error instanceof AcmeError);
+    assert.equal(error.code, "client");
+    return true;
   });
 });
 

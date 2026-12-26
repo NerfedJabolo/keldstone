@@ -257,8 +257,9 @@ define the architecture and release gates. The items below are current
   keeps the native transport as an optional preview. Native HTTP/3 options are
   wired to the engine listener, but Node-side HTTP/3 client
   coverage is still pending. Native TLS supports SNI/wildcards, mTLS, OCSP
-  response attachment with verified stapling, and certificate reload; ACME
-  provisioning is pending.
+  response attachment with verified stapling, and certificate reload; the Node
+  adapter provides an HTTP-01 `AcmeProvisioner` with an install callback for
+  both Node-native and native TLS contexts.
 - TLS/HTTP2 performance gates are pre-registered, but no dedicated-host result
   or parity claim has been recorded.
 - The Node adapter does not expose an HTTP/3/QUIC transport.

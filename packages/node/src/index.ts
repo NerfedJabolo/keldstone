@@ -81,6 +81,17 @@ export type {
   RedisStoreOptions,
 } from "./redis_store.js";
 export {
+  ACME_HTTP01_ROUTE,
+  AcmeError,
+  AcmeProvisioner,
+} from "./acme.js";
+export type {
+  AcmeAccountCredentials,
+  AcmeCertificate,
+  AcmeErrorCode,
+  AcmeProvisionerOptions,
+} from "./acme.js";
+export {
   JwtError,
   JwtVerifier,
   jwtAuthentication,

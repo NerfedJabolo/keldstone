@@ -304,7 +304,7 @@ row lands in the first commit of that release.
 | Certificate reload | Yes (native addon default/SNI reload APIs and Node-native `setSecureContext`; tested) | 0.5 | Both |
 | mTLS | Yes (native addon client-CA and Node-native `ca`/`requestCert` options; tested) | 0.5 | Both |
 | OCSP response attachment | Yes (native addon DER/reload APIs and Node-native `ocspResponse`; stapling verified with `openssl s_client -status`) | 0.5 | Both |
-| ACME certificate provisioning | No | 0.5 | Both |
+| ACME certificate provisioning | Yes (HTTP-01 provisioner with JWS/CSR, account credential reuse, challenge route, order polling, install callback; mock-CA e2e and CSR verification) | 0.5 | Both |
 | Graceful shutdown | Yes | — | Both |
 | Node TLS/HTTP limits and timeout-phase parity | Partial | 1.0 | Native |
 

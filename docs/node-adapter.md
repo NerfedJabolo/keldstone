@@ -1464,6 +1464,44 @@ generated TypeScript client against a Node contract server. Raw JSON Schema and
 `standardJsonSchema()` documents are accepted for route contracts and preserved
 in OpenAPI.
 
+## ACME certificate provisioning
+
+`AcmeProvisioner` implements HTTP-01 provisioning with account credentials,
+JWS-request signing, order/finalization polling, and a raw challenge route:
+
+```ts
+import {
+  ACME_HTTP01_ROUTE,
+  AcmeProvisioner,
+  createServer,
+} from "rustify-node";
+
+const server = createServer({ https: { cert: "", key: "" } });
+const acme = new AcmeProvisioner({
+  directoryUrl: "https://acme-v02.api.letsencrypt.org/directory",
+  domains: ["app.example.com"],
+  contacts: ["mailto:ops@example.com"],
+  termsOfServiceAgreed: true,
+  installCertificate: (certificate, privateKey) => {
+    server.setSecureContext({ cert: certificate, key: privateKey });
+  },
+});
+
+server.raw("GET", ACME_HTTP01_ROUTE, acme.challengeHandler());
+await server.listen({ host: "0.0.0.0", port: 443 });
+const issued = await acme.provision();
+```
+
+Terms-of-service agreement is explicit. Domains must be nonempty, contain no
+whitespace, and must not be wildcards (HTTP-01 cannot validate wildcards).
+Directory and endpoint URLs require HTTPS unless `allowInsecureHttp` is set for
+local tests. `provision()` returns the PEM chain, private key, and Node-shaped
+account credentials JSON that can be passed back as `accountCredentials` to
+reuse the account. The challenge map is cleared after every provision attempt.
+Renewal scheduling, account storage, and port-80 listener management remain
+application responsibilities. Native listeners can supply an
+`installCertificate` callback that calls the addon's `reloadCertificate`.
+
 ## Native-engine transport spike
 
 The 0.5 native-engine spike lives in two pieces:
@@ -1498,7 +1536,9 @@ addon exposes `reloadCertificate(server, cert, key, ocsp?)`,
 listener. Rustify does not fetch or validate OCSP responses; the caller supplies
 DER bytes. The native addon test verifies stapling with `openssl s_client
 -status` (`Cert Status: good`); Node-native listeners staple the same fixture
-through the `ocspResponse` server option. ACME provisioning remains pending.
+through the `ocspResponse` server option. ACME provisioning is available
+through `AcmeProvisioner` and can install into either Node-native or native
+TLS contexts.
 
 Request streaming uses `requestStreaming: true` on the native listener and a
 `requestStreaming.readChunk(id)` dispatcher hook; the addon exports the
