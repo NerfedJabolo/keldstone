@@ -52,6 +52,6 @@ pub use response::{Response, ResponseBody, ResponseHeaders, ResponseStream};
 pub use server::{serve, serve_transport};
 pub use service::Service;
 #[cfg(feature = "tls")]
-pub use tls::TlsConfig;
+pub use tls::{CertificateReloader, TlsConfig};
 pub use transport::TransportConfig;
 pub use upgrade::{Upgrade, UpgradedIo, UpgradedStream};

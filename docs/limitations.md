@@ -20,10 +20,13 @@ follow-up is covered by
 
 - HTTP/1.1 cleartext remains the default. Native TLS, HTTP/2, and HTTP/3 are
   opt-in cargo features (`tls`, `http2`, `http3`).
-- The TLS convenience API supports one certificate chain and key, TLS 1.2 and
-  1.3, and no client authentication. SNI routing, certificate reload, and
-  mTLS policy require the `TlsConfig::from_rustls` escape hatch. TLS 1.0/1.1,
-  0-RTT, and OCSP convenience configuration are not provided.
+- The TLS convenience API supports TLS 1.2 and 1.3, no client authentication,
+  a default certificate, exact and single-label wildcard SNI, and atomic
+  certificate reload through `CertificateReloader`; reload affects new
+  connections (including HTTP/2 and HTTP/3), while established connections keep
+  their handshake certificate. mTLS policy and other advanced configuration
+  require `TlsConfig::from_rustls`. TLS 1.0/1.1, 0-RTT, and OCSP convenience
+  configuration are not provided.
 - HTTP/2 is available over TLS with ALPN `h2`/`http/1.1` fallback, or as a
   prior-knowledge h2c listener. There is no protocol sniffing and no HTTP/1.1
   `Upgrade: h2c`.

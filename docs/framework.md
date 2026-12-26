@@ -1242,10 +1242,35 @@ let (server, handle) = app
 1.3 and the existing HTTP/1.1 engine with `Scheme::Https` unless HTTP/2 is
 also configured. `TlsConfig::from_pem` accepts PEM bytes, while `from_rustls`
 is the escape hatch for an already-built `rustls::ServerConfig` (for example
-SNI or mTLS policy). The convenience API supports one certificate and does not
-reload certificates.
-Low-level engine callers can use `rustify_http::serve_transport` with the same
-`TransportConfig`.
+mTLS policy). Low-level engine callers can use `rustify_http::serve_transport`
+with the same `TransportConfig`.
+
+For SNI, wildcard certificates, and certificate rotation, build a
+`CertificateReloader` and attach it with `TlsConfig::from_reloader`:
+
+```rust
+use rustify::{CertificateReloader, TlsConfig};
+
+let reloader = CertificateReloader::new()
+    .with_default_pem_files("cert.pem", "key.pem")?
+    .with_sni_pem_files("api.example.com", "api-cert.pem", "api-key.pem")?
+    .with_sni_pem_files("*.example.org", "wild-cert.pem", "wild-key.pem")?;
+let transport = rustify::TransportConfig::new()
+    .tls(TlsConfig::from_reloader(reloader.clone())?);
+
+// Later, for example from a file watcher:
+reloader.reload_default_pem_files("cert.pem", "key.pem")?;
+reloader.reload_sni_pem_files("api.example.com", "api-cert.pem", "api-key.pem")?;
+```
+
+SNI resolution prefers an exact name, then the longest single-label wildcard,
+then the default certificate. Certificates are parsed before a write lock swap,
+so concurrent handshakes see a complete old or new key pair; a failed reload
+leaves the previous certificate active. New TCP/TLS, HTTP/2, and HTTP/3
+connections pick up the current set, while established connections keep the
+certificate selected at handshake time. `remove_sni` removes a mapping. TLS
+1.0/1.1, 0-RTT, and OCSP convenience configuration remain outside the
+convenience API; use `TlsConfig::from_rustls` for other policy.
 
 ### HTTP/2 transport
 

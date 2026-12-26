@@ -209,7 +209,7 @@ pub use rustify_http::Http2Config;
 #[cfg(feature = "http3")]
 pub use rustify_http::Http3Config;
 #[cfg(feature = "tls")]
-pub use rustify_http::TlsConfig;
+pub use rustify_http::{CertificateReloader, TlsConfig};
 pub use rustify_http::{
     Limits, Request, RequestBody, RequestBodyError, RequestHeaders, Response, ResponseBody,
     ResponseHeaders, ResponseStream, Scheme, ServerConfig, Timeouts, TransportConfig, Upgrade,
