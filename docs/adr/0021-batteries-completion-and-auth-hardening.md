@@ -92,9 +92,10 @@ default dependency graph.
   deflate path failed local client/server round-trip validation, and shipping
   an unvalidated compression path was rejected. Subprotocol selection, idle
   timeouts, and heartbeats remain available on the supported WebSocket path.
-- Redis-backed session, idempotency, response-cache, and fixed-window
-  rate-limit stores are provided. Extended rate-limit algorithms currently use
-  the memory or a custom store.
+- Redis-backed session, idempotency, response-cache, and rate-limit stores
+  are provided. The Redis rate-limit store implements fixed-window,
+  sliding-window-counter, and token-bucket algorithms with server-time Lua
+  scripts.
 - Interactive OAuth/OIDC login and authorization-server behavior remain out of
   scope; applications should use an established provider.
 

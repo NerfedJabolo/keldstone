@@ -92,9 +92,9 @@ follow-up is covered by
   `Forwarded`, and the legacy `X-Forwarded-For`/`X-Forwarded-Proto` fallback
   when `Forwarded` is absent; malformed RFC chains fail closed. Rate limiting
   supports fixed-window, sliding-window-counter, and token-bucket policies in
-  memory. The Redis rate-limit store currently implements only the fixed
-  window; custom stores that do not implement an extended policy return a
-  safe 500, while storage I/O failures keep the existing fail-open behavior.
+  memory and Redis. Custom stores that do not implement an extended policy
+  return a safe 500, while storage I/O failures keep the existing fail-open
+  behavior.
 - SSE includes a bounded `SseEventLog` replay helper and `Last-Event-ID`
   parsing; handlers compose replay events with their live stream.
 - `TestClient`/`TestServer` require the optional `testing` feature.

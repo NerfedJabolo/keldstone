@@ -1,4 +1,5 @@
-//! Official Redis-backed stores for Rustify sessions and rate limiting.
+//! Official Redis-backed stores for Rustify sessions, rate limiting,
+//! idempotency, and response caching.
 //!
 //! The crate is opt-in and uses a single [`redis::aio::ConnectionManager`] per
 //! store. Store errors are surfaced to the session middleware (500/503 on save)
@@ -606,7 +607,10 @@ mod rate_limit {
     use std::time::Duration;
 
     use redis::aio::ConnectionManager;
-    use rustify::{RateLimitDecision, RateLimitStore, RateLimitStoreError, RateLimitStoreFuture};
+    use rustify::{
+        RateLimitAlgorithm, RateLimitDecision, RateLimitStore, RateLimitStoreError,
+        RateLimitStoreFuture,
+    };
 
     use crate::{RedisStoreError, connect_manager, normalize_prefix};
 
@@ -621,6 +625,61 @@ if ttl < 0 then
   ttl = tonumber(ARGV[1])
 end
 return {current, ttl}
+"#;
+
+    const SLIDING_WINDOW_SCRIPT: &str = r#"
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local window = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local ws = tonumber(redis.call('HGET', KEYS[1], 'ws') or now)
+local current = tonumber(redis.call('HGET', KEYS[1], 'current') or 0)
+local previous = tonumber(redis.call('HGET', KEYS[1], 'previous') or 0)
+if now - ws >= window then
+  local windows = math.floor((now - ws) / window)
+  if windows == 1 then
+    previous = current
+  else
+    previous = 0
+  end
+  current = 0
+  ws = ws + windows * window
+end
+local elapsed = now - ws
+local weight = 1 - elapsed / window
+local estimated = previous * weight + current
+local allowed = estimated + 1 <= limit + 0.000000001
+if allowed then
+  current = current + 1
+end
+local after = previous * weight + current
+local remaining = math.max(0, math.floor(limit - after))
+redis.call('HSET', KEYS[1], 'ws', ws, 'current', current, 'previous', previous)
+redis.call('PEXPIRE', KEYS[1], window * 2)
+return {allowed and 1 or 0, remaining, window - elapsed}
+"#;
+
+    const TOKEN_BUCKET_SCRIPT: &str = r#"
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local window = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local tokens = tonumber(redis.call('HGET', KEYS[1], 'tokens') or limit)
+local last = tonumber(redis.call('HGET', KEYS[1], 'last') or now)
+local rate = limit / window
+tokens = math.min(limit, tokens + (now - last) * rate)
+local allowed = tokens >= 1
+if allowed then
+  tokens = tokens - 1
+end
+local remaining = math.max(0, math.floor(tokens))
+local reset = window
+if rate > 0 then
+  reset = (limit - tokens) / rate
+end
+redis.call('HSET', KEYS[1], 'tokens', tokens, 'last', now)
+redis.call('PEXPIRE', KEYS[1], window * 2)
+return {allowed and 1 or 0, remaining, reset}
 "#;
 
     /// A Redis-backed fixed-window `RateLimitStore`.
@@ -652,6 +711,18 @@ return {current, ttl}
 
         fn key(&self, key: &str) -> String {
             format!("{}ratelimit:{key}", self.prefix)
+        }
+
+        fn algorithm_key(&self, key: &str, algorithm: RateLimitAlgorithm) -> String {
+            match algorithm {
+                RateLimitAlgorithm::FixedWindow => self.key(key),
+                RateLimitAlgorithm::SlidingWindowCounter => {
+                    format!("{}ratelimit:sliding:{key}", self.prefix)
+                }
+                RateLimitAlgorithm::TokenBucket => {
+                    format!("{}ratelimit:token:{key}", self.prefix)
+                }
+            }
         }
     }
 
@@ -686,6 +757,42 @@ return {current, ttl}
                     allowed,
                     remaining,
                     reset_seconds,
+                })
+            })
+        }
+
+        fn decide_with<'a>(
+            &'a self,
+            key: &'a str,
+            algorithm: RateLimitAlgorithm,
+            limit: u32,
+            window: Duration,
+        ) -> RateLimitStoreFuture<'a> {
+            if algorithm == RateLimitAlgorithm::FixedWindow {
+                return self.decide(key, limit, window);
+            }
+            let mut connection = self.connection.clone();
+            let key = self.algorithm_key(key, algorithm);
+            Box::pin(async move {
+                let window_ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX).max(1);
+                let script = match algorithm {
+                    RateLimitAlgorithm::SlidingWindowCounter => SLIDING_WINDOW_SCRIPT,
+                    RateLimitAlgorithm::TokenBucket => TOKEN_BUCKET_SCRIPT,
+                    RateLimitAlgorithm::FixedWindow => unreachable!(),
+                };
+                let (allowed, remaining, reset_ms): (i64, i64, i64) = redis::cmd("EVAL")
+                    .arg(script)
+                    .arg(1)
+                    .arg(&key)
+                    .arg(window_ms)
+                    .arg(limit)
+                    .query_async(&mut connection)
+                    .await
+                    .map_err(|error| RateLimitStoreError::new(error.to_string()))?;
+                Ok(RateLimitDecision {
+                    allowed: allowed != 0,
+                    remaining: u32::try_from(remaining.max(0)).unwrap_or(0),
+                    reset_seconds: u64::try_from((reset_ms.max(1) + 999) / 1000).unwrap_or(1),
                 })
             })
         }
@@ -760,6 +867,39 @@ mod tests {
         assert!(!third.allowed);
         assert_eq!(third.remaining, 0);
         assert!(third.reset_seconds >= 1);
+    }
+
+    #[tokio::test]
+    async fn redis_rate_limit_extended_algorithms() {
+        let Ok(url) = std::env::var("RUSTIFY_REDIS_URL") else {
+            return;
+        };
+        let store = RedisRateLimitStore::connect(&url)
+            .await
+            .unwrap()
+            .prefix(test_prefix("rate-limit-algorithms"));
+        for algorithm in [
+            rustify::RateLimitAlgorithm::SlidingWindowCounter,
+            rustify::RateLimitAlgorithm::TokenBucket,
+        ] {
+            let key = format!("{algorithm:?}");
+            let first = store
+                .decide_with(&key, algorithm, 2, Duration::from_secs(30))
+                .await
+                .unwrap();
+            assert!(first.allowed);
+            assert_eq!(first.remaining, 1);
+            let second = store
+                .decide_with(&key, algorithm, 2, Duration::from_secs(30))
+                .await
+                .unwrap();
+            assert!(second.allowed);
+            let third = store
+                .decide_with(&key, algorithm, 2, Duration::from_secs(30))
+                .await
+                .unwrap();
+            assert!(!third.allowed);
+        }
     }
 }
 

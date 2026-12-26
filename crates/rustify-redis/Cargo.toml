@@ -2,7 +2,7 @@
 name = "rustify-redis"
 version.workspace = true
 edition.workspace = true
-description = "Official Redis-backed session and rate-limit stores for Rustify"
+description = "Official Redis-backed session, rate-limit, idempotency, and response-cache stores for Rustify"
 
 [features]
 default = ["sessions", "rate-limit"]

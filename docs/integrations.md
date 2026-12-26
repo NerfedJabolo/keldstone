@@ -140,10 +140,10 @@ rustify-redis = { version = "1.0.0", default-features = false, features = ["idem
 `RedisIdempotencyStore` implements the `IdempotencyStore` claim/complete/abort
 protocol with atomic Lua transitions and in-progress leases.
 `RedisResponseCacheStore` implements `ResponseCacheStore` and stores the
-uncompressed response snapshot with a TTL. Session, idempotency, and cache
-stores use a single `ConnectionManager`; the rate-limit store currently
-implements the fixed-window algorithm. Redis Cluster and Sentinel discovery
-are not included.
+uncompressed response snapshot with a TTL. The rate-limit store implements
+fixed-window, sliding-window-counter, and token-bucket algorithms with
+server-time Lua scripts. Session, idempotency, and cache stores use a single
+`ConnectionManager`; Redis Cluster and Sentinel discovery are not included.
 
 ## Authentication companions
 

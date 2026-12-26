@@ -35,8 +35,8 @@
 - HTTP/3 still excludes WebTransport, extended CONNECT, server push, 0-RTT,
   trailer visibility, and `Alt-Svc`; interactive OAuth/OIDC login and
   authorization-server behavior remain out of scope.
-- The Redis rate-limit store remains fixed-window; extended algorithms use
-  the memory or a custom store.
+- Redis rate limiting now implements fixed-window, sliding-window-counter,
+  and token-bucket algorithms.
 
 ## Unreleased — HTTP/3 over QUIC
 
