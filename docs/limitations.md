@@ -242,14 +242,16 @@ define the architecture and release gates. The items below are current
 - Node routes export contract manifests explicitly; client generation remains in
   `rustify-client-gen`. The Node e2e test runs generated TypeScript clients
   against the Node contract fixture using the shared Rust/Node manifest fixture.
-- Validator-specific issue codes and formats are normalized to `invalid`, with
-  messages and pointers preserved.
+- Validator-specific issue codes and formats are normalized to `missing`,
+  `duplicate`, `invalid`, `invalid_value`, `invalid_encoding`, `invalid_json`,
+  or `invalid_body`, with messages and pointers preserved.
 - The experimental N-API bridge under `crates/rustify-node` is not a supported
   shipping surface. The fresh 0.5 native-engine spike lives in
   `crates/rustify-node-native`; it is an opt-in prototype, not a shipped or
-  prebuilt package. Its shared-host `/json` smoke currently trails the
-  Node-native and Fastify baselines; the 0.5 gate remains pending. Native
-  HTTP/3 options are wired to the engine listener, but Node-side HTTP/3 client
+  prebuilt package. Its pinned `/json` gate missed the Node-native and Fastify
+  baselines; [ADR 0036](adr/0036-node-adapter-native-transport-exception.md)
+  keeps the native transport as an optional preview. Native HTTP/3 options are
+  wired to the engine listener, but Node-side HTTP/3 client
   coverage is still pending. Native TLS supports SNI/wildcards, mTLS, OCSP
   response attachment with verified stapling, and certificate reload; ACME
   provisioning is pending.

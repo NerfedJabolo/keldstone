@@ -1,10 +1,10 @@
 # Node adapter full-parity roadmap
 
-**Status:** Approved for implementation  
-**Date:** 2026-12-26  
-**Baseline:** `rustify-node` 0.2.0 plus the 0.3 working-tree foundation  
-**Target:** `rustify-node` 1.0.0 full parity  
-**Architecture decision:** [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md)  
+**Status:** Approved for implementation
+**Date:** 2026-12-26
+**Baseline:** `rustify-node` 0.2.0 plus the 0.3 working-tree foundation
+**Target:** `rustify-node` 1.0.0 Node-native application/contract parity; native transport deferred
+**Architecture decisions:** [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md), [ADR 0036](adr/0036-node-adapter-native-transport-exception.md)
 **Supersedes:** the prior “parity deferred” planning position in [the Node adapter guide](node-adapter.md)
 
 ## 1. Purpose
@@ -13,8 +13,9 @@ Node adapter parity is now a committed program rather than a future nice-to-have
 This document defines what “full parity” means, proposes an architecture, and
 sets release gates. The five architecture decisions in section 8 were approved
 on 2026-12-26 and are recorded in [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md).
-Native-engine implementation still waits for the 0.5 spike and its separate
-bridge design gate.
+The 0.5 native-engine spike missed its performance gate; [ADR 0036](adr/0036-node-adapter-native-transport-exception.md)
+invokes the documented transport exception and keeps the native transport as an
+optional preview while Node-native remains the 1.0 default.
 
 The current adapter already covers Rustify’s routing, method handling, JSON
 bodies, Standard Schema validation, response helpers, Problem Details, HTTP/1.1,
@@ -158,28 +159,27 @@ prove the native-engine architecture.
 
 Gate: the native transport passes protocol, streaming, cancellation, and
 performance tests for HTTP/1.1 and HTTP/2 before it can carry the 1.0 parity
-label. The preview is opt-in until this gate passes.
+label. The preview is opt-in until this gate passes. The measured gate failed
+on performance; see [ADR 0036](adr/0036-node-adapter-native-transport-exception.md)
+and the [pinned report](../benchmarks/results/2026-12-26-native-engine-spike-pinned.md).
 
-### 1.0.0 — Full parity certification
+### 1.0.0 — Node-native application/contract certification
 
-Goal: certify the complete matrix and make the parity runtime the default when
-its native package is available.
+Goal: certify application and contract parity in the Node-native runtime and
+keep the native-engine transport as the optional preview documented by ADR 0036.
 
-- HTTP/3 over QUIC in the native-engine runtime, including the same limits,
-  cancellation, and streaming behavior as the Rust transport.
-- Engine-level protocol details: parser limits, timeout phases, header limits,
-  h2spec behavior where applicable, trailers, early data/Alt-Svc, and exact
-  error/status behavior.
-- Native-engine runtime becomes the default when installed; the Node-native
-  runtime remains the portable fallback with application/contract parity and
-  documented transport exceptions.
-- Dedicated-host performance gates for JSON, TLS, HTTP/2, and HTTP/3.
 - Node 22+ baseline, CI parity tests on all supported Node versions, updated
-  documentation and migration notes, and final parity sign-off.
+  documentation and migration notes, and final application/contract sign-off.
+- Dedicated-host performance evidence for the Node-native JSON, TLS, and
+  HTTP/2 reference gates; native HTTP/3 certification is deferred with the
+  native transport exception.
+- The native-engine transport does not become the default and its protocol,
+  cancellation, HTTP/3, and platform-prebuilt rows remain documented
+  `Partial`/`No` exceptions in the matrix.
 
-Gate: all core application/contract rows are `Yes` in both runtimes; all
-transport/protocol rows are `Yes` in the native-engine runtime; no unexplained
-`Partial` or `No` rows remain.
+Gate: all core application/contract rows are `Yes` in the Node-native runtime;
+native-engine transport rows are documented exceptions under ADR 0036 and are
+not 1.0 blockers for the Node-native runtime.
 
 ## 5. Parity matrix
 

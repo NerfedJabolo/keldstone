@@ -129,11 +129,12 @@ features, and an ACME custom-root/Pebble harness. See
 [ADR 0034](docs/adr/0034-release-followup-hardening.md).
 
 Node adapter full parity is now a committed program targeting `rustify-node`
-1.0, including a native-engine transport for protocol parity and HTTP/3. The
-architecture was approved in
-[ADR 0035](docs/adr/0035-node-adapter-full-parity-architecture.md); the release
-gates and parity matrix are in the
-[Node adapter parity roadmap](docs/node-parity-roadmap.md).
+1.0. The architecture was approved in
+[ADR 0035](docs/adr/0035-node-adapter-full-parity-architecture.md). The 0.5
+native-engine spike missed its performance gate; [ADR 0036](docs/adr/0036-node-adapter-native-transport-exception.md)
+keeps the native transport as an optional preview and scopes 1.0 certification
+to Node-native application/contract parity. Release gates and the parity matrix
+are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 
 ## Direction
 
@@ -193,6 +194,7 @@ gates and parity matrix are in the
 - [ADR 0033: XML, YAML, and MessagePack bodies](docs/adr/0033-xml-yaml-messagepack-bodies.md)
 - [ADR 0034: Post-1.0 release follow-up and protocol hardening](docs/adr/0034-release-followup-hardening.md)
 - [ADR 0035: Node adapter full-parity architecture](docs/adr/0035-node-adapter-full-parity-architecture.md)
+- [ADR 0036: Node adapter native transport gate exception](docs/adr/0036-node-adapter-native-transport-exception.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)

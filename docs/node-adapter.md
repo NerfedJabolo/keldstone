@@ -7,10 +7,13 @@ pure TypeScript/JavaScript, requires no native addon, and does not use the Rust
 engine. Rust applications continue to use the Rust framework and its in-house
 engine; the two route systems are separate.
 
-Full parity is now a committed target for the Node adapter. See the
-[Node adapter full-parity roadmap and matrix](node-parity-roadmap.md) and the
-approved [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md) for the
-architecture, releases, and current gaps.
+The Node adapter follows the
+[Node adapter full-parity roadmap and matrix](node-parity-roadmap.md) and
+[ADR 0035](adr/0035-node-adapter-full-parity-architecture.md). The optional
+native-engine transport missed its 0.5 performance gate; [ADR 0036](adr/0036-node-adapter-native-transport-exception.md)
+keeps it as an opt-in preview and scopes 1.0 certification to Node-native
+application/contract parity. The pure-TypeScript runtime remains the shipping
+default.
 
 The M5 foundation used `node:http`. The outside-M6 follow-up adds HTTPS and
 HTTP/2 behind the same API; see [ADR 0013](adr/0013-node-adapter-tls-http2.md).
@@ -1403,9 +1406,10 @@ dedicated-host performance gates are still pending for the 0.5 spike. A
 shared-host smoke
 measurement is recorded in
 [the native-engine spike report](../benchmarks/results/2026-12-26-native-engine-spike-smoke.md);
-the prototype currently trails the Node-native and Fastify `/json` baselines on
-that shared host. The pure-TypeScript runtime remains the default and portable
-fallback.
+the prototype trails the Node-native and Fastify `/json` baselines on that
+shared host. The [pinned five-trial gate report](../benchmarks/results/2026-12-26-native-engine-spike-pinned.md)
+records the same result. The pure-TypeScript runtime remains the default and
+portable fallback.
 
 ## Testing helpers
 
