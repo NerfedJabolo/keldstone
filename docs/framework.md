@@ -876,13 +876,54 @@ references are rewritten. Canonical auth extractors produce
 Group tags are inherited by routes and appear in the operation tags. Raw
 routes, raw/text responses, and HEAD/OPTIONS routes are excluded.
 
-`OpenApi` and `OpenApiDocs` implement `RawHandler`. The docs page is a
+`OpenApi` and `OpenApiDocs` implement `RawHandler`. The default docs page is a
 self-contained viewer with no external assets; it fetches the configured JSON
 URL and lists operations, parameters, tags, and responses. `App::openapi()`,
 `openapi_with(...)`, and `openapi_json()` are also available for offline
-generation. Because the viewer uses inline script and `fetch`, the default
-`SecurityHeaders` CSP needs an explicit allowance for the docs route (or the
-docs route should be served separately/protected).
+generation.
+
+`OpenApiDocs` also offers Scalar, ReDoc, and Swagger UI presets:
+
+```rust
+use rustify::{OpenApiDocs, OpenApiUi};
+
+app.get("/docs").handle_raw(OpenApiDocs::new("/openapi.json"))?;
+app.get("/scalar").handle_raw(OpenApiDocs::scalar("/openapi.json"))?;
+app.get("/redoc")
+    .handle_raw(OpenApiDocs::redoc("/openapi.json"))?;
+app.get("/swagger")
+    .handle_raw(OpenApiDocs::swagger_ui("/openapi.json"))?;
+app.get("/docs-custom").handle_raw(OpenApiDocs::with_ui(
+    "/openapi.json",
+    OpenApiUi::swagger_ui_with_assets(
+        "https://static.example/swagger-ui.css",
+        "https://static.example/swagger-ui.js",
+    ),
+))?;
+```
+
+The preset constructors use pinned major-version CDN URLs by default; the
+`*_with_script`/`swagger_ui_with_assets`/`OpenApiUi::*_with_*` forms replace
+them for self-hosting or air-gapped deployments. Scalar and ReDoc use an
+external script with a declarative element; Swagger UI loads its stylesheet and
+bundle and initializes with a small inline script. The self-contained viewer
+also uses inline styles/script. URLs embedded in HTML attributes are escaped and
+the Swagger JSON URL is escaped as a JavaScript string (`<` becomes `\u003c`).
+
+The default `SecurityHeaders` CSP (`default-src 'none'`) blocks all of these
+viewers. Serve the docs route with a dedicated policy, or set an app policy that
+allows the required origins. Typical allowances are:
+
+| Viewer | CSP allowances |
+| --- | --- |
+| Self-contained | `script-src 'unsafe-inline'`, `style-src 'unsafe-inline'`, `connect-src 'self'` |
+| Scalar | `script-src <Scalar asset origin>` plus any styles/connections Scalar needs; `connect-src 'self'` for the spec |
+| ReDoc | `script-src <ReDoc asset origin>`, `connect-src 'self'` (and styles/fonts as loaded by the bundle) |
+| Swagger UI | `script-src <bundle origin> 'unsafe-inline'`, `style-src <stylesheet origin> 'unsafe-inline'`, `connect-src 'self'`, and `img-src` data/self if used |
+
+Prefer self-hosting and pinning the asset URL in production, and use a docs-only
+app or route-specific policy rather than weakening the CSP for the whole
+application. The presets do not bundle upstream viewer assets.
 
 The additive contract manifest v2 is available through
 `App::contract_manifest_v2()` / `contract_manifest_v2_json()`. Version 2 adds
@@ -1451,8 +1492,9 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 - OpenAPI export includes schema-bearing typed routes only; raw routes,
   raw/text responses, and HEAD/OPTIONS are excluded. Security schemes are
   inferred for canonical auth extractors, or declared explicitly with
-  `OpenApiInfo::security_scheme` and `TypedRouteBuilder::security`; the docs
-  viewer is self-contained rather than a full Swagger UI/Redoc replacement.
+  `OpenApiInfo::security_scheme` and `TypedRouteBuilder::security`. The default
+  docs viewer is self-contained; Scalar, ReDoc, and Swagger UI presets load
+  configurable external assets and require matching CSP allowances.
 - Manifest v1 remains supported and manifest v2 is consumed by
   `rustify-client`/`rustify-client-gen`; starters export v2 by default.
   Metrics are in-process route-template Prometheus metrics. Health checks are

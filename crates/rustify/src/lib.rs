@@ -187,7 +187,7 @@ pub use negotiation::{Accept, Accepted, MediaType, MediaTypeError, not_acceptabl
 #[cfg(feature = "openapi")]
 pub use openapi::{
     OpenApi, OpenApiApiKeyLocation, OpenApiDocs, OpenApiError, OpenApiInfo,
-    OpenApiSecurityRequirement, OpenApiSecurityScheme,
+    OpenApiSecurityRequirement, OpenApiSecurityScheme, OpenApiUi,
 };
 #[cfg(feature = "rate-limit")]
 pub use rate_limit::{

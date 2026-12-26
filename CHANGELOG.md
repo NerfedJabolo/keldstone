@@ -33,6 +33,9 @@
   provisioning through `instant-acme`: account/order handling, shared challenge
   handler, `CertificateReloader` installation, explicit terms/contact config,
   and redacted certificate debug output.
+- OpenAPI docs UI presets: Scalar, ReDoc, and Swagger UI constructors with
+  configurable asset URLs, `OpenApiUi`, escaped URL embedding, and CSP guidance;
+  the existing self-contained viewer remains the default.
 - Optional session-backed `flash` middleware and `FlashMessages` extension:
   one-shot incoming/outgoing strings, bounded counts and byte lengths, reserved
   `__rustify_flash` session key, and clear ordering requirements with

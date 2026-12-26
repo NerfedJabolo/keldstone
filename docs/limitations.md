@@ -152,6 +152,10 @@ follow-up is covered by
   buffered, so `ServerConfig::limits.max_body_bytes` remains the global pre-read
   guard. Unbounded streaming bodies without `Content-Length` need an
   application/engine strategy.
+- OpenAPI UI presets (Scalar/ReDoc/Swagger UI) load upstream assets from
+  configurable URLs and do not bundle or SRI-verify them; the default
+  `SecurityHeaders` CSP blocks the viewers until the docs route or app allows
+  the required origins.
 - Content negotiation is an opt-in helper extension (`negotiation` feature);
   route-level `produces`/`consumes` constraints and automatic content-type
   selection for handlers are not part of the current API.

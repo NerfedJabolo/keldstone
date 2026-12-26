@@ -191,7 +191,7 @@ fn group_tags_are_inherited_by_routes() {
 #[cfg(feature = "openapi")]
 mod openapi_tests {
     use super::*;
-    use rustify::{OpenApiDocs, OpenApiInfo};
+    use rustify::{OpenApiDocs, OpenApiInfo, OpenApiUi};
 
     #[cfg(feature = "auth")]
     use rustify::auth::{ApiKey, BasicCredentials, BearerToken};
@@ -357,6 +357,59 @@ mod openapi_tests {
         assert!(html.contains("fetch(specUrl)"));
         assert!(html.contains("Parameters"));
 
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn openapi_docs_presets_support_custom_assets_and_escape_urls() {
+        let mut app = build_app();
+        app.get("/scalar")
+            .handle_raw(OpenApiDocs::scalar("/openapi.json"))
+            .unwrap();
+        app.get("/redoc")
+            .handle_raw(OpenApiDocs::redoc("/openapi.json"))
+            .unwrap();
+        app.get("/swagger")
+            .handle_raw(OpenApiDocs::swagger_ui("/openapi.json"))
+            .unwrap();
+        app.get("/custom")
+            .handle_raw(OpenApiDocs::with_ui(
+                "/openapi.json",
+                OpenApiUi::swagger_ui_with_assets(
+                    "https://assets.example/swagger.css",
+                    "https://assets.example/swagger.js",
+                ),
+            ))
+            .unwrap();
+        app.get("/escaped")
+            .handle_raw(OpenApiDocs::swagger_ui("/spec?x=</script>"))
+            .unwrap();
+        let server = TestServer::start(app).await;
+
+        let response = support::send(server.addr, "GET", "/scalar", &[], b"").await;
+        let html = String::from_utf8(response.body).unwrap();
+        assert!(html.contains("id=\"api-reference\" data-url=\"/openapi.json\""));
+        assert!(html.contains("src=\"https://cdn.jsdelivr.net/npm/@scalar/api-reference\""));
+
+        let response = support::send(server.addr, "GET", "/redoc", &[], b"").await;
+        let html = String::from_utf8(response.body).unwrap();
+        assert!(html.contains("<redoc spec-url=\"/openapi.json\"></redoc>"));
+        assert!(html.contains("redoc@2/bundles/redoc.standalone.js"));
+
+        let response = support::send(server.addr, "GET", "/swagger", &[], b"").await;
+        let html = String::from_utf8(response.body).unwrap();
+        assert!(html.contains("swagger-ui-dist@5/swagger-ui.css"));
+        assert!(html.contains("swagger-ui-dist@5/swagger-ui-bundle.js"));
+        assert!(html.contains("SwaggerUIBundle({ url: \"/openapi.json\""));
+
+        let response = support::send(server.addr, "GET", "/custom", &[], b"").await;
+        let html = String::from_utf8(response.body).unwrap();
+        assert!(html.contains("https://assets.example/swagger.css"));
+        assert!(html.contains("https://assets.example/swagger.js"));
+
+        let response = support::send(server.addr, "GET", "/escaped", &[], b"").await;
+        let html = String::from_utf8(response.body).unwrap();
+        assert!(html.contains("url: \"/spec?x=\\u003c/script>\""));
         server.stop().await;
     }
 

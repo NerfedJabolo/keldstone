@@ -288,19 +288,153 @@ where
     }
 }
 
-/// A self-contained HTML viewer for an OpenAPI URL.
+/// The default Scalar standalone bundle URL.
+pub const SCALAR_SCRIPT_URL: &str = "https://cdn.jsdelivr.net/npm/@scalar/api-reference";
+/// The default ReDoc standalone bundle URL.
+pub const REDOC_SCRIPT_URL: &str =
+    "https://cdn.jsdelivr.net/npm/redoc@2/bundles/redoc.standalone.js";
+/// The default Swagger UI stylesheet URL.
+pub const SWAGGER_UI_CSS_URL: &str =
+    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css";
+/// The default Swagger UI bundle URL.
+pub const SWAGGER_UI_SCRIPT_URL: &str =
+    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js";
+
+/// The viewer used by [`OpenApiDocs`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OpenApiUi {
+    /// The built-in self-contained viewer with no external assets.
+    #[default]
+    SelfContained,
+    /// Scalar's standalone API reference script.
+    Scalar {
+        /// Script URL loaded by the page.
+        script_url: String,
+    },
+    /// ReDoc's standalone bundle.
+    Redoc {
+        /// Script URL loaded by the page.
+        script_url: String,
+    },
+    /// Swagger UI with its stylesheet and bundle.
+    SwaggerUi {
+        /// Stylesheet URL loaded by the page.
+        css_url: String,
+        /// Bundle URL loaded by the page.
+        script_url: String,
+    },
+}
+
+impl OpenApiUi {
+    /// Use Scalar's default CDN script.
+    pub fn scalar() -> Self {
+        Self::Scalar {
+            script_url: SCALAR_SCRIPT_URL.to_owned(),
+        }
+    }
+
+    /// Use Scalar with a custom script URL.
+    pub fn scalar_with_script(script_url: impl Into<String>) -> Self {
+        Self::Scalar {
+            script_url: script_url.into(),
+        }
+    }
+
+    /// Use ReDoc's default CDN bundle.
+    pub fn redoc() -> Self {
+        Self::Redoc {
+            script_url: REDOC_SCRIPT_URL.to_owned(),
+        }
+    }
+
+    /// Use ReDoc with a custom script URL.
+    pub fn redoc_with_script(script_url: impl Into<String>) -> Self {
+        Self::Redoc {
+            script_url: script_url.into(),
+        }
+    }
+
+    /// Use Swagger UI's default CDN stylesheet and bundle.
+    pub fn swagger_ui() -> Self {
+        Self::SwaggerUi {
+            css_url: SWAGGER_UI_CSS_URL.to_owned(),
+            script_url: SWAGGER_UI_SCRIPT_URL.to_owned(),
+        }
+    }
+
+    /// Use Swagger UI with custom stylesheet and bundle URLs.
+    pub fn swagger_ui_with_assets(
+        css_url: impl Into<String>,
+        script_url: impl Into<String>,
+    ) -> Self {
+        Self::SwaggerUi {
+            css_url: css_url.into(),
+            script_url: script_url.into(),
+        }
+    }
+}
+
+/// A generated HTML viewer for an OpenAPI JSON URL.
+///
+/// The default is the self-contained viewer. Use [`OpenApiDocs::scalar`],
+/// [`OpenApiDocs::redoc`], or [`OpenApiDocs::swagger_ui`] to load the
+/// corresponding upstream UI bundle from a configurable URL. Presets that load
+/// external assets require their asset origins in the application's
+/// `SecurityHeaders` CSP (or a docs-only app/route policy).
 #[derive(Debug, Clone)]
 pub struct OpenApiDocs {
     html: String,
 }
 
 impl OpenApiDocs {
-    /// Create a docs page that fetches the given OpenAPI JSON URL.
+    /// Create the self-contained docs page that fetches the given OpenAPI URL.
     pub fn new(json_url: impl Into<String>) -> Self {
+        Self::with_ui(json_url, OpenApiUi::SelfContained)
+    }
+
+    /// Create a docs page with an explicit viewer preset and asset URLs.
+    pub fn with_ui(json_url: impl Into<String>, ui: OpenApiUi) -> Self {
         let json_url = json_url.into();
         Self {
-            html: docs_html(&json_url),
+            html: docs_html_for(&json_url, &ui),
         }
+    }
+
+    /// Create a docs page using Scalar with the default CDN script.
+    pub fn scalar(json_url: impl Into<String>) -> Self {
+        Self::with_ui(json_url, OpenApiUi::scalar())
+    }
+
+    /// Create a docs page using Scalar with a custom script URL.
+    pub fn scalar_with_script(json_url: impl Into<String>, script_url: impl Into<String>) -> Self {
+        Self::with_ui(json_url, OpenApiUi::scalar_with_script(script_url))
+    }
+
+    /// Create a docs page using ReDoc with the default CDN bundle.
+    pub fn redoc(json_url: impl Into<String>) -> Self {
+        Self::with_ui(json_url, OpenApiUi::redoc())
+    }
+
+    /// Create a docs page using ReDoc with a custom script URL.
+    pub fn redoc_with_script(json_url: impl Into<String>, script_url: impl Into<String>) -> Self {
+        Self::with_ui(json_url, OpenApiUi::redoc_with_script(script_url))
+    }
+
+    /// Create a docs page using Swagger UI with default CDN assets.
+    pub fn swagger_ui(json_url: impl Into<String>) -> Self {
+        Self::with_ui(json_url, OpenApiUi::swagger_ui())
+    }
+
+    /// Create a docs page using Swagger UI with custom asset URLs.
+    pub fn swagger_ui_with_assets(
+        json_url: impl Into<String>,
+        css_url: impl Into<String>,
+        script_url: impl Into<String>,
+    ) -> Self {
+        Self::with_ui(
+            json_url,
+            OpenApiUi::swagger_ui_with_assets(css_url, script_url),
+        )
     }
 }
 
@@ -885,6 +1019,69 @@ fn sanitize_component(value: &str) -> String {
     } else {
         sanitized
     }
+}
+
+fn docs_html_for(json_url: &str, ui: &OpenApiUi) -> String {
+    match ui {
+        OpenApiUi::SelfContained => docs_html(json_url),
+        OpenApiUi::Scalar { script_url } => format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>API docs</title></head><body>\
+<script id=\"api-reference\" data-url=\"{}\"></script>\
+<script src=\"{}\"></script>\
+</body></html>",
+            html_escape(json_url),
+            html_escape(script_url),
+        ),
+        OpenApiUi::Redoc { script_url } => format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>API docs</title></head><body>\
+<redoc spec-url=\"{}\"></redoc>\
+<script src=\"{}\"></script>\
+</body></html>",
+            html_escape(json_url),
+            html_escape(script_url),
+        ),
+        OpenApiUi::SwaggerUi {
+            css_url,
+            script_url,
+        } => format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>API docs</title>\
+<link rel=\"stylesheet\" href=\"{}\"></head><body>\
+<div id=\"swagger-ui\"></div>\
+<script src=\"{}\"></script>\
+<script>window.ui = SwaggerUIBundle({{ url: {}, dom_id: \"#swagger-ui\" }});</script>\
+</body></html>",
+            html_escape(css_url),
+            html_escape(script_url),
+            js_string(json_url),
+        ),
+    }
+}
+
+fn html_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+fn js_string(value: &str) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "\"/openapi.json\"".to_owned())
+        .replace('<', "\\u003c")
 }
 
 fn docs_html(json_url: &str) -> String {
