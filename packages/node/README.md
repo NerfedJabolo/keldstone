@@ -36,7 +36,8 @@ with the computed method list available as `ctx.allowed` for 405 responses.
 `server.status(code, handler)` replaces the final response for one status after
 routing, fallback, timeout, and error handling. Typed routes parse URL-encoded
 form bodies and expose parsed request cookies as `ctx.cookies`; raw routes keep
-the original body bytes.
+the original body bytes. Standard Schema validators can also validate `headers`
+and `cookies`, with validated values replacing the handler's context properties.
 
 ## TLS and HTTP/2
 

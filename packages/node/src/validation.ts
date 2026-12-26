@@ -2,13 +2,15 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 
 import type { ValidationIssue } from "./response.js";
 
-type InputPart = "params" | "query" | "body";
+type InputPart = "params" | "query" | "body" | "headers" | "cookies";
 
 /** Standard Schema validators configured on one route. */
 export interface SchemaSet {
   params?: StandardSchemaV1;
   query?: StandardSchemaV1;
   body?: StandardSchemaV1;
+  headers?: StandardSchemaV1;
+  cookies?: StandardSchemaV1;
 }
 
 /** Raw values handed to validators. */
@@ -16,6 +18,8 @@ export interface RawInputs {
   params: unknown;
   query: unknown;
   body: unknown;
+  headers: unknown;
+  cookies: unknown;
 }
 
 /** Values and issues produced by Standard Schema validation. */
@@ -44,7 +48,13 @@ export async function validateRouteInputs(
   const values: RawInputs = { ...raw };
   const issues: ValidationIssue[] = [];
 
-  for (const part of ["params", "query", "body"] as const) {
+  for (const part of [
+    "params",
+    "query",
+    "body",
+    "headers",
+    "cookies",
+  ] as const) {
     const schema = schemas[part];
     if (schema === undefined) {
       continue;

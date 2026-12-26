@@ -100,6 +100,22 @@ server.get("/plain/{id}", (ctx) => {
 // @ts-expect-error route options require a handler
 server.get("/invalid", { query: z.object({}) });
 
+server.get("/headers", {
+  headers: z.object({ "x-api-key": z.string() }),
+  cookies: z.object({ session: z.string() }),
+  handler: (ctx) => {
+    const key: string = ctx.headers["x-api-key"];
+    const session: string = ctx.cookies.session;
+    // @ts-expect-error header values are narrowed by the schema
+    const wrongKey: number = ctx.headers["x-api-key"];
+    // @ts-expect-error cookie values are narrowed by the schema
+    const wrongSession: number = ctx.cookies.session;
+    void wrongKey;
+    void wrongSession;
+    return json({ key, session });
+  },
+});
+
 server.get("/http-error", () => {
   throw new HttpError(404, "Not Found", "missing");
 });

@@ -145,9 +145,11 @@ A handler is a function `(ctx) => result`, or an object with `params`,
 - `body`: parsed JSON for `application/json` and `+json` content types,
   parsed form fields for `application/x-www-form-urlencoded`, otherwise a
   `Buffer`; an empty body is `undefined`;
-- `headers`: lower-case request headers built from Node's raw header pairs;
-  repeated fields become arrays;
-- `cookies`: parsed `Cookie` header values;
+- `headers`: lower-case request headers built from Node's raw header pairs
+  (repeated fields become arrays), or the validator output when a `headers`
+  schema is configured;
+- `cookies`: parsed `Cookie` header values, or the validator output when a
+  `cookies` schema is configured;
 - `locals`: a request-scoped `Map` shared with middleware and guards;
 - `requestId`: the resolved request id when `requestId` is enabled;
 - `signal`: an `AbortSignal` created lazily when first accessed.
@@ -160,7 +162,9 @@ TypeScript; malformed JSON produces a 400 Problem Details response with pointer
 `#/body` and code `invalid_encoding`. Repeated form fields become arrays.
 
 `headers`, `cookies`, and `signal` are materialized lazily. A handler that does
-not read them does not pay for building them.
+not read them does not pay for building them. Middleware always receives raw
+headers and cookies; when a route has a `headers` or `cookies` schema, the
+handler's corresponding context property is the validated output.
 
 Raw routes still receive the original body `Buffer` for form content types;
 only typed route handlers get the parsed form map.
@@ -290,7 +294,7 @@ response; use request/response middleware for middleware-scoped behavior.
 ### Standard Schema validation
 
 Any Standard Schema v1 validator (for example Zod) can be supplied for
-`params`, `query`, and `body`:
+`params`, `query`, `body`, `headers`, and `cookies`:
 
 ```ts
 import { z } from "zod";
@@ -307,9 +311,14 @@ server.get("/users/{id}", {
 });
 ```
 
-`ctx.params`, `ctx.query`, and `ctx.body` infer the validator output types.
-With only the function shorthand they are raw types: `Record<string, string>`,
-`Record<string, string | string[]>`, and `unknown`.
+`ctx.params`, `ctx.query`, `ctx.body`, `ctx.headers`, and `ctx.cookies` infer
+the validator output types. With only the function shorthand they are raw
+types: `Record<string, string>`, `Record<string, string | string[]>`, `unknown`,
+raw headers, and raw cookies.
+
+When header/cookie schemas are supplied, issues use pointers such as
+`#/headers/x-api-key` or `#/cookies/session`. Middleware still sees the raw
+header and cookie values.
 
 Validation runs in TypeScript; the Node adapter never interprets Standard
 Schema. All configured validators run and their issues are combined. Issues use

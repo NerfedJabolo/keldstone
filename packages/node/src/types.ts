@@ -33,15 +33,22 @@ export type HandlerResult =
   | object;
 
 /** The typed context passed to a route handler. */
-export interface RouteContext<Params = RawParams, Query = RawQuery, Body = unknown> {
+export interface RouteContext<
+  Params = RawParams,
+  Query = RawQuery,
+  Body = unknown,
+  Headers = IncomingHeaders,
+  Cookies = RawCookies,
+> {
   readonly method: string;
   readonly path: string;
   readonly params: Params;
   readonly query: Query;
   readonly body: Body;
-  readonly headers: IncomingHeaders;
-  /** Parsed request cookies. */
-  readonly cookies: RawCookies;
+  /** Raw headers, or the validated output when a headers schema is supplied. */
+  readonly headers: Headers;
+  /** Raw cookies, or the validated output when a cookies schema is supplied. */
+  readonly cookies: Cookies;
   /** Request-scoped values shared by middleware, guards, and the handler. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -137,8 +144,14 @@ export type StatusHandler = (
  *
  * Throw `HttpError` (or another error) to reject the request.
  */
-export type RouteGuard<Params = unknown, Query = unknown, Body = unknown> = (
-  context: RouteContext<Params, Query, Body>,
+export type RouteGuard<
+  Params = unknown,
+  Query = unknown,
+  Body = unknown,
+  Headers = unknown,
+  Cookies = unknown,
+> = (
+  context: RouteContext<Params, Query, Body, Headers, Cookies>,
 ) => void | Promise<void>;
 
 /** Infer a Standard Schema output type, or use a raw fallback. */
@@ -150,6 +163,8 @@ export interface RouteOptions<
   ParamsSchema extends StandardSchemaV1 | undefined = undefined,
   QuerySchema extends StandardSchemaV1 | undefined = undefined,
   BodySchema extends StandardSchemaV1 | undefined = undefined,
+  HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+  CookiesSchema extends StandardSchemaV1 | undefined = undefined,
 > {
   /** Validator for decoded path parameters. */
   params?: ParamsSchema;
@@ -157,20 +172,28 @@ export interface RouteOptions<
   query?: QuerySchema;
   /** Validator for the parsed JSON body or raw non-JSON body. */
   body?: BodySchema;
+  /** Validator for lower-case request headers. */
+  headers?: HeadersSchema;
+  /** Validator for parsed request cookies. */
+  cookies?: CookiesSchema;
   /** Route-level middleware, applied after group middleware and before handlers. */
   middleware?: readonly Middleware[];
   /** Guards run after validation and before the handler in registration order. */
   guards?: readonly RouteGuard<
     InferSchema<ParamsSchema, RawParams>,
     InferSchema<QuerySchema, RawQuery>,
-    InferSchema<BodySchema, unknown>
+    InferSchema<BodySchema, unknown>,
+    InferSchema<HeadersSchema, IncomingHeaders>,
+    InferSchema<CookiesSchema, RawCookies>
   >[];
   /** Handler invoked after validation. */
   handler: (
     context: RouteContext<
       InferSchema<ParamsSchema, RawParams>,
       InferSchema<QuerySchema, RawQuery>,
-      InferSchema<BodySchema, unknown>
+      InferSchema<BodySchema, unknown>,
+      InferSchema<HeadersSchema, IncomingHeaders>,
+      InferSchema<CookiesSchema, RawCookies>
     >,
   ) => HandlerResult;
 }

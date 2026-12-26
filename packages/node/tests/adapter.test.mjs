@@ -1175,3 +1175,78 @@ test("URL-encoded forms and cookies are parsed without affecting raw routes", { 
     });
   });
 });
+
+test("header and cookie schemas validate and replace handler inputs", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.use((ctx, next) => {
+    if (ctx.path === "/auth") {
+      ctx.locals.set("rawSession", ctx.cookies.session);
+      const rawCookie = ctx.headers.cookie;
+      ctx.locals.set("rawCookieHeader", rawCookie);
+    }
+    return next();
+  });
+  server.get("/auth", {
+    headers: z.object({ "x-api-key": z.string().min(3) }),
+    cookies: z.object({ session: z.string().min(2) }),
+    handler: (ctx) =>
+      json({
+        key: ctx.headers["x-api-key"],
+        session: ctx.cookies.session,
+        rawSession: ctx.locals.get("rawSession"),
+        rawCookieHeader: ctx.locals.get("rawCookieHeader"),
+      }),
+  });
+  server.get("/guarded", {
+    headers: z.object({ "x-role": z.enum(["admin"]) }),
+    cookies: z.object({ session: z.coerce.number() }),
+    guards: [
+      (ctx) => {
+        if (ctx.headers["x-role"] !== "admin") {
+          throw new HttpError(403, "Forbidden");
+        }
+        ctx.locals.set("session", ctx.cookies.session);
+      },
+    ],
+    handler: (ctx) =>
+      json({
+        role: ctx.headers["x-role"],
+        session: ctx.locals.get("session"),
+      }),
+  });
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/auth`, {
+      headers: {
+        "x-api-key": "secret-key",
+        cookie: "session=abc123",
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      key: "secret-key",
+      session: "abc123",
+      rawSession: "abc123",
+      rawCookieHeader: "session=abc123",
+    });
+
+    response = await fetch(`${base}/auth`);
+    assert.equal(response.status, 400);
+    const invalid = await response.json();
+    const pointers = invalid.errors.map((issue) => issue.pointer);
+    assert.ok(pointers.includes("#/headers/x-api-key"));
+    assert.ok(pointers.includes("#/cookies/session"));
+
+    response = await fetch(`${base}/guarded`, {
+      headers: {
+        "x-role": "admin",
+        cookie: "session=42",
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      role: "admin",
+      session: 42,
+    });
+  });
+});

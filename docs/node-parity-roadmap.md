@@ -219,7 +219,7 @@ row lands in the first commit of that release.
 | Multipart text/file bodies with bounded spooling | No | 0.3 | Both |
 | XML, YAML, and MessagePack bodies | No | 0.4 | Both |
 | Params/query/body Standard Schema validation | Yes | — | Both |
-| Header/cookie input schemas | No | 0.3 | Both |
+| Header/cookie input schemas | Yes | 0.3 | Both |
 | Constraint metadata for contract emission | Partial | 0.4 | Both |
 | Normalized validation issue codes | Partial | 0.4 | Both |
 | Configurable server/route body limits | Yes (server-wide; route limits pending) | 0.3 | Both |

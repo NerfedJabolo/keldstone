@@ -125,7 +125,7 @@ export interface ListenResult {
 }
 
 type InternalHandler = (
-  context: RouteContext<unknown, unknown, unknown>,
+  context: RouteContext<unknown, unknown, unknown, unknown, unknown>,
 ) => HandlerResult;
 
 interface InternalRoute extends SchemaSet {
@@ -290,9 +290,11 @@ export class Server {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     return this.#register("GET", path, target);
   }
@@ -302,9 +304,11 @@ export class Server {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     return this.#register("POST", path, target);
   }
@@ -314,9 +318,11 @@ export class Server {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     return this.#register("PUT", path, target);
   }
@@ -326,9 +332,11 @@ export class Server {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     return this.#register("PATCH", path, target);
   }
@@ -338,9 +346,11 @@ export class Server {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     return this.#register("DELETE", path, target);
   }
@@ -350,9 +360,11 @@ export class Server {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     return this.#register("HEAD", path, target);
   }
@@ -362,9 +374,11 @@ export class Server {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     return this.#register("OPTIONS", path, target);
   }
@@ -374,10 +388,12 @@ export class Server {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     method: string,
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
       throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
@@ -687,6 +703,8 @@ export class Server {
     let paramsSchema: StandardSchemaV1 | undefined;
     let querySchema: StandardSchemaV1 | undefined;
     let bodySchema: StandardSchemaV1 | undefined;
+    let headersSchema: StandardSchemaV1 | undefined;
+    let cookiesSchema: StandardSchemaV1 | undefined;
     let routeMiddleware: readonly Middleware[] = [];
     let guards: readonly RouteGuard[] = [];
 
@@ -702,12 +720,16 @@ export class Server {
         params?: unknown;
         query?: unknown;
         body?: unknown;
+        headers?: unknown;
+        cookies?: unknown;
         middleware?: unknown;
         guards?: unknown;
       };
       paramsSchema = schemaOrUndefined(options.params, "params", method, path);
       querySchema = schemaOrUndefined(options.query, "query", method, path);
       bodySchema = schemaOrUndefined(options.body, "body", method, path);
+      headersSchema = schemaOrUndefined(options.headers, "headers", method, path);
+      cookiesSchema = schemaOrUndefined(options.cookies, "cookies", method, path);
       routeMiddleware = middlewareList(
         options.middleware,
         method,
@@ -729,10 +751,14 @@ export class Server {
       params: paramsSchema,
       query: querySchema,
       body: bodySchema,
+      headers: headersSchema,
+      cookies: cookiesSchema,
       hasSchemas:
         paramsSchema !== undefined ||
         querySchema !== undefined ||
-        bodySchema !== undefined,
+        bodySchema !== undefined ||
+        headersSchema !== undefined ||
+        cookiesSchema !== undefined,
       raw: false,
       middleware: [...groupMiddleware, ...routeMiddleware],
       guards,
@@ -1519,11 +1545,23 @@ export class Server {
       body = parsedBody.value;
     }
 
+    let headersValue: unknown;
+    let headersValidated = false;
+    let cookiesValue: unknown;
+    let cookiesValidated = false;
     if (route.hasSchemas) {
+      const rawHeaders =
+        route.headers === undefined
+          ? EMPTY_HEADERS
+          : buildHeaders(request.rawHeaders);
+      const rawCookies =
+        route.cookies === undefined ? {} : buildCookies(request);
       const validated = await validateRouteInputs(route, {
         params,
         query,
         body,
+        headers: rawHeaders,
+        cookies: rawCookies,
       });
       if (state.finished) {
         return undefined;
@@ -1534,6 +1572,14 @@ export class Server {
       params = validated.values.params;
       query = validated.values.query;
       body = validated.values.body;
+      if (route.headers !== undefined) {
+        headersValue = validated.values.headers;
+        headersValidated = true;
+      }
+      if (route.cookies !== undefined) {
+        cookiesValue = validated.values.cookies;
+        cookiesValidated = true;
+      }
     }
 
     const context = new RequestContext(
@@ -1546,6 +1592,10 @@ export class Server {
       true,
       body,
       request,
+      headersValue,
+      headersValidated,
+      cookiesValue,
+      cookiesValidated,
     );
     for (const guard of route.guards) {
       await guard(context);
@@ -1688,7 +1738,7 @@ function normalizeLimit(value: number | undefined): number {
 
 function schemaOrUndefined(
   value: unknown,
-  part: "params" | "query" | "body",
+  part: "params" | "query" | "body" | "headers" | "cookies",
   method: string,
   path: string,
 ): StandardSchemaV1 | undefined {
@@ -1916,7 +1966,9 @@ function parseBody(
   }
 }
 
-class RequestContext implements RouteContext<unknown, unknown, unknown> {
+class RequestContext
+  implements RouteContext<unknown, unknown, unknown, unknown, unknown>
+{
   readonly method: string;
   readonly path: string;
   readonly body: unknown;
@@ -1926,6 +1978,10 @@ class RequestContext implements RouteContext<unknown, unknown, unknown> {
   #queryReady: boolean;
   readonly #state: RequestState;
   readonly #request: AdapterRequest;
+  readonly #headersValue: unknown;
+  readonly #headersValidated: boolean;
+  readonly #cookiesValue: unknown;
+  readonly #cookiesValidated: boolean;
   #headers: IncomingHeaders | undefined;
   #cookies: RawCookies | undefined;
 
@@ -1939,6 +1995,10 @@ class RequestContext implements RouteContext<unknown, unknown, unknown> {
     queryReady: boolean,
     body: unknown,
     request: AdapterRequest,
+    headersValue?: unknown,
+    headersValidated = false,
+    cookiesValue?: unknown,
+    cookiesValidated = false,
   ) {
     this.#state = state;
     this.#request = request;
@@ -1949,6 +2009,10 @@ class RequestContext implements RouteContext<unknown, unknown, unknown> {
     this.#query = query;
     this.#queryReady = queryReady;
     this.body = body;
+    this.#headersValue = headersValue;
+    this.#headersValidated = headersValidated;
+    this.#cookiesValue = cookiesValue;
+    this.#cookiesValidated = cookiesValidated;
   }
 
   get params(): unknown {
@@ -1967,14 +2031,20 @@ class RequestContext implements RouteContext<unknown, unknown, unknown> {
     return this.#query;
   }
 
-  get headers(): IncomingHeaders {
+  get headers(): unknown {
+    if (this.#headersValidated) {
+      return this.#headersValue;
+    }
     if (this.#headers === undefined) {
       this.#headers = buildHeaders(this.#request.rawHeaders);
     }
     return this.#headers;
   }
 
-  get cookies(): RawCookies {
+  get cookies(): unknown {
+    if (this.#cookiesValidated) {
+      return this.#cookiesValue;
+    }
     if (this.#cookies === undefined) {
       this.#cookies = buildCookies(this.#request);
     }
@@ -2324,9 +2394,11 @@ export class RouteGroup {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     this.#registerRoute("GET", path, target);
     return this;
@@ -2336,9 +2408,11 @@ export class RouteGroup {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     this.#registerRoute("POST", path, target);
     return this;
@@ -2348,9 +2422,11 @@ export class RouteGroup {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     this.#registerRoute("PUT", path, target);
     return this;
@@ -2360,9 +2436,11 @@ export class RouteGroup {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     this.#registerRoute("PATCH", path, target);
     return this;
@@ -2372,9 +2450,11 @@ export class RouteGroup {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     this.#registerRoute("DELETE", path, target);
     return this;
@@ -2384,9 +2464,11 @@ export class RouteGroup {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     this.#registerRoute("HEAD", path, target);
     return this;
@@ -2396,9 +2478,11 @@ export class RouteGroup {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     this.#registerRoute("OPTIONS", path, target);
     return this;
@@ -2408,10 +2492,12 @@ export class RouteGroup {
     ParamsSchema extends StandardSchemaV1 | undefined = undefined,
     QuerySchema extends StandardSchemaV1 | undefined = undefined,
     BodySchema extends StandardSchemaV1 | undefined = undefined,
+    HeadersSchema extends StandardSchemaV1 | undefined = undefined,
+    CookiesSchema extends StandardSchemaV1 | undefined = undefined,
   >(
     method: string,
     path: string,
-    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema> | Handler,
+    target: RouteOptions<ParamsSchema, QuerySchema, BodySchema, HeadersSchema, CookiesSchema> | Handler,
   ): this {
     if (typeof method !== "string" || !METHOD_TOKEN.test(method)) {
       throw new TypeError(`invalid HTTP method ${JSON.stringify(method)}`);
