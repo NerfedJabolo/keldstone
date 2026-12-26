@@ -1270,7 +1270,9 @@ leaves the previous certificate active. New TCP/TLS, HTTP/2, and HTTP/3
 connections pick up the current set, while established connections keep the
 certificate selected at handshake time. `remove_sni` removes a mapping. TLS
 1.0/1.1, 0-RTT, and OCSP convenience configuration remain outside the
-convenience API; use `TlsConfig::from_rustls` for other policy.
+convenience API; use `TlsConfig::from_rustls` for other policy. The separate
+experimental [`rustify-acme`](integrations.md#acme-certificates) crate can
+provision HTTP-01 certificates into a `CertificateReloader`.
 
 ### HTTP/2 transport
 

@@ -197,6 +197,7 @@ HTTP trailers across HTTP/1.1, HTTP/2, and HTTP/3. See
 | `crates/rustify-derive` | Input contract decode and schema metadata derive |
 | `crates/rustify-node` | Experimental N-API bridge from the M5 Node adapter spike |
 | `crates/rustify-redis` | Official opt-in Redis stores for sessions, rate limits, idempotency, and response caching |
+| `crates/rustify-acme` | Optional experimental HTTP-01 ACME provisioning for the native TLS reloader |
 | `crates/rustify-auth-jwt` | JWT/JWKS verification and authentication middleware |
 | `crates/rustify-auth-password` | Argon2id password hashing |
 | `crates/rustify-authz-casbin` | Optional Apache Casbin authorization adapter |

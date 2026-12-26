@@ -95,6 +95,58 @@ The CLI `full` starter combines this wrapper with Askama and one migration:
 rustify new my-app --template full
 ```
 
+## ACME certificates
+
+The optional `rustify-acme` crate is an experimental HTTP-01 ACME companion.
+It uses the maintained `instant-acme` client, integrates with the native
+`CertificateReloader` from `rustify`/`rustify-http`, and does not add ACME to
+the core or default dependency graph:
+
+```toml
+rustify-acme = "1.0.0"
+```
+
+```rust
+use rustify::{App, CertificateReloader, TlsConfig, TransportConfig};
+use rustify_acme::{Acme, AcmeConfig, HTTP01_ROUTE, LetsEncrypt};
+
+let reloader = CertificateReloader::new();
+let acme = Acme::new(
+    AcmeConfig::new(LetsEncrypt::Staging.url(), ["example.com"])
+        .email("ops@example.com")
+        .terms_of_service_agreed(true),
+    reloader.clone(),
+);
+
+let mut app = App::new(());
+app.get(HTTP01_ROUTE)
+    .handle_raw(acme.challenge_handler())?;
+
+// Run this app on port 80 for HTTP-01 validation, then run `acme.provision()`
+// from a startup task or external scheduler. The returned certificate and
+// private key are also installed in `reloader` as its default certificate.
+let certificate = acme.provision().await?;
+
+// Persist `certificate.certificate_pem`, `certificate.private_key_pem`, and
+// `certificate.account_credentials_json`; for a later order, pass the
+// credentials back with `AcmeConfig::account_credentials_json`.
+let transport = TransportConfig::new().tls(TlsConfig::from_reloader(reloader)?);
+```
+
+`Acme::provision` creates an account when no credentials are supplied, creates
+the order, publishes HTTP-01 key authorizations, marks challenges ready, polls
+the order, finalizes it, downloads the certificate, and atomically swaps the
+default certificate in the reloader. Challenge entries are removed on success
+and failure. Terms must be accepted explicitly; wildcard domains are rejected
+because HTTP-01 cannot validate them.
+
+Only HTTP-01 is implemented. TLS-ALPN-01, DNS-01, automatic renewal scheduling,
+account storage, and running the port-80 listener are application or deployment
+responsibilities. Use the staging directory for testing and review the ACME
+provider's rate limits and terms before production use. The shared reloader
+updates new TLS connections, including HTTP/2 and HTTP/3; established
+connections keep their handshake certificate.
+
 ## Templates
 
 ```toml

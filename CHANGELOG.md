@@ -29,6 +29,10 @@
 - `CertificateReloader` with exact/wildcard/default SNI resolution, atomic
   certificate reload from PEM bytes or files, failed-reload preservation, and
   `TlsConfig::from_reloader` for new HTTP/1.1, HTTP/2, and HTTP/3 connections.
+- Optional experimental `rustify-acme` crate for HTTP-01 certificate
+  provisioning through `instant-acme`: account/order handling, shared challenge
+  handler, `CertificateReloader` installation, explicit terms/contact config,
+  and redacted certificate debug output.
 - Optional session-backed `flash` middleware and `FlashMessages` extension:
   one-shot incoming/outgoing strings, bounded counts and byte lengths, reserved
   `__rustify_flash` session key, and clear ordering requirements with

@@ -141,6 +141,9 @@ follow-up is covered by
   included. The idempotency middleware uses buffered responses and supports
   memory or Redis stores; streaming responses and oversized responses are
   rejected rather than silently replayed.
+- `rustify-acme` is an optional experimental HTTP-01 provisioner. It uses
+  `instant-acme` and a `CertificateReloader`, but does not automate renewal
+  scheduling, account storage, port-80 serving, TLS-ALPN-01, or DNS-01.
 - Flash messages (`flash`) are session-backed strings with per-direction count
   and byte bounds; they require `Sessions` outside `Flash`, and there are no
   message categories or cross-tab delivery guarantees.

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "benchmarks",
     "crates/rustify",
+    "crates/rustify-acme",
     "crates/rustify-auth-jwt",
     "crates/rustify-authz-casbin",
     "crates/rustify-auth-password",

@@ -96,6 +96,8 @@ jobs:
             --test sessions_rotation --test sse_replay --test idempotency \
             --test authorization --test openapi_security --test websocket_deflate \
             --test alt_svc --test trailers --test trailers_http2 --test fallback_status --test multipart_files --test private_cookies --test websocket_http2 --test negotiation --test static_files_extras --test request_limits --test flash
+          cargo test -p rustify-acme
+          cargo clippy -p rustify-acme --all-targets -- -D warnings
           cargo test -p rustify-auth-jwt
           cargo test -p rustify-auth-jwt --features oidc
           cargo clippy -p rustify-auth-jwt --all-targets --features oidc -- -D warnings
