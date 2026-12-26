@@ -285,28 +285,28 @@ row lands in the first commit of that release.
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | HTTP/1.1 cleartext | Yes | — | Both |
-| Native-engine N-API transport | Partial (HTTP/1.1, native TLS with SNI/wildcard/mTLS/reload/OCSP, h2c, secure HTTP/2, streamed request handoff, bounded streamed response handoff, and HTTP/3 option through the shared TypeScript dispatcher; shared-host smoke recorded; cancellation/packaging/gates pending) | 0.5 | Native |
+| Native-engine N-API transport | Partial (HTTP/1.1, native TLS with SNI/wildcard/mTLS/reload/OCSP, h2c, secure HTTP/2, streamed request handoff, bounded streamed response handoff, and HTTP/3 option through the shared TypeScript dispatcher; shared-host smoke recorded; cancellation/packaging/gates pending; documented ADR 0036 exception) | 0.5 | Native |
 | HTTPS with Node TLS options | Yes | 0.5 (native mapping) | Both / Native |
 | HTTP/2 secure and prior-knowledge h2c | Yes | — | Both |
 | HTTP/1.1 `Upgrade: h2c` | No in Rustify | N/A | N/A |
-| HTTP/3 over QUIC | Partial (native listener option wired; Node HTTP/3 client/e2e coverage pending) | 1.0 | Native |
+| HTTP/3 over QUIC | Partial (native listener option wired; Node HTTP/3 client/e2e coverage pending; documented ADR 0036 exception) | 1.0 | Native |
 | WebTransport and HTTP/3 extended CONNECT | No in Rustify | N/A | N/A |
 | HTTP/1.1 WebSockets | Yes (dedicated routes with upgrade middleware, session/cookie/auth context, and handshake headers) | 0.3 | Both |
 | WebSocket `permessage-deflate` | Yes | 0.3 | Both |
-| HTTP/2 extended-CONNECT WebSockets | Yes in Node-native (RFC 8441 CONNECT on h2c and secure HTTP/2 (h2c e2e covered) with shared middleware/session/auth context); native preview remains a documented ADR 0036 exception | 0.5 | Both |
+| HTTP/2 extended-CONNECT WebSockets | Yes in Node-native (RFC 8441 CONNECT on h2c and secure HTTP/2, with h2c e2e coverage and shared middleware/session/auth context); native preview remains a documented ADR 0036 exception | 0.5 | Both |
 | HTTP/2 WebSocket compression | Yes in Node-native (permessage-deflate negotiation and compressed frames); native preview remains a documented ADR 0036 exception | 0.5 | Both |
 | Request/response streaming and backpressure | Yes (raw and multipart request streams plus backpressured buffered/compressed response streams; typed bodies buffer like Rust) | 0.3 | Both |
-| Request/response trailers | Partial (native HTTP/1.1 and HTTP/2 buffered/streamed coverage; HTTP/3 e2e pending) | 0.5 | Native |
-| Engine header limits, parser behavior, and timeout phases | No | 1.0 | Native |
-| h2spec and engine protocol requirements parity | No | 1.0 | Native |
-| HTTP/3 0-RTT for safe methods and Alt-Svc | Partial (native early-data option wired; Node e2e pending) | 1.0 | Native |
+| Request/response trailers | Partial (native HTTP/1.1 and HTTP/2 buffered/streamed coverage; HTTP/3 e2e pending; documented ADR 0036 exception) | 0.5 | Native |
+| Engine header limits, parser behavior, and timeout phases | No (documented ADR 0036 native preview exception) | 1.0 | Native |
+| h2spec and engine protocol requirements parity | No (documented ADR 0036 native preview exception) | 1.0 | Native |
+| HTTP/3 0-RTT for safe methods and Alt-Svc | Partial (native early-data option wired; Node e2e pending; documented ADR 0036 exception) | 1.0 | Native |
 | TLS SNI and wildcard convenience | Yes (native addon SNI entries and Node-native `createSniCallback` helper; tested) | 0.5 | Both |
 | Certificate reload | Yes (native addon default/SNI reload APIs and Node-native `setSecureContext`; tested) | 0.5 | Both |
 | mTLS | Yes (native addon client-CA and Node-native `ca`/`requestCert` options; tested) | 0.5 | Both |
 | OCSP response attachment | Yes (native addon DER/reload APIs and Node-native `ocspResponse`; stapling verified with `openssl s_client -status`) | 0.5 | Both |
 | ACME certificate provisioning | Yes (HTTP-01 provisioner with JWS/CSR, account credential reuse, challenge route, order polling, install callback; mock-CA e2e and CSR verification) | 0.5 | Both |
 | Graceful shutdown | Yes | — | Both |
-| Node TLS/HTTP limits and timeout-phase parity | Partial | 1.0 | Native |
+| Node TLS/HTTP limits and timeout-phase parity | Partial (documented ADR 0036 native preview exception) | 1.0 | Native |
 
 ### 5.6 Contracts, code generation, and tests
 
@@ -327,11 +327,11 @@ row lands in the first commit of that release.
 
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
-| Dedicated-host JSON throughput/p99 parity | Partial (shared-host result only) | 1.0 | Both |
-| Dedicated-host TLS and HTTP/2 parity | No | 1.0 | Both |
-| Dedicated-host HTTP/3 parity | No | 1.0 | Native |
+| Dedicated-host JSON throughput/p99 parity | Partial (shared-host result only; dedicated-host gate pending) | 1.0 | Both |
+| Dedicated-host TLS and HTTP/2 parity | Partial (pinned shared-host diagnostic recorded; adapter trails Fastify; dedicated-host gate pending) | 1.0 | Both |
+| Dedicated-host HTTP/3 parity | No (documented ADR 0036 native preview exception) | 1.0 | Native |
 | Pure-TypeScript install without native binary | Yes | — | Both |
-| Optional prebuilt native-engine package | Partial (loader, release build, prepack scaffold, and platform-package resolution; signed per-platform prebuild matrix pending) | 0.5 | Native |
+| Optional prebuilt native-engine package | Partial (loader, release build, prepack scaffold, and platform-package resolution; signed per-platform prebuild matrix pending; documented ADR 0036 exception) | 0.5 | Native |
 | Node 22+ as 1.0 baseline | Yes (packages declare Node 22+) | 1.0 | Both |
 | CI on all supported Node versions | Yes (Node 22 and 24) | 1.0 | Both |
 

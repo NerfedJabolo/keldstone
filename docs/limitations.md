@@ -260,8 +260,10 @@ define the architecture and release gates. The items below are current
   response attachment with verified stapling, and certificate reload; the Node
   adapter provides an HTTP-01 `AcmeProvisioner` with an install callback for
   both Node-native and native TLS contexts.
-- TLS/HTTP2 performance gates are pre-registered, but no dedicated-host result
-  or parity claim has been recorded.
+- TLS/HTTP2 performance gates are pre-registered. A pinned shared-host
+  diagnostic is recorded at
+  [2026-12-26-node-tls-http2-shared-host-diagnostic.md](../benchmarks/results/2026-12-26-node-tls-http2-shared-host-diagnostic.md);
+  no dedicated-host result or parity claim has been recorded.
 - The Node adapter does not expose an HTTP/3/QUIC transport.
 
 ## Generated TypeScript client
