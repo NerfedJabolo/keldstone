@@ -12,7 +12,7 @@ use std::pin::Pin;
 use http::StatusCode;
 use http::header::{self, HeaderValue};
 use rustify_core::{
-    InputConstraint, InputPart, InputSecurity, InputSecurityScheme, JsonSchemaDocument,
+    BodyFormat, InputConstraint, InputPart, InputSecurity, InputSecurityScheme, JsonSchemaDocument,
 };
 use serde_json::{Map, Value, json};
 
@@ -474,8 +474,46 @@ pub(crate) fn build_openapi(
             operation.insert("parameters".to_owned(), Value::Array(parameters));
         }
 
-        if let Some(body) = &route.input.body {
-            let schema = registry.schema(&body.schema, &format!("{}_body", route.operation_id));
+        if !route.input.files.is_empty() && route.body_format != BodyFormat::Multipart {
+            return Err(OpenApiError::new(format!(
+                "{} {}: multipart file fields require a multipart body",
+                route.method, route.path
+            )));
+        }
+        if route.input.body.is_some() || !route.input.files.is_empty() {
+            let text_schema =
+                route.input.body.as_ref().map(|body| {
+                    registry.schema(&body.schema, &format!("{}_body", route.operation_id))
+                });
+            let file_schema = if route.input.files.is_empty() {
+                None
+            } else {
+                let mut properties = Map::new();
+                let mut required = Vec::new();
+                for file in &route.input.files {
+                    let scalar = json!({"type": "string", "format": "binary"});
+                    let schema = if file.repeated {
+                        json!({"type": "array", "items": scalar})
+                    } else {
+                        scalar
+                    };
+                    properties.insert(file.name.clone(), schema);
+                    if !file.optional {
+                        required.push(Value::String(file.name.clone()));
+                    }
+                }
+                Some(json!({
+                    "type": "object",
+                    "properties": properties,
+                    "required": required
+                }))
+            };
+            let schema = match (text_schema, file_schema) {
+                (Some(text), Some(files)) => json!({"allOf": [text, files]}),
+                (Some(text), None) => text,
+                (None, Some(files)) => files,
+                (None, None) => unreachable!("body or file fields are present"),
+            };
             let mut content = Map::new();
             content.insert(
                 route.body_format.media_type().to_owned(),

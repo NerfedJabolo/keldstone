@@ -302,3 +302,50 @@ function toVersion2() {
 }
 
 export const complexManifestV2 = toVersion2();
+
+export const fileManifestV3 = {
+  version: 3,
+  routes: [
+    {
+      method: "POST",
+      path: "/upload",
+      operationId: "uploadFile",
+      summary: null,
+      description: null,
+      tags: [],
+      input: {
+        path: [],
+        query: [],
+        headers: [],
+        cookies: [],
+        body: {
+          name: "metadata",
+          format: "multipart",
+          schema: {
+            kind: "object",
+            fields: [
+              { name: "name", optional: false, schema: { kind: "string" } },
+            ],
+          },
+        },
+        files: [
+          {
+            name: "attachments",
+            optional: true,
+            repeated: true,
+            schema: { kind: "file" },
+            constraints: [],
+          },
+          {
+            name: "avatar",
+            optional: false,
+            repeated: false,
+            schema: { kind: "file" },
+            constraints: [],
+          },
+        ],
+      },
+      response: { status: 204, body: null },
+    },
+  ],
+};

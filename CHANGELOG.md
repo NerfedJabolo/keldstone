@@ -7,6 +7,14 @@
 - `App::with_status_handler` and `StatusContext` for replacing final responses
   by status before response shaping and observability; panic-safe and
   non-recursive, covering handler panics and timeouts.
+- Typed multipart file fields through `#[input(file)]` for `Upload`,
+  `Option<Upload>`, `Vec<Upload>`, and `Option<Vec<Upload>>`, with bounded
+  spooling, duplicate/missing handling, clone-safe temporary-file cleanup, and
+  `App::with_multipart_limits`.
+- Manifest v3 with a `file` schema kind and per-route `files` metadata; v1/v2
+  export rejects file-bearing routes. OpenAPI merges file fields as binary
+  request properties, and TypeScript v3 clients accept `Blob` values and
+  serialize multipart `FormData`.
 
 # Changelog
 

@@ -20,6 +20,8 @@ use rustify_http::{
 };
 use tracing::Instrument;
 
+#[cfg(feature = "form")]
+use crate::MultipartLimits;
 use crate::cancellation::{CancellationToken, cancel_streaming_response_on_drop};
 #[cfg(feature = "request-decompression")]
 use crate::decompression::RequestDecompressionConfig;
@@ -28,8 +30,8 @@ use crate::fallback::{AllowedMethods, FallbackEndpoint, StatusContext, StatusHan
 use crate::fields::RequestFieldSource;
 use crate::layer::{Middleware, NextHttp, RequestContext, RouteInfo};
 use crate::manifest::{
-    ContractManifest, ContractManifestV2, ManifestError, RouteContract, auto_operation_id,
-    build_manifest, build_manifest_v2, validate_operation_id,
+    ContractManifest, ContractManifestV2, ContractManifestV3, ManifestError, RouteContract,
+    auto_operation_id, build_manifest, build_manifest_v2, build_manifest_v3, validate_operation_id,
 };
 #[cfg(feature = "metrics")]
 use crate::metrics::Metrics;
@@ -134,6 +136,8 @@ struct TypedEndpoint<C, S, H> {
     template: String,
     name: Option<String>,
     include_raw: bool,
+    #[cfg(feature = "form")]
+    typed_multipart_limits: crate::MultipartLimits,
 }
 
 impl<C, S, H> Endpoint for TypedEndpoint<C, S, H>
@@ -233,21 +237,57 @@ where
             }
         };
 
-        let form_fields = if C::HAS_BODY && body_format == BodyFormat::Multipart {
-            let content_type = request
-                .headers()
-                .get("content-type")
-                .and_then(|value| std::str::from_utf8(value).ok())
-                .unwrap_or_default();
-            match crate::form::parse_multipart_fields(content_type, request.body()).await {
-                Ok(fields) => Some(fields),
-                Err(error) => return error.into_response(),
-            }
-        } else {
-            None
-        };
+        #[cfg(feature = "form")]
+        let typed_multipart =
+            if C::HAS_BODY && body_format == BodyFormat::Multipart && !C::FILE_FIELDS.is_empty() {
+                let content_type = request
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| std::str::from_utf8(value).ok())
+                    .unwrap_or_default();
+                match crate::multipart::parse_multipart_input(
+                    content_type,
+                    request.body(),
+                    self.typed_multipart_limits.clone(),
+                )
+                .await
+                {
+                    Ok(parsed) => Some(parsed),
+                    Err(error) => return error.into_response(),
+                }
+            } else {
+                None
+            };
+
+        let form_fields =
+            if C::HAS_BODY && body_format == BodyFormat::Multipart && C::FILE_FIELDS.is_empty() {
+                let content_type = request
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| std::str::from_utf8(value).ok())
+                    .unwrap_or_default();
+                match crate::form::parse_multipart_fields(content_type, request.body()).await {
+                    Ok(fields) => Some(fields),
+                    Err(error) => return error.into_response(),
+                }
+            } else {
+                None
+            };
 
         let raw = RawInput::new(&path_params, &query, request.body());
+        #[cfg(feature = "form")]
+        let raw = if let Some(parsed) = &typed_multipart {
+            raw.with_form_fields(&parsed.fields)
+                .with_uploads(&parsed.uploads)
+        } else {
+            raw
+        };
+        #[cfg(feature = "form")]
+        let raw = match form_fields.as_ref() {
+            Some(fields) => raw.with_form_fields(fields),
+            None => raw,
+        };
+        #[cfg(not(feature = "form"))]
         let raw = match form_fields.as_ref() {
             Some(fields) => raw.with_form_fields(fields),
             None => raw,
@@ -427,6 +467,8 @@ pub struct App<S> {
     #[cfg(feature = "metrics")]
     metrics: Option<Metrics>,
     error_hook: Option<ErrorHook>,
+    #[cfg(feature = "form")]
+    typed_multipart_limits: MultipartLimits,
     fallback: Option<Arc<dyn FallbackEndpoint<S>>>,
     method_not_allowed: Option<Arc<dyn FallbackEndpoint<S>>>,
     status_handlers: BTreeMap<StatusCode, Arc<dyn StatusHandler<S>>>,
@@ -453,6 +495,8 @@ impl<S> App<S> {
             #[cfg(feature = "metrics")]
             metrics: None,
             error_hook: None,
+            #[cfg(feature = "form")]
+            typed_multipart_limits: MultipartLimits::default(),
             fallback: None,
             method_not_allowed: None,
             status_handlers: BTreeMap::new(),
@@ -540,6 +584,17 @@ impl<S> App<S> {
         F: Fn(&ErrorContext) + Send + Sync + 'static,
     {
         self.error_hook = Some(Arc::new(hook));
+        self
+    }
+
+    /// Configure limits for typed multipart form decoding.
+    ///
+    /// The default matches [`MultipartLimits::default`]. This affects typed
+    /// multipart inputs, including file fields; the raw `MultipartForm` API
+    /// continues to take its own limits.
+    #[cfg(feature = "form")]
+    pub fn with_multipart_limits(mut self, limits: MultipartLimits) -> Self {
+        self.typed_multipart_limits = limits;
         self
     }
 
@@ -663,6 +718,18 @@ impl<S> App<S> {
     /// Export the richer version-2 manifest as deterministic pretty JSON.
     pub fn contract_manifest_v2_json(&self) -> Result<String, ManifestError> {
         self.contract_manifest_v2()?
+            .to_json_pretty()
+            .map_err(|error| ManifestError::new(format!("failed to serialize manifest: {error}")))
+    }
+
+    /// Export the version-3 contract manifest, including multipart file fields.
+    pub fn contract_manifest_v3(&self) -> Result<ContractManifestV3, ManifestError> {
+        build_manifest_v3(&self.contracts)
+    }
+
+    /// Export the version-3 manifest as deterministic pretty JSON.
+    pub fn contract_manifest_v3_json(&self) -> Result<String, ManifestError> {
+        self.contract_manifest_v3()?
             .to_json_pretty()
             .map_err(|error| ManifestError::new(format!("failed to serialize manifest: {error}")))
     }
@@ -1550,6 +1617,8 @@ where
             template: path.clone(),
             name: name.clone(),
             include_raw,
+            #[cfg(feature = "form")]
+            typed_multipart_limits: app.typed_multipart_limits.clone(),
         });
 
         app.router

@@ -143,6 +143,8 @@ pub use decompression::RequestDecompressionConfig;
 pub use error::{ErrorContext, ErrorHook};
 pub use extensions::Extensions;
 pub use fallback::{AllowedMethods, StatusContext};
+#[cfg(feature = "form")]
+pub use form::FromFileInput;
 pub use guard::{Guard, GuardFuture, GuardResult};
 pub use handler::Handler;
 #[cfg(feature = "health")]
@@ -155,10 +157,10 @@ pub use idempotency::{
 };
 pub use layer::{Layer, Middleware, Next, NextHttp, RequestContext, ResponseFuture, RouteInfo};
 pub use manifest::{
-    ContractManifest, ContractManifestV2, MANIFEST_VERSION, MANIFEST_VERSION_V2, ManifestBody,
-    ManifestBodyV2, ManifestConstraint, ManifestError, ManifestField, ManifestFieldV2,
-    ManifestInput, ManifestInputV2, ManifestResponse, ManifestRoute, ManifestRouteV2, Schema,
-    SchemaField,
+    ContractManifest, ContractManifestV2, ContractManifestV3, MANIFEST_VERSION,
+    MANIFEST_VERSION_V2, MANIFEST_VERSION_V3, ManifestBody, ManifestBodyV2, ManifestConstraint,
+    ManifestError, ManifestField, ManifestFieldV2, ManifestInput, ManifestInputV2, ManifestInputV3,
+    ManifestResponse, ManifestRoute, ManifestRouteV2, ManifestRouteV3, Schema, SchemaField,
 };
 #[cfg(feature = "metrics")]
 pub use metrics::Metrics;
@@ -184,10 +186,10 @@ pub use raw::{RawCtx, RawHandler, RawRequest};
 pub use response::{Bytes, Created, Html, IntoResponse, Json, NoContent, Redirect, Text};
 pub use rustify_core::{
     BodyFormat, FromInput, Input, InputBody, InputBound, InputConstraint, InputContract,
-    InputError, InputField, InputFieldConstraints, InputPart, InputSecurity, InputSecurityScheme,
-    JsonSchemaDocument, LengthConstraint, NumericConstraint, PathParams, PatternError,
-    ProblemDetails, QueryParams, RawInput, RequestFields, ResponseContract, RouteConflict, Scalar,
-    ValidationErrors, ValidationIssue, ValueInConstraint,
+    InputError, InputField, InputFieldConstraints, InputFile, InputPart, InputSecurity,
+    InputSecurityScheme, JsonSchemaDocument, LengthConstraint, NumericConstraint, PathParams,
+    PatternError, ProblemDetails, QueryParams, RawInput, RequestFields, ResponseContract,
+    RouteConflict, Scalar, ValidationErrors, ValidationIssue, ValueInConstraint,
 };
 pub use rustify_derive::Input;
 #[cfg(feature = "http2")]
@@ -225,6 +227,8 @@ pub use websocket::{
 
 /// Commonly used Rustify types for route modules and applications.
 pub mod prelude {
+    #[cfg(feature = "form")]
+    pub use crate::FromFileInput;
     #[cfg(feature = "metrics")]
     pub use crate::Metrics;
     #[cfg(feature = "static-files")]

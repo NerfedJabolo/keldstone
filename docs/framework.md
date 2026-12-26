@@ -224,6 +224,33 @@ returns 415. Body errors use pointers below `#/body`, for example
 With `#[input(body, validate)]` under the `validation` feature, `garde`
 validation runs after deserialization and reports `invalid` issues at JSON
 pointers below `#/body`.
+
+Typed multipart forms can combine a serde-decoded text body with file fields:
+
+```rust
+use rustify::{Ctx, Input, Upload};
+
+#[derive(Input)]
+struct UploadInput {
+    #[input(body, format = "multipart")]
+    metadata: Metadata,
+    #[input(file)]
+    avatar: Upload,
+    #[input(file = "attachments")]
+    attachments: Vec<Upload>,
+}
+```
+
+File fields are top-level input fields; the body field remains the serde
+object for text fields. A file-only input may omit the body field. The typed
+form parser uses bounded `MultipartLimits` and spools large files to temporary
+files; configure it with `App::with_multipart_limits`. Singular fields reject
+duplicate file parts, absent optional/vector fields are accepted, unknown file
+parts are ignored after limit enforcement, and `Upload` clones keep spooled
+files alive until the last handle is dropped. Nested file fields inside a serde
+body struct are not supported. Manifest v3 exports file fields, OpenAPI maps
+them to binary string properties, and generated v3 clients accept `Blob`
+values in multipart bodies.
 Validation issues from all contract fields are collected in declaration order;
 scalar path/query/header/cookie fields contribute at most one issue each, while
 nested body validation may contribute several. A malformed path/query encoding
@@ -771,8 +798,10 @@ The additive contract manifest v2 is available through
 `App::contract_manifest_v2()` / `contract_manifest_v2_json()`. Version 2 adds
 header/cookie fields, field constraints, and route summary/description/tags.
 `App::contract_manifest()` remains manifest version 1 for compatibility.
-`rustify-client`/`rustify-client-gen` consume both versions, and current
-starters export v2 by default.
+`rustify-client`/`rustify-client-gen` consume versions 1, 2, and 3, and current
+starters export v2 by default. `App::contract_manifest_v3()` adds multipart file
+field metadata; version 2 export rejects file-bearing routes rather than
+dropping them.
 
 ## Observability and health
 

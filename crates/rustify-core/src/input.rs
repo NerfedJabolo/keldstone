@@ -2,12 +2,13 @@
 //! fields, JSON body decoding, and the contract trait implemented by the
 //! `Input` derive.
 
+use std::any::Any;
 use std::fmt::{self, Write as _};
 
 use serde::de::DeserializeOwned;
 use serde_path_to_error::Segment as ErrorSegment;
 
-use crate::contract::{BodyFormat, InputContract, InputField};
+use crate::contract::{BodyFormat, InputContract, InputField, InputFile};
 use crate::problem::{ValidationErrors, ValidationIssue};
 
 /// A typed route input contract.
@@ -26,7 +27,9 @@ pub trait Input: Sized + Send + 'static {
     const HEADER_FIELDS: &'static [&'static str] = &[];
     /// Names of fields sourced from request cookies.
     const COOKIE_FIELDS: &'static [&'static str] = &[];
-    /// Whether this contract has a body field.
+    /// Names of multipart file fields.
+    const FILE_FIELDS: &'static [&'static str] = &[];
+    /// Whether this contract has a body or multipart file field.
     const HAS_BODY: bool;
 
     /// Request-body format for this contract.
@@ -53,6 +56,11 @@ pub trait Input: Sized + Send + 'static {
 
     /// Schema metadata for cookie fields.
     fn cookie_contract() -> Vec<InputField> {
+        Vec::new()
+    }
+
+    /// Schema metadata for multipart file fields.
+    fn file_contract() -> Vec<InputFile> {
         Vec::new()
     }
 
@@ -485,6 +493,7 @@ pub struct RawInput<'a> {
     body: &'a [u8],
     fields: Option<&'a dyn RequestFields>,
     form_fields: Option<&'a [(String, String)]>,
+    uploads: Option<&'a dyn Any>,
 }
 
 impl fmt::Debug for RawInput<'_> {
@@ -508,6 +517,7 @@ impl<'a> RawInput<'a> {
             body,
             fields: None,
             form_fields: None,
+            uploads: None,
         }
     }
 
@@ -526,6 +536,21 @@ impl<'a> RawInput<'a> {
     /// Fields parsed by the framework for a multipart input.
     pub fn form_fields(&self) -> Option<&'a [(String, String)]> {
         self.form_fields
+    }
+
+    /// Attach framework-parsed uploads for file-bearing multipart inputs.
+    ///
+    /// The value is type-erased so the core crate does not depend on the
+    /// facade's upload representation. Derive-generated code accesses it only
+    /// through the facade's file decoder.
+    pub fn with_uploads(mut self, uploads: &'a dyn Any) -> Self {
+        self.uploads = Some(uploads);
+        self
+    }
+
+    /// Framework-parsed uploads attached to this input.
+    pub fn uploads(&self) -> Option<&'a dyn Any> {
+        self.uploads
     }
 
     /// Parse a path field by contract field name.

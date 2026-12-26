@@ -5,7 +5,7 @@ The client pipeline has three parts:
 1. Rust route contracts and schema-bearing response wrappers.
 2. A deterministic, versioned contract manifest exported without a socket.
 3. A generated TypeScript fetch client backed by the `rustify-client` runtime,
-   for manifest versions 1 and 2.
+   for manifest versions 1, 2, and 3.
 
 The server has no Node.js dependency. The generator runs in Node.js and consumes
 only the manifest.
@@ -87,11 +87,16 @@ its own contract.
 
 ## Manifest versions
 
-`App::contract_manifest()` returns manifest version 1 and
-`App::contract_manifest_v2()` returns version 2; JSON export is deterministic
-in both. Routes are sorted by path and method, input fields are sorted by name,
-and object properties are sorted by name. Route order does not depend on
-registration order.
+`App::contract_manifest()` returns manifest version 1,
+`App::contract_manifest_v2()` returns version 2, and
+`App::contract_manifest_v3()` returns version 3; JSON export is deterministic
+in all. Version 3 adds multipart file fields and is required for file-bearing
+routes; version 1 and 2 export reject those routes rather than dropping data.
+Routes are sorted by path and method, input fields are sorted by name, and
+object properties are sorted by name. Route order does not depend on
+registration order. Version 3 adds a top-level `files` field array with
+`kind: "file"` schemas; generated v3 clients type those fields as `Blob` (or
+`Array<Blob>` for repeated fields) and include them in multipart `FormData`.
 
 The top-level shape is:
 

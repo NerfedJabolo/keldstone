@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { complexManifest, complexManifestV2 } from "./fixtures.mjs";
+import { complexManifest, complexManifestV2, fileManifestV3 } from "./fixtures.mjs";
 import {
   ClientGenerationError,
   generateClient,
@@ -83,7 +83,7 @@ function routeById(manifest, operationId) {
 
 test("rejects unsupported or unsafe manifests instead of approximating them", () => {
   const wrongVersion = structuredClone(complexManifest);
-  wrongVersion.version = 3;
+  wrongVersion.version = 4;
   assertGenerationError(wrongVersion, /unsupported manifest version/);
 
   const missingHeaders = structuredClone(complexManifestV2);
@@ -111,7 +111,7 @@ test("rejects unsupported or unsafe manifests instead of approximating them", ()
     name: "draft",
     schema: { kind: "string" },
   };
-  assertGenerationError(getBody, /GET routes with a JSON body/);
+  assertGenerationError(getBody, /GET routes with a request body/);
 
   const headRoute = structuredClone(complexManifest);
   routeById(headRoute, "deleteUser").method = "HEAD";
@@ -150,6 +150,50 @@ test("manifest v2 emits docs, headers, cookies, and validation rules", () => {
   assert.match(code, /maxLength: 4/);
   assert.match(code, /allowedValues: \["a","b"\]/);
   assert.match(code, /format: "uuid"/);
+});
+
+test("manifest v3 emits file fields and multipart form bodies", () => {
+  const code = generateClient(fileManifestV3);
+  assert.match(code, /version 3\. Do not edit it by hand/);
+  assert.match(code, /export interface UploadFileInput/);
+  assert.match(code, /attachments\?: Array<Blob>;/);
+  assert.match(code, /avatar: Blob;/);
+  assert.match(code, /metadata: \{\n    name: string;\n  \};/);
+  assert.match(code, /body: \{ \.\.\.input\.metadata, attachments: input\.attachments, avatar: input\.avatar \},/);
+  assert.match(code, /bodyFormat: "multipart",/);
+});
+
+test("manifest v3 supports file-only bodies", () => {
+  const manifest = structuredClone(fileManifestV3);
+  manifest.routes = [
+    {
+      method: "POST",
+      path: "/file",
+      operationId: "uploadOnly",
+      input: {
+        path: [],
+        query: [],
+        headers: [],
+        cookies: [],
+        body: null,
+        files: [
+          {
+            name: "file",
+            optional: false,
+            repeated: false,
+            schema: { kind: "file" },
+            constraints: [],
+          },
+        ],
+      },
+      response: { status: 204, body: null },
+    },
+  ];
+  const code = generateClient(manifest);
+  assert.match(code, /export interface UploadOnlyInput/);
+  assert.match(code, /file: Blob;/);
+  assert.match(code, /body: \{ file: input\.file \},/);
+  assert.match(code, /bodyFormat: "multipart",/);
 });
 
 test("form body formats are emitted and validated", () => {

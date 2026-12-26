@@ -3,6 +3,7 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -101,8 +102,13 @@ impl MultipartField {
 }
 
 /// One file upload.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Upload {
+    inner: Arc<UploadInner>,
+}
+
+#[derive(Debug)]
+struct UploadInner {
     field: String,
     filename: Option<String>,
     content_type: Option<String>,
@@ -124,24 +130,40 @@ pub enum UploadData {
 }
 
 impl Upload {
+    pub(crate) fn from_inner(
+        field: String,
+        filename: Option<String>,
+        content_type: Option<String>,
+        data: UploadData,
+    ) -> Self {
+        Self {
+            inner: Arc::new(UploadInner {
+                field,
+                filename,
+                content_type,
+                data,
+            }),
+        }
+    }
+
     /// The form field name.
     pub fn field_name(&self) -> &str {
-        &self.field
+        &self.inner.field
     }
 
     /// The client-provided filename, when present.
     pub fn file_name(&self) -> Option<&str> {
-        self.filename.as_deref()
+        self.inner.filename.as_deref()
     }
 
     /// The part content type, when present.
     pub fn content_type(&self) -> Option<&str> {
-        self.content_type.as_deref()
+        self.inner.content_type.as_deref()
     }
 
     /// File length in bytes.
     pub fn len(&self) -> u64 {
-        match &self.data {
+        match &self.inner.data {
             UploadData::Memory(bytes) => bytes.len() as u64,
             UploadData::File { len, .. } => *len,
         }
@@ -154,12 +176,12 @@ impl Upload {
 
     /// The upload storage.
     pub fn data(&self) -> &UploadData {
-        &self.data
+        &self.inner.data
     }
 
     /// The temporary file path when the upload was spooled.
     pub fn path(&self) -> Option<&Path> {
-        match &self.data {
+        match &self.inner.data {
             UploadData::Memory(_) => None,
             UploadData::File { path, .. } => Some(path),
         }
@@ -167,7 +189,7 @@ impl Upload {
 
     /// Read the complete upload into memory.
     pub async fn read_all(&self) -> io::Result<Vec<u8>> {
-        match &self.data {
+        match &self.inner.data {
             UploadData::Memory(bytes) => Ok(bytes.clone()),
             UploadData::File { path, .. } => tokio::fs::read(path).await,
         }
@@ -178,14 +200,14 @@ impl Upload {
     /// In-memory uploads clone their bytes; spooled uploads stream from the
     /// temporary file until the upload is dropped.
     pub async fn open(&self) -> io::Result<Box<dyn tokio::io::AsyncRead + Unpin + Send + 'static>> {
-        match &self.data {
+        match &self.inner.data {
             UploadData::Memory(bytes) => Ok(Box::new(std::io::Cursor::new(bytes.clone()))),
             UploadData::File { path, .. } => Ok(Box::new(tokio::fs::File::open(path).await?)),
         }
     }
 }
 
-impl Drop for Upload {
+impl Drop for UploadInner {
     fn drop(&mut self) {
         if let UploadData::File { path, .. } = &self.data {
             let _ = std::fs::remove_file(path);
@@ -285,6 +307,28 @@ impl IntoResponse for MultipartError {
     }
 }
 
+pub(crate) struct TypedMultipart {
+    pub fields: Vec<(String, String)>,
+    pub uploads: Vec<Upload>,
+}
+
+pub(crate) async fn parse_multipart_input(
+    content_type: &str,
+    body: &[u8],
+    limits: MultipartLimits,
+) -> Result<TypedMultipart, MultipartError> {
+    let form = MultipartForm::from_content_type_and_body(content_type, body, limits).await?;
+    let mut fields = Vec::with_capacity(form.fields.len());
+    for field in form.fields {
+        let value = String::from_utf8(field.value).map_err(|_| MultipartError::Malformed)?;
+        fields.push((field.name, value));
+    }
+    Ok(TypedMultipart {
+        fields,
+        uploads: form.files,
+    })
+}
+
 impl MultipartForm {
     /// Find the first non-file field with `name`.
     pub fn field(&self, name: &str) -> Option<&MultipartField> {
@@ -307,6 +351,26 @@ impl MultipartForm {
     /// Find the first file upload with `name`.
     pub fn file(&self, name: &str) -> Option<&Upload> {
         self.files_named(name).next()
+    }
+
+    /// Parse a buffered multipart body from a content type and body bytes.
+    ///
+    /// This is the buffered counterpart used by typed multipart inputs. Files
+    /// are spooled according to the supplied limits and cleaned up when their
+    /// last [`Upload`] handle is dropped.
+    pub async fn from_content_type_and_body(
+        content_type: &str,
+        body: &[u8],
+        limits: MultipartLimits,
+    ) -> Result<Self, MultipartError> {
+        let boundary =
+            multer::parse_boundary(content_type).map_err(|_| MultipartError::InvalidContentType)?;
+        if body.is_empty() {
+            return Err(MultipartError::MissingBody);
+        }
+        let source: std::pin::Pin<Box<dyn Stream<Item = Result<Bytes, io::Error>> + Send>> =
+            Box::pin(stream::iter([Ok(Bytes::copy_from_slice(body))]));
+        Self::from_source(source, boundary, limits).await
     }
 
     /// Parse a multipart body from a raw request.
@@ -343,7 +407,14 @@ impl MultipartForm {
                 }
                 None => Box::pin(stream::iter([Ok(Bytes::copy_from_slice(&request.body))])),
             };
+        Self::from_source(source, boundary, limits).await
+    }
 
+    async fn from_source(
+        source: std::pin::Pin<Box<dyn Stream<Item = Result<Bytes, io::Error>> + Send>>,
+        boundary: String,
+        limits: MultipartLimits,
+    ) -> Result<Self, MultipartError> {
         let mut multipart = multer::Multipart::new(source, boundary);
         let mut form = Self {
             fields: Vec::new(),
@@ -371,7 +442,9 @@ impl MultipartForm {
             if let Some(filename) = filename {
                 let mut upload =
                     read_upload(field, filename, content_type, &limits, &mut total_bytes).await?;
-                upload.field = name;
+                Arc::get_mut(&mut upload.inner)
+                    .expect("fresh upload is uniquely owned")
+                    .field = name;
                 form.files.push(upload);
             } else {
                 let mut value = Vec::new();
@@ -455,12 +528,12 @@ async fn read_upload(
         UploadData::Memory(memory)
     };
 
-    Ok(Upload {
-        field: String::new(),
-        filename: Some(filename),
+    Ok(Upload::from_inner(
+        String::new(),
+        Some(filename),
         content_type,
         data,
-    })
+    ))
 }
 
 impl MultipartError {

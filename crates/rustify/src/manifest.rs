@@ -21,6 +21,8 @@ use crate::contract::{InputContractV2, InputFieldV2};
 pub const MANIFEST_VERSION: u32 = 1;
 /// Richer contract manifest format version.
 pub const MANIFEST_VERSION_V2: u32 = 2;
+/// Manifest format version with multipart file fields.
+pub const MANIFEST_VERSION_V3: u32 = 3;
 
 /// The client contract manifest for an application.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -59,6 +61,63 @@ impl ContractManifestV2 {
         json.push('\n');
         Ok(json)
     }
+}
+
+/// Manifest v3, adding multipart file fields to v2 input metadata.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContractManifestV3 {
+    /// Manifest format version.
+    pub version: u32,
+    /// Contract routes sorted by path and method.
+    pub routes: Vec<ManifestRouteV3>,
+}
+
+impl ContractManifestV3 {
+    /// Serialize the manifest as deterministic, pretty-printed JSON.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        let mut json = serde_json::to_string_pretty(self)?;
+        json.push('\n');
+        Ok(json)
+    }
+}
+
+/// One schema-bearing contract route in manifest v3.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestRouteV3 {
+    /// Uppercase HTTP method.
+    pub method: String,
+    /// Route pattern.
+    pub path: String,
+    /// Stable client method name.
+    pub operation_id: String,
+    /// Optional short summary.
+    pub summary: Option<String>,
+    /// Optional longer description.
+    pub description: Option<String>,
+    /// Operation tags.
+    pub tags: Vec<String>,
+    /// Typed input metadata.
+    pub input: ManifestInputV3,
+    /// Declared success response metadata.
+    pub response: ManifestResponse,
+}
+
+/// Manifest v3 input metadata.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ManifestInputV3 {
+    /// Required path fields, sorted by name.
+    pub path: Vec<ManifestFieldV2>,
+    /// Query fields, sorted by name.
+    pub query: Vec<ManifestFieldV2>,
+    /// Header fields, sorted by name.
+    pub headers: Vec<ManifestFieldV2>,
+    /// Cookie fields, sorted by name.
+    pub cookies: Vec<ManifestFieldV2>,
+    /// The text body field, when the contract has one.
+    pub body: Option<ManifestBodyV2>,
+    /// Multipart file fields, sorted by name.
+    pub files: Vec<ManifestFieldV2>,
 }
 
 /// One schema-bearing contract route in manifest v2.
@@ -238,6 +297,8 @@ pub enum Schema {
     Number,
     /// A JSON boolean.
     Boolean,
+    /// A multipart upload value.
+    File,
     /// JSON null.
     Null,
     /// A string enum.
@@ -419,6 +480,16 @@ fn capitalize(word: &str) -> String {
     }
 }
 
+fn ensure_no_file_fields(route: &RouteContract) -> Result<(), ManifestError> {
+    if route.input.files.is_empty() {
+        return Ok(());
+    }
+    Err(route_error(
+        route,
+        "multipart file fields require manifest version 3",
+    ))
+}
+
 /// Build the manifest for the supplied contract routes.
 pub(crate) fn build_manifest(
     contracts: &[RouteContract],
@@ -438,6 +509,7 @@ pub(crate) fn build_manifest(
 
     for route in ordered {
         validate_manifest_route(route, &mut operation_ids)?;
+        ensure_no_file_fields(route)?;
 
         routes.push(ManifestRoute {
             method: route.method.as_str().to_owned(),
@@ -471,6 +543,7 @@ pub(crate) fn build_manifest_v2(
     let mut routes = Vec::with_capacity(ordered.len());
     for route in ordered {
         validate_manifest_route(route, &mut operation_ids)?;
+        ensure_no_file_fields(route)?;
         let base_input = build_input(route)?;
         let path = base_input
             .path
@@ -524,6 +597,132 @@ pub(crate) fn build_manifest_v2(
     })
 }
 
+pub(crate) fn build_manifest_v3(
+    contracts: &[RouteContract],
+) -> Result<ContractManifestV3, ManifestError> {
+    let mut ordered: Vec<&RouteContract> = contracts
+        .iter()
+        .filter(|route| route.method != Method::HEAD && route.method != Method::OPTIONS)
+        .collect();
+    ordered.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.method.as_str().cmp(right.method.as_str()))
+    });
+
+    let mut operation_ids = BTreeSet::new();
+    let mut routes = Vec::with_capacity(ordered.len());
+    for route in ordered {
+        validate_manifest_route(route, &mut operation_ids)?;
+        if !route.input.files.is_empty() && route.body_format != BodyFormat::Multipart {
+            return Err(route_error(
+                route,
+                "multipart file fields require a multipart body",
+            ));
+        }
+        let base_input = build_input(route)?;
+        let path = base_input
+            .path
+            .into_iter()
+            .map(|field| {
+                let constraints = constraints_for(&route.input_v2.path, &field.name);
+                field_v2(route, field, constraints)
+            })
+            .collect::<Result<Vec<_>, ManifestError>>()?;
+        let query = base_input
+            .query
+            .into_iter()
+            .map(|field| {
+                let constraints = constraints_for(&route.input_v2.query, &field.name);
+                field_v2(route, field, constraints)
+            })
+            .collect::<Result<Vec<_>, ManifestError>>()?;
+        let headers = build_auxiliary_fields_v2(route, "header", &route.input_v2.headers)?;
+        let cookies = build_auxiliary_fields_v2(route, "cookie", &route.input_v2.cookies)?;
+
+        let body = base_input.body.map(|body| ManifestBodyV2 {
+            name: body.name,
+            format: route.body_format.as_str().to_owned(),
+            schema: body.schema,
+        });
+        if let Some(body) = &body {
+            validate_form_body(route, route.body_format, &body.schema)?;
+        }
+        let mut names = BTreeSet::new();
+        for field in path
+            .iter()
+            .chain(query.iter())
+            .chain(headers.iter())
+            .chain(cookies.iter())
+        {
+            if !names.insert(field.name.clone()) {
+                return Err(route_error(
+                    route,
+                    format!("duplicate input field name `{}`", field.name),
+                ));
+            }
+        }
+        if let Some(body) = &body
+            && !names.insert(body.name.clone())
+        {
+            return Err(route_error(
+                route,
+                format!("duplicate input field name `{}`", body.name),
+            ));
+        }
+        let mut files = Vec::with_capacity(route.input.files.len());
+        for file in &route.input.files {
+            if !names.insert(file.name.clone()) {
+                return Err(route_error(
+                    route,
+                    format!("duplicate input field name `{}`", file.name),
+                ));
+            }
+            if let Some(body) = &body
+                && body.format == "multipart"
+                && let Schema::Object { fields } = &body.schema
+                && fields.iter().any(|field| field.name == file.name)
+            {
+                return Err(route_error(
+                    route,
+                    format!("file field `{}` collides with a form body field", file.name),
+                ));
+            }
+            files.push(ManifestFieldV2 {
+                name: file.name.clone(),
+                optional: file.optional,
+                repeated: file.repeated,
+                schema: Schema::File,
+                constraints: Vec::new(),
+            });
+        }
+        files.sort_by(|left, right| left.name.cmp(&right.name));
+
+        routes.push(ManifestRouteV3 {
+            method: route.method.as_str().to_owned(),
+            path: route.path.clone(),
+            operation_id: route.operation_id.clone(),
+            summary: route.summary.clone(),
+            description: route.description.clone(),
+            tags: route.tags.clone(),
+            input: ManifestInputV3 {
+                path,
+                query,
+                headers,
+                cookies,
+                body,
+                files,
+            },
+            response: build_response(route)?,
+        });
+    }
+
+    Ok(ContractManifestV3 {
+        version: MANIFEST_VERSION_V3,
+        routes,
+    })
+}
+
 fn validate_form_body(
     route: &RouteContract,
     format: BodyFormat,
@@ -562,7 +761,7 @@ fn is_form_scalar(schema: &Schema) -> bool {
         | Schema::Null => true,
         Schema::Nullable { schema } => is_form_scalar(schema),
         Schema::Array { items } => is_form_scalar(items),
-        Schema::Object { .. } | Schema::Map { .. } | Schema::Union { .. } => false,
+        Schema::File | Schema::Object { .. } | Schema::Map { .. } | Schema::Union { .. } => false,
     }
 }
 

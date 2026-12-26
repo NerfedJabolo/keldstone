@@ -76,6 +76,17 @@ pub struct InputField {
     pub schema: JsonSchemaDocument,
 }
 
+/// One multipart file field in a schema-bearing input contract.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InputFile {
+    /// Contract and wire field name.
+    pub name: String,
+    /// Whether a missing file is accepted.
+    pub optional: bool,
+    /// Whether repeated file parts are collected into a sequence.
+    pub repeated: bool,
+}
+
 /// The JSON body field of an input contract.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InputBody {
@@ -94,6 +105,9 @@ pub struct InputContract {
     pub query: Vec<InputField>,
     /// The single optional JSON body field.
     pub body: Option<InputBody>,
+    /// Multipart file fields in declaration order.
+    #[serde(default)]
+    pub files: Vec<InputFile>,
 }
 
 /// Schema metadata for one handler response.

@@ -1,6 +1,7 @@
 import {
   MANIFEST_VERSION,
   MANIFEST_VERSION_V2,
+  MANIFEST_VERSION_V3,
   type ContractManifest,
   type ManifestConstraint,
   type ManifestField,
@@ -31,7 +32,7 @@ export class ClientGenerationError extends Error {
 }
 
 /**
- * Generate a typed fetch client from a version 1 or version 2 contract manifest.
+ * Generate a typed fetch client from a version 1, 2, or 3 contract manifest.
  *
  * The input is validated before code is emitted. Unsupported schema kinds,
  * malformed manifests, and name collisions throw ClientGenerationError.
@@ -83,6 +84,10 @@ function generateValidated(manifest: ContractManifest): string {
     const pathExpression = compilePath(route, location);
     const queryFields = route.input.query.map((field) => field.name);
     const bodyName = route.input.body?.name ?? null;
+    const fileFields = route.input.files;
+    const hasBody = bodyName !== null || fileFields.length > 0;
+    const bodyFormat =
+      route.input.body?.format ?? (fileFields.length > 0 ? "multipart" : "json");
     const expectedStatus = route.response.status;
     const expectBody = route.response.body !== null;
     const returnType =
@@ -127,11 +132,20 @@ function generateValidated(manifest: ContractManifest): string {
       }
       specLines.push("        },");
     }
-    if (bodyName !== null) {
-      specLines.push(`        body: ${access("input", bodyName)},`);
-      specLines.push(
-        `        bodyFormat: ${stringLiteral(route.input.body?.format ?? "json")},`,
-      );
+    if (hasBody) {
+      const bodyParts: string[] = [];
+      if (bodyName !== null) {
+        bodyParts.push(`...${access("input", bodyName)}`);
+      }
+      for (const field of fileFields) {
+        bodyParts.push(`${propertyName(field.name)}: ${access("input", field.name)}`);
+      }
+      const bodyExpression =
+        bodyParts.length === 1 && bodyName !== null && fileFields.length === 0
+          ? access("input", bodyName)
+          : `{ ${bodyParts.join(", ")} }`;
+      specLines.push(`        body: ${bodyExpression},`);
+      specLines.push(`        bodyFormat: ${stringLiteral(bodyFormat)},`);
     }
     if (route.input.headers.length > 0) {
       specLines.push("        headers: {");
@@ -242,6 +256,9 @@ function collectInputFields(
     add(field);
   }
   for (const field of route.input.cookies) {
+    add(field);
+  }
+  for (const field of route.input.files) {
     add(field);
   }
   if (route.input.body !== null) {
@@ -419,6 +436,8 @@ function renderType(schema: Schema, indent: string): string {
       return "boolean";
     case "null":
       return "null";
+    case "file":
+      return "Blob";
     case "enum":
       return schema.values.map(stringLiteral).join(" | ");
     case "array":
@@ -468,10 +487,11 @@ function validateManifest(value: unknown): ContractManifest {
   }
   if (
     value.version !== MANIFEST_VERSION &&
-    value.version !== MANIFEST_VERSION_V2
+    value.version !== MANIFEST_VERSION_V2 &&
+    value.version !== MANIFEST_VERSION_V3
   ) {
     throw new ClientGenerationError(
-      `unsupported manifest version ${String(value.version)}; expected ${MANIFEST_VERSION} or ${MANIFEST_VERSION_V2}`,
+      `unsupported manifest version ${String(value.version)}; expected ${MANIFEST_VERSION}, ${MANIFEST_VERSION_V2}, or ${MANIFEST_VERSION_V3}`,
     );
   }
   const version: ManifestVersion = value.version;
@@ -512,9 +532,9 @@ function validateRoute(
       `${method} ${path}: HEAD and OPTIONS are not generated as client operations`,
     );
   }
-  if (method === "GET" && input.body !== null) {
+  if (method === "GET" && (input.body !== null || input.files.length > 0)) {
     throw new ClientGenerationError(
-      `${method} ${path}: GET routes with a JSON body are not supported`,
+      `${method} ${path}: GET routes with a request body are not supported`,
     );
   }
   return {
@@ -550,13 +570,13 @@ function validateInput(
     validateField(field, `${location}.query[${index}]`, false, version),
   );
   const headers =
-    version === MANIFEST_VERSION_V2
+    version !== MANIFEST_VERSION
       ? requireFieldArray(value.headers, `${location}.headers`).map((field, index) =>
           validateField(field, `${location}.headers[${index}]`, false, version),
         )
       : [];
   const cookies =
-    version === MANIFEST_VERSION_V2
+    version !== MANIFEST_VERSION
       ? requireFieldArray(value.cookies, `${location}.cookies`).map((field, index) =>
           validateField(field, `${location}.cookies[${index}]`, false, version),
         )
@@ -585,7 +605,30 @@ function validateInput(
     };
   }
 
-  return { path, query, headers, cookies, body };
+  const files =
+    version === MANIFEST_VERSION_V3
+      ? requireFieldArray(value.files, `${location}.files`).map((field, index) => {
+          const validated = validateField(
+            field,
+            `${location}.files[${index}]`,
+            false,
+            version,
+          );
+          if (validated.schema.kind !== "file") {
+            throw new ClientGenerationError(
+              `${location}.files[${index}]: file fields must use the file schema kind`,
+            );
+          }
+          return validated;
+        })
+      : [];
+  if (version !== MANIFEST_VERSION_V3 && (value.files as unknown[] | undefined)?.length) {
+    throw new ClientGenerationError(
+      `${location}: file fields require manifest version 3`,
+    );
+  }
+
+  return { path, query, headers, cookies, body, files };
 }
 
 function validateField(
@@ -611,7 +654,7 @@ function validateField(
     repeated,
     schema: validateSchema(value.schema, `${location}.schema`),
     constraints:
-      version === MANIFEST_VERSION_V2
+      version !== MANIFEST_VERSION
         ? validateConstraints(value.constraints, `${location}.constraints`)
         : [],
   };
@@ -765,6 +808,8 @@ function validateSchema(value: unknown, location: string): Schema {
       return { kind: "boolean" };
     case "null":
       return { kind: "null" };
+    case "file":
+      return { kind: "file" };
     case "enum": {
       if (!Array.isArray(value.values) || value.values.length === 0) {
         throw new ClientGenerationError(

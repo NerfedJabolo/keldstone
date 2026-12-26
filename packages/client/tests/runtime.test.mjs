@@ -183,6 +183,31 @@ test("transport encodes URL-encoded and multipart form bodies", async () => {
   });
 });
 
+test("transport appends multipart Blob values", async () => {
+  await withServer(async ({ baseUrl, requests }) => {
+    const transport = createTransport({ baseUrl });
+    await transport.request({
+      method: "POST",
+      path: "/echo",
+      body: {
+        name: "Ada",
+        avatar: new File(["avatar"], "avatar.txt", { type: "text/plain" }),
+      },
+      bodyFormat: "multipart",
+      expectedStatus: 200,
+      expectBody: true,
+    });
+    assert.match(
+      requests[0].headers["content-type"],
+      /^multipart\/form-data; boundary=/,
+    );
+    assert.match(requests[0].body, /name="name"/);
+    assert.match(requests[0].body, /name="avatar"; filename="avatar.txt"/);
+    assert.match(requests[0].body, /Content-Type: text\/plain/);
+    assert.match(requests[0].body, /avatar/);
+  });
+});
+
 test("transport omits empty query arrays and encodes path values", async () => {
   await withServer(async ({ baseUrl, requests }) => {
     const transport = createTransport({ baseUrl });

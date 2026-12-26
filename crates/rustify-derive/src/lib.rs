@@ -22,6 +22,9 @@ const SUPPORTED_FORMATS: &[&str] = &["email", "ip", "ipv4", "ipv6", "uuid"];
 /// - `#[input(cookie)]` or `#[input(cookie = "wire-name")]` — decode a cookie;
 /// - `#[input(body)]` — deserialize the JSON request body. At most one field may use
 ///   this attribute.
+/// - `#[input(file)]` or `#[input(file = "wire-name")]` — collect a multipart
+///   file field into `Upload`, `Option<Upload>`, `Vec<Upload>`, or
+///   `Option<Vec<Upload>>`.
 ///
 /// Path, query, header, and cookie fields may add scalar constraints to the
 /// same attribute: `min = 1`, `max = 10`, `min_len = 1`, `max_len = 64`,
@@ -51,6 +54,7 @@ enum Source {
     Header,
     Cookie,
     Body,
+    File,
 }
 
 impl Source {
@@ -61,6 +65,7 @@ impl Source {
             Self::Header => "headers",
             Self::Cookie => "cookies",
             Self::Body => "body",
+            Self::File => "files",
         }
     }
 }
@@ -147,7 +152,8 @@ impl Parse for InputArgs {
         let source = source_from_ident(&source_ident)?;
         let mut wire_name = None;
 
-        if matches!(source, Source::Header | Source::Cookie) && input.peek(Token![=]) {
+        if matches!(source, Source::Header | Source::Cookie | Source::File) && input.peek(Token![=])
+        {
             input.parse::<Token![=]>()?;
             let value: LitStr = input.parse()?;
             wire_name = Some(value.value());
@@ -392,6 +398,19 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                     "scalar constraints apply only to path, query, header, and cookie fields",
                 ));
             }
+        } else if matches!(source, Source::File) {
+            if !constraints.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "scalar constraints apply only to path, query, header, and cookie fields",
+                ));
+            }
+            if args.validate_body {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "the `validate` flag applies only to a body field",
+                ));
+            }
         } else if args.validate_body {
             return Err(syn::Error::new_spanned(
                 field,
@@ -402,7 +421,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         let raw_name = ident.to_string();
         let raw_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
         let name = args.wire_name.unwrap_or_else(|| raw_name.to_owned());
-        if matches!(source, Source::Header | Source::Cookie) && !is_token(&name) {
+        if matches!(source, Source::Header | Source::Cookie | Source::File) && !is_token(&name) {
             return Err(syn::Error::new_spanned(
                 field,
                 format!(
@@ -422,11 +441,33 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         });
     }
 
-    let body_format = specs
-        .iter()
-        .find(|spec| matches!(spec.source, Source::Body))
-        .and_then(|spec| spec.body_format.as_deref())
-        .unwrap_or("json");
+    let has_files = specs.iter().any(|spec| matches!(spec.source, Source::File));
+    let body_format = if has_files {
+        if let Some(spec) = specs
+            .iter()
+            .find(|spec| matches!(spec.source, Source::Body))
+        {
+            match spec.body_format.as_deref() {
+                None | Some("multipart") => "multipart",
+                Some(other) => {
+                    return Err(syn::Error::new_spanned(
+                        spec.ident,
+                        format!(
+                            "multipart file fields cannot be combined with a `{other}` body format"
+                        ),
+                    ));
+                }
+            }
+        } else {
+            "multipart"
+        }
+    } else {
+        specs
+            .iter()
+            .find(|spec| matches!(spec.source, Source::Body))
+            .and_then(|spec| spec.body_format.as_deref())
+            .unwrap_or("json")
+    };
     let body_format_tokens = match body_format {
         "urlencoded" => quote!(::rustify::BodyFormat::UrlEncoded),
         "multipart" => quote!(::rustify::BodyFormat::Multipart),
@@ -453,7 +494,12 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         .filter(|spec| matches!(spec.source, Source::Cookie))
         .map(|spec| spec.name.as_str())
         .collect();
-    let has_body = body_count == 1;
+    let file_names: Vec<&str> = specs
+        .iter()
+        .filter(|spec| matches!(spec.source, Source::File))
+        .map(|spec| spec.name.as_str())
+        .collect();
+    let has_body = body_count == 1 || has_files;
 
     let schema_fields = |source: Source| {
         specs
@@ -477,6 +523,21 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     let query_schemas = schema_fields(Source::Query);
     let header_schemas = schema_fields(Source::Header);
     let cookie_schemas = schema_fields(Source::Cookie);
+    let file_schemas = specs
+        .iter()
+        .filter(|spec| matches!(spec.source, Source::File))
+        .map(|spec| {
+            let ty = spec.ty;
+            let field_name = spec.name.as_str();
+            quote! {
+                ::rustify::InputFile {
+                    name: ::std::string::String::from(#field_name),
+                    optional: <#ty as ::rustify::FromFileInput>::OPTIONAL,
+                    repeated: <#ty as ::rustify::FromFileInput>::REPEATED,
+                }
+            }
+        })
+        .collect::<Vec<_>>();
     let body_schema = specs
         .iter()
         .find(|spec| matches!(spec.source, Source::Body))
@@ -500,7 +561,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 Source::Query => quote!(::rustify::InputPart::Query),
                 Source::Header => quote!(::rustify::InputPart::Header),
                 Source::Cookie => quote!(::rustify::InputPart::Cookie),
-                Source::Body => return quote! {},
+                Source::Body | Source::File => return quote! {},
             };
             let name = spec.name.as_str();
             let constraints = metadata_constraints(&spec.constraints);
@@ -580,6 +641,12 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                     #body_format_tokens,
                 )
             },
+            Source::File => quote! {
+                ::rustify::form::parse_file::<#ty>(
+                    &__rustify_raw,
+                    #field_name,
+                )
+            },
         };
         let checks = constraint_checks(spec, index);
         let success = if checks.is_empty() {
@@ -634,6 +701,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             const QUERY_FIELDS: &'static [&'static str] = &[#(#query_names),*];
             const HEADER_FIELDS: &'static [&'static str] = &[#(#header_names),*];
             const COOKIE_FIELDS: &'static [&'static str] = &[#(#cookie_names),*];
+            const FILE_FIELDS: &'static [&'static str] = &[#(#file_names),*];
             const HAS_BODY: bool = #has_body;
 
             fn body_format() -> ::rustify::BodyFormat {
@@ -645,6 +713,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                     path: ::std::vec![#(#path_schemas),*],
                     query: ::std::vec![#(#query_schemas),*],
                     body: #body_schema,
+                    files: ::std::vec![#(#file_schemas),*],
                 })
             }
 
@@ -654,6 +723,10 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
 
             fn cookie_contract() -> ::std::vec::Vec<::rustify::InputField> {
                 ::std::vec![#(#cookie_schemas),*]
+            }
+
+            fn file_contract() -> ::std::vec::Vec<::rustify::InputFile> {
+                ::std::vec![#(#file_schemas),*]
             }
 
             fn constraint_metadata() -> ::std::vec::Vec<::rustify::InputFieldConstraints> {
@@ -918,7 +991,7 @@ fn field_source(field: &syn::Field) -> syn::Result<InputArgs> {
         if !matches!(attribute.meta, Meta::List(_)) {
             return Err(syn::Error::new_spanned(
                 attribute,
-                "use #[input(path)], #[input(query)], #[input(header)], #[input(cookie)], or #[input(body)]",
+                "use #[input(path)], #[input(query)], #[input(header)], #[input(cookie)], #[input(body)], or #[input(file)]",
             ));
         }
         let args: InputArgs = attribute.parse_args()?;
@@ -928,7 +1001,7 @@ fn field_source(field: &syn::Field) -> syn::Result<InputArgs> {
     combined.ok_or_else(|| {
         syn::Error::new_spanned(
             field,
-            "each Input field needs #[input(path)], #[input(query)], #[input(header)], #[input(cookie)], or #[input(body)]",
+            "each Input field needs #[input(path)], #[input(query)], #[input(header)], #[input(cookie)], #[input(body)], or #[input(file)]",
         )
     })
 }
@@ -940,9 +1013,10 @@ fn source_from_ident(source: &Ident) -> syn::Result<Source> {
         "header" => Ok(Source::Header),
         "cookie" => Ok(Source::Cookie),
         "body" => Ok(Source::Body),
+        "file" => Ok(Source::File),
         _ => Err(syn::Error::new_spanned(
             source,
-            "input source must be path, query, header, cookie, or body",
+            "input source must be path, query, header, cookie, body, or file",
         )),
     }
 }

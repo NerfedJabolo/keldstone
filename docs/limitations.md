@@ -76,8 +76,10 @@ follow-up is covered by
   idle-timeout/heartbeat sessions are available. Streamed multipart files use
   bounded memory/temp-file spooling with named accessors and async reader
   access. Typed URL-encoded and multipart form bodies cover text fields;
-  typed multipart file parts are rejected and file uploads use the raw
-  `MultipartForm`/`Upload` API. WebSocket `permessage-deflate` is available
+  typed multipart inputs also support top-level file fields (`#[input(file)]`)
+  with bounded spooling. File fields inside nested serde body structs are not
+  supported, and file uploads can still use the raw `MultipartForm`/`Upload`
+  API. WebSocket `permessage-deflate` is available
   through the opt-in `websocket-deflate` feature and the
   `accept_deflate_with_options` / `DeflateWebSocket` API (Soketto framing with
   the RFC 7692 `ws-pmd` negotiation and codec layer). The original managed
@@ -130,11 +132,12 @@ follow-up is covered by
   included. The idempotency middleware uses buffered responses and supports
   memory or Redis stores; streaming responses and oversized responses are
   rejected rather than silently replayed.
-- Manifest v1 remains supported; manifest v2 is consumed by `rustify-client`
-  and `rustify-client-gen` and exported by the starter templates. Version 2
-  adds header/cookie fields, constraints, and route summary/description/tags.
-  Group tags are inherited by later routes; group prefixes remain flattened
-  into route paths.
+- Manifest v1 and v2 remain supported; manifest v3 adds multipart file fields
+  and is consumed by `rustify-client` and `rustify-client-gen`. Version 2 adds
+  header/cookie fields, constraints, and route summary/description/tags. File
+  fields require manifest v3; v1/v2 export rejects file-bearing routes. Starter
+  templates export v2 by default. Group tags are inherited by later routes;
+  group prefixes remain flattened into route paths.
 - Metrics are route-template Prometheus metrics held in-process; they are not a
   multi-process aggregation store. Health checks are synchronous. OpenTelemetry
   metrics require the application to configure a global meter provider; no SDK

@@ -1,14 +1,15 @@
 /**
  * Versioned Rustify contract manifest types.
  *
- * These types mirror the JSON produced by `App::contract_manifest` and
- * `App::contract_manifest_v2`. The generator validates version 1 and version 2
- * manifests before emitting code.
+ * These types mirror the JSON produced by `App::contract_manifest`,
+ * `App::contract_manifest_v2`, and `App::contract_manifest_v3`. The generator
+ * validates version 1, 2, and 3 manifests before emitting code.
  */
 
 export const MANIFEST_VERSION = 1;
 export const MANIFEST_VERSION_V2 = 2;
-export type ManifestVersion = 1 | 2;
+export const MANIFEST_VERSION_V3 = 3;
+export type ManifestVersion = 1 | 2 | 3;
 
 export type ManifestConstraint =
   | { kind: "minimum"; value: number }
@@ -25,6 +26,7 @@ export type Schema =
   | { kind: "number" }
   | { kind: "boolean" }
   | { kind: "null" }
+  | { kind: "file" }
   | { kind: "enum"; values: string[] }
   | { kind: "array"; items: Schema }
   | { kind: "object"; fields: SchemaField[] }
@@ -59,6 +61,8 @@ export interface ManifestInput {
   headers: ManifestField[];
   cookies: ManifestField[];
   body: ManifestBody | null;
+  /** Multipart file fields (manifest v3). */
+  files: ManifestField[];
 }
 
 export interface ManifestResponse {

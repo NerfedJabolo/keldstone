@@ -245,6 +245,13 @@ export function createTransport(options: ClientOptions): Transport {
             body = params.toString();
           } else {
             const form = new FormData();
+            const append = (name: string, value: unknown) => {
+              if (value instanceof Blob) {
+                form.append(name, value);
+              } else {
+                form.append(name, formScalar(value, name));
+              }
+            };
             for (const [name, value] of Object.entries(
               fields as Record<string, unknown>,
             )) {
@@ -254,11 +261,11 @@ export function createTransport(options: ClientOptions): Transport {
               if (Array.isArray(value)) {
                 for (const item of value) {
                   if (item !== undefined) {
-                    form.append(name, formScalar(item, name));
+                    append(name, item);
                   }
                 }
               } else {
-                form.append(name, formScalar(value, name));
+                append(name, value);
               }
             }
             body = form;

@@ -1,7 +1,7 @@
 //! Typed URL-encoded and multipart form-body decoding.
 
 use http::StatusCode;
-use rustify_core::{BodyFormat, ProblemDetails, RawInput, ValidationIssue};
+use rustify_core::{BodyFormat, InputError, ProblemDetails, RawInput, ValidationIssue};
 use serde::de::DeserializeOwned;
 
 use crate::response::problem_response;
@@ -178,4 +178,93 @@ pub(crate) async fn parse_multipart_fields(
     _body: &[u8],
 ) -> Result<Vec<(String, String)>, FormError> {
     Err(FormError::Malformed)
+}
+
+/// Parse one multipart file field for a schema-bearing input.
+#[cfg(feature = "form")]
+pub fn parse_file<T: FromFileInput>(raw: &RawInput<'_>, name: &str) -> Result<T, ValidationIssue> {
+    let Some(uploads) = raw.uploads() else {
+        return Err(ValidationIssue::new(
+            format!("#/body/{name}"),
+            "invalid_body",
+            "multipart file fields were not parsed",
+        ));
+    };
+    let Some(uploads) = uploads.downcast_ref::<Vec<crate::Upload>>() else {
+        return Err(ValidationIssue::new(
+            format!("#/body/{name}"),
+            "invalid_body",
+            "multipart file fields were not parsed",
+        ));
+    };
+    T::from_files(uploads.iter().filter(|upload| upload.field_name() == name))
+        .map_err(|error| ValidationIssue::new(format!("#/body/{name}"), error.code, error.message))
+}
+
+/// A field value decoded from multipart uploads.
+#[cfg(feature = "form")]
+pub trait FromFileInput: Sized {
+    /// Whether a missing field is accepted.
+    const OPTIONAL: bool = false;
+    /// Whether repeated file parts are collected into a sequence.
+    const REPEATED: bool = false;
+
+    /// Decode values for one field.
+    fn from_files<'a>(
+        uploads: impl IntoIterator<Item = &'a crate::Upload>,
+    ) -> Result<Self, InputError>;
+}
+
+#[cfg(feature = "form")]
+impl FromFileInput for crate::Upload {
+    fn from_files<'a>(
+        uploads: impl IntoIterator<Item = &'a crate::Upload>,
+    ) -> Result<Self, InputError> {
+        let mut uploads = uploads.into_iter();
+        match (uploads.next(), uploads.next()) {
+            (None, _) => Err(InputError::new("missing", "required file is missing")),
+            (Some(upload), None) => Ok(upload.clone()),
+            (Some(_), Some(_)) => Err(InputError::new("duplicate", "file appears more than once")),
+        }
+    }
+}
+
+#[cfg(feature = "form")]
+impl FromFileInput for Option<crate::Upload> {
+    const OPTIONAL: bool = true;
+
+    fn from_files<'a>(
+        uploads: impl IntoIterator<Item = &'a crate::Upload>,
+    ) -> Result<Self, InputError> {
+        let mut uploads = uploads.into_iter();
+        match (uploads.next(), uploads.next()) {
+            (None, _) => Ok(None),
+            (Some(upload), None) => Ok(Some(upload.clone())),
+            (Some(_), Some(_)) => Err(InputError::new("duplicate", "file appears more than once")),
+        }
+    }
+}
+
+#[cfg(feature = "form")]
+impl FromFileInput for Vec<crate::Upload> {
+    const OPTIONAL: bool = true;
+    const REPEATED: bool = true;
+
+    fn from_files<'a>(
+        uploads: impl IntoIterator<Item = &'a crate::Upload>,
+    ) -> Result<Self, InputError> {
+        Ok(uploads.into_iter().cloned().collect())
+    }
+}
+
+#[cfg(feature = "form")]
+impl FromFileInput for Option<Vec<crate::Upload>> {
+    const OPTIONAL: bool = true;
+    const REPEATED: bool = true;
+
+    fn from_files<'a>(
+        uploads: impl IntoIterator<Item = &'a crate::Upload>,
+    ) -> Result<Self, InputError> {
+        Ok(Some(uploads.into_iter().cloned().collect()))
+    }
 }
