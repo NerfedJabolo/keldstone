@@ -136,6 +136,7 @@ impl Constraints {
 struct InputArgs {
     source: Source,
     wire_name: Option<String>,
+    body_format: Option<String>,
     constraints: Constraints,
     validate_body: bool,
 }
@@ -153,6 +154,7 @@ impl Parse for InputArgs {
         }
 
         let mut constraints = Constraints::default();
+        let mut body_format = None;
         let mut validate_body = false;
 
         while !input.is_empty() {
@@ -270,13 +272,27 @@ impl Parse for InputArgs {
                     constraints.pattern = Some(value.value());
                 }
                 "format" => {
+                    let value: LitStr = input.parse()?;
+                    if matches!(source, Source::Body) {
+                        if body_format.is_some() {
+                            return Err(syn::Error::new_spanned(&key, "duplicate body format"));
+                        }
+                        let format = value.value();
+                        if !matches!(format.as_str(), "json" | "urlencoded" | "multipart") {
+                            return Err(syn::Error::new_spanned(
+                                &value,
+                                "unsupported body format; expected json, urlencoded, or multipart",
+                            ));
+                        }
+                        body_format = Some(format);
+                        continue;
+                    }
                     if constraints.format.is_some() {
                         return Err(syn::Error::new_spanned(
                             &key,
                             "duplicate `format` constraint",
                         ));
                     }
-                    let value: LitStr = input.parse()?;
                     let format = value.value();
                     if !SUPPORTED_FORMATS.contains(&format.as_str()) {
                         return Err(syn::Error::new_spanned(
@@ -303,6 +319,7 @@ impl Parse for InputArgs {
         Ok(Self {
             source,
             wire_name,
+            body_format,
             constraints,
             validate_body,
         })
@@ -315,6 +332,7 @@ struct FieldSpec<'a> {
     name: String,
     source: Source,
     constraints: Constraints,
+    body_format: Option<String>,
     validate_body: bool,
 }
 
@@ -399,9 +417,21 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             name,
             source,
             constraints,
+            body_format: args.body_format,
             validate_body: args.validate_body,
         });
     }
+
+    let body_format = specs
+        .iter()
+        .find(|spec| matches!(spec.source, Source::Body))
+        .and_then(|spec| spec.body_format.as_deref())
+        .unwrap_or("json");
+    let body_format_tokens = match body_format {
+        "urlencoded" => quote!(::rustify::BodyFormat::UrlEncoded),
+        "multipart" => quote!(::rustify::BodyFormat::Multipart),
+        _ => quote!(::rustify::BodyFormat::Json),
+    };
 
     let path_names: Vec<&str> = specs
         .iter()
@@ -545,7 +575,10 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 __rustify_raw.parse_cookie::<#ty>(#field_name)
             },
             Source::Body => quote! {
-                __rustify_raw.parse_body::<#ty>()
+                ::rustify::form::parse_body::<#ty>(
+                    &__rustify_raw,
+                    #body_format_tokens,
+                )
             },
         };
         let checks = constraint_checks(spec, index);
@@ -602,6 +635,10 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             const HEADER_FIELDS: &'static [&'static str] = &[#(#header_names),*];
             const COOKIE_FIELDS: &'static [&'static str] = &[#(#cookie_names),*];
             const HAS_BODY: bool = #has_body;
+
+            fn body_format() -> ::rustify::BodyFormat {
+                #body_format_tokens
+            }
 
             fn contract() -> ::core::option::Option<::rustify::InputContract> {
                 ::core::option::Option::Some(::rustify::InputContract {

@@ -147,6 +147,42 @@ test("transport encodes query arrays, headers, and JSON bodies", async () => {
   });
 });
 
+test("transport encodes URL-encoded and multipart form bodies", async () => {
+  await withServer(async ({ baseUrl, requests }) => {
+    const transport = createTransport({ baseUrl });
+
+    await transport.request({
+      method: "POST",
+      path: "/echo",
+      body: { name: "Ada", tags: ["one", "two"] },
+      bodyFormat: "urlencoded",
+      expectedStatus: 200,
+      expectBody: true,
+    });
+    assert.equal(
+      requests[0].headers["content-type"],
+      "application/x-www-form-urlencoded",
+    );
+    assert.equal(requests[0].body, "name=Ada&tags=one&tags=two");
+
+    await transport.request({
+      method: "POST",
+      path: "/echo",
+      body: { name: "Ada", tags: ["one", "two"] },
+      bodyFormat: "multipart",
+      expectedStatus: 200,
+      expectBody: true,
+    });
+    assert.match(
+      requests[1].headers["content-type"],
+      /^multipart\/form-data; boundary=/,
+    );
+    assert.match(requests[1].body, /name="name"/);
+    assert.match(requests[1].body, /Ada/);
+    assert.match(requests[1].body, /name="tags"/);
+  });
+});
+
 test("transport omits empty query arrays and encodes path values", async () => {
   await withServer(async ({ baseUrl, requests }) => {
     const transport = createTransport({ baseUrl });
@@ -289,4 +325,3 @@ test("custom fetch, base URL normalization, and abort signals are supported", as
   assert.equal(seen.init.signal, controller.signal);
   assert.equal(seen.init.headers.get("accept"), "application/json");
 });
-

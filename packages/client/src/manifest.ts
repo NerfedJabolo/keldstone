@@ -48,6 +48,8 @@ export interface ManifestField {
 
 export interface ManifestBody {
   name: string;
+  /** Body serialization format; version 1 defaults to JSON. */
+  format?: "json" | "urlencoded" | "multipart";
   schema: Schema;
 }
 

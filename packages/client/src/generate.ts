@@ -129,6 +129,9 @@ function generateValidated(manifest: ContractManifest): string {
     }
     if (bodyName !== null) {
       specLines.push(`        body: ${access("input", bodyName)},`);
+      specLines.push(
+        `        bodyFormat: ${stringLiteral(route.input.body?.format ?? "json")},`,
+      );
     }
     if (route.input.headers.length > 0) {
       specLines.push("        headers: {");
@@ -564,8 +567,20 @@ function validateInput(
     if (!isRecord(value.body)) {
       throw new ClientGenerationError(`${location}.body must be an object or null`);
     }
+    const bodyFormat = value.body.format;
+    if (
+      bodyFormat !== undefined &&
+      bodyFormat !== "json" &&
+      bodyFormat !== "urlencoded" &&
+      bodyFormat !== "multipart"
+    ) {
+      throw new ClientGenerationError(
+        `${location}.body.format must be "json", "urlencoded", or "multipart"`,
+      );
+    }
     body = {
       name: requireString(value.body.name, `${location}.body.name`),
+      ...(bodyFormat === undefined ? {} : { format: bodyFormat }),
       schema: validateSchema(value.body.schema, `${location}.body.schema`),
     };
   }

@@ -16,6 +16,7 @@ validation = ["dep:garde", "dep:regex"]
 compression-brotli = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/brotli"]
 compression-zstd = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/zstd"]
 request-decompression = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/gzip", "async-compression/zlib"]
+form = ["dep:serde_html_form", "dep:form_urlencoded", "multipart"]
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
 cookies = ["cookie/signed"]
 sessions = ["cookies"]
@@ -52,6 +53,7 @@ batteries = [
     "compression-brotli",
     "compression-zstd",
     "request-decompression",
+    "form",
     "testing",
 ]
 
@@ -61,6 +63,7 @@ async-compression = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 cookie.workspace = true
 flate2.workspace = true
+form_urlencoded = { workspace = true, optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 garde = { workspace = true, optional = true }
 http.workspace = true
@@ -75,6 +78,7 @@ rustify-http = { path = "../rustify-http" }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_html_form = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.28", optional = true }

@@ -9,7 +9,9 @@ pub mod input;
 pub mod problem;
 pub mod router;
 
-pub use contract::{InputBody, InputContract, InputField, JsonSchemaDocument, ResponseContract};
+pub use contract::{
+    BodyFormat, InputBody, InputContract, InputField, JsonSchemaDocument, ResponseContract,
+};
 pub use input::{
     FromInput, Input, InputBound, InputConstraint, InputError, InputFieldConstraints, InputPart,
     InputSecurity, InputSecurityScheme, LengthConstraint, NumericConstraint, PathParams,

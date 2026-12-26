@@ -9,7 +9,8 @@ use std::fmt;
 
 use http::Method;
 use rustify_core::{
-    InputBound, InputConstraint, InputContract, InputField, JsonSchemaDocument, ResponseContract,
+    BodyFormat, InputBound, InputConstraint, InputContract, InputField, JsonSchemaDocument,
+    ResponseContract,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -94,7 +95,7 @@ pub struct ManifestInputV2 {
     /// Cookie fields, sorted by name.
     pub cookies: Vec<ManifestFieldV2>,
     /// The body field, when the contract has one.
-    pub body: Option<ManifestBody>,
+    pub body: Option<ManifestBodyV2>,
 }
 
 /// One manifest v2 field with its runtime constraints.
@@ -202,6 +203,17 @@ pub struct ManifestBody {
     pub schema: Schema,
 }
 
+/// A version-2 body field with its serialization format.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManifestBodyV2 {
+    /// Contract field name.
+    pub name: String,
+    /// `json`, `urlencoded`, or `multipart`.
+    pub format: String,
+    /// Schema for the complete body or text-field object.
+    pub schema: Schema,
+}
+
 /// The declared success response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ManifestResponse {
@@ -305,6 +317,7 @@ pub(crate) struct RouteContract {
     pub operation_id: String,
     pub input: InputContract,
     pub input_v2: InputContractV2,
+    pub body_format: BodyFormat,
     pub response: ResponseContract,
     pub summary: Option<String>,
     pub description: Option<String>,
@@ -476,6 +489,15 @@ pub(crate) fn build_manifest_v2(
         let headers = build_auxiliary_fields_v2(route, "header", &route.input_v2.headers)?;
         let cookies = build_auxiliary_fields_v2(route, "cookie", &route.input_v2.cookies)?;
 
+        let body = base_input.body.map(|body| ManifestBodyV2 {
+            name: body.name,
+            format: route.body_format.as_str().to_owned(),
+            schema: body.schema,
+        });
+        if let Some(body) = &body {
+            validate_form_body(route, route.body_format, &body.schema)?;
+        }
+
         routes.push(ManifestRouteV2 {
             method: route.method.as_str().to_owned(),
             path: route.path.clone(),
@@ -488,7 +510,7 @@ pub(crate) fn build_manifest_v2(
                 query,
                 headers,
                 cookies,
-                body: base_input.body,
+                body,
             },
             response: build_response(route)?,
         });
@@ -498,6 +520,48 @@ pub(crate) fn build_manifest_v2(
         version: MANIFEST_VERSION_V2,
         routes,
     })
+}
+
+fn validate_form_body(
+    route: &RouteContract,
+    format: BodyFormat,
+    schema: &Schema,
+) -> Result<(), ManifestError> {
+    if format == BodyFormat::Json {
+        return Ok(());
+    }
+    let Schema::Object { fields } = schema else {
+        return Err(route_error(
+            route,
+            "form bodies must be flat JSON objects of scalar or repeated scalar fields",
+        ));
+    };
+    for field in fields {
+        if !is_form_scalar(&field.schema) {
+            return Err(route_error(
+                route,
+                format!(
+                    "form body field `{}` must be a scalar, enum, nullable scalar, or array of scalars",
+                    field.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_form_scalar(schema: &Schema) -> bool {
+    match schema {
+        Schema::String
+        | Schema::Integer { .. }
+        | Schema::Number
+        | Schema::Boolean
+        | Schema::Enum { .. }
+        | Schema::Null => true,
+        Schema::Nullable { schema } => is_form_scalar(schema),
+        Schema::Array { items } => is_form_scalar(items),
+        Schema::Object { .. } | Schema::Map { .. } | Schema::Union { .. } => false,
+    }
 }
 
 fn validate_manifest_route(

@@ -71,6 +71,7 @@ mod decompression;
 pub mod error;
 pub mod extensions;
 mod fields;
+pub mod form;
 pub mod guard;
 pub mod handler;
 #[cfg(feature = "health")]
@@ -130,8 +131,9 @@ pub use http;
 pub use layer::{Layer, Middleware, Next, NextHttp, RequestContext, ResponseFuture, RouteInfo};
 pub use manifest::{
     ContractManifest, ContractManifestV2, MANIFEST_VERSION, MANIFEST_VERSION_V2, ManifestBody,
-    ManifestConstraint, ManifestError, ManifestField, ManifestFieldV2, ManifestInput,
-    ManifestInputV2, ManifestResponse, ManifestRoute, ManifestRouteV2, Schema, SchemaField,
+    ManifestBodyV2, ManifestConstraint, ManifestError, ManifestField, ManifestFieldV2,
+    ManifestInput, ManifestInputV2, ManifestResponse, ManifestRoute, ManifestRouteV2, Schema,
+    SchemaField,
 };
 #[cfg(feature = "metrics")]
 pub use metrics::Metrics;
@@ -152,8 +154,8 @@ pub use rate_limit::{
 pub use raw::{RawCtx, RawHandler, RawRequest};
 pub use response::{Bytes, Created, Html, IntoResponse, Json, NoContent, Redirect, Text};
 pub use rustify_core::{
-    FromInput, Input, InputBody, InputBound, InputConstraint, InputContract, InputError,
-    InputField, InputFieldConstraints, InputPart, InputSecurity, InputSecurityScheme,
+    BodyFormat, FromInput, Input, InputBody, InputBound, InputConstraint, InputContract,
+    InputError, InputField, InputFieldConstraints, InputPart, InputSecurity, InputSecurityScheme,
     JsonSchemaDocument, LengthConstraint, NumericConstraint, PathParams, PatternError,
     ProblemDetails, QueryParams, RawInput, RequestFields, ResponseContract, RouteConflict, Scalar,
     ValidationErrors, ValidationIssue, ValueInConstraint,

@@ -6,6 +6,38 @@
 
 use serde::Serialize;
 
+/// Request-body serialization format for typed inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub enum BodyFormat {
+    /// `application/json` (or a `+json` media type).
+    #[default]
+    Json,
+    /// `application/x-www-form-urlencoded`.
+    UrlEncoded,
+    /// `multipart/form-data` text fields.
+    Multipart,
+}
+
+impl BodyFormat {
+    /// Stable manifest spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::UrlEncoded => "urlencoded",
+            Self::Multipart => "multipart",
+        }
+    }
+
+    /// OpenAPI/request media type.
+    pub const fn media_type(self) -> &'static str {
+        match self {
+            Self::Json => "application/json",
+            Self::UrlEncoded => "application/x-www-form-urlencoded",
+            Self::Multipart => "multipart/form-data",
+        }
+    }
+}
+
 /// A JSON Schema document generated for one Rust type.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct JsonSchemaDocument(pub serde_json::Value);

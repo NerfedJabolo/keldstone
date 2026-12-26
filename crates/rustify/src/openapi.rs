@@ -255,13 +255,16 @@ pub(crate) fn build_openapi(
 
         if let Some(body) = &route.input.body {
             let schema = registry.schema(&body.schema, &format!("{}_body", route.operation_id));
+            let mut content = Map::new();
+            content.insert(
+                route.body_format.media_type().to_owned(),
+                json!({"schema": schema}),
+            );
             operation.insert(
                 "requestBody".to_owned(),
                 json!({
                     "required": true,
-                    "content": {
-                        "application/json": {"schema": schema}
-                    }
+                    "content": content
                 }),
             );
         }

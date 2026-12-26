@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use futures_util::FutureExt;
 use http::{HeaderValue, Method, StatusCode, header};
 use rustify_core::{
-    Input, PathParams, PatternError, ProblemDetails, QueryParams, RawInput, RouteConflict,
-    RouteMatch, RoutePattern, Router, ValidationErrors, ValidationIssue, decode_path_params,
-    expand_allowed_methods, parse_query,
+    BodyFormat, Input, PathParams, PatternError, ProblemDetails, QueryParams, RawInput,
+    RouteConflict, RouteMatch, RoutePattern, Router, ValidationErrors, ValidationIssue,
+    decode_path_params, expand_allowed_methods, parse_query,
 };
 use rustify_http::{
     Request, RequestBodyError, Response, ServerConfig, Service, TargetKind, TransportConfig,
@@ -196,12 +196,14 @@ where
 {
     async fn call_inner<'a>(&'a self, call: EndpointCall<'a>) -> Response {
         let request = call.request;
-        let content_type_json = request
-            .headers()
-            .get("content-type")
-            .is_some_and(is_json_media_type);
+        let body_format = C::body_format();
 
-        if C::HAS_BODY && !content_type_json {
+        if C::HAS_BODY
+            && !request
+                .headers()
+                .get("content-type")
+                .is_some_and(|value| is_body_media_type(value, body_format))
+        {
             return problem_response(&ProblemDetails::new(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "Unsupported Media Type",
@@ -230,7 +232,25 @@ where
             }
         };
 
+        let form_fields = if C::HAS_BODY && body_format == BodyFormat::Multipart {
+            let content_type = request
+                .headers()
+                .get("content-type")
+                .and_then(|value| std::str::from_utf8(value).ok())
+                .unwrap_or_default();
+            match crate::form::parse_multipart_fields(content_type, request.body()).await {
+                Ok(fields) => Some(fields),
+                Err(error) => return error.into_response(),
+            }
+        } else {
+            None
+        };
+
         let raw = RawInput::new(&path_params, &query, request.body());
+        let raw = match form_fields.as_ref() {
+            Some(fields) => raw.with_form_fields(fields),
+            None => raw,
+        };
         let input = match if C::HEADER_FIELDS.is_empty() && C::COOKIE_FIELDS.is_empty() {
             C::decode(raw)
         } else {
@@ -1402,6 +1422,7 @@ where
                             operation_id: operation_id.clone(),
                             input,
                             input_v2,
+                            body_format: C::body_format(),
                             response,
                             summary: summary.clone(),
                             description: description.clone(),
@@ -1733,6 +1754,16 @@ fn is_json_media_type(value: &[u8]) -> bool {
         .is_some_and(|subtype| {
             subtype.len() >= 5 && subtype[subtype.len() - 5..].eq_ignore_ascii_case(b"+json")
         })
+}
+
+fn is_body_media_type(value: &[u8], format: BodyFormat) -> bool {
+    let media = value.split(|byte| *byte == b';').next().unwrap_or(&[]);
+    let media = trim_ows(media);
+    match format {
+        BodyFormat::Json => is_json_media_type(value),
+        BodyFormat::UrlEncoded => media.eq_ignore_ascii_case(b"application/x-www-form-urlencoded"),
+        BodyFormat::Multipart => media.eq_ignore_ascii_case(b"multipart/form-data"),
+    }
 }
 
 fn trim_ows(mut value: &[u8]) -> &[u8] {

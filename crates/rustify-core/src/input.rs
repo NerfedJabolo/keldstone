@@ -7,7 +7,7 @@ use std::fmt::{self, Write as _};
 use serde::de::DeserializeOwned;
 use serde_path_to_error::Segment as ErrorSegment;
 
-use crate::contract::{InputContract, InputField};
+use crate::contract::{BodyFormat, InputContract, InputField};
 use crate::problem::{ValidationErrors, ValidationIssue};
 
 /// A typed route input contract.
@@ -26,8 +26,13 @@ pub trait Input: Sized + Send + 'static {
     const HEADER_FIELDS: &'static [&'static str] = &[];
     /// Names of fields sourced from request cookies.
     const COOKIE_FIELDS: &'static [&'static str] = &[];
-    /// Whether this contract has a JSON body field.
+    /// Whether this contract has a body field.
     const HAS_BODY: bool;
+
+    /// Request-body format for this contract.
+    fn body_format() -> BodyFormat {
+        BodyFormat::Json
+    }
 
     /// Schema metadata for generated clients.
     ///
@@ -479,6 +484,7 @@ pub struct RawInput<'a> {
     query: &'a QueryParams,
     body: &'a [u8],
     fields: Option<&'a dyn RequestFields>,
+    form_fields: Option<&'a [(String, String)]>,
 }
 
 impl fmt::Debug for RawInput<'_> {
@@ -501,6 +507,7 @@ impl<'a> RawInput<'a> {
             query,
             body,
             fields: None,
+            form_fields: None,
         }
     }
 
@@ -508,6 +515,17 @@ impl<'a> RawInput<'a> {
     pub fn with_fields(mut self, fields: &'a dyn RequestFields) -> Self {
         self.fields = Some(fields);
         self
+    }
+
+    /// Attach form fields parsed by the framework for multipart inputs.
+    pub fn with_form_fields(mut self, fields: &'a [(String, String)]) -> Self {
+        self.form_fields = Some(fields);
+        self
+    }
+
+    /// Fields parsed by the framework for a multipart input.
+    pub fn form_fields(&self) -> Option<&'a [(String, String)]> {
+        self.form_fields
     }
 
     /// Parse a path field by contract field name.

@@ -152,6 +152,20 @@ test("manifest v2 emits docs, headers, cookies, and validation rules", () => {
   assert.match(code, /format: "uuid"/);
 });
 
+test("form body formats are emitted and validated", () => {
+  const urlencoded = structuredClone(complexManifestV2);
+  routeById(urlencoded, "createUser").input.body.format = "urlencoded";
+  assert.match(generateClient(urlencoded), /bodyFormat: "urlencoded",/);
+
+  const multipart = structuredClone(complexManifestV2);
+  routeById(multipart, "createUser").input.body.format = "multipart";
+  assert.match(generateClient(multipart), /bodyFormat: "multipart",/);
+
+  const invalid = structuredClone(complexManifestV2);
+  routeById(invalid, "createUser").input.body.format = "yaml";
+  assertGenerationError(invalid, /\.body\.format must be/);
+});
+
 function compileGenerated(clientCode, consumerCode) {
   const directory = mkdtempSync(join(packageRoot, ".test-tmp-"));
   writeFileSync(join(directory, "client.ts"), clientCode);

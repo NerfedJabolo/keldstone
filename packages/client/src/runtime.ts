@@ -72,6 +72,8 @@ export interface RequestSpec {
   validations?: readonly FieldValidation[];
   /** Present for routes whose input contract contains a body field. */
   body?: unknown;
+  /** Serialization format for the request body; defaults to JSON. */
+  bodyFormat?: "json" | "urlencoded" | "multipart";
   /** Exact success status declared by the contract. */
   expectedStatus: number;
   /** Whether the success response carries a JSON body. */
@@ -137,6 +139,7 @@ export function createTransport(options: ClientOptions): Transport {
   async function resolveHeaders(
     requestOptions: RequestOptions | undefined,
     hasBody: boolean,
+    bodyFormat: "json" | "urlencoded" | "multipart",
   ): Promise<Headers> {
     const provider = options.headers;
     const defaultHeaders =
@@ -150,8 +153,13 @@ export function createTransport(options: ClientOptions): Transport {
     if (!headers.has("accept")) {
       headers.set("accept", "application/json");
     }
-    if (hasBody && !headers.has("content-type")) {
-      headers.set("content-type", "application/json");
+    if (hasBody && bodyFormat !== "multipart" && !headers.has("content-type")) {
+      headers.set(
+        "content-type",
+        bodyFormat === "urlencoded"
+          ? "application/x-www-form-urlencoded"
+          : "application/json",
+      );
     }
     return headers;
   }
@@ -192,17 +200,70 @@ export function createTransport(options: ClientOptions): Transport {
 
       const url = query.length > 0 ? `${baseUrl}${spec.path}?${query}` : `${baseUrl}${spec.path}`;
       const hasBody = spec.body !== undefined;
-      const headers = await resolveHeaders(requestOptions, hasBody);
+      const bodyFormat = spec.bodyFormat ?? "json";
+      const headers = await resolveHeaders(requestOptions, hasBody, bodyFormat);
       applyFieldHeaders(headers, spec.headers);
       applyCookies(headers, spec.cookies);
 
-      let body: string | undefined;
+      let body: BodyInit | undefined;
       if (hasBody) {
-        const serialized = JSON.stringify(spec.body);
-        if (serialized === undefined) {
-          throw new TypeError("request body is not JSON-serializable");
+        if (bodyFormat === "json") {
+          const serialized = JSON.stringify(spec.body);
+          if (serialized === undefined) {
+            throw new TypeError("request body is not JSON-serializable");
+          }
+          body = serialized;
+        } else {
+          const fields = spec.body;
+          if (
+            fields === null ||
+            typeof fields !== "object" ||
+            Array.isArray(fields)
+          ) {
+            throw new TypeError(
+              `${bodyFormat} request bodies must be form objects`,
+            );
+          }
+          if (bodyFormat === "urlencoded") {
+            const params = new URLSearchParams();
+            for (const [name, value] of Object.entries(
+              fields as Record<string, unknown>,
+            )) {
+              if (value === undefined) {
+                continue;
+              }
+              if (Array.isArray(value)) {
+                for (const item of value) {
+                  if (item !== undefined) {
+                    params.append(name, formScalar(item, name));
+                  }
+                }
+              } else {
+                params.append(name, formScalar(value, name));
+              }
+            }
+            body = params.toString();
+          } else {
+            const form = new FormData();
+            for (const [name, value] of Object.entries(
+              fields as Record<string, unknown>,
+            )) {
+              if (value === undefined) {
+                continue;
+              }
+              if (Array.isArray(value)) {
+                for (const item of value) {
+                  if (item !== undefined) {
+                    form.append(name, formScalar(item, name));
+                  }
+                }
+              } else {
+                form.append(name, formScalar(value, name));
+              }
+            }
+            body = form;
+          }
         }
-        body = serialized;
       }
 
       const init: RequestInit = {
@@ -326,6 +387,22 @@ function validateField(validation: FieldValidation): void {
     fail(`must be a string of at most ${validation.maxLength} characters`);
   }
   validateScalar(value, validation, fail);
+}
+
+function formScalar(value: unknown, name: string): string {
+  if (value === null) {
+    return "";
+  }
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return String(value);
+  }
+  throw new TypeError(
+    `field ${JSON.stringify(name)} must be a scalar form value`,
+  );
 }
 
 function validateScalar(
