@@ -268,8 +268,8 @@ row lands in the first commit of that release.
 | Rate limiting | Yes (memory backend and custom store interface; Redis ecosystem pending) | 0.4 | Both |
 | Response cache | No | 0.4 | Both |
 | Idempotency | No | 0.4 | Both |
-| Metrics (Prometheus) | No | 0.4 | Both |
-| Health checks | No | 0.4 | Both |
+| Metrics (Prometheus) | Yes | 0.4 | Both |
+| Health checks | Yes | 0.4 | Both |
 | Tracing/request logging | No | 0.4 | Both |
 | OpenTelemetry integration | No | 0.5 | Both |
 | Testing helpers | No | 0.4 | Both |

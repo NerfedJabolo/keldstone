@@ -72,12 +72,15 @@ export {
   RateLimiter,
   RateLimitStoreError,
 } from "./rate_limit.js";
+export { Health } from "./health.js";
+export { Metrics } from "./metrics.js";
 export type {
   RateLimitAlgorithm,
   RateLimitDecision,
   RateLimitOptions,
   RateLimitStore,
 } from "./rate_limit.js";
+export type { HealthCheck } from "./health.js";
 export type {
   WebSocketContext,
   WebSocketHandler,

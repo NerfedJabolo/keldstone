@@ -97,6 +97,7 @@ Server options:
 | `flash` | off | Enable session-backed one-shot flash messages. |
 | `cancellation` | `false` | Enable cooperative cancellation tokens on contexts. |
 | `rateLimit` | off | Apply one or more rate-limit policies before routing. |
+| `metrics` | off | Record low-cardinality request metrics with a Prometheus exporter. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -866,6 +867,51 @@ routes bypass buffered request decompression. Middleware runs before the body is
 decoded, so middleware reading headers before `next()` still sees the original
 `Content-Encoding`.
 
+## Health and metrics
+
+Liveness and readiness endpoints use explicit JSON status bodies:
+
+```ts
+import { Health, createServer } from "rustify-node";
+
+const health = new Health()
+  .check("database", () => true)
+  .check("cache", async () => true);
+
+const server = createServer();
+server.serveLiveness("/live");
+server.serveReadiness("/ready", health);
+```
+
+Liveness returns 200 `{"status":"ok"}`. Readiness runs checks in registration
+order and returns 200 `{"status":"ok","checks":{...}}` or 503
+`{"status":"unavailable","checks":{...}}`. Checks may be synchronous or
+asynchronous; thrown errors and rejected promises count as failed checks. Both
+endpoints use `application/json` and `Cache-Control: no-store`. `Health.isReady()`
+reports the aggregate check state directly.
+
+Metrics are recorded when a server has a `Metrics` registry:
+
+```ts
+import { Metrics, createServer } from "rustify-node";
+
+const metrics = new Metrics();
+const server = createServer({ metrics });
+server.get("/users/{id}", (ctx) => json({ id: ctx.params.id }));
+server.get("/metrics", metrics.handler());
+```
+
+Recorded labels use the matched route template or `<not-found>`,
+`<method-not-allowed>`, `<auto-options>`, `<options-star>`, or
+`<invalid-target>`. `Metrics.renderPrometheus()` exports
+`rustify_http_requests_total` and the
+`rustify_http_request_duration_seconds` histogram with the standard low-latency
+buckets. `Metrics.response()` returns the Prometheus text response
+(`text/plain; version=0.0.4; charset=utf-8`); `Metrics.handler()` returns a
+route handler for it. Metrics are recorded after status handlers and other final
+response shaping; the metrics route's current request is recorded after its body
+is rendered.
+
 ## Rate limiting
 
 Rate limiting is configured app-wide with one policy or an array of policies:
@@ -1035,9 +1081,9 @@ These describe `rustify-node` 0.2.0. The
   request bodies; typed routes and multipart forms remain buffered. Streaming
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
   resolution, static files, cookie jars, sessions, CSRF, flash messages,
-  cooperative cancellation tokens, rate limiting, HTTP/1.1 WebSocket routes,
-  buffered response compression, and buffered request decompression are
-  available. Streaming
+  cooperative cancellation tokens, rate limiting, health checks, Prometheus
+  metrics, HTTP/1.1 WebSocket routes, buffered response compression, and buffered
+  request decompression are available. Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header

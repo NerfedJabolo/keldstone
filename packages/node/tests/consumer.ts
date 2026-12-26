@@ -2,9 +2,11 @@ import { z } from "zod";
 
 import {
   createServer,
+  Health,
   HttpError,
   json,
   lastEventId,
+  Metrics,
   problem,
   sse,
   SseEvent,
@@ -17,6 +19,7 @@ import {
   UploadedFile,
 } from "../dist/index.js";
 
+const metrics = new Metrics();
 const server = createServer({
   bodyLimitBytes: 1024,
   streamRequestBodies: true,
@@ -56,6 +59,7 @@ const server = createServer({
     algorithm: "sliding-window-counter",
     keyHeader: "x-api-key",
   },
+  metrics,
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {
@@ -140,6 +144,12 @@ server.get("/session", (ctx) => {
   const value: unknown = session.get("value");
   return json({ value, id: session.id });
 });
+server.serveLiveness("/live");
+server.serveReadiness(
+  "/ready",
+  new Health().check("database", () => true),
+);
+server.get("/metrics", metrics.handler());
 server.get("/cookie", (ctx) => {
   const jar = ctx.cookieJar;
   if (jar === undefined) {

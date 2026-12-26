@@ -27,8 +27,10 @@ import WebSocketClient from "ws";
 
 import {
   createServer,
+  Health,
   HttpError,
   json,
+  Metrics,
   problem,
   MemorySessionStore,
   RateLimitStoreError,
@@ -3777,5 +3779,102 @@ test("rate limits support sliding windows, token buckets, and custom stores", { 
       path: "/data",
     });
     assert.equal(response.status, 500);
+  });
+});
+
+test("health endpoints report liveness and readiness checks", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  const healthy = new Health()
+    .check("database", () => true)
+    .check("cache", async () => true);
+  const failing = new Health()
+    .check("database", () => false)
+    .check("throws", () => {
+      throw new Error("boom");
+    });
+  server.serveLiveness("/live");
+  server.serveReadiness("/healthy", healthy);
+  server.serveReadiness("/failing", failing);
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/live`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/json");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), { status: "ok" });
+
+    response = await fetch(`${base}/healthy`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      status: "ok",
+      checks: { database: true, cache: true },
+    });
+
+    response = await fetch(`${base}/failing`);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {
+      status: "unavailable",
+      checks: { database: false, throws: false },
+    });
+  });
+});
+
+test("metrics record route templates and render Prometheus text", { timeout: 15_000 }, async () => {
+  const metrics = new Metrics();
+  const server = createServer({ metrics });
+  server.get("/users/{id}", (ctx) => json({ id: ctx.params.id }));
+  server.get("/metrics", metrics.handler());
+
+  await withServer(server, async (base) => {
+    assert.equal((await fetch(`${base}/users/1`)).status, 200);
+    assert.equal((await fetch(`${base}/users/2`)).status, 200);
+    assert.equal((await fetch(`${base}/missing`)).status, 404);
+    assert.equal(
+      (await fetch(`${base}/users/1`, { method: "POST" })).status,
+      405,
+    );
+
+    let response = await fetch(`${base}/metrics`);
+    assert.equal(response.status, 200);
+    assert.equal(
+      response.headers.get("content-type"),
+      "text/plain; version=0.0.4; charset=utf-8",
+    );
+    let body = await response.text();
+    assert.ok(body.includes("# HELP rustify_http_requests_total Total HTTP requests handled."));
+    assert.ok(body.includes("# TYPE rustify_http_request_duration_seconds histogram"));
+    assert.ok(
+      body.includes(
+        'rustify_http_requests_total{method="GET",route="/users/{id}",status="200"} 2',
+      ),
+    );
+    assert.ok(
+      body.includes(
+        'rustify_http_requests_total{method="GET",route="<not-found>",status="404"} 1',
+      ),
+    );
+    assert.ok(
+      body.includes(
+        'rustify_http_requests_total{method="POST",route="<method-not-allowed>",status="405"} 1',
+      ),
+    );
+    assert.ok(
+      body.includes(
+        'rustify_http_request_duration_seconds_bucket{method="GET",route="/users/{id}",le="+Inf"} 2',
+      ),
+    );
+    assert.ok(
+      body.includes(
+        'rustify_http_request_duration_seconds_count{method="GET",route="/users/{id}"} 2',
+      ),
+    );
+
+    response = await fetch(`${base}/metrics`);
+    body = await response.text();
+    assert.ok(
+      body.includes(
+        'rustify_http_requests_total{method="GET",route="/metrics",status="200"} 1',
+      ),
+    );
   });
 });

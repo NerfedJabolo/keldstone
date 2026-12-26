@@ -60,7 +60,9 @@ sessions. `websocket(path, handler, options)` adds HTTP/1.1 WebSocket routes wit
 subprotocol selection, permessage-deflate, heartbeats, and idle timeouts. Per-route
 `bodyLimitBytes` and optional cooperative `ctx.cancellation` tokens are available.
 `rateLimit` policies support fixed, sliding-window, and token-bucket accounting
-with response headers and custom stores.
+with response headers and custom stores. `serveLiveness`, `serveReadiness`, and
+`Health` add readiness endpoints, while `Metrics` records route-template request
+metrics and serves Prometheus text.
 
 ## TLS and HTTP/2
 

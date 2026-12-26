@@ -125,6 +125,8 @@ import {
   RateLimitStoreError,
   type RateLimitOptions,
 } from "./rate_limit.js";
+import { Health } from "./health.js";
+import { Metrics } from "./metrics.js";
 import {
   createWebSocketEndpoint,
   resolveWebSocketOptions,
@@ -206,6 +208,8 @@ export interface ServerOptions {
   cancellation?: boolean;
   /** Apply one or more rate-limit policies before routing. */
   rateLimit?: RateLimitOptions | readonly RateLimitOptions[];
+  /** Record low-cardinality route metrics for completed requests. */
+  metrics?: Metrics;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -371,6 +375,7 @@ interface RequestMeta {
   csrfToken?: string;
   flash?: FlashMessages;
   rateLimitHeaders?: ResponseHeaders;
+  startedAt?: number;
 }
 
 interface NormalizedRequestId {
@@ -412,6 +417,7 @@ export class Server {
   readonly #flashManager: FlashManager | undefined;
   readonly #cancellation: boolean;
   readonly #rateLimiters: readonly RateLimiter[];
+  readonly #metrics: Metrics | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -508,6 +514,10 @@ export class Server {
         (limit) => new RateLimiter(limit as RateLimitOptions),
       );
     }
+    if (options.metrics !== undefined && !(options.metrics instanceof Metrics)) {
+      throw new TypeError("metrics must be a Metrics instance");
+    }
+    this.#metrics = options.metrics;
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -741,6 +751,21 @@ export class Server {
     parsePattern(catchAll);
     this.#registerRaw("GET", exact, mount.handler, []);
     this.#registerRaw("GET", catchAll, mount.handler, []);
+    return this;
+  }
+
+  /** Register a liveness endpoint returning `{"status":"ok"}`. */
+  serveLiveness(path: string): this {
+    this.get(path, () => Health.livenessResponse());
+    return this;
+  }
+
+  /** Register a readiness endpoint running the supplied health checks. */
+  serveReadiness(path: string, health: Health = new Health()): this {
+    if (!(health instanceof Health)) {
+      throw new TypeError("readiness requires a Health instance");
+    }
+    this.get(path, () => health.readinessResponse());
     return this;
   }
 
@@ -1205,7 +1230,11 @@ export class Server {
         this.#directScheme(),
         this.#trustedProxies,
       );
-      const meta: RequestMeta = { requestId, ...network };
+      const meta: RequestMeta = {
+        requestId,
+        ...network,
+        startedAt: performance.now(),
+      };
       this.#requestMeta.set(response, meta);
       if (
         this.#sessionManager !== undefined ||
@@ -2274,6 +2303,14 @@ export class Server {
         cookieJar.takeSetCookieHeaders(),
       );
     }
+    if (this.#metrics !== undefined) {
+      this.#metrics.record(
+        method,
+        this.#metricsRouteLabel(request),
+        responseParts(final).status,
+        performance.now() - (meta?.startedAt ?? performance.now()),
+      );
+    }
     if (meta?.rateLimitHeaders !== undefined) {
       final = withResponseHeaders(final, meta.rateLimitHeaders);
     }
@@ -2605,6 +2642,33 @@ export class Server {
     if (!request.readableEnded) {
       request.resume();
     }
+  }
+
+  #metricsRouteLabel(request: AdapterRequest): string {
+    const target = parseTarget(request.url ?? "");
+    if (target === undefined) {
+      return "<invalid-target>";
+    }
+    if (target.asterisk) {
+      return (request.method ?? "GET") === "OPTIONS"
+        ? "<options-star>"
+        : "<invalid-target>";
+    }
+    const path = target.path.length === 0 ? "/" : target.path;
+    if (this.#router === undefined) {
+      return "<not-found>";
+    }
+    const match = this.#router.match(request.method ?? "GET", path);
+    if (match.kind === "found") {
+      return this.#routes[match.endpoint]?.path ?? "<not-found>";
+    }
+    if (match.kind === "options") {
+      return "<auto-options>";
+    }
+    if (match.kind === "method-not-allowed") {
+      return "<method-not-allowed>";
+    }
+    return "<not-found>";
   }
 
   #writeResponse(
