@@ -248,7 +248,8 @@ define the architecture and release gates. The items below are current
   prebuilt package. Its shared-host `/json` smoke currently trails the
   Node-native and Fastify baselines; the 0.5 gate remains pending. Native
   HTTP/3 options are wired to the engine listener, but Node-side HTTP/3 client
-  coverage is still pending.
+  coverage is still pending. Native TLS supports SNI/wildcards, mTLS, OCSP
+  response attachment, and certificate reload; ACME provisioning is pending.
 - TLS/HTTP2 performance gates are pre-registered, but no dedicated-host result
   or parity claim has been recorded.
 - The Node adapter does not expose an HTTP/3/QUIC transport.

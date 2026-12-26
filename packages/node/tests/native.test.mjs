@@ -485,3 +485,196 @@ test("native addon wires HTTP/3 options and validates their TLS requirement", { 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+const SNI_TLS_OPTIONS = {
+  cert: readFileSync(
+    new URL("./fixtures/sni-cert.pem", import.meta.url),
+    "utf8",
+  ),
+  key: readFileSync(
+    new URL("./fixtures/sni-key.pem", import.meta.url),
+    "utf8",
+  ),
+};
+
+const WILDCARD_TLS_OPTIONS = {
+  cert: readFileSync(
+    new URL("./fixtures/wildcard-cert.pem", import.meta.url),
+    "utf8",
+  ),
+  key: readFileSync(
+    new URL("./fixtures/wildcard-key.pem", import.meta.url),
+    "utf8",
+  ),
+};
+
+const CLIENT_TLS_OPTIONS = {
+  cert: readFileSync(
+    new URL("./fixtures/client-cert.pem", import.meta.url),
+    "utf8",
+  ),
+  key: readFileSync(
+    new URL("./fixtures/client-key.pem", import.meta.url),
+    "utf8",
+  ),
+};
+
+function httpsPeer(port, path, options = {}) {
+  return new Promise((resolve, reject) => {
+    const request = https.get(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        rejectUnauthorized: false,
+        agent: false,
+        ...options,
+      },
+      (response) => {
+        const certificate = response.socket.getPeerCertificate();
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode,
+            body: Buffer.concat(chunks).toString("utf8"),
+            commonName: certificate?.subject?.CN,
+          });
+        });
+      },
+    );
+    request.on("error", reject);
+  });
+}
+
+test("native addon supports SNI, wildcard certificates, reload, and OCSP", { timeout: 120_000 }, async () => {
+  const { path, directory } = buildAddon();
+  const addon = require(path);
+  const server = createServer();
+  server.get("/json", () => json({ ok: true }));
+  const dispatch = server.createNativeDispatcher({ scheme: "https" });
+  const info = addon.listen("127.0.0.1", 0, dispatch, {
+    timeout: 30_000,
+    ...TLS_OPTIONS,
+    sni: [
+      { name: "api.example.test", ...SNI_TLS_OPTIONS },
+      { name: "*.example.test", ...WILDCARD_TLS_OPTIONS },
+    ],
+    ocsp: Buffer.from("test-ocsp-response"),
+  });
+  try {
+    assert.equal(
+      (await httpsPeer(info.port, "/json", { servername: "localhost" })).commonName,
+      "localhost",
+    );
+    assert.equal(
+      (
+        await httpsPeer(info.port, "/json", {
+          servername: "api.example.test",
+        })
+      ).commonName,
+      "api.example.test",
+    );
+    assert.equal(
+      (
+        await httpsPeer(info.port, "/json", {
+          servername: "other.example.test",
+        })
+      ).commonName,
+      "*.example.test",
+    );
+
+    assert.equal(
+      addon.reloadCertificate(
+        info.server,
+        SNI_TLS_OPTIONS.cert,
+        SNI_TLS_OPTIONS.key,
+      ),
+      true,
+    );
+    assert.equal(
+      (await httpsPeer(info.port, "/json", { servername: "localhost" })).commonName,
+      "api.example.test",
+    );
+    assert.equal(
+      addon.reloadCertificate(info.server, TLS_OPTIONS.cert, TLS_OPTIONS.key),
+      true,
+    );
+    assert.equal(
+      (await httpsPeer(info.port, "/json", { servername: "localhost" })).commonName,
+      "localhost",
+    );
+    assert.equal(
+      addon.reloadSniCertificate(
+        info.server,
+        "api.example.test",
+        WILDCARD_TLS_OPTIONS.cert,
+        WILDCARD_TLS_OPTIONS.key,
+      ),
+      true,
+    );
+    assert.equal(
+      (
+        await httpsPeer(info.port, "/json", {
+          servername: "api.example.test",
+        })
+      ).commonName,
+      "*.example.test",
+    );
+    assert.equal(addon.setOcspResponse(info.server, Buffer.from("new-ocsp")), true);
+    assert.equal(addon.clearOcspResponse(info.server), true);
+    assert.equal(addon.removeSniCertificate(info.server, "*.example.test"), true);
+    assert.equal(
+      (
+        await httpsPeer(info.port, "/json", {
+          servername: "other.example.test",
+        })
+      ).commonName,
+      "localhost",
+    );
+  } finally {
+    await addon.close(info.server);
+    await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("native addon requires client certificates for mTLS", { timeout: 120_000 }, async () => {
+  const { path, directory } = buildAddon();
+  const addon = require(path);
+  const server = createServer();
+  server.get("/json", () => json({ ok: true }));
+  const dispatch = server.createNativeDispatcher({ scheme: "https" });
+  const info = addon.listen("127.0.0.1", 0, dispatch, {
+    timeout: 30_000,
+    ...TLS_OPTIONS,
+    clientCa: TLS_OPTIONS.cert,
+  });
+  try {
+    await assert.rejects(
+      httpsPeer(info.port, "/json", { servername: "localhost" }),
+    );
+    const response = await httpsPeer(info.port, "/json", {
+      servername: "localhost",
+      ...CLIENT_TLS_OPTIONS,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body), { ok: true });
+
+    const withoutTls = createServer();
+    withoutTls.get("/json", () => json({ ok: true }));
+    const withoutTlsDispatch = withoutTls.createNativeDispatcher();
+    assert.throws(
+      () =>
+        addon.listen("127.0.0.1", 0, withoutTlsDispatch, {
+          clientCa: TLS_OPTIONS.cert,
+        }),
+      /native TLS options require cert and key/,
+    );
+    await withoutTls.close();
+  } finally {
+    await addon.close(info.server);
+    await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -1274,6 +1274,16 @@ Node-built-in HTTP/3 client in the test environment, so the addon option and
 listener startup are covered by tests while end-to-end HTTP/3 request coverage
 remains on the 1.0 native certification list.
 
+Native TLS options also cover `sni` entries (`{ name, cert, key }` for exact
+names or single-label wildcards), `clientCa` for required client certificates
+(mTLS), and a DER `ocsp` response attached to the default certificate. The
+addon exposes `reloadCertificate(server, cert, key, ocsp?)`,
+`reloadSniCertificate(server, name, cert, key)`, `removeSniCertificate`,
+`setOcspResponse`, and `clearOcspResponse` for rotation without restarting the
+listener. Rustify does not fetch or validate OCSP responses; the caller supplies
+DER bytes. Client-side stapling verification and ACME provisioning remain
+pending.
+
 Request streaming uses `requestStreaming: true` on the native listener and a
 `requestStreaming.readChunk(id)` dispatcher hook; the addon exports the
 corresponding async `requestChunk(id)` function. The engine's bounded request
@@ -1300,8 +1310,9 @@ pnpm --filter rustify-node test:native
 
 The native transport is not shipped or loaded by default. Client-disconnect
 cancellation, combined streaming lifecycle cleanup, Node-side HTTP/3 request
-coverage, optional prebuilt packaging, protocol suites, and dedicated-host
-performance gates are still pending for the 0.5 spike. A shared-host smoke
+coverage, optional prebuilt packaging, ACME provisioning, protocol suites, and
+dedicated-host performance gates are still pending for the 0.5 spike. A
+shared-host smoke
 measurement is recorded in
 [the native-engine spike report](../benchmarks/results/2026-12-26-native-engine-spike-smoke.md);
 the prototype currently trails the Node-native and Fastify `/json` baselines on

@@ -25,8 +25,8 @@ use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Env, Result, Status, Task};
 use napi_derive::napi;
 use rustify_http::{
-    Http2Config, Http3Config, Request, RequestBody, Response, ResponseBody, ServerConfig, Service,
-    TlsConfig, TransportConfig, serve_transport,
+    CertificateReloader, Http2Config, Http3Config, Request, RequestBody, Response, ResponseBody,
+    ServerConfig, Service, TlsConfig, TransportConfig, serve_transport,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -52,6 +52,17 @@ static STREAMS: LazyLock<Mutex<HashMap<u32, StreamSender>>> =
 static REQUEST_BODIES: LazyLock<Mutex<HashMap<u32, RequestBody>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// One additional SNI certificate mapping.
+#[napi(object)]
+pub struct SniCertificate {
+    /// Exact DNS name or single-label wildcard such as `*.example.com`.
+    pub name: String,
+    /// PEM-encoded certificate chain.
+    pub cert: String,
+    /// PEM-encoded private key.
+    pub key: String,
+}
+
 /// Server options supplied at listen time.
 #[napi(object)]
 pub struct ListenOptions {
@@ -73,6 +84,12 @@ pub struct ListenOptions {
     pub capacity: Option<u32>,
     /// Stream request bodies to JavaScript through `requestChunk`.
     pub request_streaming: Option<bool>,
+    /// Additional exact or wildcard SNI certificate mappings.
+    pub sni: Option<Vec<SniCertificate>>,
+    /// PEM client CA bundle. When set, client certificates are required.
+    pub client_ca: Option<String>,
+    /// DER OCSP response attached to the default certificate.
+    pub ocsp: Option<Buffer>,
 }
 
 /// The address and native server handle returned by [`listen`].
@@ -251,12 +268,46 @@ pub fn listen(
     ));
 
     let mut transport = TransportConfig::new();
+    let mut reloader: Option<CertificateReloader> = None;
     match (options.as_ref().and_then(|options| options.cert.as_ref()),
            options.as_ref().and_then(|options| options.key.as_ref())) {
         (Some(cert), Some(key)) => {
-            let tls = TlsConfig::from_pem(cert, key)
+            let mut certificates = CertificateReloader::new()
+                .with_default_pem(cert, key)
                 .map_err(|error| napi::Error::from_reason(format!("configure TLS: {error}")))?;
+            if let Some(ocsp) = options.as_ref().and_then(|options| options.ocsp.as_ref()) {
+                certificates
+                    .reload_default_pem_with_ocsp(cert, key, ocsp.to_vec())
+                    .map_err(|error| {
+                        napi::Error::from_reason(format!("configure TLS OCSP: {error}"))
+                    })?;
+            }
+            if let Some(entries) = options.as_ref().and_then(|options| options.sni.as_ref()) {
+                for entry in entries {
+                    certificates = certificates
+                        .with_sni_pem(&entry.name, &entry.cert, &entry.key)
+                        .map_err(|error| {
+                            napi::Error::from_reason(format!(
+                                "configure TLS SNI {}: {error}",
+                                entry.name
+                            ))
+                        })?;
+                }
+            }
+            let tls = if let Some(client_ca) =
+                options.as_ref().and_then(|options| options.client_ca.as_ref())
+            {
+                TlsConfig::from_reloader_with_client_ca(certificates.clone(), client_ca)
+                    .map_err(|error| {
+                        napi::Error::from_reason(format!("configure TLS client CA: {error}"))
+                    })?
+            } else {
+                TlsConfig::from_reloader(certificates.clone()).map_err(|error| {
+                    napi::Error::from_reason(format!("configure TLS: {error}"))
+                })?
+            };
             transport = transport.tls(tls);
+            reloader = Some(certificates);
         }
         (Some(_), None) => {
             return Err(napi::Error::from_reason(
@@ -268,7 +319,20 @@ pub fn listen(
                 "native TLS requires both cert and key PEM strings",
             ));
         }
-        (None, None) => {}
+        (None, None) => {
+            if options
+                .as_ref()
+                .is_some_and(|options| {
+                    options.sni.as_ref().is_some_and(|sni| !sni.is_empty())
+                        || options.client_ca.is_some()
+                        || options.ocsp.is_some()
+                })
+            {
+                return Err(napi::Error::from_reason(
+                    "native TLS options require cert and key PEM strings",
+                ));
+            }
+        }
     }
     if options
         .as_ref()
@@ -372,6 +436,7 @@ pub fn listen(
             shutdown,
             done: done_receiver,
             join,
+            reloader,
         },
     );
     drop(servers);
@@ -382,6 +447,87 @@ pub fn listen(
         port: local_addr.port(),
         server,
     })
+}
+
+fn server_reloader(server: u32) -> Option<CertificateReloader> {
+    SERVERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&server)
+        .and_then(|control| control.reloader.clone())
+}
+
+/// Atomically replace the default TLS certificate for new connections.
+#[napi]
+pub fn reload_certificate(
+    server: u32,
+    cert: String,
+    key: String,
+    ocsp: Option<Buffer>,
+) -> Result<bool> {
+    let Some(reloader) = server_reloader(server) else {
+        return Ok(false);
+    };
+    let result = match ocsp {
+        Some(ocsp) => reloader.reload_default_pem_with_ocsp(&cert, &key, ocsp.to_vec()),
+        None => reloader.reload_default_pem(&cert, &key),
+    };
+    result
+        .map_err(|error| napi::Error::from_reason(format!("reload TLS certificate: {error}")))?;
+    Ok(true)
+}
+
+/// Atomically add or replace one exact or wildcard TLS SNI certificate.
+#[napi]
+pub fn reload_sni_certificate(
+    server: u32,
+    name: String,
+    cert: String,
+    key: String,
+) -> Result<bool> {
+    let Some(reloader) = server_reloader(server) else {
+        return Ok(false);
+    };
+    reloader
+        .reload_sni_pem(name, cert, key)
+        .map_err(|error| napi::Error::from_reason(format!("reload TLS SNI certificate: {error}")))?;
+    Ok(true)
+}
+
+/// Remove one exact or wildcard TLS SNI certificate mapping.
+#[napi]
+pub fn remove_sni_certificate(server: u32, name: String) -> Result<bool> {
+    let Some(reloader) = server_reloader(server) else {
+        return Ok(false);
+    };
+    reloader
+        .remove_sni(&name)
+        .map_err(|error| napi::Error::from_reason(format!("remove TLS SNI certificate: {error}")))?;
+    Ok(true)
+}
+
+/// Attach a DER OCSP response to the current default certificate.
+#[napi]
+pub fn set_ocsp_response(server: u32, ocsp: Buffer) -> Result<bool> {
+    let Some(reloader) = server_reloader(server) else {
+        return Ok(false);
+    };
+    reloader
+        .set_default_ocsp(ocsp.to_vec())
+        .map_err(|error| napi::Error::from_reason(format!("set TLS OCSP response: {error}")))?;
+    Ok(true)
+}
+
+/// Clear the OCSP response attached to the default certificate.
+#[napi]
+pub fn clear_ocsp_response(server: u32) -> Result<bool> {
+    let Some(reloader) = server_reloader(server) else {
+        return Ok(false);
+    };
+    reloader
+        .clear_default_ocsp()
+        .map_err(|error| napi::Error::from_reason(format!("clear TLS OCSP response: {error}")))?;
+    Ok(true)
 }
 
 /// Stop accepting connections, signal graceful shutdown, and resolve after the
@@ -410,6 +556,7 @@ struct ServerControl {
     shutdown: watch::Sender<bool>,
     done: std::sync::mpsc::Receiver<()>,
     join: JoinHandle<()>,
+    reloader: Option<CertificateReloader>,
 }
 
 /// Task that waits for one stopped server thread.

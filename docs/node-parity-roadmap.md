@@ -285,7 +285,7 @@ row lands in the first commit of that release.
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | HTTP/1.1 cleartext | Yes | — | Both |
-| Native-engine N-API transport | Partial (HTTP/1.1, native TLS, h2c, secure HTTP/2, streamed request handoff, bounded streamed response handoff, and HTTP/3 option through the shared TypeScript dispatcher; shared-host smoke recorded; cancellation/packaging/gates pending) | 0.5 | Native |
+| Native-engine N-API transport | Partial (HTTP/1.1, native TLS with SNI/wildcard/mTLS/reload/OCSP, h2c, secure HTTP/2, streamed request handoff, bounded streamed response handoff, and HTTP/3 option through the shared TypeScript dispatcher; shared-host smoke recorded; cancellation/packaging/gates pending) | 0.5 | Native |
 | HTTPS with Node TLS options | Yes | 0.5 (native mapping) | Both / Native |
 | HTTP/2 secure and prior-knowledge h2c | Yes | — | Both |
 | HTTP/1.1 `Upgrade: h2c` | No in Rustify | N/A | N/A |
@@ -300,10 +300,10 @@ row lands in the first commit of that release.
 | Engine header limits, parser behavior, and timeout phases | No | 1.0 | Native |
 | h2spec and engine protocol requirements parity | No | 1.0 | Native |
 | HTTP/3 0-RTT for safe methods and Alt-Svc | Partial (native early-data option wired; Node e2e pending) | 1.0 | Native |
-| TLS SNI and wildcard convenience | Partial (Node options) | 0.5 | Both |
-| Certificate reload | No | 0.5 | Both |
-| mTLS | No | 0.5 | Both |
-| OCSP response attachment | No | 0.5 | Both |
+| TLS SNI and wildcard convenience | Partial (native addon exact/wildcard SNI; Node-native convenience helpers pending) | 0.5 | Both |
+| Certificate reload | Partial (native addon default/SNI reload APIs; Node-native rotation pending) | 0.5 | Both |
+| mTLS | Partial (native addon client-CA verification; Node-native convenience/coverage pending) | 0.5 | Both |
+| OCSP response attachment | Partial (native addon DER attachment and reload APIs; client stapling verification pending) | 0.5 | Both |
 | ACME certificate provisioning | No | 0.5 | Both |
 | Graceful shutdown | Yes | — | Both |
 | Node TLS/HTTP limits and timeout-phase parity | Partial | 1.0 | Native |
