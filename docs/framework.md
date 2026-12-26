@@ -10,6 +10,10 @@ hooks, and test helpers. The `validation` feature enables `pattern`, `format`,
 and nested `garde` body validation; the `testing` feature enables
 `TestClient`/`TestServer`.
 
+Post-M6 Wave 2 adds opt-in `static-files`, `cookies`, `sessions`, `csrf`,
+`auth`, `security`, `rate-limit`, and `sse` features. They are independent
+features and are absent from the default request path.
+
 ## Quick start
 
 ```rust
@@ -468,6 +472,189 @@ allocations and CPU work it needs. Built-ins run at the application boundary
 around the route pipeline. User-defined app middleware wraps CORS preflight
 and route dispatch but runs inside the built-in response shaping stage.
 
+## Web batteries
+
+### Static files
+
+Enable `static-files` and mount a canonicalized directory through the app or a
+route group:
+
+```rust
+use rustify::{App, StaticFiles};
+
+let mut app = App::new(());
+app.serve_static(
+    "/assets",
+    StaticFiles::new("public")?.spa_fallback(true),
+)?;
+```
+
+`serve_static` registers an exact-prefix route and a `{*path}` catch-all
+route. More specific API routes retain router priority over a root static
+mount. The handler supports GET/HEAD, strong ETags, Last-Modified,
+`If-None-Match`, `If-Modified-Since`, single byte ranges (`206`/`416`),
+index files, SPA fallback, `.br`/`.gz` precompressed siblings selected by
+`Accept-Encoding`, cache headers, MIME types, and `nosniff`. Path traversal,
+parent components, root escapes, and symlinks resolving outside the configured
+root are rejected.
+
+The service sets a default `Cache-Control: public, max-age=0, must-revalidate`;
+use `StaticFiles::cache_control(...)`, `precompressed(...)`, and
+`index(...)` to customize it. Multiple ranges are served as a full response;
+`If-Range` is not implemented.
+
+### Cookies and sessions
+
+Enable `cookies` for a request-scoped jar:
+
+```rust
+use rustify::cookies::{Cookie, CookieManager};
+use rustify::{App, Ctx, Text};
+
+async fn handler(ctx: Ctx<(), ()>) -> Text<String> {
+    let jar = ctx.extensions().get::<rustify::cookies::CookieJar>().unwrap();
+    jar.add(Cookie::new("theme", "dark"));
+    Text(jar.get("theme").unwrap().value().to_owned())
+}
+
+let app = App::new(()).layer(CookieManager::new());
+```
+
+`CookieJar` reads incoming cookies and records outgoing changes as
+`Set-Cookie` response headers. Add a signing key with
+`CookieManager::new().with_signing_key(key)` and use `add_signed`/`get_signed`
+for signed cookies. `rustify::cookies` re-exports `Cookie`, `Key`, and
+`SameSite`.
+
+Enable `sessions` (which implies `cookies`) for server-side sessions:
+
+```rust
+use rustify::sessions::{Key, MemorySessionStore, Sessions};
+use rustify::{App, Ctx, NoContent};
+
+let key = Key::from(&[9u8; 64]); // provide a real secret in production
+let mut app = App::new(()).layer(
+    Sessions::new(MemorySessionStore::new(), key)
+        .cookie_name("sid")
+        .secure(true)
+        .ttl(std::time::Duration::from_secs(3600)),
+);
+```
+
+Handlers read the request-scoped `Session` extension and use typed `get`/`set`,
+`remove`, `clear`, or `destroy`. Sessions are lazy: a new cookie and store
+record are written only when data is changed. The memory store is bounded and
+evicts expired/oldest entries; implement `SessionStore` for shared stores.
+Session cookies default to `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure`, and
+a 24-hour absolute TTL, all configurable on `Sessions`.
+
+Enable `csrf` and register `Sessions` outside `Csrf`:
+
+```rust
+let app = App::new(()).layer(sessions).layer(rustify::Csrf::new());
+```
+
+Safe methods expose `CsrfToken` in extensions. Unsafe methods require the
+`x-csrf-token` header (configurable with `Csrf::header_name`) and return 403
+Problem Details when the session token is missing or invalid.
+
+### Authentication extractors
+
+Enable `auth` to use `BearerToken`, `BasicCredentials`, or `ApiKey` as typed
+header/query fields:
+
+```rust
+use rustify::{Ctx, Input};
+use rustify::auth::BearerToken;
+
+#[derive(Input)]
+struct Auth {
+    #[input(header = "authorization")]
+    token: BearerToken,
+}
+
+async fn me(ctx: Ctx<Auth, ()>) -> rustify::Text<String> {
+    rustify::Text(ctx.token.token().to_owned())
+}
+```
+
+Basic credentials decode base64 and split on the first colon. API keys reject
+empty values. Debug formatting redacts secrets. Insert an application user
+object into extensions from a guard or middleware when a principal is needed.
+
+### Security headers and trusted proxies
+
+Enable `security` and attach the middleware:
+
+```rust
+let app = App::new(())
+    .layer(rustify::TrustedProxies::loopback())
+    .layer(rustify::SecurityHeaders::new());
+```
+
+`SecurityHeaders` sets a restrictive CSP, HSTS (only for HTTPS or a trusted
+`X-Forwarded-Proto: https`), `nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`, Permissions-Policy, and COOP by default.
+Builders can replace or disable policies and add custom headers.
+
+`TrustedProxies` trusts only the configured peer IPs (or loopback), parses
+`X-Forwarded-For`/`X-Forwarded-Proto`, and inserts `ClientIp` and
+`ForwardedScheme` extensions. Invalid forwarded values are ignored.
+
+### Rate limiting
+
+Enable `rate-limit` and add the middleware after trusted-proxy processing:
+
+```rust
+let app = App::new(())
+    .layer(rustify::TrustedProxies::loopback())
+    .layer(rustify::RateLimit::new(100, std::time::Duration::from_secs(60)));
+```
+
+The limiter is fixed-window and in-memory, with a bounded key map. Keys use a
+configured header when present, otherwise trusted/peer client IP. Responses
+carry `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`; rejected
+requests return 429 Problem Details with `Retry-After`. Use `key_header` for a
+per-API-key limit and `max_entries` to bound remembered keys.
+
+### Server-Sent Events
+
+Enable `sse` and return `Sse` from a handler:
+
+```rust
+use rustify::{Sse, SseEvent};
+use futures_util::stream;
+
+async fn events(_ctx: rustify::Ctx<(), ()>) -> Sse {
+    Sse::new(stream::iter([
+        Ok(SseEvent::data("hello").event("message")),
+    ]))
+    .keep_alive(std::time::Duration::from_secs(15))
+}
+```
+
+Events format `event`, `id`, `retry`, and multi-line `data` fields. The response
+uses `text/event-stream`, `Cache-Control: no-cache`, and
+`X-Accel-Buffering: no`. Keep-alive comments emit only while the event stream
+is idle and terminate when the event stream ends.
+
+### Known-length streaming responses
+
+For custom streaming responses with a known size, use
+`Response::with_content_length`:
+
+```rust
+let response = rustify::Response::new(
+    http::StatusCode::OK,
+    rustify::ResponseBody::stream(my_stream),
+)
+.with_content_length(1234);
+```
+
+HTTP/1.1 then uses fixed-length framing and enforces the declared byte count;
+HEAD advertises the length; HTTP/2 sends the content-length header while
+keeping the stream.
+
 ## Raw routes
 
 ```rust
@@ -612,6 +799,16 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   cookie fields are available to the server and contract metadata but are not
   yet emitted in manifest version 1.
 - `TestClient` and `TestServer` require the optional `testing` feature.
+- Static files support single byte ranges; multiple ranges are served in full,
+  `If-Range` is not implemented, and directory listings are not provided.
+- Sessions use an absolute TTL without sliding expiration or key rotation by
+  default; the bundled store is in-process and bounded by entry count. CSRF
+  uses a session token and request header only.
+- Trusted-proxy support uses exact peer IPs and `X-Forwarded-For`/
+  `X-Forwarded-Proto`; RFC `Forwarded` parsing and CIDR policy lists are not
+  implemented. Rate limiting is a fixed-window in-memory limiter.
+- SSE does not implement replay from `Last-Event-ID`; event streams are
+  application-owned.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies remain fully buffered, as fixed by the M1 engine.
 - Built-in compression applies only to complete buffered responses.

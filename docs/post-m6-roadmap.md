@@ -1,6 +1,6 @@
 # Post-M6 Rustify roadmap
 
-- Status: Wave 1 implemented; Waves 2–5 not started
+- Status: Waves 1–2 implemented; Waves 3–5 not started
 - Scope: Rust framework first; Node adapter parity remains a separate track
 
 ## Goal
@@ -31,7 +31,12 @@ ordering decisions.
 The existing flat and grouped typed static-GET allocation gates remain at one
 erased endpoint future per request.
 
-## Wave 2 — Production web essentials (not started)
+## Wave 2 — Production web essentials (implemented)
+
+See [ADR 0015](adr/0015-wave2-production-web-essentials.md) for the API,
+security, and bounded-state decisions. Implemented features are optional
+`static-files`, `cookies`, `sessions`, `csrf`, `auth`, `security`,
+`rate-limit`, and `sse` features.
 
 - Streaming static-file service with ETag/Last-Modified, conditional requests,
   ranges, precompressed variants, SPA fallback, and traversal protection.

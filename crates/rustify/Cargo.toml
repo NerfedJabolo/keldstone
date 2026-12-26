@@ -12,13 +12,25 @@ tls = ["rustify-http/tls"]
 http2 = ["rustify-http/http2"]
 testing = ["rustify-http/testing"]
 validation = ["dep:garde", "dep:regex"]
+static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
+cookies = ["cookie/signed"]
+sessions = ["cookies"]
+csrf = ["sessions", "dep:subtle"]
+auth = ["dep:base64"]
+security = []
+rate-limit = []
+sse = ["dep:bytes"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 cookie.workspace = true
 flate2.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 garde = { workspace = true, optional = true }
 http.workspace = true
+httpdate = { workspace = true, optional = true }
+mime_guess = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 rustify-core = { path = "../rustify-core" }
 rustify-derive = { path = "../rustify-derive" }
@@ -26,6 +38,7 @@ rustify-http = { path = "../rustify-http" }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+subtle = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true
@@ -45,3 +58,7 @@ required-features = ["tls", "http2"]
 [[example]]
 name = "h2c"
 required-features = ["http2"]
+
+[[example]]
+name = "static_site"
+required-features = ["static-files"]

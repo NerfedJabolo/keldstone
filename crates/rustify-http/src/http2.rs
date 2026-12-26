@@ -667,6 +667,7 @@ async fn send_h2_response(
     };
     let status = response.status();
     let response_headers = response.headers().clone();
+    let content_length_hint = response.content_length_hint();
     let body = response.into_body();
 
     let no_content = status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED;
@@ -679,13 +680,13 @@ async fn send_h2_response(
         match body {
             ResponseBody::Empty => (Some(0), SendBody::None),
             ResponseBody::Full(body) => (Some(body.len() as u64), SendBody::None),
-            ResponseBody::Stream(_) => (None, SendBody::None),
+            ResponseBody::Stream(_) => (content_length_hint, SendBody::None),
         }
     } else {
         match body {
             ResponseBody::Empty => (Some(0), SendBody::None),
             ResponseBody::Full(body) => (Some(body.len() as u64), SendBody::Full(body)),
-            ResponseBody::Stream(stream) => (None, SendBody::Stream(stream)),
+            ResponseBody::Stream(stream) => (content_length_hint, SendBody::Stream(stream)),
         }
     };
 

@@ -1,11 +1,12 @@
 # Limitations and non-goals
 
 This page records the known limitations of the M6 Rustify release, the Node
-adapter TLS/HTTP2 follow-up, and post-M6 Wave 1. The [M6 plan](m6-tls-http2-plan.md),
+adapter TLS/HTTP2 follow-up, and post-M6 Waves 1–2. The [M6 plan](m6-tls-http2-plan.md),
 [framework guide](framework.md), [Node adapter guide](node-adapter.md), and
 [HTTP/2 requirements](http2-requirements.md), plus
-[ADR 0014](adr/0014-wave1-routing-middleware-and-inputs.md), remain the
-detailed references.
+[ADR 0014](adr/0014-wave1-routing-middleware-and-inputs.md) and
+[ADR 0015](adr/0015-wave2-production-web-essentials.md), remain the detailed
+references.
 
 ## Transport and protocol
 
@@ -48,10 +49,19 @@ detailed references.
   zero-copy view.
 - Request bodies are fully buffered. Built-in compression applies only to
   complete buffered responses.
-- No static-file service, sessions/auth/CSRF, rate limiting, SSE,
-  WebSocket upgrade, OpenAPI export, metrics/health endpoints, CLI, or
-  batteries bundle is included in Wave 1.
+- Static files support single byte ranges; multiple ranges are served in full,
+  `If-Range` is not implemented, and directory listings are not provided.
+  Precompressed siblings are assumed to be valid `.br`/`.gz` content.
+- Sessions use an absolute TTL without sliding expiration or key rotation;
+  `MemorySessionStore` is in-process and bounded by entry count. CSRF is
+  header-only and session-backed.
+- Trusted-proxy handling uses exact peer IPs and `X-Forwarded-For`/
+  `X-Forwarded-Proto`, not RFC `Forwarded` or CIDR policy lists. Rate limiting
+  is a fixed-window in-memory limiter.
+- SSE does not implement replay from `Last-Event-ID`.
 - `TestClient`/`TestServer` require the optional `testing` feature.
+- WebSocket upgrade, OpenAPI export, metrics/health endpoints, CLI, and the
+  batteries bundle remain later roadmap waves.
 - Peer-FIN cancellation of an already-running handler is not implemented; the
   handler timeout remains the primary cancellation mechanism.
 - The generated client surface covers schema-bearing non-HEAD/OPTIONS routes;

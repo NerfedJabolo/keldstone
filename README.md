@@ -60,6 +60,13 @@ allocation gates remain at one erased endpoint future per request. See
 [ADR 0014](docs/adr/0014-wave1-routing-middleware-and-inputs.md) and the
 [Rust framework guide](docs/framework.md).
 
+Post-M6 Wave 2 is also implemented behind optional features: streaming static
+files, cookies and signed cookies, server-side sessions, session-backed CSRF,
+Bearer/Basic/API-key auth extractors, security headers and trusted-proxy
+handling, bounded rate limiting, SSE, and known-length streaming responses.
+All Wave 2 features are opt-in and absent from the default request path; see
+[ADR 0015](docs/adr/0015-wave2-production-web-essentials.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -96,6 +103,7 @@ allocation gates remain at one erased endpoint future per request. See
 - [ADR 0012: M6 transport API, limits, and compatibility](docs/adr/0012-m6-transport-api-and-limits.md)
 - [ADR 0013: Node adapter TLS and HTTP/2](docs/adr/0013-node-adapter-tls-http2.md)
 - [ADR 0014: Wave 1 routing, middleware, and inputs](docs/adr/0014-wave1-routing-middleware-and-inputs.md)
+- [ADR 0015: Wave 2 production web essentials](docs/adr/0015-wave2-production-web-essentials.md)
 - [Post-M6 roadmap](docs/post-m6-roadmap.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [HTTP/2 requirements matrix](docs/http2-requirements.md)

@@ -53,6 +53,13 @@ jobs:
           cargo clippy -p rustify --all-targets --features testing -- -D warnings
           cargo test -p rustify --features validation,testing
           cargo clippy -p rustify --all-targets --features validation,testing -- -D warnings
+      - name: Wave 2 feature matrix
+        run: |
+          for feature in static-files cookies sessions csrf auth security rate-limit sse; do
+            cargo clippy -p rustify --all-targets --features "$feature" -- -D warnings
+          done
+          cargo test -p rustify --test wave2 \
+            --features static-files,cookies,csrf,auth,security,rate-limit,sse
       - name: HTTP/2 conformance (h2spec 2.6.0)
         run: bash scripts/h2spec.sh
       - name: Fuzz feature compiles

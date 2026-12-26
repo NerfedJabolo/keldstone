@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased — post-M6 Wave 2
+
+### Added
+
+- Optional `static-files` feature: streaming GET/HEAD static service, strong
+  ETags, Last-Modified, conditionals (`If-None-Match`, `If-Modified-Since`),
+  single byte ranges, precompressed `.br`/`.gz` variants, index files, SPA
+  fallback, MIME/cache headers, canonical-root/traversal/symlink protection,
+  and `App::serve_static`/`Group::serve_static` routing.
+- `Response::with_content_length` for sized streaming responses, with
+  fixed-length framing on HTTP/1.1 and content-length metadata on HTTP/2.
+- Optional `cookies` feature with `CookieManager`/`CookieJar` middleware,
+  request-scoped get/add/remove, and signed cookies through `cookie::Key`.
+- Optional `sessions` feature with signed session ids, a bounded
+  `MemorySessionStore`, pluggable async `SessionStore`, typed JSON session
+  values, TTL, lazy persistence, and configurable cookie security attributes.
+- Optional `csrf` feature with session-backed tokens, constant-time header
+  comparison, `CsrfToken` extension, and 403 Problem Details on failure.
+- Optional `auth` feature with `BearerToken`, `BasicCredentials`, and `ApiKey`
+  input extractors with redacted Debug output.
+- Optional `security` feature with default security headers, HTTPS/forwarded
+  HSTS, trusted-proxy `X-Forwarded-For`/`X-Forwarded-Proto` handling, and
+  `ClientIp`/`ForwardedScheme` extensions.
+- Optional `rate-limit` feature with bounded fixed-window in-memory limiting,
+  trusted client-IP/header keys, standard rate-limit headers, and 429
+  Problem Details with `Retry-After`.
+- Optional `sse` feature with formatted `SseEvent` streams, response headers,
+  and terminable comment keep-alives.
+- [ADR 0015](docs/adr/0015-wave2-production-web-essentials.md), a static-site
+  example, and Wave 2 integration/feature tests.
+
+### Changed
+
+- `rustify-http` now honors `Response::with_content_length` for streaming
+  bodies; full/empty bodies still derive their length from the body.
+- The H1/H2 sized-stream paths preserve the existing static-GET allocation
+  gate; all Wave 2 features are opt-in and absent from the default build's
+  request path.
+- Node/TypeScript packages are unchanged; no performance-parity claim is
+  published for Wave 2.
+
+### Verification
+
+- Wave 2 tests cover static files (conditionals, ranges, precompression, SPA,
+  traversal, symlinks, root/group mounts), cookies and signed cookies,
+  sessions/CSRF, auth extractors, trusted proxies/security headers, rate
+  limiting, and SSE including keep-alives.
+- HTTP/1.1 and HTTP/2 tests cover known-length streaming responses.
+- Each Wave 2 feature compiles and lints independently; the combined feature
+  set passes all Wave 2 tests.
+
 ## Unreleased — post-M6 Wave 1
 
 ### Added

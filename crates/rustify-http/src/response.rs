@@ -163,6 +163,7 @@ pub struct Response {
     status: StatusCode,
     headers: ResponseHeaders,
     body: ResponseBody,
+    content_length: Option<u64>,
 }
 
 impl Response {
@@ -172,6 +173,7 @@ impl Response {
             status,
             headers: ResponseHeaders::new(),
             body: body.into(),
+            content_length: None,
         }
     }
 
@@ -186,6 +188,7 @@ impl Response {
             status,
             headers: ResponseHeaders::new(),
             body: ResponseBody::Full(body.into()),
+            content_length: None,
         }
     }
 
@@ -220,6 +223,22 @@ impl Response {
         &mut self.body
     }
 
+    /// Declare the known length of a streaming body.
+    ///
+    /// This lets the HTTP/1.1 and HTTP/2 writers use `Content-Length` and
+    /// fixed-length framing for a response that is still produced by a stream.
+    /// The stream must yield exactly `length` bytes. Full and empty bodies
+    /// derive their length from the body itself.
+    pub fn with_content_length(mut self, length: u64) -> Self {
+        self.content_length = Some(length);
+        self
+    }
+
+    /// The declared streaming content length, if any.
+    pub fn content_length_hint(&self) -> Option<u64> {
+        self.content_length
+    }
+
     /// Consume the response and return its body.
     pub fn into_body(self) -> ResponseBody {
         self.body
@@ -239,6 +258,7 @@ pub(crate) struct WriteContext {
 enum BodyMode {
     None,
     Fixed,
+    FixedStream,
     Chunked,
     CloseDelimited,
 }
@@ -267,6 +287,7 @@ fn plan_response(response: &Response, context: &WriteContext) -> Plan {
     let status = response.status();
     let is_contentless = status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED;
     let is_reset = status == StatusCode::RESET_CONTENT;
+    let stream_length = response.content_length_hint();
 
     let (length, mode) = if is_contentless {
         // 204 and 304 must not carry a body, Content-Length, or
@@ -283,13 +304,16 @@ fn plan_response(response: &Response, context: &WriteContext) -> Plan {
         let length = match &response.body {
             ResponseBody::Empty => Some(0),
             ResponseBody::Full(body) => Some(body.len() as u64),
-            ResponseBody::Stream(_) => None,
+            ResponseBody::Stream(_) => stream_length,
         };
         (length, BodyMode::None)
     } else {
         match &response.body {
             ResponseBody::Empty => (Some(0), BodyMode::None),
             ResponseBody::Full(body) => (Some(body.len() as u64), BodyMode::Fixed),
+            ResponseBody::Stream(_) if stream_length.is_some() => {
+                (stream_length, BodyMode::FixedStream)
+            }
             ResponseBody::Stream(_) if context.version == Version::Http11 => {
                 (None, BodyMode::Chunked)
             }
@@ -404,6 +428,7 @@ pub(crate) fn error_response(status: StatusCode) -> Response {
         status,
         headers,
         body: ResponseBody::Full(Bytes::from(body)),
+        content_length: None,
     }
 }
 
@@ -474,6 +499,7 @@ where
         status,
         headers,
         body,
+        content_length: _,
     } = response;
 
     scratch.clear();
@@ -497,6 +523,45 @@ where
                 io.flush().await
             })
             .await?;
+        }
+        BodyMode::FixedStream => {
+            let ResponseBody::Stream(mut stream) = body else {
+                return Err(internal_error(
+                    "fixed-length stream body plan without a stream",
+                ));
+            };
+            let expected = plan
+                .length
+                .ok_or_else(|| internal_error("fixed-length stream plan without a length"))?;
+            with_timeout(timeouts.write, async {
+                io.write_all(scratch).await?;
+                io.flush().await
+            })
+            .await?;
+
+            let mut remaining = expected;
+            while let Some(item) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+                let chunk = item?;
+                if chunk.is_empty() {
+                    continue;
+                }
+                if chunk.len() as u64 > remaining {
+                    return Err(internal_error(
+                        "response stream exceeded its declared content length",
+                    ));
+                }
+                remaining -= chunk.len() as u64;
+                with_timeout(timeouts.write, async {
+                    io.write_all(&chunk).await?;
+                    io.flush().await
+                })
+                .await?;
+            }
+            if remaining != 0 {
+                return Err(internal_error(
+                    "response stream ended before its declared content length",
+                ));
+            }
         }
         BodyMode::Chunked => {
             let ResponseBody::Stream(mut stream) = body else {

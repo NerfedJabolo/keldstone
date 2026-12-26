@@ -389,6 +389,35 @@ async fn stream_errors_abort_the_response() {
     assert_eq!(error.kind(), io::ErrorKind::Other);
 }
 
+#[tokio::test]
+async fn h1_resp_010_sized_stream_uses_content_length_and_fixed_framing() {
+    let response = Response::new(StatusCode::OK, stream_chunks(&[b"hello ", b"world"]))
+        .with_content_length(11);
+    let (text, keep_alive) = write_text(response, context()).await;
+    let (head, body) = head_and_body(&text);
+    assert!(has_header(head, "content-length: 11"));
+    assert!(!head.contains("transfer-encoding:"));
+    assert_eq!(body, "hello world");
+    assert!(keep_alive);
+
+    let mut head_context = context();
+    head_context.is_head = true;
+    let response = Response::new(StatusCode::OK, stream_chunks(&[b"hello ", b"world"]))
+        .with_content_length(11);
+    let (text, _) = write_text(response, head_context).await;
+    let (head, body) = head_and_body(&text);
+    assert!(has_header(head, "content-length: 11"));
+    assert_eq!(body, "");
+
+    let short = Response::new(StatusCode::OK, stream_chunks(&[b"short"])).with_content_length(6);
+    let error = write(short, context()).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+    let long = Response::new(StatusCode::OK, stream_chunks(&[b"too long"])).with_content_length(2);
+    let error = write(long, context()).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
 #[test]
 fn h1_err_002_response_fields_reject_crlf_injection() {
     for value in [

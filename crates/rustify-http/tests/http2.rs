@@ -93,6 +93,12 @@ impl Service for TestService {
                 };
                 Response::new(StatusCode::OK, ResponseBody::stream(stream))
             }
+            (&Method::GET, b"/sized-stream") => {
+                let stream = ChunkStream {
+                    chunks: VecDeque::from([Bytes::from_static(b"ab"), Bytes::from_static(b"cde")]),
+                };
+                Response::new(StatusCode::OK, ResponseBody::stream(stream)).with_content_length(5)
+            }
             (&Method::GET, b"/large") => {
                 Response::new(StatusCode::OK, Bytes::from(vec![b'x'; 200_000]))
             }
@@ -473,6 +479,18 @@ async fn h2_resp_001_002_003_005_response_semantics_and_header_sanitizing() {
     assert_eq!(status, StatusCode::OK);
     assert!(!headers.contains_key(CONTENT_LENGTH));
     assert_eq!(body, b"abcde");
+
+    let (status, headers, body) =
+        request(&mut sender, "GET", &format!("{base}/sized-stream"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(CONTENT_LENGTH).unwrap(), "5");
+    assert_eq!(body, b"abcde");
+
+    let (status, headers, body) =
+        request(&mut sender, "HEAD", &format!("{base}/sized-stream"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(CONTENT_LENGTH).unwrap(), "5");
+    assert!(body.is_empty());
 
     connection_task.abort();
     server.stop().await;

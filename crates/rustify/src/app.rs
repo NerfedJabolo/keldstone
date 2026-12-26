@@ -33,6 +33,8 @@ use crate::response::{
     IntoResponse, handler_timeout as handler_timeout_response, internal_server_error,
     problem_response, validation_response,
 };
+#[cfg(feature = "static-files")]
+use crate::static_files::StaticFiles;
 use crate::{Ctx, Extensions, Guard, Handler, Layer, Next};
 
 /// Default budget for the user pipeline: app/group middleware, route matching,
@@ -454,6 +456,23 @@ impl<S> App<S> {
             layers: None,
         };
         configure(&mut group)
+    }
+
+    /// Register a static-file service at a mount prefix.
+    ///
+    /// Registers the exact prefix (serving its index) and a `{*path}`
+    /// catch-all route. Use `prefix = "/"` for a root/SPA mount.
+    #[cfg(feature = "static-files")]
+    pub fn serve_static(&mut self, prefix: &str, files: StaticFiles) -> Result<(), RouteError>
+    where
+        S: Send + Sync + 'static,
+    {
+        let prefix = validate_group_prefix(prefix)?;
+        let parameter = files.path_parameter_name().to_owned();
+        let (exact, catch_all) = static_route_paths(&prefix, &parameter);
+        self.get(&exact).handle_raw(files.clone())?;
+        self.get(&catch_all).handle_raw(files)?;
+        Ok(())
     }
 
     /// Borrow application state.
@@ -1083,6 +1102,29 @@ impl<S> Group<'_, S> {
             layers: self.layers.clone(),
         };
         configure(&mut group)
+    }
+
+    /// Register a static-file service within this group.
+    #[cfg(feature = "static-files")]
+    pub fn serve_static(&mut self, prefix: &str, files: StaticFiles) -> Result<(), RouteError>
+    where
+        S: Send + Sync + 'static,
+    {
+        let prefix = validate_group_prefix(prefix)?;
+        let parameter = files.path_parameter_name().to_owned();
+        let (exact, catch_all) = static_route_paths(&prefix, &parameter);
+        self.get(&exact).handle_raw(files.clone())?;
+        self.get(&catch_all).handle_raw(files)?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "static-files")]
+fn static_route_paths(prefix: &str, parameter: &str) -> (String, String) {
+    if prefix == "/" {
+        ("/".to_owned(), format!("/{{*{parameter}}}"))
+    } else {
+        (prefix.to_owned(), format!("{prefix}/{{*{parameter}}}"))
     }
 }
 

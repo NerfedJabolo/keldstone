@@ -1,11 +1,33 @@
 //! Borrowed request header and cookie access for input contracts.
 
 use cookie::Cookie;
+#[cfg(feature = "cookies")]
+use cookie::CookieJar;
 use rustify_core::{InputError, RequestFields};
 use rustify_http::RequestHeaders;
 
 pub(crate) struct RequestFieldSource<'a> {
     headers: RequestHeaders<'a>,
+}
+
+#[cfg(feature = "cookies")]
+pub(crate) fn request_cookie_jar(headers: RequestHeaders<'_>) -> CookieJar {
+    let mut jar = CookieJar::new();
+    for header in headers.iter() {
+        if !header.name_eq_ignore_ascii_case("cookie") {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(header.value) else {
+            continue;
+        };
+        for cookie in Cookie::split_parse(text).flatten() {
+            jar.add_original(Cookie::new(
+                cookie.name().to_owned(),
+                cookie.value().to_owned(),
+            ));
+        }
+    }
+    jar
 }
 
 impl<'a> RequestFieldSource<'a> {
