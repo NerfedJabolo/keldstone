@@ -52,6 +52,14 @@ server.methodNotAllowed((ctx) => {
 server.group("/raw-group", (api) => {
   api.raw("GET", "/ping", () => "pong");
 });
+server.status(404, (ctx) => {
+  const status: number = ctx.status;
+  const requestId: string | undefined = ctx.requestId;
+  return withHeaders(ctx.response, {
+    "x-status": String(status),
+    "x-request-id": requestId ?? "none",
+  });
+});
 
 server.get("/users/{id}", {
   params: z.object({ id: z.coerce.number() }),

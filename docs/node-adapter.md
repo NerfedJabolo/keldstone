@@ -256,8 +256,30 @@ body (where present), and method-not-allowed contexts include `allowed`. The
 computed `Allow` header is preserved on 405 responses unless the handler sets
 its own. Fallback and method-not-allowed handlers are app-wide.
 
-Status handlers are not yet exposed by the Node adapter; see the
-[parity roadmap](node-parity-roadmap.md).
+### Custom status handlers
+
+`server.status(status, handler)` replaces the final response for a status code
+after routing, handlers, fallback handlers, timeouts, and error recovery. The
+handler runs once; a returned status is not handled recursively. Returning the
+provided `ctx.response` or `undefined` preserves the original response, and
+throwing produces a sanitized 500 Problem Details response.
+
+```ts
+import { createServer, json, withHeaders } from "rustify-node";
+
+const server = createServer();
+server.status(404, (ctx) =>
+  json({ missing: ctx.path, requestId: ctx.requestId }, { status: 404 }),
+);
+server.status(500, (ctx) =>
+  withHeaders(ctx.response, { "x-error-handler": "yes" }),
+);
+```
+
+`StatusContext` exposes `status`, the original `response`, `method`, `path`,
+raw `query`, `headers`, `locals`, and `requestId`. Status handlers are
+app-wide. In this adapter they run after user middleware has produced the
+response; use request/response middleware for middleware-scoped behavior.
 
 ### Standard Schema validation
 

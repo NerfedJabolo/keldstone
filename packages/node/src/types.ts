@@ -101,6 +101,30 @@ export type RawHandler = (
   context: RawContext,
 ) => HandlerResult | Promise<HandlerResult>;
 
+/** Context passed to a custom status handler. */
+export interface StatusContext {
+  readonly status: number;
+  /** The response produced by routing, middleware, guards, or fallback. */
+  readonly response: RouteResponse;
+  readonly method: string;
+  readonly path: string;
+  /** The raw query string, without the leading `?`. */
+  readonly query?: string;
+  readonly headers: IncomingHeaders;
+  readonly locals: RequestLocals;
+  readonly requestId?: string;
+}
+
+/**
+ * A custom final response handler for one status code.
+ *
+ * Return a replacement response, or return the provided `response` (or
+ * `undefined`) to preserve the original.
+ */
+export type StatusHandler = (
+  context: StatusContext,
+) => HandlerResult | Promise<HandlerResult>;
+
 /**
  * A typed guard that runs after input validation and before a route handler.
  *

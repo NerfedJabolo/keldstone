@@ -41,4 +41,6 @@ export type {
   RouteContext,
   RouteGuard,
   RouteOptions,
+  StatusContext,
+  StatusHandler,
 } from "./types.js";

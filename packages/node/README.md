@@ -33,6 +33,8 @@ Raw routes use `server.raw("POST", "/path", handler)` or `group.raw(...)`;
 their context exposes buffered bytes as `ctx.body` without JSON parsing.
 `server.fallback` and `server.methodNotAllowed` register app-wide raw handlers,
 with the computed method list available as `ctx.allowed` for 405 responses.
+`server.status(code, handler)` replaces the final response for one status after
+routing, fallback, timeout, and error handling.
 
 ## TLS and HTTP/2
 

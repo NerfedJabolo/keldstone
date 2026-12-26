@@ -1026,3 +1026,76 @@ test("raw routes, fallback handlers, and method-not-allowed handlers", { timeout
     assert.deepEqual(await response.json(), { method: true });
   });
 });
+
+test("status handlers run once over generated, error, and fallback responses", { timeout: 15_000 }, async () => {
+  let sawRecursiveHandler = false;
+  const server = createServer({ requestId: true });
+  server.status(404, async (ctx) => {
+    assert.equal(ctx.status, 404);
+    return json(
+      {
+        method: ctx.method,
+        path: ctx.path,
+        query: ctx.query,
+        header: ctx.headers["x-test"],
+        requestId: ctx.requestId,
+      },
+      { status: 404 },
+    );
+  });
+  server.status(500, (ctx) =>
+    withHeaders(ctx.response, { "x-status-handler": "500" }),
+  );
+  server.status(409, () => {
+    throw new HttpError(422, "Unprocessable Content");
+  });
+  server.status(422, () => {
+    sawRecursiveHandler = true;
+    return json({ recursive: true }, { status: 422 });
+  });
+  server.get("/fail", () => {
+    throw new Error("secret failure");
+  });
+  server.get("/conflict", () => {
+    throw new HttpError(409, "Conflict");
+  });
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/missing?x=1`, {
+      headers: { "x-test": "present" },
+    });
+    assert.equal(response.status, 404);
+    const body = await response.json();
+    assert.equal(body.method, "GET");
+    assert.equal(body.path, "/missing");
+    assert.equal(body.query, "x=1");
+    assert.equal(body.header, "present");
+    assert.equal(body.requestId, response.headers.get("x-request-id"));
+
+    response = await fetch(`${base}/fail`);
+    assert.equal(response.status, 500);
+    assert.equal(response.headers.get("x-status-handler"), "500");
+    assert.equal((await response.json()).title, "Internal Server Error");
+
+    response = await fetch(`${base}/conflict`);
+    assert.equal(response.status, 422);
+    const conflict = await response.json();
+    assert.equal(conflict.title, "Unprocessable Content");
+    assert.equal(conflict.recursive, undefined);
+    assert.equal(sawRecursiveHandler, false);
+  });
+
+  const fallbackServer = createServer();
+  fallbackServer.fallback(() =>
+    json({ fallback: true }, { status: 404 }),
+  );
+  fallbackServer.status(404, (ctx) =>
+    withHeaders(ctx.response, { "x-status-handler": "after-fallback" }),
+  );
+  await withServer(fallbackServer, async (base) => {
+    const response = await fetch(`${base}/missing`);
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("x-status-handler"), "after-fallback");
+    assert.deepEqual(await response.json(), { fallback: true });
+  });
+});

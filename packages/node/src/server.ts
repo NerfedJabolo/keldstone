@@ -58,6 +58,8 @@ import type {
   RouteContext,
   RouteGuard,
   RouteOptions,
+  StatusContext,
+  StatusHandler,
 } from "./types.js";
 import {
   isStandardSchema,
@@ -144,6 +146,7 @@ interface RequestState {
   deadline: number;
   locals: RequestLocals;
   requestId?: string;
+  request: AdapterRequest;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -228,6 +231,7 @@ export class Server {
   readonly #middleware: Middleware[] = [];
   readonly #routes: InternalRoute[] = [];
   readonly #requestMeta = new WeakMap<AdapterResponse, RequestMeta>();
+  readonly #statusHandlers = new Map<number, StatusHandler>();
   #fallback: RawHandler | undefined;
   #methodNotAllowed: RawHandler | undefined;
   #listening = false;
@@ -453,6 +457,27 @@ export class Server {
       throw new TypeError("method-not-allowed handler must be a function");
     }
     this.#methodNotAllowed = handler;
+    return this;
+  }
+
+  /**
+   * Replace the final response for `status` after routing, handlers,
+   * fallbacks, timeouts, and error recovery.
+   *
+   * A returned status is not handled recursively. Returning the provided
+   * response (or `undefined`) preserves it.
+   */
+  status(status: number, handler: StatusHandler): this {
+    if (this.#frozen) {
+      throw new Error("status handlers cannot be registered after listen()");
+    }
+    if (!Number.isInteger(status) || status < 200 || status > 599) {
+      throw new RangeError("status must be an integer from 200 to 599");
+    }
+    if (typeof handler !== "function") {
+      throw new TypeError("status handler must be a function");
+    }
+    this.#statusHandlers.set(status, handler);
     return this;
   }
 
@@ -754,10 +779,12 @@ export class Server {
     } catch (error) {
       request.on("error", () => {});
       request.resume();
-      this.#writeResponse(
+      this.#finalize(
+        request,
         response,
         request.method ?? "GET",
         this.#handleError(error),
+        new Map(),
       );
     }
   }
@@ -768,7 +795,13 @@ export class Server {
     const target = parseTarget(rawUrl);
     if (target === undefined) {
       this.#discardBody(request);
-      this.#writeResponse(response, method, problem(400, "Bad Request"));
+      this.#finalize(
+        request,
+        response,
+        method,
+        problem(400, "Bad Request"),
+        new Map(),
+      );
       return;
     }
     if (target.asterisk) {
@@ -882,7 +915,8 @@ export class Server {
     }
     if (this.#inFlight >= this.#maxInFlight) {
       this.#discardBody(request);
-      this.#writeResponse(
+      this.#finalize(
+        request,
         response,
         method,
         problem(
@@ -890,6 +924,7 @@ export class Server {
           "Service Unavailable",
           "the Node handler queue is saturated",
         ),
+        new Map(),
       );
       return;
     }
@@ -953,7 +988,11 @@ export class Server {
     }
   }
 
-  #newState(method: string, response: AdapterResponse): RequestState {
+  #newState(
+    method: string,
+    response: AdapterResponse,
+    request: AdapterRequest,
+  ): RequestState {
     return {
       aborted: false,
       finished: false,
@@ -962,6 +1001,7 @@ export class Server {
       deadline: performance.now() + this.#requestTimeoutMs,
       locals: new Map(),
       requestId: this.#requestMeta.get(response)?.requestId,
+      request,
     };
   }
 
@@ -974,12 +1014,13 @@ export class Server {
   ): void {
     if (this.#middleware.length === 0) {
       this.#discardBody(request);
-      this.#writeResponse(response, method, result);
+      this.#finalize(request, response, method, result, new Map());
       return;
     }
     if (this.#inFlight >= this.#maxInFlight) {
       this.#discardBody(request);
-      this.#writeResponse(
+      this.#finalize(
+        request,
         response,
         method,
         problem(
@@ -987,6 +1028,7 @@ export class Server {
           "Service Unavailable",
           "the Node handler queue is saturated",
         ),
+        new Map(),
       );
       return;
     }
@@ -1009,7 +1051,7 @@ export class Server {
     final: (state: RequestState) => Promise<RouteResponse>,
   ): void {
     this.#inFlight += 1;
-    const state = this.#newState(method, response);
+    const state = this.#newState(method, response, request);
     this.#active.add(state);
     const context = new MiddlewareRequestContext(state, request, method, path);
     void runMiddlewareChain(middleware, context, () => final(state)).then(
@@ -1053,7 +1095,8 @@ export class Server {
   ): void {
     if (this.#inFlight >= this.#maxInFlight) {
       this.#discardBody(request);
-      this.#writeResponse(
+      this.#finalize(
+        request,
         response,
         method,
         problem(
@@ -1061,6 +1104,7 @@ export class Server {
           "Service Unavailable",
           "the Node handler queue is saturated",
         ),
+        new Map(),
       );
       return;
     }
@@ -1189,7 +1233,7 @@ export class Server {
     captures: readonly string[],
   ): void {
     this.#inFlight += 1;
-    const state = this.#newState(method, response);
+    const state = this.#newState(method, response, request);
 
     let params: unknown;
     let paramsReady = true;
@@ -1286,7 +1330,7 @@ export class Server {
     captures: readonly string[],
   ): void {
     this.#inFlight += 1;
-    const state = this.#newState(method, response);
+    const state = this.#newState(method, response, request);
     this.#active.add(state);
 
     void this.#processFound(request, route, path, rawQuery, captures, state).then(
@@ -1316,7 +1360,55 @@ export class Server {
     state.finished = true;
     this.#active.delete(state);
     this.#inFlight -= 1;
-    this.#writeResponse(state.response, state.method, result);
+    this.#finalize(
+      state.request,
+      state.response,
+      state.method,
+      result,
+      state.locals,
+    );
+  }
+
+  #finalize(
+    request: AdapterRequest,
+    response: AdapterResponse,
+    method: string,
+    result: RouteResponse,
+    locals: RequestLocals,
+  ): void {
+    const parts = responseParts(result);
+    const handler = this.#statusHandlers.get(parts.status);
+    if (handler === undefined) {
+      this.#writeResponse(response, method, result);
+      return;
+    }
+    const target = parseTarget(request.url ?? "");
+    const context: StatusContext = {
+      status: parts.status,
+      response: result,
+      method,
+      path: target?.path ?? request.url ?? "",
+      query: target?.query,
+      headers: buildHeaders(request.rawHeaders),
+      locals,
+      requestId: this.#requestMeta.get(response)?.requestId,
+    };
+    void Promise.resolve()
+      .then(() => handler(context))
+      .then(
+        (replacement) => {
+          const final =
+            replacement === undefined ? result : toRouteResponse(replacement);
+          this.#writeResponse(response, method, final);
+        },
+        (error: unknown) => {
+          this.#writeResponse(
+            response,
+            method,
+            this.#handleError(error),
+          );
+        },
+      );
   }
 
   #cancel(state: RequestState): void {
