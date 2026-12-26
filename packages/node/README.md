@@ -50,7 +50,9 @@ compression and bounded request decompression are available through the
 `compression` and `requestDecompression` server options. App-wide `cors` and
 `securityHeaders` options handle preflights, origin policies, and secure response
 headers. `trustedProxies` honors `Forwarded` and `X-Forwarded-*` only from trusted
-peers and exposes `ctx.clientIp`, `ctx.peerIp`, and `ctx.scheme`.
+peers and exposes `ctx.clientIp`, `ctx.peerIp`, and `ctx.scheme`. `serveStatic`
+mounts streaming static files with validators, byte ranges, precompressed
+variants, SPA fallback, and optional directory listings.
 
 ## TLS and HTTP/2
 

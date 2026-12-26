@@ -81,6 +81,10 @@ import {
   type MediaType,
 } from "./negotiation.js";
 import {
+  createStaticMount,
+  type StaticFilesOptions,
+} from "./static_files.js";
+import {
   resolveRequestNetwork,
   resolveTrustedProxies,
   type RequestScheme,
@@ -604,6 +608,23 @@ export class Server {
       [],
       routeOptions,
     );
+    return this;
+  }
+
+  /** Mount a static-file service at an exact prefix and catch-all route. */
+  serveStatic(prefix: string, options: StaticFilesOptions): this {
+    if (this.#frozen) {
+      throw new Error("static routes cannot be registered after listen()");
+    }
+    const normalizedPrefix = validateGroupPrefix(prefix);
+    const mount = createStaticMount(options);
+    const [exact, catchAll] = staticRoutePaths(
+      normalizedPrefix,
+      mount.pathParameter,
+    );
+    parsePattern(catchAll);
+    this.#registerRaw("GET", exact, mount.handler, []);
+    this.#registerRaw("GET", catchAll, mount.handler, []);
     return this;
   }
 
@@ -2942,6 +2963,16 @@ function validateGroupPrefix(prefix: string): string {
   return prefix;
 }
 
+function staticRoutePaths(
+  prefix: string,
+  parameter: string,
+): [string, string] {
+  if (prefix === "/") {
+    return ["/", `/{*${parameter}}`];
+  }
+  return [prefix, `${prefix}/{*${parameter}}`];
+}
+
 function joinGroupPrefix(parent: string, child: string): string {
   const childPrefix = validateGroupPrefix(child);
   if (childPrefix === "/") {
@@ -3154,6 +3185,35 @@ export class RouteGroup {
       this.#middleware,
       true,
       routeOptions,
+    );
+    return this;
+  }
+
+  /** Mount a static-file service under this group's prefix. */
+  serveStatic(prefix: string, options: StaticFilesOptions): this {
+    this.#assertOpen();
+    const normalizedPrefix = joinGroupPrefix(this.#prefix, prefix);
+    const mount = createStaticMount(options);
+    const [exact, catchAll] = staticRoutePaths(
+      normalizedPrefix,
+      mount.pathParameter,
+    );
+    parsePattern(catchAll);
+    this.#register(
+      "GET",
+      exact,
+      mount.handler,
+      this.#middleware,
+      true,
+      undefined,
+    );
+    this.#register(
+      "GET",
+      catchAll,
+      mount.handler,
+      this.#middleware,
+      true,
+      undefined,
     );
     return this;
   }

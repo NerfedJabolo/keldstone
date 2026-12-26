@@ -71,6 +71,15 @@ server.raw("POST", "/streamed", async (ctx) => {
   }
   return json({ bytes: stream.bytesRead });
 }, { streamRequestBodies: true });
+server.serveStatic("/assets", {
+  root: ".",
+  index: ["index.html"],
+  pathParameter: "path",
+  spaFallback: true,
+  precompressed: true,
+  directoryListing: true,
+  cacheControl: "public, max-age=60",
+});
 server.get("/who", (ctx) => {
   const scheme: "http" | "https" = ctx.scheme;
   const clientIp: string | undefined = ctx.clientIp;

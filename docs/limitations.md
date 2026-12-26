@@ -221,8 +221,8 @@ define the architecture and release gates. The items below are current
   buffered. Streaming responses, SSE, content negotiation, CORS, security
   headers, trusted-proxy resolution, buffered response compression, and buffered
   request decompression are available. Streaming compression, streaming request
-  decompression, response trailers, static files, sessions/CSRF/flash, and
-  WebSockets are still pending.
+  decompression, response trailers, sessions/CSRF/flash, and WebSockets are
+  still pending.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
   parser error codes, and HTTP/1.0 edge behavior do not carry over.
 - TLS and HTTP/2 use Node's built-in servers and OpenSSL/HTTP/2 stack.

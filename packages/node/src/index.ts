@@ -22,6 +22,7 @@ export {
 export type {
   StreamBody,
   StreamChunk,
+  StreamOptions,
 } from "./response.js";
 export { UploadedFile } from "./multipart.js";
 export type {
@@ -51,6 +52,7 @@ export type {
   TrustedProxiesOptions,
   TrustedProxiesSetting,
 } from "./proxy.js";
+export type { StaticFilesOptions } from "./static_files.js";
 export {
   lastEventId,
   sse,

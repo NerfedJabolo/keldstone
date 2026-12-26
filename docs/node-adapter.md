@@ -479,15 +479,23 @@ A handler may return:
 The helpers accept a status and headers where applicable:
 
 ```ts
-import { empty, json, problem, raw, redirect, text } from "rustify-node";
+import { empty, json, problem, raw, redirect, stream, text } from "rustify-node";
 
 json({ ok: true }, { status: 201, headers: { "x-custom": "yes" } });
 text("hello");
 raw(Buffer.from("bytes"));
+stream(chunks, { headers: { "content-type": "text/plain" } });
 empty();
 redirect("/new-location", 301);
 problem(409, "Conflict", "already exists");
 ```
+
+`stream(body, options?)` accepts an async iterable of strings or byte chunks and
+writes each chunk with backpressure. Pass `contentLength` when the byte count is
+known to advertise `Content-Length`; otherwise the length is omitted. Streaming
+responses work over HTTP/1.1, TLS, and HTTP/2. `HEAD`, 204, 205, and 304
+responses do not send the stream body. `withHeaders` and custom status handlers
+preserve streaming responses.
 
 ### Server-Sent Events
 
@@ -605,6 +613,40 @@ Handlers, raw handlers, and middleware expose `ctx.clientIp` (effective client,
 falling back to the direct peer), `ctx.peerIp` (direct peer), and `ctx.scheme`
 (`"http"` or `"https"`). IPv4-mapped IPv6 peer addresses are normalized.
 Malformed forwarding values are ignored.
+
+## Static files
+
+Mount a static-file service with `serveStatic`:
+
+```ts
+const server = createServer();
+server.serveStatic("/assets", {
+  root: "public",
+  index: ["index.html"],
+  precompressed: true,
+  directoryListing: false,
+  spaFallback: false,
+  cacheControl: "public, max-age=0, must-revalidate",
+});
+```
+
+`serveStatic` registers an exact-prefix route and a `{*path}` catch-all route.
+Specific API routes retain router priority over a root static mount. The root is
+canonicalized at registration. Supported behavior includes GET/HEAD serving,
+strong ETags, Last-Modified, `If-None-Match`, `If-Modified-Since`,
+single/multiple byte ranges with 206/416, `If-Range`, index files, SPA fallback,
+`.br`/`.gz` precompressed siblings selected by `Accept-Encoding`, MIME types,
+`Accept-Ranges`, `nosniff`, and configurable cache headers. More than 16 ranges
+or malformed ranges are served as the full representation; unsatisfiable ranges
+are coalesced. Multiple satisfiable ranges produce `multipart/byteranges`.
+`pathParameter` defaults to `path`, and `index` defaults to `["index.html"]`.
+
+Traversal, parent components, backslashes, NUL bytes, root escapes, and symlinks
+resolving outside the root are rejected. With `directoryListing: true`, missing
+index files render an escaped HTML listing, directories redirect to a trailing
+slash with 308, and entries resolving outside the root are omitted. Use
+`group.serveStatic(...)` to mount under a group prefix with that group's
+middleware.
 
 ## Compression and decompression
 
@@ -738,8 +780,8 @@ These describe `rustify-node` 0.2.0. The
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
   resolution, buffered response compression, and buffered request decompression
   are available. Streaming
-  compression, streaming request decompression, response trailers, static
-  files, sessions/CSRF/flash, and WebSockets are still pending.
+  compression, streaming request decompression, response trailers,
+  sessions/CSRF/flash, and WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

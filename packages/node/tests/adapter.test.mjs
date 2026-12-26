@@ -1,9 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import http2 from "node:http2";
 import https from "node:https";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
 import * as zlib from "node:zlib";
 
 import { z } from "zod";
@@ -104,6 +114,40 @@ function httpRequest(options) {
     }
     request.end();
   });
+}
+
+function staticFixture() {
+  const root = mkdtempSync(path.join(tmpdir(), "rustify-static-"));
+  const outside = mkdtempSync(path.join(tmpdir(), "rustify-outside-"));
+  writeFileSync(path.join(root, "hello.txt"), "hello static");
+  writeFileSync(path.join(root, "index.html"), "<h1>root index</h1>");
+  writeFileSync(
+    path.join(root, "hello.txt.br"),
+    zlib.brotliCompressSync(Buffer.from("hello static")),
+  );
+  writeFileSync(
+    path.join(root, "hello.txt.gz"),
+    zlib.gzipSync(Buffer.from("hello static")),
+  );
+  mkdirSync(path.join(root, "withindex"));
+  writeFileSync(
+    path.join(root, "withindex", "index.html"),
+    "<h1>with index</h1>",
+  );
+  mkdirSync(path.join(root, "listdir"));
+  mkdirSync(path.join(root, "listdir", "sub"));
+  writeFileSync(path.join(root, "listdir", "a b.txt"), "space");
+  writeFileSync(path.join(root, "listdir", "<x>.txt"), "html");
+  writeFileSync(path.join(root, "listdir", "note.txt"), "note");
+  writeFileSync(path.join(outside, "secret.txt"), "secret");
+  symlinkSync(path.join(outside, "secret.txt"), path.join(root, "escape.txt"));
+  return {
+    root,
+    cleanup() {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    },
+  };
 }
 
 function httpsRequest(options) {
@@ -2344,4 +2388,323 @@ test("trusted proxies resolve Forwarded and X-Forwarded metadata", { timeout: 15
       "max-age=31536000; includeSubDomains",
     );
   });
+});
+
+test("static files serve validators, ranges, precompressed variants, and path safety", { timeout: 20_000 }, async () => {
+  const fixture = staticFixture();
+  const server = createServer({ securityHeaders: true });
+  server.serveStatic("/assets", {
+    root: fixture.root,
+    cacheControl: "public, max-age=60",
+  });
+  try {
+    await withServer(server, async (_base, info) => {
+      const original = Buffer.from("hello static");
+      let response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers["content-type"], "text/plain");
+      assert.equal(response.headers["cache-control"], "public, max-age=60");
+      assert.equal(response.headers["accept-ranges"], "bytes");
+      assert.equal(response.headers["x-content-type-options"], "nosniff");
+      assert.equal(response.headers.vary, "Accept-Encoding");
+      assert.equal(response.headers["content-length"], String(original.length));
+      assert.equal(response.body.length, original.length);
+      assert.equal(response.body.toString(), "hello static");
+      assert.equal(
+        response.headers["content-security-policy"],
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+      );
+      const etag = response.headers.etag;
+      const lastModified = response.headers["last-modified"];
+      assert.match(etag, /^"[0-9a-f]+-[0-9a-f]+"$/);
+      assert.ok(!Number.isNaN(Date.parse(lastModified)));
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        method: "HEAD",
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.body.length, 0);
+      assert.equal(response.headers["content-length"], String(original.length));
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { "if-none-match": etag },
+      });
+      assert.equal(response.status, 304);
+      assert.equal(response.body.length, 0);
+      assert.equal(response.headers.etag, etag);
+      assert.equal(response.headers.vary, "Accept-Encoding");
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { "if-none-match": `W/${etag}` },
+      });
+      assert.equal(response.status, 304);
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { "if-modified-since": lastModified },
+      });
+      assert.equal(response.status, 304);
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { range: "bytes=0-4" },
+      });
+      assert.equal(response.status, 206);
+      assert.equal(response.body.toString(), "hello");
+      assert.equal(response.headers["content-range"], "bytes 0-4/12");
+      assert.equal(response.headers["content-length"], "5");
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { range: "bytes=-6" },
+      });
+      assert.equal(response.status, 206);
+      assert.equal(response.body.toString(), "static");
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { range: "bytes=abc" },
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.body.toString(), "hello static");
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { range: "bytes=100-200" },
+      });
+      assert.equal(response.status, 416);
+      assert.equal(response.headers["content-range"], "bytes */12");
+      assert.equal(response.body.length, 0);
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { range: "bytes=0-1,6-7" },
+      });
+      assert.equal(response.status, 206);
+      const multipartType = response.headers["content-type"];
+      assert.ok(multipartType.startsWith("multipart/byteranges; boundary="));
+      const boundary = multipartType.slice(
+        "multipart/byteranges; boundary=".length,
+      );
+      assert.equal(
+        response.headers["content-length"],
+        String(response.body.length),
+      );
+      const multipart = response.body.toString("utf8");
+      assert.ok(
+        multipart.includes(
+          `--${boundary}\r\nContent-Type: text/plain\r\nContent-Range: bytes 0-1/12\r\n\r\nhe\r\n`,
+        ),
+      );
+      assert.ok(
+        multipart.includes(
+          `--${boundary}\r\nContent-Type: text/plain\r\nContent-Range: bytes 6-7/12\r\n\r\nst\r\n`,
+        ),
+      );
+      assert.ok(multipart.endsWith(`--${boundary}--\r\n`));
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { range: "bytes=0-4", "if-range": etag },
+      });
+      assert.equal(response.status, 206);
+      assert.equal(response.body.toString(), "hello");
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { range: "bytes=0-4", "if-range": `W/${etag}` },
+      });
+      assert.equal(response.status, 200);
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { range: "bytes=0-4", "if-range": lastModified },
+      });
+      assert.equal(response.status, 206);
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { range: "bytes=0-4", "if-range": '"mismatch"' },
+      });
+      assert.equal(response.status, 200);
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { "accept-encoding": "br" },
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers["content-encoding"], "br");
+      assert.equal(response.headers.vary, "Accept-Encoding");
+      assert.equal(
+        zlib.brotliDecompressSync(response.body).toString("utf8"),
+        "hello static",
+      );
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { "accept-encoding": "gzip" },
+      });
+      assert.equal(response.headers["content-encoding"], "gzip");
+      assert.equal(
+        zlib.gunzipSync(response.body).toString("utf8"),
+        "hello static",
+      );
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        headers: { "accept-encoding": "identity" },
+      });
+      assert.equal(response.headers["content-encoding"], undefined);
+      assert.equal(response.body.toString(), "hello static");
+      assert.equal(response.headers.vary, "Accept-Encoding");
+
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/%2e%2e/escape.txt",
+      });
+      assert.equal(response.status, 400);
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/escape.txt",
+      });
+      assert.equal(response.status, 404);
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/missing.txt",
+      });
+      assert.equal(response.status, 404);
+      response = await httpRequest({
+        port: info.port,
+        path: "/assets/hello.txt",
+        method: "POST",
+      });
+      assert.equal(response.status, 405);
+    });
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("static indexes, SPA fallback, listings, root mounts, and groups work", { timeout: 20_000 }, async () => {
+  const fixture = staticFixture();
+  try {
+    const server = createServer();
+    server.serveStatic("/assets", {
+      root: fixture.root,
+      directoryListing: true,
+    });
+    server.serveStatic("/app", {
+      root: fixture.root,
+      spaFallback: true,
+    });
+    server.serveStatic("/", { root: fixture.root });
+    server.get("/api/ping", () => json({ ok: true }));
+    server.group("/v1", (group) => {
+      group.serveStatic("/static", { root: fixture.root });
+    });
+
+    await withServer(server, async (_base, info) => {
+      const request = (requestPath, method = "GET") =>
+        httpRequest({ port: info.port, path: requestPath, method });
+
+      let response = await request("/assets");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.toString(), "<h1>root index</h1>");
+
+      response = await request("/assets/withindex");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.toString(), "<h1>with index</h1>");
+
+      response = await request("/assets/withindex/");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.toString(), "<h1>with index</h1>");
+
+      response = await request("/assets/listdir");
+      assert.equal(response.status, 308);
+      assert.equal(
+        response.headers.location,
+        "/assets/listdir/",
+      );
+
+      response = await request("/assets/listdir?x=1");
+      assert.equal(response.status, 308);
+      assert.equal(
+        response.headers.location,
+        "/assets/listdir/?x=1",
+      );
+
+      response = await request("/assets/listdir/");
+      assert.equal(response.status, 200);
+      assert.equal(
+        response.headers["content-type"],
+        "text/html; charset=utf-8",
+      );
+      assert.equal(response.headers["x-content-type-options"], "nosniff");
+      assert.equal(
+        response.headers["cache-control"],
+        "public, max-age=0, must-revalidate",
+      );
+      assert.equal(
+        response.headers["content-length"],
+        String(response.body.length),
+      );
+      const listing = response.body.toString("utf8");
+      assert.ok(listing.includes("Index of /listdir/"));
+      assert.ok(listing.includes('<a href="../">../</a>'));
+      assert.ok(listing.includes('href="a%20b.txt">a b.txt</a>'));
+      assert.ok(listing.includes('href="%3Cx%3E.txt">&lt;x&gt;.txt</a>'));
+      assert.ok(listing.includes('href="sub/">sub/</a>'));
+
+      response = await request("/assets/listdir/", "HEAD");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.length, 0);
+      assert.equal(
+        response.headers["content-length"],
+        String(Buffer.byteLength(listing)),
+      );
+
+      response = await request("/app/missing/path");
+      assert.equal(response.status, 200);
+      assert.equal(response.headers["content-type"], "text/html");
+      assert.equal(response.body.toString(), "<h1>root index</h1>");
+
+      response = await request("/app/hello.txt");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.toString(), "hello static");
+
+      response = await request("/api/ping");
+      assert.equal(response.status, 200);
+      assert.equal(response.headers["content-type"], "application/json");
+      assert.deepEqual(JSON.parse(response.body.toString()), { ok: true });
+
+      response = await request("/hello.txt");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.toString(), "hello static");
+
+      response = await request("/v1/static/hello.txt");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.toString(), "hello static");
+    });
+  } finally {
+    fixture.cleanup();
+  }
 });

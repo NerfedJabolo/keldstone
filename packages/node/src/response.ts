@@ -26,6 +26,12 @@ export interface ResponseOptions {
   headers?: ResponseHeaders;
 }
 
+/** Options for a streaming response with an optional known length. */
+export interface StreamOptions extends ResponseOptions {
+  /** Advertise a known byte length with `Content-Length`. */
+  contentLength?: number;
+}
+
 /** One validation issue in a Problem Details `errors` array. */
 export interface ValidationIssue {
   pointer: string;
@@ -43,6 +49,7 @@ interface InternalResponse {
   headers: HeaderEntry[];
   body?: Buffer;
   stream?: StreamBody;
+  streamLength?: number;
   writeHeaders: Record<string, string | string[]>;
 }
 
@@ -119,6 +126,7 @@ function makeResponse(
   body: Buffer | undefined,
   defaults: Readonly<Record<string, string>> = {},
   stream?: StreamBody,
+  streamLength?: number,
 ): RouteResponse {
   validateStatus(status);
   for (const [name, value] of Object.entries(defaults)) {
@@ -150,8 +158,14 @@ function makeResponse(
   for (const [name, values] of groups) {
     writeHeaders[name] = values.length === 1 ? values[0] : values;
   }
-  if (status !== 204 && status !== 205 && status !== 304 && stream === undefined) {
-    writeHeaders["content-length"] = String(body?.length ?? 0);
+  if (status !== 204 && status !== 205 && status !== 304) {
+    if (stream !== undefined) {
+      if (streamLength !== undefined) {
+        writeHeaders["content-length"] = String(streamLength);
+      }
+    } else {
+      writeHeaders["content-length"] = String(body?.length ?? 0);
+    }
   }
   const response: InternalResponse = { status, headers, writeHeaders };
   if (body !== undefined) {
@@ -159,6 +173,9 @@ function makeResponse(
   }
   if (stream !== undefined) {
     response.stream = stream;
+    if (streamLength !== undefined) {
+      response.streamLength = streamLength;
+    }
   }
   responses.add(response);
   return response as unknown as RouteResponse;
@@ -205,7 +222,7 @@ export function raw(
 /** Return a streaming response. The default status is 200. */
 export function stream(
   body: StreamBody,
-  options: ResponseOptions = {},
+  options: StreamOptions = {},
 ): RouteResponse {
   if (
     typeof body !== "object" ||
@@ -216,12 +233,22 @@ export function stream(
   ) {
     throw new TypeError("stream body must be async iterable");
   }
+  if (
+    options.contentLength !== undefined &&
+    (!Number.isSafeInteger(options.contentLength) ||
+      options.contentLength < 0)
+  ) {
+    throw new RangeError(
+      "stream contentLength must be a non-negative safe integer",
+    );
+  }
   return makeResponse(
     options.status ?? 200,
     normalizeHeaders(options.headers),
     undefined,
     {},
     body,
+    options.contentLength,
   );
 }
 
@@ -310,6 +337,7 @@ export interface ResponseParts {
   readonly headers: readonly HeaderEntry[];
   readonly body?: Buffer;
   readonly stream?: StreamBody;
+  readonly streamLength?: number;
   readonly writeHeaders: Record<string, string | string[]>;
 }
 
@@ -345,6 +373,7 @@ export function withResponseHeaders(
     parts.body,
     {},
     parts.stream,
+    parts.streamLength,
   );
 }
 
