@@ -60,7 +60,8 @@ enables `ctx.cookieJar` with plain, signed, and AES-GCM private cookies and key
 rotation. The `sessions` option adds lazy server-side sessions with an in-memory
 store, sliding TTLs, and signing-key rotation; `csrf` and `flash` build on those
 sessions. `websocket(path, handler, options)` adds HTTP/1.1 WebSocket routes with
-subprotocol selection, permessage-deflate, heartbeats, and idle timeouts. Per-route
+subprotocol selection, permessage-deflate, heartbeats, idle timeouts, upgrade
+middleware, and session/cookie context. Per-route
 `bodyLimitBytes` and optional cooperative `ctx.cancellation` tokens are available;
 `concurrencyLimit`, `timeout`, and `bodyLimit` middleware mirror the Rust request
 limits. `rateLimit` policies support fixed, sliding-window, and token-bucket accounting

@@ -208,6 +208,26 @@ function openWebSocket(url, options = {}) {
   });
 }
 
+function openWebSocketWithUpgrade(url, options = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocketClient(url, options);
+    let upgrade;
+    socket.once("upgrade", (response) => {
+      upgrade = response;
+    });
+    const onOpen = () => {
+      socket.off("error", onError);
+      resolve({ socket, upgrade });
+    };
+    const onError = (error) => {
+      socket.off("open", onOpen);
+      reject(error);
+    };
+    socket.once("open", onOpen);
+    socket.once("error", onError);
+  });
+}
+
 function closeWebSocket(socket) {
   return new Promise((resolve) => {
     if (socket.readyState === WebSocketClient.CLOSED) {
@@ -3454,6 +3474,123 @@ test("flash messages are one-shot, bounded, and require sessions", { timeout: 20
     assert.equal(
       JSON.parse(response.body.toString()).detail,
       "flash middleware requires sessions middleware outside it",
+    );
+  });
+});
+
+
+test("WebSocket upgrades run middleware and carry sessions", { timeout: 20_000 }, async () => {
+  const server = createServer({
+    sessions: { key: Buffer.alloc(64, 9), secure: false },
+  });
+  server.get("/session", (ctx) =>
+    json({
+      user: ctx.session?.get("user") ?? null,
+      route: ctx.session?.get("route") ?? null,
+    }),
+  );
+  server.use(async (ctx, next) => {
+    ctx.session?.set("user", "ada");
+    ctx.locals.set("role", "admin");
+    ctx.principal = new Principal("ws-user");
+    return withHeaders(await next(), { "x-ws-middleware": "yes" });
+  });
+  server.websocket(
+    "/ws",
+    (socket, ctx) => {
+      socket.on("message", () => {
+        socket.send(
+          JSON.stringify({
+            user: ctx.session?.get("user") ?? null,
+            role: ctx.locals.get("role") ?? null,
+            routeMiddleware: ctx.locals.get("route") ?? false,
+            principal: ctx.principal?.subject ?? null,
+          }),
+        );
+      });
+    },
+    {
+      middleware: [
+        async (ctx, next) => {
+          ctx.locals.set("route", true);
+          ctx.session?.set("route", "seen");
+          return next();
+        },
+      ],
+    },
+  );
+  server.websocket(
+    "/denied",
+    () => {},
+    {
+      middleware: [
+        async () => problem(403, "Forbidden", "WebSocket upgrade rejected"),
+      ],
+    },
+  );
+
+  await withServer(server, async (base, info) => {
+    const { socket, upgrade } = await openWebSocketWithUpgrade(
+      `ws://127.0.0.1:${info.port}/ws`,
+    );
+    let sessionCookie;
+    try {
+      assert.ok(upgrade);
+      assert.equal(upgrade.headers["x-ws-middleware"], "yes");
+      const setCookie = upgrade.headers["set-cookie"];
+      const firstCookie = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+      assert.ok(firstCookie);
+      sessionCookie = firstCookie.split(";", 1)[0];
+      const reply = nextWebSocketMessage(socket);
+      socket.send("ping");
+      const message = await reply;
+      const payload = JSON.parse(message.data.toString());
+      assert.equal(payload.user, "ada");
+      assert.equal(payload.role, "admin");
+      assert.equal(payload.routeMiddleware, true);
+      assert.equal(payload.principal, "ws-user");
+    } finally {
+      await closeWebSocket(socket);
+    }
+    const sessionResponse = await fetch(`${base}/session`, {
+      headers: { cookie: sessionCookie },
+    });
+    assert.deepEqual(await sessionResponse.json(), {
+      user: "ada",
+      route: "seen",
+    });
+
+    const rejected = await new Promise((resolve, reject) => {
+      const request = http.request(
+        {
+          host: "127.0.0.1",
+          port: info.port,
+          path: "/denied",
+          headers: {
+            connection: "Upgrade",
+            upgrade: "websocket",
+            "sec-websocket-version": "13",
+            "sec-websocket-key": randomBytes(16).toString("base64"),
+          },
+        },
+        (response) => {
+          const chunks = [];
+          response.on("data", (chunk) => chunks.push(chunk));
+          response.on("end", () => {
+            resolve({
+              status: response.statusCode,
+              body: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      );
+      request.on("error", reject);
+      request.end();
+    });
+    assert.equal(rejected.status, 403);
+    assert.equal(
+      JSON.parse(rejected.body).detail,
+      "WebSocket upgrade rejected",
     );
   });
 });

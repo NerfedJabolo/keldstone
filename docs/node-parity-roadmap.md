@@ -291,7 +291,7 @@ row lands in the first commit of that release.
 | HTTP/1.1 `Upgrade: h2c` | No in Rustify | N/A | N/A |
 | HTTP/3 over QUIC | Partial (native listener option wired; Node HTTP/3 client/e2e coverage pending) | 1.0 | Native |
 | WebTransport and HTTP/3 extended CONNECT | No in Rustify | N/A | N/A |
-| HTTP/1.1 WebSockets | Partial (dedicated routes; HTTP middleware/session integration pending) | 0.3 | Both |
+| HTTP/1.1 WebSockets | Yes (dedicated routes with upgrade middleware, session/cookie/auth context, and handshake headers) | 0.3 | Both |
 | WebSocket `permessage-deflate` | Yes | 0.3 | Both |
 | HTTP/2 extended-CONNECT WebSockets | No | 0.5 | Both |
 | HTTP/2 WebSocket compression | No | 0.5 | Both |

@@ -3,8 +3,20 @@ import type { Duplex } from "node:stream";
 
 import { WebSocket, WebSocketServer } from "ws";
 
+import type { AuthExtractor, Principal } from "./auth.js";
+import type { CancellationToken } from "./cancellation.js";
+import type { CookieJar } from "./cookies.js";
+import type { FlashMessages } from "./flash.js";
 import type { Accepted } from "./negotiation.js";
-import type { IncomingHeaders, RawCookies, RawParams, RawQuery, RequestLocals } from "./types.js";
+import type { Session } from "./sessions.js";
+import type {
+  IncomingHeaders,
+  Middleware,
+  RawCookies,
+  RawParams,
+  RawQuery,
+  RequestLocals,
+} from "./types.js";
 import type { RequestScheme } from "./proxy.js";
 
 /** WebSocket handler options. */
@@ -19,6 +31,8 @@ export interface WebSocketOptions {
   idleTimeoutMs?: number;
   /** Send periodic pings to keep the connection active. */
   heartbeatIntervalMs?: number;
+  /** Route-level HTTP middleware run before the upgrade handshake. */
+  middleware?: readonly Middleware[];
 }
 
 export interface ResolvedWebSocketOptions {
@@ -45,6 +59,13 @@ export interface WebSocketContext {
   readonly peerIp?: string;
   readonly scheme: RequestScheme;
   readonly signal: AbortSignal;
+  readonly session?: Session;
+  readonly cookieJar?: CookieJar;
+  readonly csrfToken?: string;
+  readonly flash?: FlashMessages;
+  readonly auth: AuthExtractor;
+  readonly principal?: Principal;
+  readonly cancellation?: CancellationToken;
 }
 
 export type WebSocketHandler = (
@@ -59,6 +80,7 @@ export interface WebSocketEndpoint {
     head: Buffer,
     context: WebSocketContext,
     onError: (error: unknown) => void,
+    extraHeaders?: Record<string, string | string[]>,
   ): void;
   closeAll(): void;
 }
@@ -159,8 +181,46 @@ export function createWebSocketEndpoint(
     },
   });
 
+  const pendingHeaders = new WeakMap<IncomingMessage, string[]>();
+  const forbidden = new Set([
+    "connection",
+    "upgrade",
+    "sec-websocket-accept",
+    "sec-websocket-protocol",
+    "sec-websocket-extensions",
+    "sec-websocket-key",
+    "sec-websocket-version",
+    "content-length",
+    "transfer-encoding",
+    "trailer",
+    "te",
+  ]);
+  server.on("headers", (headers: string[], request: IncomingMessage) => {
+    const extra = pendingHeaders.get(request);
+    if (extra === undefined) {
+      return;
+    }
+    pendingHeaders.delete(request);
+    headers.push(...extra);
+  });
+
   return {
-    accept(request, socket, head, context, onError) {
+    accept(request, socket, head, context, onError, extraHeaders) {
+      if (extraHeaders !== undefined) {
+        const lines: string[] = [];
+        for (const [name, raw] of Object.entries(extraHeaders)) {
+          if (forbidden.has(name.toLowerCase())) {
+            continue;
+          }
+          const values = Array.isArray(raw) ? raw : [raw];
+          for (const value of values) {
+            lines.push(`${name}: ${value}`);
+          }
+        }
+        if (lines.length > 0) {
+          pendingHeaders.set(request, lines);
+        }
+      }
       server.handleUpgrade(request, socket, head, (ws) => {
         let idleTimer: ReturnType<typeof setTimeout> | undefined;
         let heartbeatTimer: ReturnType<typeof setInterval> | undefined;

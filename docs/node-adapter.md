@@ -1477,10 +1477,11 @@ server.websocket(
 
 The handler receives the `ws` WebSocket instance and a context with `method`,
 `path`, `params`, `query`, `rawQuery`, `headers`, `cookies`, `accepted`,
-`locals`, `requestId`, `clientIp`, `peerIp`, `scheme`, and `signal`. Routes can
-be mounted under groups with `group.websocket(...)`; the same path may serve
-both HTTP and WebSocket requests. WebSocket registrations use a separate route
-table and are validated at listen time.
+`locals`, `requestId`, `clientIp`, `peerIp`, `scheme`, `signal`, `session`,
+`cookieJar`, `csrfToken`, `flash`, `auth`, `principal`, and `cancellation`.
+Routes can be mounted under groups with `group.websocket(...)`; the same path
+may serve both HTTP and WebSocket requests. WebSocket registrations use a
+separate route table and are validated at listen time.
 
 Subprotocols are selected in server preference order from the client's offered
 list. `perMessageDeflate` is off by default and enables RFC 7692 negotiation
@@ -1493,10 +1494,17 @@ Handshakes require GET over HTTP/1.1, `Connection: Upgrade`, `Upgrade:
 websocket`, WebSocket version 13, one valid 16-byte `Sec-WebSocket-Key`, and no
 body. Rejections use Problem Details: 405 with `Allow: GET` for wrong methods,
 426 with `Sec-WebSocket-Version: 13` for wrong versions, and 400 for invalid
-handshakes. WebSocket routes currently do not run HTTP middleware, sessions,
-CSRF, flash, or cookie-jar layers; use the exposed request metadata and the
-`ws` API directly. HTTP/2 extended-CONNECT WebSockets remain on the 0.5
-roadmap.
+handshakes.
+
+WebSocket upgrades run application, group, and route `middleware` before the
+handshake. Middleware can reject with a normal Problem Details response, set
+headers on an accepted handshake, populate `locals`/`principal`, and use the
+session, CSRF, flash, auth, and cookie-jar context. A session issued during the
+upgrade is persisted and attached as `Set-Cookie` on the handshake; session
+changes made by the WebSocket handler are persisted when the socket closes.
+HTTP/1.1 WebSocket routes do not run the server-level rate-limit, CORS, security
+header, metrics, or tracing layers; those apply to HTTP requests. HTTP/2
+extended-CONNECT WebSockets remain on the 0.5 roadmap.
 
 ## Timeouts, cancellation, and backpressure
 
@@ -1587,18 +1595,19 @@ prebuilt-binary requirement; see ADR 0010.
 These describe `rustify-node` 0.2.0. The
 [parity roadmap](node-parity-roadmap.md) targets closing them for 1.0.
 
-- Request bodies are buffered by default. Raw routes can opt into streaming
-  request bodies; typed routes and multipart forms remain buffered. Streaming
-  responses, SSE, content negotiation, CORS, security headers, trusted-proxy
-  resolution, static files, cookie jars, sessions, CSRF, flash messages,
-  cooperative cancellation tokens, rate limiting, auth extractors, principals,
-  authorization guards, health checks, Prometheus metrics, request tracing,
-  response caching, idempotency, explicit route contracts and manifest exports,
-  OpenAPI 3.1 generation, OpenAPI HTML docs viewers, testing helpers, HTTP/1.1
-  WebSocket routes, buffered response compression, and buffered request
-  decompression are available. Streaming
-  compression, streaming request decompression, response trailers, WebSocket
-  middleware/session integration, and HTTP/2 WebSockets are still pending.
+- Request bodies are buffered by default; raw routes and uncompressed multipart
+  forms can stream, and encoded raw/multipart streams decode incrementally.
+  Typed buffered bodies remain buffered. Streaming responses, SSE, content
+  negotiation, CORS, security headers, trusted-proxy resolution, static files,
+  cookie jars, sessions, CSRF, flash messages, cooperative cancellation tokens,
+  rate limiting, auth extractors, principals, authorization guards, health
+  checks, Prometheus metrics, request tracing, response caching, idempotency,
+  explicit route contracts and manifest exports, OpenAPI 3.1 generation, OpenAPI
+  HTML docs viewers, testing helpers, HTTP/1.1 WebSocket routes with upgrade
+  middleware/session context, buffered and streaming response compression,
+  buffered/streaming request decompression, and HTTP/1.1 request/response
+  trailers are available. HTTP/2/HTTP/3 trailer coverage and HTTP/2 WebSockets
+  are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

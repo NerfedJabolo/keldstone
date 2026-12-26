@@ -321,6 +321,7 @@ interface WebSocketRoute {
   path: string;
   paramNames: string[];
   endpoint: WebSocketEndpoint;
+  middleware: readonly Middleware[];
 }
 
 interface RequestState {
@@ -987,8 +988,8 @@ export class Server {
           this.#register(method, path, target, middleware);
         }
       },
-      (path, handler, options) =>
-        this.#registerWebSocket(path, handler, options),
+      (path, handler, options, middleware) =>
+        this.#registerWebSocket(path, handler, options, middleware),
       validateGroupPrefix(prefix),
       [],
       () => this.#assertOpen(),
@@ -1251,11 +1252,16 @@ export class Server {
       server.on(
         "upgrade",
         (request: unknown, socket: unknown, head: Buffer) => {
-          this.#handleUpgrade(
+          void this.#handleUpgrade(
             request as AdapterRequest,
             socket as Duplex,
             head,
-          );
+          ).catch((error: unknown) => {
+            this.#reportError(error);
+            if ((socket as Duplex).writable) {
+              (socket as Duplex).destroy();
+            }
+          });
         },
       );
     }
@@ -1479,6 +1485,7 @@ export class Server {
     path: string,
     handler: WebSocketHandler,
     options: WebSocketOptions | undefined,
+    groupMiddleware: readonly Middleware[] = [],
   ): void {
     if (this.#frozen) {
       throw new Error("the route table is frozen after listen()");
@@ -1491,10 +1498,16 @@ export class Server {
       throw new TypeError("WebSocket route needs a handler function");
     }
     const resolved = resolveWebSocketOptions(options);
+    const routeMiddleware = middlewareList(
+      options?.middleware,
+      "GET",
+      path,
+    );
     this.#webSocketRoutes.push({
       path,
       paramNames: [],
       endpoint: createWebSocketEndpoint(handler, resolved),
+      middleware: [...groupMiddleware, ...routeMiddleware],
     });
   }
 
@@ -1574,11 +1587,11 @@ export class Server {
     }
   }
 
-  #handleUpgrade(
+  async #handleUpgrade(
     request: AdapterRequest,
     socket: Duplex,
     head: Buffer,
-  ): void {
+  ): Promise<void> {
     try {
       const target = parseTarget(request.url ?? "");
       if (
@@ -1689,7 +1702,12 @@ export class Server {
         query = queryResult.query;
       }
       const controller = new AbortController();
-      socket.once("close", () => controller.abort());
+      const upgradeResponse = new EventEmitter() as unknown as AdapterResponse &
+        EventEmitter;
+      Object.assign(upgradeResponse, {
+        writableEnded: false,
+        destroyed: false,
+      });
       const headers = buildHeaders(request.rawHeaders);
       const network = resolveRequestNetwork(
         request.rawHeaders,
@@ -1697,6 +1715,125 @@ export class Server {
         this.#directScheme(),
         this.#trustedProxies,
       );
+      const meta: RequestMeta = {
+        requestId: this.#resolveRequestId(request),
+        scheme: network.scheme,
+        clientIp: network.clientIp,
+        peerIp: network.peerIp,
+        startedAt: performance.now(),
+      };
+      this.#requestMeta.set(upgradeResponse, meta);
+      socket.once("close", () => {
+        upgradeResponse.emit("close");
+        controller.abort();
+      });
+      if (this.#sessionManager !== undefined) {
+        meta.session = await this.#sessionManager.open(buildCookies(request));
+      }
+      if (this.#csrfOptions !== undefined) {
+        const csrf = checkCsrf(
+          meta.session,
+          "GET",
+          request.headers,
+          this.#csrfOptions,
+        );
+        if (csrf.response !== undefined) {
+          rejectUpgrade(socket, csrf.response);
+          return;
+        }
+        meta.csrfToken = csrf.token;
+      }
+      if (this.#flashManager !== undefined) {
+        if (meta.session === undefined) {
+          rejectUpgrade(
+            socket,
+            problem(
+              500,
+              "Internal Server Error",
+              "flash middleware requires sessions middleware outside it",
+            ),
+          );
+          return;
+        }
+        meta.flash = this.#flashManager.open(meta.session);
+      }
+      const state = this.#newState("GET", upgradeResponse, request);
+      const marker = randomUUID();
+      let result: RouteResponse;
+      try {
+        result = await runMiddlewareChain(
+          [...this.#middleware, ...route.middleware],
+          new MiddlewareRequestContext(state, request, "GET", target.path),
+          async () => withHeaders(empty(204), { "x-rustify-upgrade": marker }),
+        );
+      } catch (error) {
+        rejectUpgrade(socket, this.#handleError(error));
+        return;
+      }
+      const response = responseParts(result);
+      const markerEntry = response.headers.find(
+        (entry) => entry.name.toLowerCase() === "x-rustify-upgrade",
+      );
+      if (markerEntry?.value !== marker) {
+        try {
+          if (
+            this.#flashManager !== undefined &&
+            meta.session !== undefined &&
+            meta.flash !== undefined
+          ) {
+            this.#flashManager.finish(meta.session, meta.flash);
+          }
+          if (this.#sessionManager !== undefined && meta.session !== undefined) {
+            const cookie = await this.#sessionManager.finish(meta.session);
+            if (cookie !== undefined) {
+              result = appendSetCookieHeaders(result, [cookie]);
+            }
+          }
+          const cookies = meta.cookieJar?.takeSetCookieHeaders() ?? [];
+          if (cookies.length > 0) {
+            result = appendSetCookieHeaders(result, cookies);
+          }
+        } catch (error) {
+          this.#reportError(error);
+        }
+        rejectUpgrade(socket, result);
+        return;
+      }
+      const extraHeaders: Record<string, string | string[]> = {};
+      for (const entry of response.headers) {
+        if (entry.name.toLowerCase() === "x-rustify-upgrade") {
+          continue;
+        }
+        addValue(extraHeaders, entry.name.toLowerCase(), entry.value);
+      }
+      try {
+        if (
+          this.#flashManager !== undefined &&
+          meta.session !== undefined &&
+          meta.flash !== undefined
+        ) {
+          this.#flashManager.finish(meta.session, meta.flash);
+        }
+        if (this.#sessionManager !== undefined && meta.session !== undefined) {
+          const cookie = await this.#sessionManager.issue(meta.session);
+          addValue(extraHeaders, "set-cookie", cookie);
+        }
+        for (const cookie of meta.cookieJar?.takeSetCookieHeaders() ?? []) {
+          addValue(extraHeaders, "set-cookie", cookie);
+        }
+      } catch (error) {
+        this.#reportError(error);
+        rejectUpgrade(socket, problem(500, "Internal Server Error"));
+        return;
+      }
+      const session = meta.session;
+      if (this.#sessionManager !== undefined && session !== undefined) {
+        socket.once("close", () => {
+          void this.#sessionManager?.finish(session).catch((error: unknown) => {
+            this.#reportError(error);
+          });
+        });
+      }
       const context: WebSocketContext = {
         method: "GET",
         path: target.path,
@@ -1706,12 +1843,19 @@ export class Server {
         headers,
         cookies: buildCookies(request),
         accepted: Accepted.fromHeaders(headers),
-        locals: new Map(),
-        requestId: this.#resolveRequestId(request),
+        locals: state.locals,
+        requestId: meta.requestId,
         clientIp: network.clientIp,
         peerIp: network.peerIp,
         scheme: network.scheme,
         signal: controller.signal,
+        session: meta.session,
+        cookieJar: meta.cookieJar,
+        csrfToken: meta.csrfToken,
+        flash: meta.flash,
+        auth: requestAuth(state, request),
+        principal: state.principal,
+        cancellation: state.cancellation,
       };
       route.endpoint.accept(
         request as unknown as IncomingMessage,
@@ -1719,6 +1863,7 @@ export class Server {
         head,
         context,
         (error) => this.#reportError(error),
+        extraHeaders,
       );
     } catch (error) {
       this.#reportError(error);
@@ -4964,6 +5109,7 @@ type RegisterGroupWebSocket = (
   path: string,
   handler: WebSocketHandler,
   options?: WebSocketOptions,
+  middleware?: readonly Middleware[],
 ) => void;
 
 type RegisterGroupRoute = (
@@ -5185,6 +5331,7 @@ export class RouteGroup {
       joinRoutePath(this.#prefix, path),
       handler,
       options,
+      this.#middleware,
     );
     return this;
   }

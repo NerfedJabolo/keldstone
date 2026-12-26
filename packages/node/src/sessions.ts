@@ -417,6 +417,25 @@ export class SessionManager {
   }
 
   /**
+   * Persist a session and return its cookie value even when no data changed.
+   * Used by long-lived handshakes such as WebSocket upgrades so the client has
+   * a session identity for the connection.
+   * @internal
+   */
+  async issue(session: Session): Promise<string> {
+    const snapshot = session.snapshot();
+    if (snapshot.destroyed) {
+      await this.#store.delete(snapshot.id);
+      return this.#cookie(snapshot.id, true);
+    }
+    await this.#store.save(snapshot.id, {
+      data: snapshot.data,
+      expiresAt: Date.now() + this.#ttlMs,
+    });
+    return this.#cookie(snapshot.id, false);
+  }
+
+  /**
    * Persist a session after the handler/middleware pipeline. Returns the
    * `Set-Cookie` header value to append, when one is needed.
    */
