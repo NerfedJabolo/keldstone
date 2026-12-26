@@ -97,14 +97,14 @@ impl ResponseCacheStore for MemoryResponseCacheStore {
             };
             let now = SystemTime::now();
             entries.retain(|_, entry| entry.expires_at > now);
-            if !entries.contains_key(key) && entries.len() >= self.max_entries {
-                if let Some(oldest) = entries
+            if !entries.contains_key(key)
+                && entries.len() >= self.max_entries
+                && let Some(oldest) = entries
                     .iter()
                     .min_by_key(|(_, entry)| entry.expires_at)
                     .map(|(name, _)| name.clone())
-                {
-                    entries.remove(&oldest);
-                }
+            {
+                entries.remove(&oldest);
             }
             entries.insert(key.to_owned(), response);
         })

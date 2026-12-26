@@ -83,9 +83,11 @@ async fn sliding_sessions_extend_store_expiry_without_handler_writes() {
     assert_eq!(response.body, b"alice");
     assert!(!response.cookie_header().is_empty());
 
-    let saves_guard = saves.lock().unwrap();
-    assert_eq!(saves_guard.len(), 2);
-    assert!(saves_guard[1].expires_at > saves_guard[0].expires_at);
+    {
+        let saves_guard = saves.lock().unwrap();
+        assert_eq!(saves_guard.len(), 2);
+        assert!(saves_guard[1].expires_at > saves_guard[0].expires_at);
+    }
     server.stop().await;
 }
 

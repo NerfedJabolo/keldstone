@@ -15,7 +15,7 @@ async fn echo(ctx: RawCtx<()>) -> Response {
         .get("x-request-trailer")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("missing");
-    let response = Response::full(
+    Response::full(
         StatusCode::OK,
         format!(
             "{}|{request_trailer}",
@@ -30,8 +30,7 @@ async fn echo(ctx: RawCtx<()>) -> Response {
     .with_trailer(
         http::header::CONTENT_LENGTH,
         HeaderValue::from_static("999"),
-    );
-    response
+    )
 }
 
 fn app() -> App<()> {
