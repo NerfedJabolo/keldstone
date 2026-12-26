@@ -1591,9 +1591,12 @@ no HTTPS/HTTP2 parity claim is made.
 ## Packaging
 
 `rustify-node` 0.2.0 is an ESM package for Node.js 22 or later. Its npm payload is
-the compiled `dist` directory. There is no native binary, no N-API dependency,
-and no platform-package matrix to publish. This replaces the bridge plan's
-prebuilt-binary requirement; see ADR 0010.
+the compiled `dist` directory. It has no native binary, no N-API dependency, and
+no platform-package matrix to publish; see ADR 0010. The separate optional
+`rustify-node-native` package carries the preview native-engine addon loader
+and release build/prepack flow. Publish platform-specific prebuilt packages
+during release; the loader resolves explicit paths,
+`RUSTIFY_NODE_NATIVE_ADDON`, a bundled binary, or installed platform packages.
 
 ## Current limitations
 

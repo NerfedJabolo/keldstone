@@ -1,0 +1,26 @@
+{
+  "name": "rustify-node-native",
+  "version": "0.5.0-preview.0",
+  "description": "Optional prebuilt native transport for rustify-node",
+  "type": "module",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "rustify_node_native.node",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:addon": "node scripts/build-addon.mjs",
+    "prepack": "node scripts/build-addon.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

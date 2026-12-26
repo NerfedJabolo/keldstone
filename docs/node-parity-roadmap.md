@@ -331,7 +331,7 @@ row lands in the first commit of that release.
 | Dedicated-host TLS and HTTP/2 parity | No | 1.0 | Both |
 | Dedicated-host HTTP/3 parity | No | 1.0 | Native |
 | Pure-TypeScript install without native binary | Yes | — | Both |
-| Optional prebuilt native-engine package | No | 0.5 | Native |
+| Optional prebuilt native-engine package | Partial (loader, release build, prepack scaffold, and platform-package resolution; signed per-platform prebuild matrix pending) | 0.5 | Native |
 | Node 22+ as 1.0 baseline | Yes (packages declare Node 22+) | 1.0 | Both |
 | CI on all supported Node versions | Yes (Node 22 and 24) | 1.0 | Both |
 

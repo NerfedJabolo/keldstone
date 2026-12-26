@@ -6,6 +6,7 @@
     "bench:fastify": "pnpm --filter rustify-fastify-baseline start",
     "test:client": "pnpm --filter rustify-client test",
     "test:client:e2e": "pnpm --filter rustify-client test:e2e",
-    "test:node-adapter": "pnpm --filter rustify-node test"
+    "test:node-adapter": "pnpm --filter rustify-node test",
+    "test:node-native-package": "pnpm --filter rustify-node-native test"
   }
 }
