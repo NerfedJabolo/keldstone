@@ -13,6 +13,11 @@ import {
   problem,
   raw,
   redirect,
+  lastEventId,
+  sse,
+  SseEvent,
+  SseEventLog,
+  SseReplayError,
   stream,
   withHeaders,
 } from "../dist/index.js";
@@ -1533,4 +1538,69 @@ test("streaming responses work over prior-knowledge h2c", { timeout: 15_000 }, a
     await closeHttp2Session(client);
     await server.close();
   }
+});
+
+test("SSE streams framed events with keep-alives", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.get("/events", () =>
+    sse(
+      (async function* () {
+        yield new SseEvent("hello\nworld", {
+          event: "greeting",
+          id: "1",
+          retry: 2500,
+        });
+        yield "plain";
+        yield { data: "separate", event: "two" };
+      })(),
+    ),
+  );
+  server.get("/idle", () =>
+    sse(
+      (async function* () {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        yield new SseEvent("done");
+      })(),
+      { keepAliveMs: 10 },
+    ),
+  );
+
+  await withServer(server, async (base) => {
+    const response = await fetch(`${base}/events`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "text/event-stream");
+    assert.equal(response.headers.get("cache-control"), "no-cache");
+    assert.equal(response.headers.get("x-accel-buffering"), "no");
+    assert.equal(
+      await response.text(),
+      "event: greeting\nid: 1\nretry: 2500\ndata: hello\ndata: world\n\n" +
+        "data: plain\n\n" +
+        "event: two\ndata: separate\n\n",
+    );
+
+    const idle = await fetch(`${base}/idle`);
+    const body = await idle.text();
+    assert.ok(body.includes(":\n\n"));
+    assert.ok(body.endsWith("data: done\n\n"));
+  });
+});
+
+test("SSE replay logs assign ids and report evicted cursors", () => {
+  const log = new SseEventLog(2);
+  const first = log.push("a");
+  const second = log.push({ data: "b", event: "b" });
+  const third = log.push(new SseEvent("c", { id: "custom" }));
+  assert.equal(first.id, "1");
+  assert.equal(second.id, "2");
+  assert.equal(third.id, "custom");
+  assert.equal(log.length, 2);
+  assert.deepEqual(
+    log.since("2").map((event) => event.id),
+    ["custom"],
+  );
+  assert.equal(log.since("custom").length, 0);
+  assert.throws(() => log.since("1"), SseReplayError);
+  assert.equal(lastEventId({ "last-event-id": " custom " }), "custom");
+  assert.equal(lastEventId({ "last-event-id": ["custom", "old"] }), "custom");
+  assert.equal(lastEventId({}), undefined);
 });

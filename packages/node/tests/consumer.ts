@@ -4,7 +4,11 @@ import {
   createServer,
   HttpError,
   json,
+  lastEventId,
   problem,
+  sse,
+  SseEvent,
+  SseEventLog,
   stream,
   text,
   withHeaders,
@@ -52,6 +56,19 @@ server.raw("POST", "/streamed", async (ctx) => {
   }
   return json({ bytes: stream.bytesRead });
 }, { streamRequestBodies: true });
+server.get("/events", () =>
+  sse(
+    (async function* () {
+      yield new SseEvent("hello", { id: "1", event: "message" });
+    })(),
+    { keepAliveMs: 15_000 },
+  ),
+);
+const replayLog = new SseEventLog(10);
+const replayEntry: string | undefined = replayLog.push("hello").id;
+const lastId: string | undefined = lastEventId({ "last-event-id": "1" });
+void replayEntry;
+void lastId;
 server.get("/stream", () =>
   stream(
     (async function* () {

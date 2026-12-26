@@ -42,7 +42,8 @@ Multipart text fields become `ctx.body` and file parts are exposed as
 `UploadedFile` values in `ctx.files`, with configurable size limits and spooling.
 Raw routes can opt into `ctx.bodyStream` with server and route
 `streamRequestBodies: true`; typed routes remain buffered. `stream(asyncIterable)`
-returns a backpressured streaming response over HTTP/1.1 and HTTP/2.
+returns a backpressured streaming response over HTTP/1.1 and HTTP/2; `sse(events)`
+adds framing, headers, optional keep-alives, and replay-log helpers.
 
 ## TLS and HTTP/2
 

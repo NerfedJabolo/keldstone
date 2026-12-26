@@ -30,6 +30,17 @@ export type {
   RawMultipartFiles,
 } from "./multipart.js";
 export { RequestBody, RequestBodyTooLargeError } from "./request_body.js";
+export {
+  lastEventId,
+  sse,
+  SseEvent,
+  SseEventLog,
+  SseReplayError,
+} from "./sse.js";
+export type {
+  SseEventInit,
+  SseOptions,
+} from "./sse.js";
 export type {
   HeaderEntry,
   HeaderValue,

@@ -458,6 +458,34 @@ redirect("/new-location", 301);
 problem(409, "Conflict", "already exists");
 ```
 
+### Server-Sent Events
+
+`sse()` wraps an async iterable of events in a streaming `text/event-stream`
+response. Events accept `SseEvent` instances, plain event objects, or strings.
+
+```ts
+import { createServer, sse, SseEvent } from "rustify-node";
+
+const server = createServer();
+server.get("/events", () =>
+  sse(
+    (async function* () {
+      yield new SseEvent("hello", { event: "message", id: "1" });
+    })(),
+    { keepAliveMs: 15_000 },
+  ),
+);
+```
+
+SSE responses set `Content-Type: text/event-stream`, `Cache-Control: no-cache`,
+and `X-Accel-Buffering: no`. Event fields are framed as `event`, `id`, `retry`,
+and multi-line `data` fields; `event` and `id` values are folded to one line.
+With `keepAliveMs`, an idle stream receives `:\n\n` comment keep-alives.
+
+`SseEventLog` provides a bounded `Last-Event-ID` replay window with `push()` and
+`since(cursor)`; an evicted cursor throws `SseReplayError`. `lastEventId(headers)`
+extracts the request cursor.
+
 Response statuses must be integers from 200 to 599. Header names and values
 are validated before they reach the Node transport. Transport-owned headers
 (`Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Date`,
@@ -555,8 +583,8 @@ These describe `rustify-node` 0.2.0. The
 
 - Request bodies are buffered by default. Raw routes can opt into streaming
   request bodies; typed routes and multipart forms remain buffered. Streaming
-  responses are available through `stream()`, but SSE helpers, response
-  trailers, and negotiated response variants are still pending.
+  responses and SSE are available, but response trailers and negotiated
+  response variants are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.
