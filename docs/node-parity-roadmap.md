@@ -224,7 +224,7 @@ row lands in the first commit of that release.
 | Normalized validation issue codes | Yes (missing, duplicate, invalid, invalid_value, invalid_encoding, invalid_json, invalid_body) | 0.4 | Both |
 | Configurable server/route body limits | Yes | 0.3 | Both |
 | Streaming request bodies | Yes (raw routes; typed/multipart remain buffered) | 0.3 | Both |
-| Request trailers | Partial (buffered HTTP/1.1 and HTTP/2 request trailers in Node-native and native bridge; streaming request and HTTP/3 coverage pending) | 0.5 | Both |
+| Request trailers | Yes in Node-native (buffered/streamed HTTP/1.1 and HTTP/2 request trailers); native preview HTTP/3 and streaming-request trailers remain documented exceptions under ADR 0036 | 0.5 | Both |
 | Raw request-body access | Yes (buffered/streamed body, raw target/version/peer port/protocol, trailers, query, and headers) | 0.3 | Both |
 | Request-scoped state/extensions | Yes | 0.3 | Both |
 | Request id and correlation metadata | Yes | 0.3 | Both |
@@ -240,11 +240,11 @@ row lands in the first commit of that release.
 | HEAD body suppression and 204/205/304 handling | Yes | — | Both |
 | Streaming responses | Yes | 0.3 | Both |
 | SSE | Yes | 0.3 | Both |
-| Response trailers | Partial (buffered HTTP/1.1 and HTTP/2 response trailers plus streamed HTTP/1.1 response trailers in Node-native and native bridge; HTTP/3 coverage pending) | 0.5 | Both |
+| Response trailers | Yes in Node-native (buffered/streamed HTTP/1.1 and HTTP/2 response trailers); native preview HTTP/3 trailers remain a documented exception under ADR 0036 | 0.5 | Both |
 | Content negotiation and `Vary: Accept` | Yes | 0.3 | Both |
 | Response compression | Yes (buffered; streaming tracked below) | 0.3 | Both |
 | Streaming compression | Yes (opt-in streaming zlib transform; SSE excluded) | 0.5 | Both |
-| Request decompression | Partial (buffered routes decode before app/group/route middleware; raw streaming and fallback routes retain late/streaming decode) | 0.3 | Both |
+| Request decompression | Partial (buffered and fallback routes with app/group/route middleware decode before middleware; raw streaming routes retain streaming decode) | 0.3 | Both |
 | Streaming request decompression | Yes (raw and multipart streams decode through bounded zlib transforms) | 0.5 | Both |
 | Handler error isolation via `onError` | Yes | — | Both |
 | Panic-equivalent failure isolation | Partial (JavaScript exceptions only) | — | Both |

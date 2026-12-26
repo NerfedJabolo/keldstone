@@ -2132,16 +2132,23 @@ export class Server {
       return true;
     }
     const match = this.#router.match(request.method ?? "GET", target.path);
-    if (match.kind !== "found") {
-      return true;
-    }
-    const route = this.#routes[match.endpoint];
-    if (route === undefined) {
+    let route: InternalRoute | undefined;
+    if (match.kind === "found") {
+      route = this.#routes[match.endpoint];
+      if (route === undefined) {
+        return true;
+      }
+    } else if (
+      this.#fallback === undefined ||
+      (match.kind !== "not-found" && match.kind !== "method-not-allowed")
+    ) {
       return true;
     }
     const hasMiddleware =
-      this.#middleware.length > 0 || route.middleware.length > 0;
+      this.#middleware.length > 0 ||
+      (route?.middleware.length ?? 0) > 0;
     const streamRaw =
+      route !== undefined &&
       route.raw &&
       route.streamRequestBodies &&
       this.#streamRequestBodies;
@@ -2176,7 +2183,7 @@ export class Server {
     try {
       rawBody = await readRequestBody(
         request,
-        route.bodyLimitBytes ?? this.#bodyLimitBytes,
+        route?.bodyLimitBytes ?? this.#bodyLimitBytes,
       );
     } catch (error) {
       if (error instanceof BodyTooLargeError) {

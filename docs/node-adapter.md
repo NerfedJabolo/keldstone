@@ -616,9 +616,10 @@ server.raw("POST", "/upload", (ctx) =>
 ```
 
 Native transports exchange the same trailer fields through the N-API bridge.
-HTTP/2 buffered request trailers and buffered/streamed response trailers are
-covered by Node-native and native tests; HTTP/3 and streaming-request trailer
-certification remains on the 0.5/1.0 protocol list.
+Node-native covers buffered and streamed HTTP/1.1 request trailers, HTTP/2
+request trailers, and buffered/streamed response trailers across HTTP/1.1 and
+HTTP/2; native preview HTTP/3 and streamed request trailer coverage remains
+under the ADR 0036 transport exception.
 
 ## CORS and security headers
 
@@ -930,14 +931,14 @@ zlib-wrapped `deflate`, `br`, and `zstd` when available. Stacked or unsupported
 codings return 415, malformed bodies return 400, and decoded bodies over the
 limit return 413. Successful decoding removes `Content-Encoding` and
 `Content-Length` from semantic handler/raw headers before body parsing. For
-buffered routes with application, group, or route middleware, the encoded body
-is read and decoded before middleware runs: middleware sees the filtered
-headers and `ctx.readBody()` returns decoded bytes. Without middleware, typed
-and buffered raw routes decode after their body read. Raw streaming routes and
-fallback routes retain streaming or late decoding; their middleware still sees
-the original `Content-Encoding`. Raw streaming routes and streamed multipart
-forms decode through a zlib transform while their stream is consumed, including
-the decoded-size bound.
+buffered routes (including fallback routes) with application, group, or route
+middleware, the encoded body is read and decoded before middleware runs:
+middleware sees the filtered headers and `ctx.readBody()` returns decoded
+bytes. Without middleware, typed and buffered raw routes decode after their
+body read. Raw streaming routes retain streaming decoding and their middleware
+still sees the original `Content-Encoding`; streamed multipart forms decode
+through a zlib transform while their stream is consumed, including the
+decoded-size bound.
 
 ## Authentication and authorization
 

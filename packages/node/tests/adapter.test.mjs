@@ -3988,6 +3988,49 @@ test("validation issues expose missing, duplicate, and body invalid_value codes"
   });
 });
 
+
+test("encoded fallback route bodies decode before middleware", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    requestDecompression: { maxBodyBytes: 256 },
+  });
+  server.use(async (ctx, next) => {
+    const before = ctx.headers["content-encoding"] ?? "none";
+    const body = ctx.hasBody ? await ctx.readBody() : undefined;
+    const response = await next();
+    return withHeaders(response, {
+      "x-encoding-before": before,
+      "x-middleware-body": body?.toString("utf8") ?? "",
+    });
+  });
+  server.fallback((ctx) =>
+    json({
+      body: ctx.body?.toString("utf8") ?? null,
+      encoding: ctx.headers["content-encoding"] ?? null,
+    }),
+  );
+  await withServer(server, async (base) => {
+    const payload = JSON.stringify({ missing: true });
+    const response = await fetch(`${base}/missing`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync(Buffer.from(payload)),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-encoding-before"), "none");
+    assert.equal(
+      response.headers.get("x-middleware-body"),
+      payload,
+    );
+    assert.deepEqual(await response.json(), {
+      body: payload,
+      encoding: null,
+    });
+  });
+});
+
 test("cooperative cancellation tokens observe timeouts and disconnects", { timeout: 15_000 }, async () => {
   let timedOut = false;
   const timeoutServer = createServer({
@@ -6472,7 +6515,7 @@ test("native streaming hooks pause and drain when their buffer is full", { timeo
 
 
 test("request and response trailers round-trip over HTTP/1.1", { timeout: 15_000 }, async () => {
-  const server = createServer();
+  const server = createServer({ streamRequestBodies: true });
   server.raw("POST", "/trailers", (ctx) =>
     withTrailers(
       json({
@@ -6492,6 +6535,21 @@ test("request and response trailers round-trip over HTTP/1.1", { timeout: 15_000
       ),
       { "x-stream-trailer": "finished" },
     ),
+  );
+  server.raw(
+    "POST",
+    "/stream-request-trailers",
+    async (ctx) => {
+      const body = await ctx.bodyStream?.readToEnd();
+      return withTrailers(
+        json({
+          body: body?.toString("utf8"),
+          requestTrailers: ctx.trailers,
+        }),
+        { "x-response-trailer": "streamed-request-done" },
+      );
+    },
+    { streamRequestBodies: true },
   );
   const info = await server.listen({ host: "127.0.0.1", port: 0 });
   try {
@@ -6555,6 +6613,41 @@ test("request and response trailers round-trip over HTTP/1.1", { timeout: 15_000
     assert.equal(streamed.status, 200);
     assert.equal(streamed.trailers["x-stream-trailer"], "finished");
     assert.equal(streamed.body, "ab");
+
+    const streamedRequest = await new Promise((resolve, reject) => {
+      const request = http.request(
+        {
+          host: "127.0.0.1",
+          port: info.port,
+          path: "/stream-request-trailers",
+          method: "POST",
+        },
+        (incoming) => {
+          const chunks = [];
+          incoming.on("data", (chunk) => chunks.push(chunk));
+          incoming.on("end", () => {
+            resolve({
+              status: incoming.statusCode,
+              trailers: incoming.trailers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      );
+      request.on("error", reject);
+      request.write("streamed");
+      request.addTrailers({ "x-stream-request-trailer": "yes" });
+      request.end();
+    });
+    assert.equal(streamedRequest.status, 200);
+    assert.equal(
+      streamedRequest.trailers["x-response-trailer"],
+      "streamed-request-done",
+    );
+    assert.deepEqual(JSON.parse(streamedRequest.body), {
+      body: "streamed",
+      requestTrailers: { "x-stream-request-trailer": "yes" },
+    });
   } finally {
     await server.close();
   }
