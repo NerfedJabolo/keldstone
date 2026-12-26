@@ -847,6 +847,7 @@ const server = createServer({
     encodings: ["br", "gzip"],
     brotliQuality: 4,
     gzipLevel: 6,
+    streaming: true,
   },
 });
 ```
@@ -858,9 +859,13 @@ responses have a compressible media type (`text/*`, `application/json`,
 and at least `minSize` bytes. The adapter chooses the first configured codec the
 request's `Accept-Encoding` accepts, uses compressed bytes only when they are
 smaller, and adds `Vary: Accept-Encoding` to eligible responses even when the
-identity representation is sent. Streaming responses and SSE are left unchanged;
-streaming compression remains a later roadmap item. `gzip`, `deflate`, `br`, and
-`zstd` are supported when the Node runtime provides them.
+identity representation is sent. With `streaming: true`, eligible streaming
+responses are compressed through a zlib transform, omit any original
+`Content-Length`, and keep `Vary: Accept-Encoding`; SSE (`text/event-stream`) is
+never compressed. Streaming compression does not apply `minSize` because the
+complete length is unknown. Streaming responses remain unchanged by default.
+`gzip`, `deflate`, `br`, and `zstd` are supported when the Node runtime provides
+them.
 
 Request decompression is independently opt-in:
 

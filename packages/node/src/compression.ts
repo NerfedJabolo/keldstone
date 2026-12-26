@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import type { Transform } from "node:stream";
 import * as zlib from "node:zlib";
 
 import Negotiator from "negotiator";
@@ -27,6 +28,8 @@ export interface CompressionOptions {
   brotliQuality?: number;
   /** Zstandard level, clamped to -7–22. Defaults to 3. */
   zstdLevel?: number;
+  /** Compress eligible streaming responses as well as buffered bodies. Defaults to false. */
+  streaming?: boolean;
 }
 
 /** Fully resolved response compression configuration. */
@@ -37,6 +40,7 @@ export interface ResolvedCompressionOptions {
   deflateLevel: number;
   brotliQuality: number;
   zstdLevel: number;
+  streaming: boolean;
 }
 
 /** Request decompression configuration. */
@@ -131,6 +135,9 @@ export function resolveCompressionOptions(
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
     throw new TypeError("compression must be an object");
   }
+  if (input.streaming !== undefined && typeof input.streaming !== "boolean") {
+    throw new TypeError("compression.streaming must be a boolean");
+  }
   const requested = encodingList(
     input.encodings,
     ["gzip"],
@@ -173,6 +180,7 @@ export function resolveCompressionOptions(
       22,
       "compression.zstdLevel",
     ),
+    streaming: input.streaming ?? false,
   };
 }
 
@@ -344,6 +352,86 @@ function asyncCompress(
 
 function encodeHeader(encoding: CompressionEncoding): string {
   return encoding;
+}
+
+/** Result of preparing a streaming response for compression. */
+export interface PreparedStreamCompression {
+  response: RouteResponse;
+  encoding?: CompressionEncoding;
+}
+
+/**
+ * Prepare an eligible streaming response for compression. The caller owns
+ * piping the body through {@link createStreamCompressor} and must remove any
+ * original content length before writing headers.
+ */
+export function prepareStreamCompression(
+  response: RouteResponse,
+  options: ResolvedCompressionOptions,
+  acceptEncoding: string | readonly string[] | undefined,
+): PreparedStreamCompression {
+  if (!options.streaming || options.encodings.length === 0) {
+    return { response };
+  }
+  const parts = responseParts(response);
+  if (parts.stream === undefined) {
+    return { response };
+  }
+  if (
+    parts.status === 204 ||
+    parts.status === 205 ||
+    parts.status === 304 ||
+    parts.status < 200
+  ) {
+    return { response };
+  }
+  if (headerValues(parts.headers, "content-encoding").length > 0) {
+    return { response };
+  }
+  const contentType = headerValues(parts.headers, "content-type")[0];
+  if (
+    !compressibleContentType(contentType) ||
+    contentType?.split(";", 1)[0].trim().toLowerCase() === "text/event-stream"
+  ) {
+    return { response };
+  }
+  const vary = appendVary(parts.writeHeaders.vary, "Accept-Encoding");
+  const encoding = selectEncoding(options, acceptEncoding);
+  if (encoding === undefined) {
+    return { response: withResponseHeaders(response, { vary }) };
+  }
+  return {
+    response: withResponseHeaders(response, {
+      "content-encoding": encodeHeader(encoding),
+      vary,
+    }),
+    encoding,
+  };
+}
+
+/** Create a zlib transform for one selected response coding. */
+export function createStreamCompressor(
+  encoding: CompressionEncoding,
+  options: ResolvedCompressionOptions,
+): Transform {
+  switch (encoding) {
+    case "gzip":
+      return zlib.createGzip({ level: options.gzipLevel });
+    case "deflate":
+      return zlib.createDeflate({ level: options.deflateLevel });
+    case "br":
+      return zlib.createBrotliCompress({
+        params: {
+          [zlib.constants.BROTLI_PARAM_QUALITY]: options.brotliQuality,
+        },
+      });
+    case "zstd":
+      return zlib.createZstdCompress({
+        params: {
+          [zlib.constants.ZSTD_c_compressionLevel]: options.zstdLevel,
+        },
+      });
+  }
 }
 
 /**

@@ -17,7 +17,7 @@ import {
   createSecureServer as createSecureHttp2Server,
 } from "node:http2";
 
-import type { Duplex } from "node:stream";
+import { Readable, type Duplex } from "node:stream";
 
 import { decode as decodeMessagePack } from "@msgpack/msgpack";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -183,7 +183,9 @@ import {
 } from "./security_headers.js";
 import {
   compressResponse,
+  createStreamCompressor,
   decompressRequestBody,
+  prepareStreamCompression,
   RequestDecompressionError,
   resolveCompressionOptions,
   resolveRequestDecompressionOptions,
@@ -2677,6 +2679,7 @@ export class Server {
           "https",
       );
     }
+    let streamEncoding: CompressionEncoding | undefined;
     if (this.#compression !== undefined) {
       try {
         final = await compressResponse(
@@ -2687,8 +2690,19 @@ export class Server {
       } catch (error) {
         this.#reportError(error);
       }
+      try {
+        const prepared = prepareStreamCompression(
+          final,
+          this.#compression,
+          request.headers["accept-encoding"],
+        );
+        final = prepared.response;
+        streamEncoding = prepared.encoding;
+      } catch (error) {
+        this.#reportError(error);
+      }
     }
-    this.#writeResponse(response, method, final, varyAccept);
+    this.#writeResponse(response, method, final, varyAccept, streamEncoding);
     if (cleanup !== undefined) {
       void cleanup();
     }
@@ -3072,6 +3086,7 @@ export class Server {
     method: string,
     result: RouteResponse,
     varyAccept = false,
+    streamEncoding?: CompressionEncoding,
   ): void {
     if (response.writableEnded || response.destroyed) {
       return;
@@ -3097,6 +3112,9 @@ export class Server {
       if (varyAccept) {
         appendVaryAccept(writeHeaders);
       }
+      if (streamEncoding !== undefined) {
+        delete writeHeaders["content-length"];
+      }
       if (this.#transport === "http2" || this.#transport === "h2c") {
         writeHeaders = filterHttp2ResponseHeaders(writeHeaders);
       }
@@ -3105,7 +3123,7 @@ export class Server {
         cancelStream(parts.stream);
         response.end();
       } else if (parts.stream !== undefined) {
-        void this.#streamResponse(response, parts.stream);
+        void this.#streamResponse(response, parts.stream, streamEncoding);
       } else if (parts.body === undefined) {
         response.end();
       } else {
@@ -3119,8 +3137,49 @@ export class Server {
   async #streamResponse(
     response: AdapterResponse,
     body: AsyncIterable<string | Uint8Array>,
+    encoding?: CompressionEncoding,
   ): Promise<void> {
     try {
+      if (encoding !== undefined && this.#compression !== undefined) {
+        const source = Readable.from(body, { objectMode: false });
+        const compressor = createStreamCompressor(encoding, this.#compression);
+        source.on("error", (error) => compressor.destroy(error));
+        const compressed = source.pipe(compressor);
+        try {
+          for await (const chunk of compressed) {
+            if (response.destroyed || response.writableEnded) {
+              cancelStream(body);
+              source.destroy();
+              compressor.destroy();
+              return;
+            }
+            const buffer = Buffer.isBuffer(chunk)
+              ? chunk
+              : Buffer.from(chunk as Uint8Array);
+            if (buffer.length === 0) {
+              continue;
+            }
+            if (!response.write(buffer)) {
+              await waitForDrain(response);
+              if (response.destroyed || response.writableEnded) {
+                cancelStream(body);
+                source.destroy();
+                compressor.destroy();
+                return;
+              }
+            }
+          }
+        } catch (error) {
+          cancelStream(body);
+          source.destroy();
+          compressor.destroy();
+          throw error;
+        }
+        if (!response.destroyed && !response.writableEnded) {
+          response.end();
+        }
+        return;
+      }
       for await (const chunk of body) {
         if (response.destroyed || response.writableEnded) {
           return;

@@ -1997,6 +1997,81 @@ test("buffered responses compress eligible bodies with server preference", { tim
   }
 });
 
+
+test("streaming compression compresses eligible streams when enabled", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    compression: { streaming: true, encodings: ["gzip"], minSize: 1024 },
+  });
+  const payload = "stream compress me ".repeat(200);
+  const chunks = [payload.slice(0, 1000), payload.slice(1000)];
+  server.get("/stream", () =>
+    stream(
+      (async function* () {
+        for (const chunk of chunks) {
+          yield chunk;
+        }
+      })(),
+      {
+        headers: { "content-type": "text/plain" },
+        contentLength: Buffer.byteLength(payload),
+      },
+    ),
+  );
+  server.get("/sse", () =>
+    stream(
+      (async function* () {
+        yield "data: hello\n\n";
+      })(),
+      { headers: { "content-type": "text/event-stream" } },
+    ),
+  );
+  server.get("/event", () =>
+    stream(
+      (async function* () {
+        yield "data: event\n\n";
+      })(),
+      { headers: { "content-type": "text/event-stream" } },
+    ),
+  );
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    let response = await httpRequest({
+      port: info.port,
+      path: "/stream",
+      headers: { "accept-encoding": "gzip" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["content-encoding"], "gzip");
+    assert.equal(response.headers.vary, "Accept-Encoding");
+    assert.equal(response.headers["content-length"], undefined);
+    assert.equal(zlib.gunzipSync(response.body).toString(), payload);
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/stream",
+      headers: { "accept-encoding": "identity" },
+    });
+    assert.equal(response.headers["content-encoding"], undefined);
+    assert.equal(response.headers.vary, "Accept-Encoding");
+    assert.equal(
+      response.headers["content-length"],
+      String(Buffer.byteLength(payload)),
+    );
+    assert.equal(response.body.toString(), payload);
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/event",
+      headers: { "accept-encoding": "gzip" },
+    });
+    assert.equal(response.headers["content-encoding"], undefined);
+    assert.equal(response.headers.vary, undefined);
+    assert.equal(response.body.toString(), "data: event\n\n");
+  } finally {
+    await server.close();
+  }
+});
+
 test("encoded request bodies decode within bounds and expose semantic headers", { timeout: 15_000 }, async () => {
   const server = createServer({
     requestDecompression: { maxBodyBytes: 256 },
