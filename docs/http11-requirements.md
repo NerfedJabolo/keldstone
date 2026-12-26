@@ -220,8 +220,9 @@ Recorded 2026-12-25:
 - **CONNECT tunneling**: not implemented; CONNECT is rejected. WebSocket
   upgrades are implemented behind the optional `websocket` feature over
   HTTP/1.1/TLS; `h2c` Upgrade remains unsupported.
-- **HTTP/2 and HTTP/3**: outside this engine's scope and tracked separately.
-  The HTTP/2 connection preface is an unsupported version for this engine.
+- **HTTP/2 and HTTP/3**: separate opt-in transports in the same crate; HTTP/3
+  over QUIC is documented in [ADR 0020](adr/0020-http3-over-quic.md). The
+  HTTP/2 connection preface is an unsupported version for this engine.
 - **TLS**: not part of the HTTP/1.1 parser/engine scope. M6.1 adds an optional
   TLS transport outside it; connection code remains generic over Tokio byte
   streams.

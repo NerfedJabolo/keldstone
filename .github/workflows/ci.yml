@@ -74,6 +74,10 @@ jobs:
           cargo test -p rustify --test wave4 --features multipart,websocket
           cargo test -p rustify --test tls --features tls,websocket
           cargo test -p rustify --test http2 --features http2
+          cargo clippy -p rustify-http --all-targets --features http3 -- -D warnings
+          cargo test -p rustify-http --features http3
+          cargo clippy -p rustify --all-targets --features http3 -- -D warnings
+          cargo test -p rustify --test http3 --features http3
       - name: Wave 5 platform matrix
         run: |
           cargo clippy -p rustify --all-targets --features batteries -- -D warnings

@@ -29,6 +29,11 @@ pub enum Version {
     /// remains HTTP/1.1-only.
     #[cfg(feature = "http2")]
     Http2,
+    /// HTTP/3 over QUIC.
+    ///
+    /// Present only when the `http3` feature is enabled.
+    #[cfg(feature = "http3")]
+    Http3,
 }
 
 impl Version {
@@ -39,6 +44,8 @@ impl Version {
             Self::Http11 => "HTTP/1.1",
             #[cfg(feature = "http2")]
             Self::Http2 => "HTTP/2",
+            #[cfg(feature = "http3")]
+            Self::Http3 => "HTTP/3",
         }
     }
 }

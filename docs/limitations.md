@@ -1,7 +1,8 @@
 # Limitations and non-goals
 
 This page records the known limitations of the M6 Rustify release, the Node
-adapter TLS/HTTP2 follow-up, and post-M6 Waves 1–5. The [M6 plan](m6-tls-http2-plan.md),
+adapter TLS/HTTP2 follow-up, post-M6 Waves 1–5, and the follow-up transports.
+The [M6 plan](m6-tls-http2-plan.md),
 [framework guide](framework.md), [Node adapter guide](node-adapter.md), and
 [HTTP/2 requirements](http2-requirements.md), plus
 [ADR 0014](adr/0014-wave1-routing-middleware-and-inputs.md) and
@@ -10,12 +11,13 @@ adapter TLS/HTTP2 follow-up, and post-M6 Waves 1–5. The [M6 plan](m6-tls-http2
 [ADR 0017](adr/0017-wave4-streaming-uploads-and-websockets.md) and
 [ADR 0018](adr/0018-wave5-batteries-cli-and-integrations.md), remain the
 detailed references. Follow-up gaps 3–8 are covered by
-[ADR 0019](adr/0019-wave5-follow-up-hardening.md).
+[ADR 0019](adr/0019-wave5-follow-up-hardening.md). HTTP/3 over QUIC is covered
+by [ADR 0020](adr/0020-http3-over-quic.md).
 
 ## Transport and protocol
 
-- HTTP/1.1 cleartext remains the default. Native TLS and HTTP/2 are opt-in
-  cargo features (`tls`, `http2`).
+- HTTP/1.1 cleartext remains the default. Native TLS, HTTP/2, and HTTP/3 are
+  opt-in cargo features (`tls`, `http2`, `http3`).
 - The TLS convenience API supports one certificate chain and key, TLS 1.2 and
   1.3, and no client authentication. SNI routing, certificate reload, and
   mTLS policy require the `TlsConfig::from_rustls` escape hatch. TLS 1.0/1.1,
@@ -34,7 +36,12 @@ detailed references. Follow-up gaps 3–8 are covered by
 - Peer `RST_STREAM` stops response delivery, but cancellation of an
   already-running handler remains deferred to the existing framework timeout
   behavior.
-- HTTP/3/QUIC is not implemented.
+- HTTP/3 is served over QUIC/UDP on the same port as the TCP listener when
+  configured. It requires TLS 1.3 and does not implement WebTransport,
+  extended CONNECT, server push, 0-RTT, request/response trailer visibility,
+  advanced QUIC transport tuning, informational responses (`Expect` receives
+  417), or `Alt-Svc` advertisement. No external HTTP/3 conformance suite has
+  been run, and no HTTP/3 performance claim is made.
 - TLS/HTTP2 performance parity is not measured or claimed. The M6.4 baselines
   and dedicated-host gate protocol are in place, but the gate has not been
   executed and no optimization/fallback pass is authorized.
@@ -131,6 +138,7 @@ detailed references. Follow-up gaps 3–8 are covered by
   shipping surface.
 - TLS/HTTP2 performance gates are pre-registered, but no dedicated-host result
   or parity claim has been recorded.
+- The Node adapter does not expose an HTTP/3/QUIC transport.
 
 ## Generated TypeScript client
 
@@ -144,5 +152,5 @@ detailed references. Follow-up gaps 3–8 are covered by
 - Route-group tags are inherited into manifest v2 route tags; route-group
   prefixes and middleware behavior are not part of the generated client
   contract.
-- Any HTTPS or HTTP/2 behavior comes from the JavaScript runtime's `fetch`
-  implementation, not a Rustify-specific client transport layer.
+- Any HTTPS, HTTP/2, or HTTP/3 behavior comes from the JavaScript runtime's
+  `fetch` implementation, not a Rustify-specific client transport layer.

@@ -52,12 +52,60 @@ where
 /// feature, a TLS configuration performs the handshake under the transport
 /// handshake deadline. With the `http2` feature, HTTP/2 is selected by ALPN
 /// when TLS is configured, or by prior knowledge when TLS is not configured;
-/// a TLS listener without an ALPN selection falls back to HTTP/1.1.
+/// a TLS listener without an ALPN selection falls back to HTTP/1.1. With the
+/// `http3` feature and a `TransportConfig::http3` configuration, the same
+/// transport also serves HTTP/3 over QUIC on a UDP socket bound to the TCP
+/// listener's address.
 pub async fn serve_transport<S>(
     listener: TcpListener,
     service: Arc<S>,
     config: ServerConfig,
     transport: TransportConfig,
+    shutdown: watch::Receiver<bool>,
+) -> io::Result<()>
+where
+    S: Service + Send + Sync + 'static,
+{
+    let config = Arc::new(config);
+    let connections = Arc::new(Semaphore::new(config.limits.max_connections));
+
+    #[cfg(feature = "http3")]
+    if let Some(http3) = transport.http3.clone() {
+        let local_addr = listener.local_addr()?;
+        let tcp_service = Arc::clone(&service);
+        let tcp_config = Arc::clone(&config);
+        let tcp_connections = Arc::clone(&connections);
+        let tcp_transport = transport.clone();
+        let tcp_shutdown = shutdown.clone();
+        let tcp = serve_tcp_transport(
+            listener,
+            tcp_service,
+            tcp_config,
+            tcp_transport,
+            tcp_connections,
+            tcp_shutdown,
+        );
+        let udp = crate::http3::serve_http3_transport(
+            local_addr,
+            service,
+            config,
+            transport,
+            http3,
+            connections,
+            shutdown,
+        );
+        return tokio::try_join!(tcp, udp).map(|_| ());
+    }
+
+    serve_tcp_transport(listener, service, config, transport, connections, shutdown).await
+}
+
+async fn serve_tcp_transport<S>(
+    listener: TcpListener,
+    service: Arc<S>,
+    config: Arc<ServerConfig>,
+    transport: TransportConfig,
+    semaphore: Arc<Semaphore>,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()>
 where
@@ -76,8 +124,6 @@ where
     #[cfg(all(not(feature = "tls"), not(feature = "http2")))]
     let _ = transport;
 
-    let config = Arc::new(config);
-    let semaphore = Arc::new(Semaphore::new(config.limits.max_connections));
     let mut connections: JoinSet<()> = JoinSet::new();
 
     loop {
@@ -230,7 +276,7 @@ where
     Ok(())
 }
 
-async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+pub(crate) async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
     loop {
         if *shutdown.borrow() {
             return;

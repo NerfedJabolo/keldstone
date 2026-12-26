@@ -29,11 +29,14 @@ flate2 = "1"
 futures-core = "0.3"
 garde = { version = "0.23", default-features = false, features = ["derive", "email", "regex"] }
 h2 = "0.4"
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
 http = "1"
 httpdate = "1"
 mime_guess = "2"
 proc-macro2 = "1"
 quote = "1"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1"
 rustls = "0.23"

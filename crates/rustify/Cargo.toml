@@ -10,6 +10,7 @@ workspace = true
 [features]
 tls = ["rustify-http/tls"]
 http2 = ["rustify-http/http2"]
+http3 = ["tls", "http2", "rustify-http/http3"]
 testing = ["rustify-http/testing"]
 validation = ["dep:garde", "dep:regex"]
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
@@ -43,6 +44,7 @@ batteries = [
     "websocket",
     "tls",
     "http2",
+    "http3",
     "validation",
     "testing",
 ]
@@ -74,7 +76,10 @@ uuid.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
+h3.workspace = true
+h3-quinn.workspace = true
 h2.workspace = true
+quinn.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
@@ -87,6 +92,10 @@ required-features = ["tls", "http2"]
 [[example]]
 name = "h2c"
 required-features = ["http2"]
+
+[[example]]
+name = "http3"
+required-features = ["http3"]
 
 [[example]]
 name = "static_site"

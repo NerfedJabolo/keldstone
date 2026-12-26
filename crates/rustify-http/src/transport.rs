@@ -5,6 +5,8 @@ use std::time::Duration;
 
 #[cfg(feature = "http2")]
 use crate::http2::Http2Config;
+#[cfg(feature = "http3")]
+use crate::http3::Http3Config;
 #[cfg(feature = "tls")]
 use tokio_rustls::TlsAcceptor;
 
@@ -18,13 +20,18 @@ const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 ///
 /// The default is plain HTTP/1.1. TLS is enabled with `TransportConfig::tls`
 /// when the `tls` crate feature is enabled. HTTP/2 is enabled with
-/// `TransportConfig::http2` when the `http2` crate feature is enabled.
+/// `TransportConfig::http2` when the `http2` crate feature is enabled. HTTP/3
+/// over QUIC is enabled with `TransportConfig::http3` when the `http3` feature
+/// is enabled; it requires TLS and serves UDP on the same address as the TCP
+/// listener.
 #[derive(Clone)]
 pub struct TransportConfig {
     #[cfg(feature = "tls")]
     pub(crate) tls: Option<TlsConfig>,
     #[cfg(feature = "http2")]
     pub(crate) http2: Option<Http2Config>,
+    #[cfg(feature = "http3")]
+    pub(crate) http3: Option<Http3Config>,
     #[cfg(any(feature = "tls", feature = "http2"))]
     pub(crate) handshake_timeout: Duration,
 }
@@ -37,6 +44,8 @@ impl TransportConfig {
             tls: None,
             #[cfg(feature = "http2")]
             http2: None,
+            #[cfg(feature = "http3")]
+            http3: None,
             #[cfg(any(feature = "tls", feature = "http2"))]
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
         }
@@ -65,6 +74,24 @@ impl TransportConfig {
         self
     }
 
+    /// Enable HTTP/3 over QUIC on this transport.
+    ///
+    /// This requires a TLS configuration previously set with
+    /// [`TransportConfig::tls`]. The listener binds UDP on the same address as
+    /// the TCP listener. QUIC ALPN is fixed to `h3`; TCP ALPN remains governed
+    /// by the TLS and HTTP/2 configuration.
+    #[cfg(feature = "http3")]
+    pub fn http3(mut self, http3: Http3Config) -> std::io::Result<Self> {
+        if self.tls.is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "HTTP/3 requires a TLS configuration",
+            ));
+        }
+        self.http3 = Some(http3);
+        Ok(self)
+    }
+
     /// Set the TLS and HTTP/2 preface handshake deadline.
     ///
     /// The default is 10 seconds. A zero duration is an immediately expired
@@ -87,6 +114,20 @@ impl TransportConfig {
         #[cfg(not(feature = "http2"))]
         let protocols: Vec<&[u8]> = vec![b"http/1.1".as_slice()];
         self.tls.as_ref().map(|tls| tls.acceptor(&protocols))
+    }
+
+    #[cfg(feature = "http3")]
+    pub(crate) fn quic_server_config(&self) -> std::io::Result<quinn::ServerConfig> {
+        let tls = self.tls.as_ref().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "HTTP/3 requires a TLS configuration",
+            )
+        })?;
+        let crypto = tls.quic_server_config()?;
+        Ok(quinn::ServerConfig::with_crypto(std::sync::Arc::new(
+            crypto,
+        )))
     }
 }
 

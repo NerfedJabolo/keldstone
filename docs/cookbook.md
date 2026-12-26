@@ -211,6 +211,28 @@ SQLx + Askama + migration example.
 Use `rustify-templates` with either the `askama` or `minijinja` feature. See
 the [template recipes](integrations.md#templates) for the response wrappers.
 
+## HTTP/3 over QUIC
+
+Enable `http3` (or use `batteries`) and attach a TLS configuration before
+enabling HTTP/3:
+
+```rust
+use rustify::{Http3Config, TlsConfig, TransportConfig};
+
+let transport = TransportConfig::new()
+    .tls(TlsConfig::from_pem_files("cert.pem", "key.pem")?)
+    .http3(Http3Config::new())?;
+let (server, handle) = app
+    .bind_transport("0.0.0.0:443", ServerConfig::default(), transport)
+    .await?;
+```
+
+The server serves HTTP/3 over UDP on the same port as TCP. Expose UDP in the
+firewall/load balancer and publish `Alt-Svc` separately. The first HTTP/3
+surface supports typed/raw routes, streaming request bodies, and streaming
+responses; WebTransport, extended CONNECT, 0-RTT, and trailer visibility are
+not included.
+
 ## Deploy
 
 See the [deployment guide](deployment.md) for release builds, non-root

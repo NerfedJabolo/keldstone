@@ -10,6 +10,10 @@
   checks; M6.4 adds TLS/HTTP2 performance baselines and a separate
   pre-registered protocol; the Node adapter TLS/HTTP2 follow-up is complete
 
+> HTTP/3 over QUIC was added after M6 as an opt-in follow-up; see
+> [ADR 0020](adr/0020-http3-over-quic.md). The non-goals below describe the
+> original M6 scope.
+
 ## Confirmed decisions (2026-12-26)
 
 1. M6 is Rust-only. The Node adapter and generated TypeScript client do not

@@ -46,6 +46,8 @@ where
     ///
     /// The default [`TransportConfig`] is plain HTTP/1.1. With the `tls`
     /// feature, a TLS transport serves HTTP/1.1 over TLS with `Scheme::Https`.
+    /// The `http2` and `http3` features can add HTTP/2 and HTTP/3 on the same
+    /// transport; HTTP/3 also binds UDP on the listener's port.
     pub async fn bind_transport<A: ToSocketAddrs>(
         addr: A,
         app: App<S>,
@@ -73,6 +75,9 @@ where
     }
 
     /// The bound address.
+    ///
+    /// When HTTP/3 is enabled, the QUIC/UDP endpoint uses the same address
+    /// and port.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
     }
@@ -92,6 +97,8 @@ where
 
 impl ServerHandle {
     /// The bound address.
+    ///
+    /// This is the TCP address; HTTP/3 uses the same port over UDP.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
     }

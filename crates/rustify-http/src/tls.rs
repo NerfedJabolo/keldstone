@@ -81,6 +81,24 @@ impl TlsConfig {
             .collect();
         TlsAcceptor::from(Arc::new(config))
     }
+
+    /// Build a QUIC-compatible server configuration with the `h3` ALPN.
+    ///
+    /// Early data is disabled; the supplied certificate and any client-auth
+    /// policy are preserved. Advanced configurations supplied through
+    /// [`TlsConfig::from_rustls`] must support TLS 1.3.
+    #[cfg(feature = "http3")]
+    pub(crate) fn quic_server_config(&self) -> io::Result<quinn::crypto::rustls::QuicServerConfig> {
+        let mut config = (*self.inner).clone();
+        config.alpn_protocols = vec![b"h3".to_vec()];
+        config.max_early_data_size = 0;
+        quinn::crypto::rustls::QuicServerConfig::try_from(config).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("TLS configuration is not usable for QUIC: {error}"),
+            )
+        })
+    }
 }
 
 fn invalid(message: &'static str) -> io::Error {

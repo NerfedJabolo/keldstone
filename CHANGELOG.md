@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased — HTTP/3 over QUIC
+
+### Added
+
+- Opt-in `http3` feature in `rustify-http` and `rustify` (included in
+  `batteries`) backed by `h3`, `h3-quinn`, and `quinn`.
+- `Http3Config` (100 concurrent bidirectional streams per connection, 256
+  in-flight requests per listener by default; validated builders) and
+  `TransportConfig::http3`, which requires TLS and binds a QUIC/UDP endpoint
+  on the TCP listener's port with ALPN `h3` and TLS 1.3.
+- Server-side HTTP/3 request/response dispatch through the existing route,
+  middleware, contract, and streaming-body surfaces, with HTTP/3 version and
+  HTTPS scheme mapping, header/body limits, body streaming when enabled,
+  buffered fallback, streaming responses, and graceful GOAWAY shutdown.
+- Framework integration tests using a real `h3`/Quinn client for typed/raw
+  routes, scheme/version mapping, buffered and streamed request bodies,
+  streaming responses, body-limit rejection, TCP TLS fallback, and graceful
+  shutdown with an in-flight request.
+- [ADR 0020](docs/adr/0020-http3-over-quic.md).
+
+### Changed
+
+- `batteries` includes HTTP/3; the default build and HTTP/1.1 path remain
+  unchanged.
+- CI adds HTTP/3 clippy and integration-test coverage. No HTTP/3 conformance
+  suite or dedicated-host performance claim is included.
+
+### Limitations
+
+- No WebTransport, extended CONNECT, server push, 0-RTT, response trailers,
+  application-visible trailers, advanced QUIC transport tuning, or `Alt-Svc`
+  advertisement. `Expect` requests receive 417. The Node adapter and generated
+  TypeScript client do not gain an HTTP/3 transport.
+
 ## Unreleased — post-M6 Wave 5 follow-up
 
 ### Added

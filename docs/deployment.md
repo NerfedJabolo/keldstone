@@ -101,6 +101,24 @@ For direct TLS, use `TlsConfig` and `TransportConfig`; for HTTP/2 use the
 `http2` feature and ALPN. Review `docs/limitations.md` for supported TLS
 and HTTP/2 boundaries.
 
+## HTTP/3 and QUIC
+
+Enable the `http3` feature (or `batteries`) and configure
+`TransportConfig::http3` with a TLS certificate. The listener serves HTTP/3 on
+UDP on the same port as the TCP listener, while TCP continues to serve
+HTTP/1.1 and, when configured, HTTP/2. Open the same port for UDP as for TCP
+in firewalls and load balancers.
+
+Protocol discovery is deployment-owned: publish an `Alt-Svc` response (for
+example from the reverse proxy) or configure your load balancer to advertise
+HTTP/3. Clients without QUIC/UDP fall back to TCP. The server does not generate
+`Alt-Svc` records or public-address discovery.
+
+HTTP/3 requires TLS 1.3. The first Rustify HTTP/3 surface disables 0-RTT and
+does not implement WebTransport, extended CONNECT, server push, or trailer
+visibility. Review the HTTP/3 notes in [the framework guide](framework.md) and
+[limitations](limitations.md).
+
 ## Reverse-proxy examples
 
 **Caddy**
@@ -171,6 +189,8 @@ migrations for production.
 - choose `metrics` + your exporter/OpenTelemetry provider if needed;
 - use `rustify-redis` for shared sessions/rate limits in multi-instance
   deployments;
+- expose both TCP and UDP on the public HTTP/3 port and publish protocol
+  discovery when HTTP/3 is enabled;
 - set multipart and engine body limits to match the largest intended upload;
 - review graceful-shutdown and body/write timeouts;
 - generate clients from the starter's manifest v2 and review client-side

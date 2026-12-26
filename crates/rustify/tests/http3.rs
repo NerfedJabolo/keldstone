@@ -1,0 +1,444 @@
+#![cfg(feature = "http3")]
+
+use std::future::poll_fn;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::{Buf, Bytes};
+use h3_quinn::quinn;
+use http::header::{self, HeaderValue};
+use http::{HeaderMap, Method, StatusCode};
+use rcgen::{CertifiedKey, generate_simple_self_signed};
+use rustify::{
+    App, Ctx, Http3Config, Input, RawCtx, Response, ResponseBody, ServerConfig, Timeouts,
+    TlsConfig, TransportConfig, Version,
+};
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, RootCertStore};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Input)]
+struct UserInput {
+    #[input(path)]
+    id: String,
+}
+
+async fn user(ctx: Ctx<UserInput, ()>) -> Response {
+    Response::new(StatusCode::OK, ctx.id.as_bytes().to_vec())
+}
+
+async fn scheme(ctx: RawCtx<()>) -> Response {
+    Response::new(
+        StatusCode::OK,
+        ctx.request.scheme.as_str().as_bytes().to_vec(),
+    )
+}
+
+async fn version(ctx: RawCtx<()>) -> Response {
+    Response::new(
+        StatusCode::OK,
+        ctx.request.version.as_str().as_bytes().to_vec(),
+    )
+}
+
+async fn echo(ctx: RawCtx<()>) -> Response {
+    Response::new(StatusCode::OK, ctx.request.body.clone())
+}
+
+async fn stream_echo(ctx: RawCtx<()>) -> Response {
+    let body = ctx
+        .request
+        .body_stream
+        .clone()
+        .expect("streaming route should have a body stream");
+    let mut output = Vec::new();
+    while let Some(chunk) = body.next_chunk().await.expect("body chunk") {
+        output.extend_from_slice(&chunk);
+    }
+    Response::new(StatusCode::OK, output)
+}
+
+async fn streamed(_ctx: RawCtx<()>) -> Response {
+    let chunks = futures_util::stream::iter(vec![
+        Ok::<_, std::io::Error>(Bytes::from_static(b"ab")),
+        Ok(Bytes::from_static(b"cde")),
+    ]);
+    Response::new(StatusCode::OK, ResponseBody::stream(chunks))
+        .with_header(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+}
+
+async fn slow(ctx: RawCtx<Arc<Notify>>) -> Response {
+    ctx.state().notify_one();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    Response::new(StatusCode::OK, b"slow".as_slice())
+}
+
+fn app() -> App<()> {
+    let mut app = App::new(());
+    app.get("/users/{id}")
+        .input::<UserInput>()
+        .handle(user)
+        .unwrap();
+    app.get("/scheme").handle_raw(scheme).unwrap();
+    app.get("/version").handle_raw(version).unwrap();
+    app.post("/echo").handle_raw(echo).unwrap();
+    app.post("/stream-echo")
+        .stream_request_body()
+        .handle_raw(stream_echo)
+        .unwrap();
+    app.get("/stream").handle_raw(streamed).unwrap();
+    app
+}
+
+struct TestPki {
+    cert_der: CertificateDer<'static>,
+    cert_pem: String,
+    key_pem: String,
+}
+
+fn test_pki() -> TestPki {
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(vec!["localhost".to_owned()])
+            .expect("generate test certificate");
+    TestPki {
+        cert_der: cert.der().clone(),
+        cert_pem: cert.pem(),
+        key_pem: signing_key.serialize_pem(),
+    }
+}
+
+fn transport(pki: &TestPki) -> TransportConfig {
+    TransportConfig::new()
+        .tls(
+            TlsConfig::from_pem(pki.cert_pem.as_bytes(), pki.key_pem.as_bytes())
+                .expect("load test certificate"),
+        )
+        .http3(Http3Config::new())
+        .expect("HTTP/3 configuration")
+}
+
+fn server_config(streaming: bool) -> ServerConfig {
+    let base = if streaming {
+        ServerConfig::default().with_streaming_request_bodies()
+    } else {
+        ServerConfig::default()
+    };
+    ServerConfig {
+        timeouts: Timeouts {
+            shutdown_grace: Duration::from_secs(2),
+            ..base.timeouts
+        },
+        ..base
+    }
+}
+
+async fn start_server(
+    config: ServerConfig,
+    transport: TransportConfig,
+) -> (
+    SocketAddr,
+    rustify::ServerHandle,
+    JoinHandle<std::io::Result<()>>,
+) {
+    let (server, handle) = app()
+        .bind_transport("127.0.0.1:0", config, transport)
+        .await
+        .expect("bind HTTP/3 server");
+    let addr = handle.local_addr();
+    let task = tokio::spawn(server.serve());
+    (addr, handle, task)
+}
+
+async fn start_slow_server(
+    transport: TransportConfig,
+) -> (
+    SocketAddr,
+    rustify::ServerHandle,
+    JoinHandle<std::io::Result<()>>,
+    Arc<Notify>,
+) {
+    let started = Arc::new(Notify::new());
+    let mut app = App::new(Arc::clone(&started));
+    app.get("/slow").handle_raw(slow).unwrap();
+    let (server, handle) = app
+        .bind_transport("127.0.0.1:0", server_config(false), transport)
+        .await
+        .expect("bind HTTP/3 server");
+    let addr = handle.local_addr();
+    let task = tokio::spawn(server.serve());
+    (addr, handle, task, started)
+}
+
+struct Client {
+    endpoint: quinn::Endpoint,
+    driver: JoinHandle<()>,
+    send: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+    authority: String,
+}
+
+impl Client {
+    async fn connect(addr: SocketAddr, pki: &TestPki) -> Self {
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(pki.cert_der.clone())
+            .expect("trust test certificate");
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut tls = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("rustls client versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        let client_config = quinn::ClientConfig::new(Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls)
+                .expect("QUIC client TLS configuration"),
+        ));
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().expect("client address"))
+            .expect("QUIC client endpoint");
+        endpoint.set_default_client_config(client_config);
+        let connection = timeout(
+            IO_TIMEOUT,
+            endpoint.connect(addr, "localhost").expect("QUIC connect"),
+        )
+        .await
+        .expect("QUIC connect timed out")
+        .expect("QUIC connect failed");
+        let (mut driver, send) = h3::client::new(h3_quinn::Connection::new(connection))
+            .await
+            .expect("HTTP/3 client setup");
+        let driver = tokio::spawn(async move {
+            let _ = poll_fn(|cx| driver.poll_close(cx)).await;
+        });
+        Self {
+            endpoint,
+            driver,
+            send,
+            authority: format!("localhost:{}", addr.port()),
+        }
+    }
+
+    async fn request(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{}{}", self.authority, path))
+            .body(())
+            .expect("build HTTP/3 request");
+        let mut stream = timeout(IO_TIMEOUT, self.send.send_request(request))
+            .await
+            .expect("HTTP/3 request deadline")
+            .expect("send HTTP/3 request");
+        if let Some(body) = body {
+            timeout(IO_TIMEOUT, stream.send_data(Bytes::copy_from_slice(body)))
+                .await
+                .expect("HTTP/3 body deadline")
+                .expect("send HTTP/3 body");
+        }
+        timeout(IO_TIMEOUT, stream.finish())
+            .await
+            .expect("HTTP/3 finish deadline")
+            .expect("finish HTTP/3 request");
+        let response = timeout(IO_TIMEOUT, stream.recv_response())
+            .await
+            .expect("HTTP/3 response deadline")
+            .expect("receive HTTP/3 response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let mut received = Vec::new();
+        loop {
+            let chunk = timeout(IO_TIMEOUT, stream.recv_data())
+                .await
+                .expect("HTTP/3 response body deadline")
+                .expect("receive HTTP/3 response body");
+            let Some(mut chunk) = chunk else {
+                break;
+            };
+            let length = chunk.remaining();
+            let chunk = chunk.copy_to_bytes(length);
+            received.extend_from_slice(&chunk);
+        }
+        (status, headers, received)
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.endpoint.close(0u32.into(), b"test done");
+        self.driver.abort();
+    }
+}
+
+async fn stop(handle: rustify::ServerHandle, task: JoinHandle<std::io::Result<()>>) {
+    handle.shutdown();
+    timeout(IO_TIMEOUT, task)
+        .await
+        .expect("HTTP/3 server shutdown timed out")
+        .expect("HTTP/3 server task panicked")
+        .expect("HTTP/3 server returned an io error");
+}
+
+#[test]
+fn http3_requires_tls() {
+    let error = match TransportConfig::new().http3(Http3Config::new()) {
+        Ok(_) => panic!("HTTP/3 without TLS must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[tokio::test]
+async fn h3_serves_typed_raw_and_streaming_routes() {
+    let pki = test_pki();
+    let (addr, handle, server) = start_server(server_config(false), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+
+    let (status, _, body) = client.request(Method::GET, "/users/42", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"42");
+
+    let (status, _, body) = client.request(Method::GET, "/scheme", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"https");
+
+    let (status, _, body) = client.request(Method::GET, "/version", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, Version::Http3.as_str().as_bytes());
+
+    let (status, _, body) = client.request(Method::POST, "/echo", Some(b"hello")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"hello");
+
+    let (status, headers, body) = client.request(Method::GET, "/stream", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .expect("content type")
+            .as_bytes(),
+        b"text/plain"
+    );
+    assert_eq!(body, b"abcde");
+
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_streams_request_bodies_and_keeps_framework_buffering() {
+    let pki = test_pki();
+    let (addr, handle, server) = start_server(server_config(true), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+
+    let (status, _, body) = client
+        .request(Method::POST, "/stream-echo", Some(b"streamed"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"streamed");
+
+    let (status, _, body) = client.request(Method::GET, "/users/7", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"7");
+
+    let (status, _, body) = client
+        .request(Method::POST, "/echo", Some(b"buffered"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"buffered");
+
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_enforces_the_configured_body_limit() {
+    let pki = test_pki();
+    let mut config = server_config(false);
+    config.limits.max_body_bytes = 4;
+    let (addr, handle, server) = start_server(config, transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+
+    let (status, _, _) = client.request(Method::POST, "/echo", Some(b"12345")).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_keeps_tcp_tls_http11_fallback() {
+    let pki = test_pki();
+    let (addr, handle, server) = start_server(server_config(false), transport(&pki)).await;
+
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(pki.cert_der.clone())
+        .expect("trust test certificate");
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut tls = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("rustls client versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let tcp = timeout(IO_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .expect("TCP connect timed out")
+        .expect("TCP connect failed");
+    let mut stream = timeout(
+        IO_TIMEOUT,
+        TlsConnector::from(Arc::new(tls))
+            .connect(ServerName::try_from("localhost").expect("server name"), tcp),
+    )
+    .await
+    .expect("TLS connect timed out")
+    .expect("TLS connect failed");
+    stream
+        .write_all(b"GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write HTTP/1.1 request");
+    let mut response = Vec::new();
+    timeout(IO_TIMEOUT, stream.read_to_end(&mut response))
+        .await
+        .expect("read HTTP/1.1 response timed out")
+        .expect("read HTTP/1.1 response");
+    let text = String::from_utf8(response).expect("HTTP/1.1 response text");
+    assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text:?}");
+    assert!(text.ends_with("HTTP/1.1"), "{text:?}");
+
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_graceful_shutdown_drains_in_flight_request() {
+    let pki = test_pki();
+    let (addr, handle, server, started) = start_slow_server(transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+    let request = tokio::spawn(async move { client.request(Method::GET, "/slow", None).await });
+    timeout(IO_TIMEOUT, started.notified())
+        .await
+        .expect("slow handler did not start");
+    handle.shutdown();
+    let (status, _, body) = timeout(IO_TIMEOUT, request)
+        .await
+        .expect("in-flight request timed out")
+        .expect("request task panicked");
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"slow");
+    timeout(IO_TIMEOUT, server)
+        .await
+        .expect("HTTP/3 server shutdown timed out")
+        .expect("HTTP/3 server task panicked")
+        .expect("HTTP/3 server returned an io error");
+}

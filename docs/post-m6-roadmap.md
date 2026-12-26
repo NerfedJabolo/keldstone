@@ -1,6 +1,6 @@
 # Post-M6 Rustify roadmap
 
-- Status: Waves 1–5 and follow-up hardening implemented
+- Status: Waves 1–5, follow-up hardening, and HTTP/3 implemented
 - Scope: Rust framework first; Node adapter parity remains a separate track
 
 ## Goal
@@ -96,6 +96,15 @@ post-Wave-5 gaps without changing the default request path:
 - managed WebSocket subprotocol/idle/heartbeat support and multipart async
   readers.
 
+## HTTP/3 over QUIC (implemented)
+
+See [ADR 0020](adr/0020-http3-over-quic.md). Server-side HTTP/3 is an opt-in
+feature with a UDP QUIC endpoint alongside the TCP listener, TLS 1.3, shared
+framework dispatch and limits, streaming bodies where configured, streaming
+responses, and graceful shutdown. WebTransport, extended CONNECT, server push,
+0-RTT, trailer visibility, and external HTTP/3 conformance/performance claims
+remain out of scope.
+
 ## Cross-cutting guardrails
 
 - New heavy dependencies are opt-in features or separate official crates; the
@@ -104,12 +113,15 @@ post-Wave-5 gaps without changing the default request path:
   memory for middleware stores, uploads, sessions, rate limits, and queues.
 - Existing H1/TLS/HTTP2 allocation and protocol gates remain mandatory.
   Streaming/upload/WebSocket work registers dedicated protocols before any
-  throughput claim.
+  throughput claim. HTTP/3 has integration coverage but no external
+  conformance or dedicated-host performance gate yet.
 - Every feature ships with tests, examples, guide/cookbook documentation, and
   CI feature-matrix coverage.
 
 ## Non-goals
 
 An in-house ORM, admin panel, background-job scheduler, email system,
-GraphQL/gRPC stack, OAuth/OIDC server, template engine, or HTTP/3 are not core
-framework work. They remain ecosystem or later official integrations.
+GraphQL/gRPC stack, OAuth/OIDC server, or template engine are not core
+framework work. They remain ecosystem or later official integrations. HTTP/3
+is opt-in and intentionally narrow; WebTransport and HTTP/3-specific protocol
+extensions remain separate concerns.

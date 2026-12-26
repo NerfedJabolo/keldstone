@@ -1047,7 +1047,9 @@ where
     /// [`Server`](crate::Server).
     ///
     /// The default [`TransportConfig`] preserves plain HTTP/1.1. With the
-    /// `tls` feature, `TransportConfig::tls` enables HTTP/1.1 over TLS.
+    /// `tls` feature, `TransportConfig::tls` enables HTTP/1.1 over TLS. The
+    /// `http2` and `http3` features select HTTP/2 and HTTP/3 on the same
+    /// transport; HTTP/3 binds UDP on the listener's port.
     pub async fn bind_transport<A: tokio::net::ToSocketAddrs>(
         self,
         addr: A,

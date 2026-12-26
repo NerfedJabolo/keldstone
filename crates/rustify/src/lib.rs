@@ -6,10 +6,12 @@
 //!
 //! The optional `tls` feature adds TLS through `TlsConfig` and
 //! `TransportConfig`; the optional `http2` feature adds HTTP/2 and h2c through
-//! `Http2Config`. Post-M6 Wave 1 adds route groups and route-agnostic
-//! middleware, typed header/cookie inputs, response helpers, and an error
-//! hook. The `validation` feature adds pattern/format and nested `garde` body
-//! validation; the `testing` feature adds in-process test helpers.
+//! `Http2Config`; the optional `http3` feature adds HTTP/3 over QUIC through
+//! `Http3Config` and `TransportConfig::http3`. Post-M6 Wave 1 adds route
+//! groups and route-agnostic middleware, typed header/cookie inputs, response
+//! helpers, and an error hook. The `validation` feature adds pattern/format
+//! and nested `garde` body validation; the `testing` feature adds in-process
+//! test helpers.
 //!
 //! Post-M6 Wave 2 adds optional static files, cookies, sessions, CSRF, auth
 //! extractors, security headers/trusted proxies, rate limiting, and SSE.
@@ -152,6 +154,8 @@ pub use rustify_core::{
 pub use rustify_derive::Input;
 #[cfg(feature = "http2")]
 pub use rustify_http::Http2Config;
+#[cfg(feature = "http3")]
+pub use rustify_http::Http3Config;
 #[cfg(feature = "tls")]
 pub use rustify_http::TlsConfig;
 pub use rustify_http::{

@@ -26,7 +26,9 @@ starter templates, and the `rustify-sqlx`/`rustify-templates` integration
 crates. The follow-up adds manifest-v2 client consumption, OpenAPI auth/group
 metadata, a full-stack starter, Redis stores, request tracing spans, and
 managed WebSocket/multipart helpers; see
-[ADR 0019](adr/0019-wave5-follow-up-hardening.md).
+[ADR 0019](adr/0019-wave5-follow-up-hardening.md). Server-side HTTP/3 over QUIC
+is available behind the optional `http3` feature; see
+[ADR 0020](adr/0020-http3-over-quic.md).
 
 ## Quick start
 
@@ -925,7 +927,8 @@ Subprotocols are selected in server preference order from the client's
 offered list. `ManagedWebSocket::recv` sends pings while waiting and returns
 `WebSocketSessionError::IdleTimeout` when configured; use `send` and `close`
 for output. HTTP/1.1 and TLS listeners use the same upgrade path. HTTP/2
-extended CONNECT and WebSocket extension negotiation remain unsupported.
+extended CONNECT, HTTP/3 WebTransport/extended CONNECT, and WebSocket extension
+negotiation remain unsupported.
 
 ### Cooperative cancellation
 
@@ -1063,9 +1066,51 @@ both builder methods validate before returning the configuration.
 backpressure. HTTP/2 uses `Version::Http2` and `Scheme::Https` over TLS or
 `Scheme::Http` for h2c.
 
+### HTTP/3 transport
+
+HTTP/3 over QUIC is available behind the optional `http3` feature (which
+implies `tls` and `http2` for shared HTTP semantics):
+
+```rust
+use rustify::{Http3Config, TlsConfig, TransportConfig};
+
+let h3 = Http3Config::new()
+    .max_concurrent_streams(100)?
+    .max_in_flight_requests(256)?;
+let transport = TransportConfig::new()
+    .tls(TlsConfig::from_pem_files("cert.pem", "key.pem")?)
+    .http3(h3)?;
+let (server, handle) = app
+    .bind_transport("0.0.0.0:443", ServerConfig::default(), transport)
+    .await?;
+```
+
+`TransportConfig::http3` requires a TLS configuration; it returns an error
+otherwise. The listener binds UDP on the same address and port as TCP, uses
+ALPN `h3`, and requires TLS 1.3 (the convenience `TlsConfig::from_pem`
+configuration supports it). TCP remains available for HTTP/1.1/HTTP/2
+fallback on the same port. QUIC early data/0-RTT is disabled.
+
+HTTP/3 requests use `Version::Http3` and `Scheme::Https` and flow through the
+same typed/raw routes, middleware, contracts, and OpenAPI metadata. Header
+and body limits and timeouts come from `ServerConfig`; `Http3Config` defaults
+to 100 concurrent bidirectional streams per connection and 256 in-flight
+requests per listener. With `ServerConfig::stream_request_bodies`, request
+bodies use the existing `RequestBody` stream; otherwise they are buffered.
+Response bodies may stream. Server shutdown sends an HTTP/3 GOAWAY and drains
+within `Timeouts.shutdown_grace`.
+
+This first HTTP/3 surface does not implement WebTransport, extended CONNECT,
+server push, 0-RTT, response trailers, or application-visible request
+trailers. Requests with an `Expect` header receive 417 because informational
+responses are not sent. The server does not advertise `Alt-Svc`; configure
+protocol discovery at the application/proxy layer and expose both TCP and UDP
+443.
+
 Runnable framework examples are
 [tls_http2.rs](../crates/rustify/examples/tls_http2.rs) and
-[h2c.rs](../crates/rustify/examples/h2c.rs).
+[h2c.rs](../crates/rustify/examples/h2c.rs); the HTTP/3 example is
+[http3.rs](../crates/rustify/examples/http3.rs).
 
 ## Allocation evidence
 
@@ -1092,9 +1137,9 @@ web surface:
 rustify = { version = "1.0.0", features = ["batteries"] }
 ```
 
-It enables the Wave 2–4 web features plus TLS, HTTP/2, validation, and testing
-helpers. The default `rustify` dependency graph remains lean; production
-applications can enable individual features instead.
+It enables the Wave 2–4 web features plus TLS, HTTP/2, HTTP/3, validation, and
+testing helpers. The default `rustify` dependency graph remains lean;
+production applications can enable individual features instead.
 
 The `rustify` CLI creates and drives projects:
 
@@ -1176,8 +1221,10 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   accessors and async readers.
 - Streaming compression is gzip-only, opt-in, and not applied to SSE; buffered
   compression policy is unchanged.
-- Native TLS and HTTP/2 are feature-gated behind `tls` and `http2`; HTTP/1.1
-  remains the default. Clear-text HTTP/2 is prior-knowledge only, and
-  HTTP/1.1 Upgrade to h2c is not supported.
+- Native TLS, HTTP/2, and HTTP/3 are feature-gated behind `tls`, `http2`, and
+  `http3`; HTTP/1.1 remains the default. Clear-text HTTP/2 is prior-knowledge
+  only, HTTP/1.1 Upgrade to h2c is not supported, and HTTP/3 requires TLS 1.3,
+  UDP exposure on the listener's port, and does not support WebTransport,
+  extended CONNECT, server push, 0-RTT, or trailers in this first surface.
 - Generated clients cover schema-bearing non-HEAD/OPTIONS routes only; see the
   [client guide](client.md) for the supported schema subset.

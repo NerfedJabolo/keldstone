@@ -97,6 +97,14 @@ WebSocket/multipart helpers cover subprotocols, idle heartbeats, and async
 upload reads. See
 [ADR 0019](docs/adr/0019-wave5-follow-up-hardening.md).
 
+Server-side HTTP/3 over QUIC is now available behind the opt-in `http3`
+feature. `TransportConfig::http3` serves QUIC on UDP on the same port as the
+TCP listener, requires TLS 1.3, and reuses the typed/raw route and
+streaming-body surfaces. The first surface excludes WebTransport, extended
+CONNECT, 0-RTT, server push, and trailer visibility; no HTTP/3 conformance or
+performance claim is published. See
+[ADR 0020](docs/adr/0020-http3-over-quic.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -114,8 +122,9 @@ upload reads. See
   indefinitely.
 - **HTTP/1.1 first.** Native TLS is available behind the optional `tls`
   feature. HTTP/2 over TLS or prior-knowledge h2c is available behind the
-  optional `http2` feature; HTTP/1.1 remains the default. Deployments can
-  still terminate TLS at a proxy.
+  optional `http2` feature; HTTP/3 over QUIC is available behind the optional
+  `http3` feature. HTTP/1.1 remains the default. Deployments can still
+  terminate TLS at a proxy.
 
 ## Documents
 
@@ -138,6 +147,7 @@ upload reads. See
 - [ADR 0017: Wave 4 streaming I/O, uploads, and WebSockets](docs/adr/0017-wave4-streaming-uploads-and-websockets.md)
 - [ADR 0018: Wave 5 batteries, CLI, and official integrations](docs/adr/0018-wave5-batteries-cli-and-integrations.md)
 - [ADR 0019: Post-Wave 5 follow-up hardening](docs/adr/0019-wave5-follow-up-hardening.md)
+- [ADR 0020: Opt-in HTTP/3 over QUIC](docs/adr/0020-http3-over-quic.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)
@@ -165,7 +175,7 @@ upload reads. See
 
 | Path | Purpose |
 |---|---|
-| `crates/rustify-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS/HTTP2 transport |
+| `crates/rustify-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS/HTTP2/HTTP3 transports |
 | `crates/rustify-core` | Router, typed input contracts, validation, and Problem Details |
 | `crates/rustify` | Public facade: context, guards/layers, handlers, and server lifecycle |
 | `crates/rustify-derive` | Input contract decode and schema metadata derive |
@@ -191,6 +201,7 @@ cargo check -p rustify-http --features fuzz,http2
 cargo check --manifest-path fuzz/Cargo.toml --bins
 cargo test -p rustify-http --features tls,http2
 cargo test -p rustify --features tls,http2
+cargo test -p rustify --test http3 --features http3
 cargo test -p rustify-redis --all-features
 bash scripts/test-starters.sh
 bash scripts/h2spec.sh
