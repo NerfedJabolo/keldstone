@@ -74,6 +74,12 @@ jobs:
           cargo test -p rustify --test wave4 --features multipart,websocket
           cargo test -p rustify --test tls --features tls,websocket
           cargo test -p rustify --test http2 --features http2
+      - name: Wave 5 platform matrix
+        run: |
+          cargo clippy -p rustify --all-targets --features batteries -- -D warnings
+          cargo test -p rustify-cli
+          cargo test -p rustify-sqlx --features sqlite
+          cargo test -p rustify-templates --all-features
       - name: HTTP/2 conformance (h2spec 2.6.0)
         run: bash scripts/h2spec.sh
       - name: Fuzz feature compiles

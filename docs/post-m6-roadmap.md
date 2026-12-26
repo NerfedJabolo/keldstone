@@ -1,6 +1,6 @@
 # Post-M6 Rustify roadmap
 
-- Status: Waves 1–4 implemented; Wave 5 not started
+- Status: Waves 1–5 implemented (post-M6 roadmap complete)
 - Scope: Rust framework first; Node adapter parity remains a separate track
 
 ## Goal
@@ -71,7 +71,11 @@ extended CONNECT remains a later protocol extension.
   remains a later protocol extension.
 - Cooperative cancellation for streams and upgrades.
 
-## Wave 5 — Batteries-included developer platform (not started)
+## Wave 5 — Batteries-included developer platform (implemented)
+
+See [ADR 0018](adr/0018-wave5-batteries-cli-and-integrations.md). The
+`batteries` meta-feature, `rustify` CLI with starter templates, official SQLx
+and template crates, cookbook, and deployment guide are in place.
 
 - `batteries` meta-feature and starter templates.
 - `rustify` CLI (`new`, `dev`, `routes`, OpenAPI export, client generation) and

@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased — post-M6 Wave 5
+
+### Added
+
+- Opt-in `batteries` meta-feature enabling static files, cookies, sessions,
+  CSRF, auth, security, rate limiting, SSE, OpenAPI, metrics, health,
+  OpenTelemetry, multipart, WebSocket, TLS, HTTP/2, validation, and testing.
+- `rustify-cli` with the `rustify` binary:
+  - `new` with `api` and `web` starter templates, Dockerfiles, and export
+    binaries;
+  - `dev` wrapper for `cargo run`;
+  - `routes` for manifest v1/v2 or OpenAPI route tables;
+  - `openapi` validation/format/export;
+  - `client` delegation to `rustify-client-gen` with environment, local, and
+    PATH resolution.
+- Official `rustify-sqlx` crate with `Database<DB>`, pool/transaction/ping
+  helpers, safe `DbError` Problem Details mapping, and a SQLite example.
+- Official `rustify-templates` crate with optional `askama` and `minijinja`
+  response helpers under the `rustify-templates` package.
+- [CLI guide](docs/cli.md), [integration guide](docs/integrations.md),
+  [cookbook](docs/cookbook.md), [deployment guide](docs/deployment.md), and
+  [ADR 0018](docs/adr/0018-wave5-batteries-cli-and-integrations.md).
+
+### Changed
+
+- `rustify` remains lean by default; `batteries` and the integration crates
+  are opt-in.
+- Starter projects use `batteries` and include `schemars` for `JsonSchema`
+  derives.
+- Node/TypeScript packages and the manifest-v1 generated-client pipeline are
+  unchanged; no performance-parity claim is published.
+
+### Verification
+
+- CLI unit tests cover starter generation, route parsing, and OpenAPI
+  validation; generated API/web starters compile against the local framework
+  and the route/openapi/client workflow was exercised end to end.
+- SQLx tests use an in-memory SQLite pool with the optional `sqlite` feature;
+  template tests cover both Askama and MiniJinja wrappers.
+
 ## Unreleased — post-M6 Wave 4
 
 ### Added

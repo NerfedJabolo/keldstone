@@ -81,6 +81,12 @@ the server-mode opt-in and an explicit streaming raw route; the default request
 path remains buffered. See
 [ADR 0017](docs/adr/0017-wave4-streaming-uploads-and-websockets.md).
 
+Post-M6 Wave 5 completes the roadmap with the opt-in `batteries` meta-feature,
+the `rustify` CLI (project scaffolding, dev runner, routes, OpenAPI, and client
+generation), official `rustify-sqlx` and `rustify-templates` crates, and a
+cookbook/deployment guide. See
+[ADR 0018](docs/adr/0018-wave5-batteries-cli-and-integrations.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -120,6 +126,11 @@ path remains buffered. See
 - [ADR 0015: Wave 2 production web essentials](docs/adr/0015-wave2-production-web-essentials.md)
 - [ADR 0016: Wave 3 API export, OpenAPI, and observability](docs/adr/0016-wave3-openapi-metrics-and-docs.md)
 - [ADR 0017: Wave 4 streaming I/O, uploads, and WebSockets](docs/adr/0017-wave4-streaming-uploads-and-websockets.md)
+- [ADR 0018: Wave 5 batteries, CLI, and official integrations](docs/adr/0018-wave5-batteries-cli-and-integrations.md)
+- [CLI guide](docs/cli.md)
+- [Official integrations](docs/integrations.md)
+- [Cookbook](docs/cookbook.md)
+- [Deployment guide](docs/deployment.md)
 - [Post-M6 roadmap](docs/post-m6-roadmap.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
 - [HTTP/2 requirements matrix](docs/http2-requirements.md)

@@ -1,13 +1,14 @@
 # Limitations and non-goals
 
 This page records the known limitations of the M6 Rustify release, the Node
-adapter TLS/HTTP2 follow-up, and post-M6 Waves 1–4. The [M6 plan](m6-tls-http2-plan.md),
+adapter TLS/HTTP2 follow-up, and post-M6 Waves 1–5. The [M6 plan](m6-tls-http2-plan.md),
 [framework guide](framework.md), [Node adapter guide](node-adapter.md), and
 [HTTP/2 requirements](http2-requirements.md), plus
 [ADR 0014](adr/0014-wave1-routing-middleware-and-inputs.md) and
 [ADR 0015](adr/0015-wave2-production-web-essentials.md) and
 [ADR 0016](adr/0016-wave3-openapi-metrics-and-docs.md) and
-[ADR 0017](adr/0017-wave4-streaming-uploads-and-websockets.md), remain the
+[ADR 0017](adr/0017-wave4-streaming-uploads-and-websockets.md) and
+[ADR 0018](adr/0018-wave5-batteries-cli-and-integrations.md), remain the
 detailed references.
 
 ## Transport and protocol
@@ -79,7 +80,15 @@ detailed references.
   multi-process aggregation store. Health checks are synchronous. OpenTelemetry
   metrics require the application to configure a global meter provider; no SDK
   or exporter is bundled.
-- CLI and the batteries bundle remain later roadmap waves.
+- `batteries` is an opt-in meta-feature and pulls the complete web dependency
+  surface. The CLI `dev` command runs `cargo run` and is not a watcher.
+- `rustify routes`/`openapi`/`client` rely on an explicit file or the starter
+  `src/bin/export.rs` convention. Client generation requires Node.js and the
+  `rustify-client` CLI; the generated client still consumes manifest v1.
+- `rustify-sqlx` is a thin pool wrapper; drivers, migrations, and transaction
+  policy remain application-owned. `rustify-templates` is a thin response
+  layer; template loading/reloading and asset pipelines remain application or
+  reverse-proxy concerns.
 - Peer-FIN cancellation of an already-running handler is not implemented;
   when cooperative cancellation is enabled, handler timeout/panic and streaming
   response drop cancel the request `CancellationToken`.

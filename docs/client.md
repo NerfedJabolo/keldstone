@@ -31,6 +31,14 @@ Generate and use the client:
 rustify-client-gen contract-manifest.json src/api-client.ts
 ```
 
+The `rustify` CLI wraps this generator and the starter export convention:
+
+```sh
+rustify client src/api-client.ts
+```
+
+See the [CLI guide](cli.md) for generator resolution and fallbacks.
+
 ```ts
 import { createClient, RustifyError } from "./api-client.js";
 

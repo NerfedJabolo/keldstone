@@ -20,6 +20,8 @@
 //! Post-M6 Wave 4 adds opt-in streaming request bodies and gzip streaming
 //! compression, optional multipart uploads with bounded spooling, optional
 //! HTTP/1.1/TLS WebSocket upgrades, and cooperative cancellation tokens.
+//! Post-M6 Wave 5 adds the opt-in `batteries` meta-feature and companion CLI,
+//! SQLx, and template integration crates.
 //!
 //! # Example
 //!

@@ -1,0 +1,27 @@
+[package]
+name = "rustify-sqlx"
+version.workspace = true
+edition.workspace = true
+description = "Official SQLx integration helpers for Rustify"
+
+[features]
+default = []
+sqlite = ["sqlx/sqlite"]
+
+[dependencies]
+http.workspace = true
+rustify = { path = "../rustify", default-features = false }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"] }
+
+[dev-dependencies]
+schemars.workspace = true
+serde.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "sqlite"
+required-features = ["sqlite"]

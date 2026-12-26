@@ -1,0 +1,20 @@
+[package]
+name = "rustify-templates"
+version.workspace = true
+edition.workspace = true
+description = "Official template-engine response wrappers for Rustify"
+
+[features]
+default = []
+askama = ["dep:askama"]
+minijinja = ["dep:minijinja", "dep:serde"]
+
+[dependencies]
+http.workspace = true
+minijinja = { version = "2", optional = true }
+rustify = { path = "../rustify", default-features = false }
+serde = { workspace = true, optional = true }
+askama = { version = "0.15", optional = true }
+
+[lints]
+workspace = true

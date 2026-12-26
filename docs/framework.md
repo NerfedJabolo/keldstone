@@ -21,6 +21,10 @@ Post-M6 Wave 4 adds opt-in streaming request bodies and streaming gzip
 compression through server/compression configuration, plus the optional
 `multipart` and `websocket` features and cooperative cancellation tokens.
 
+Post-M6 Wave 5 adds the opt-in `batteries` meta-feature, the `rustify` CLI and
+starter templates, and the `rustify-sqlx`/`rustify-templates` integration
+crates.
+
 ## Quick start
 
 ```rust
@@ -1025,6 +1029,46 @@ enabled. The M4 gate report records host-limited measurements and the
 outstanding dedicated-host parity check in
 [the M4 gate report](../benchmarks/results/2026-12-25-m4-rust-v1-gate.md).
 
+## Batteries, CLI, and integrations
+
+`batteries` is an opt-in meta-feature for applications that want the complete
+web surface:
+
+```toml
+[dependencies]
+rustify = { version = "1.0.0", features = ["batteries"] }
+```
+
+It enables the Wave 2–4 web features plus TLS, HTTP/2, validation, and testing
+helpers. The default `rustify` dependency graph remains lean; production
+applications can enable individual features instead.
+
+The `rustify` CLI creates and drives projects:
+
+```sh
+rustify new my-api
+rustify dev
+rustify routes
+rustify openapi
+rustify client client.ts
+```
+
+Starters include an exporter at `src/bin/export.rs` supporting `--manifest`
+and `--openapi`; the CLI uses that convention when no explicit file is passed.
+See the [CLI guide](cli.md) and the [cookbook](cookbook.md).
+
+Official integration crates:
+
+- `rustify-sqlx` provides a generic `Database<DB>` pool wrapper and safe
+  `DbError` Problem Details mapping. See the
+  [SQLx recipe](integrations.md#sqlx).
+- `rustify-templates` provides optional Askama and MiniJinja response helpers.
+  See the [template recipes](integrations.md#templates).
+
+Deployment guidance is in the [deployment guide](deployment.md). The roadmap
+is complete; the individual ADRs remain the source of truth for feature
+decisions.
+
 ## Current limitations
 
 The consolidated list is in [Limitations and non-goals](limitations.md).
@@ -1058,6 +1102,13 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   manifest v1. Metrics are in-process route-template Prometheus metrics.
   Health checks are synchronous, and the `otel` feature requires an
   application-configured meter provider.
+- `batteries` is opt-in and pulls the full web dependency surface. The CLI
+  `dev` command runs `cargo run` rather than watching files; export commands
+  use an explicit file or the starter `src/bin/export.rs` convention. Client
+  generation requires Node.js and still targets manifest v1.
+- `rustify-sqlx` is a pool wrapper (drivers, migrations, and transactions are
+  application-owned). `rustify-templates` wraps Askama/MiniJinja rendering;
+  loading/reloading and asset pipelines remain application concerns.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies are buffered by default. Streaming bodies require the server
   opt-in and an explicit streaming raw route; typed bodies remain buffered.

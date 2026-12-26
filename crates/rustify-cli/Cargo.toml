@@ -1,0 +1,15 @@
+[package]
+name = "rustify-cli"
+version.workspace = true
+edition.workspace = true
+description = "Project scaffolding and developer commands for Rustify"
+
+[[bin]]
+name = "rustify"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

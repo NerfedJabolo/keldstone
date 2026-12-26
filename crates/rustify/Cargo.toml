@@ -26,6 +26,26 @@ otel = ["metrics", "dep:opentelemetry"]
 health = []
 multipart = ["dep:multer", "dep:bytes", "tokio/fs", "tokio/io-util"]
 websocket = ["dep:tokio-tungstenite", "dep:base64"]
+batteries = [
+    "static-files",
+    "cookies",
+    "sessions",
+    "csrf",
+    "auth",
+    "security",
+    "rate-limit",
+    "sse",
+    "openapi",
+    "metrics",
+    "health",
+    "otel",
+    "multipart",
+    "websocket",
+    "tls",
+    "http2",
+    "validation",
+    "testing",
+]
 
 [dependencies]
 base64 = { workspace = true, optional = true }

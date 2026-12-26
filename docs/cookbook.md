@@ -1,0 +1,169 @@
+# Rustify cookbook
+
+Short recipes that combine the framework features covered in the
+[framework guide](framework.md). The [CLI guide](cli.md) and
+[integration guide](integrations.md) cover the developer workflow and official
+SQLx/template crates.
+
+## Start a project
+
+```sh
+rustify new my-api
+cd my-api
+rustify dev
+```
+
+The API starter has a typed JSON route, OpenAPI metadata, an exporter, and a
+Dockerfile. Use `rustify new my-site --template web` for a static site with
+health endpoints and a typed status route.
+
+## Export API artifacts
+
+```sh
+rustify routes
+rustify openapi --out openapi.json
+rustify client client.ts
+```
+
+The commands use the starter's `src/bin/export.rs`; see the
+[CLI guide](cli.md) for the convention and fallbacks. The current generated
+TypeScript client consumes manifest v1. Export OpenAPI from the same
+application with `App::openapi()` when the API surface changes.
+
+## JSON API with typed inputs
+
+```rust
+use rustify::{App, Ctx, Input, Json, JsonSchema};
+use serde::{Deserialize, Serialize};
+
+#[derive(Input)]
+struct UserInput {
+    #[input(path, min = 1)]
+    id: u32,
+    #[input(query, min_len = 1, max_len = 80)]
+    q: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct User {
+    id: u32,
+    name: String,
+}
+
+async fn get_user(ctx: Ctx<UserInput, ()>) -> Json<User> {
+    Json(User { id: ctx.input.id, name: "Rustify".to_owned() })
+}
+
+let mut app = App::new(());
+app.get("/users/{id}")
+    .input::<UserInput>()
+    .operation_id("getUser")
+    .summary("Get one user")
+    .tag("users")
+    .handle(get_user)?;
+```
+
+## Security headers and trusted proxies
+
+```rust
+let app = App::new(())
+    .layer(rustify::TrustedProxies::loopback())
+    .layer(rustify::SecurityHeaders::new());
+```
+
+Use exact trusted proxy addresses in production. `TrustedProxies` reads
+`X-Forwarded-For` and `X-Forwarded-Proto` only from those peers; update the CSP
+if the built-in OpenAPI docs page is mounted.
+
+## Sessions, CSRF, and auth
+
+```rust
+let sessions = rustify::Sessions::new(
+    rustify::MemorySessionStore::new(),
+    rustify::sessions::Key::from(&[9u8; 64]),
+);
+let app = App::new(()).layer(sessions).layer(rustify::Csrf::new());
+```
+
+Sessions default to a `Secure` cookie; set `.secure(false)` only for local
+HTTP development. Use a shared `SessionStore` in multi-instance deployments.
+Add `BearerToken`, `BasicCredentials`, or `ApiKey` fields to `#[derive(Input)]`
+structs for authentication inputs.
+
+## Streaming upload with multipart
+
+```toml
+[dependencies]
+rustify = { version = "1.0.0", features = ["batteries"] }
+```
+
+```rust
+use rustify::multipart::{MultipartError, MultipartForm, MultipartLimits};
+
+async fn upload(ctx: rustify::RawCtx<()>) -> Result<rustify::Text<String>, MultipartError> {
+    let form = MultipartForm::from_request(
+        &ctx.request,
+        MultipartLimits::default()
+            .max_total_bytes(64 * 1024 * 1024)
+            .memory_threshold(256 * 1024),
+    )
+    .await?;
+    let file = form.files.first().ok_or(MultipartError::Malformed)?;
+    Ok(rustify::Text(format!("{} bytes", file.len())))
+}
+
+app.post("/upload")
+    .stream_request_body()
+    .handle_raw(upload)?;
+```
+
+Start the server with
+`ServerConfig::default().with_streaming_request_bodies()` to avoid buffering
+the whole upload. Larger configured multipart limits also need a matching
+engine body limit. Multipart files spill to temporary files above
+`memory_threshold` and are deleted when the `Upload` drops.
+
+## Server-sent events and WebSockets
+
+SSE handlers return `rustify::Sse` from a stream; enable the `sse` feature (or
+`batteries`). WebSocket handlers return a response from
+`rustify::websocket::accept`; enable `websocket`. WebSockets are HTTP/1.1/TLS
+only; HTTP/2 extended CONNECT is not implemented.
+
+For cooperative background work, enable `.with_cancellation()` and capture
+the request `CancellationToken` from extensions. Streaming response drop and
+handler timeout cancel the token.
+
+## Metrics and health
+
+```rust
+let metrics = rustify::Metrics::new();
+let mut app = App::new(()).with_metrics(metrics.clone());
+app.get("/metrics").handle_raw(metrics.clone())?;
+app.serve_liveness("/health/live")?;
+app.serve_readiness(
+    "/health/ready",
+    rustify::Health::new().check("database", || true),
+)?;
+```
+
+Metrics use route templates, never raw paths. Readiness checks are synchronous;
+read an atomic or a precomputed pool state in the check closure.
+
+## SQLx
+
+Add `rustify-sqlx` and a SQLx driver, put `Database<DB>` in application state,
+and call `db.pool()` from handlers. `DbError` maps SQLx failures to a safe 500
+Problem Details response. See the
+[integration guide](integrations.md#sqlx).
+
+## Templates
+
+Use `rustify-templates` with either the `askama` or `minijinja` feature. See
+the [template recipes](integrations.md#templates) for the response wrappers.
+
+## Deploy
+
+See the [deployment guide](deployment.md) for release builds, non-root
+containers, health probes, reverse-proxy/TLS boundaries, graceful shutdown,
+and feature selection.

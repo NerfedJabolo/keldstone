@@ -4,9 +4,12 @@ members = [
     "benchmarks",
     "crates/rustify",
     "crates/rustify-core",
+    "crates/rustify-cli",
     "crates/rustify-derive",
     "crates/rustify-http",
     "crates/rustify-node",
+    "crates/rustify-sqlx",
+    "crates/rustify-templates",
 ]
 exclude = ["fuzz"]
 
