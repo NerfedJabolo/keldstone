@@ -8,6 +8,7 @@ import type { RequestScheme } from "./proxy.js";
 import type { Session } from "./sessions.js";
 import type { FlashMessages } from "./flash.js";
 import type { CancellationToken } from "./cancellation.js";
+import type { AuthExtractor, Principal } from "./auth.js";
 import type { RequestBody } from "./request_body.js";
 import type { RouteResponse } from "./response.js";
 
@@ -77,6 +78,10 @@ export interface RouteContext<
   readonly flash?: FlashMessages;
   /** Cooperative cancellation token when the `cancellation` option is enabled. */
   readonly cancellation?: CancellationToken;
+  /** Request-scoped authentication extractors. */
+  readonly auth: AuthExtractor;
+  /** Verified principal, when set by middleware or guards. */
+  principal?: Principal;
   /** Request-scoped values shared by middleware, guards, and the handler. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -113,6 +118,10 @@ export interface MiddlewareContext {
   readonly flash?: FlashMessages;
   /** Cooperative cancellation token when the `cancellation` option is enabled. */
   readonly cancellation?: CancellationToken;
+  /** Request-scoped authentication extractors. */
+  readonly auth: AuthExtractor;
+  /** Verified principal, when set by middleware or guards. */
+  principal?: Principal;
   /** Request-scoped values shared with downstream middleware and handlers. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */
@@ -162,6 +171,10 @@ export interface RawContext {
   readonly flash?: FlashMessages;
   /** Cooperative cancellation token when the `cancellation` option is enabled. */
   readonly cancellation?: CancellationToken;
+  /** Request-scoped authentication extractors. */
+  readonly auth: AuthExtractor;
+  /** Verified principal, when set by middleware or guards. */
+  principal?: Principal;
   /** Request-scoped values shared by middleware, guards, and handlers. */
   readonly locals: RequestLocals;
   /** The resolved request id when request-id generation is enabled. */

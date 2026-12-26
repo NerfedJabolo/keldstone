@@ -29,6 +29,10 @@ import {
   createServer,
   Health,
   HttpError,
+  Principal,
+  requireAuthenticated,
+  requireRole,
+  requireScope,
   json,
   Metrics,
   problem,
@@ -3876,5 +3880,190 @@ test("metrics record route templates and render Prometheus text", { timeout: 15_
         'rustify_http_requests_total{method="GET",route="/metrics",status="200"} 1',
       ),
     );
+  });
+});
+
+test("auth extractors parse bearer, basic, and API key values", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.get("/bearer", (ctx) =>
+    json({ token: ctx.auth.bearer().token }),
+  );
+  server.get("/optional-bearer", (ctx) =>
+    json({ token: ctx.auth.optionalBearer()?.token ?? null }),
+  );
+  server.get("/basic", (ctx) => {
+    const credentials = ctx.auth.basic();
+    return json({
+      username: credentials.username,
+      password: credentials.password,
+    });
+  });
+  server.get("/header-key", (ctx) =>
+    json({ key: ctx.auth.apiKey("x-api-key").value }),
+  );
+  server.get("/query-key", (ctx) =>
+    json({ key: ctx.auth.apiKey({ query: "api_key" }).value }),
+  );
+  server.get("/cookie-key", (ctx) =>
+    json({ key: ctx.auth.apiKey({ cookie: "api_key" }).value }),
+  );
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/bearer`, {
+      headers: { authorization: "bearer abc.def" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { token: "abc.def" });
+
+    response = await fetch(`${base}/bearer`);
+    assert.equal(response.status, 400);
+    let problem = await response.json();
+    assert.equal(problem.errors[0].pointer, "#/headers/authorization");
+    assert.equal(problem.errors[0].code, "missing");
+
+    response = await fetch(`${base}/bearer`, {
+      headers: { authorization: "Token abc" },
+    });
+    assert.equal(response.status, 400);
+    problem = await response.json();
+    assert.equal(problem.errors[0].pointer, "#/headers/authorization");
+    assert.equal(problem.errors[0].code, "invalid");
+
+    response = await fetch(`${base}/optional-bearer`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { token: null });
+    response = await fetch(`${base}/optional-bearer`, {
+      headers: { authorization: "Bearer " },
+    });
+    assert.equal(response.status, 400);
+
+    const encoded = Buffer.from("ada:secret").toString("base64");
+    response = await fetch(`${base}/basic`, {
+      headers: { authorization: `Basic ${encoded}` },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      username: "ada",
+      password: "secret",
+    });
+    response = await fetch(`${base}/basic`, {
+      headers: { authorization: "Basic !!!" },
+    });
+    assert.equal(response.status, 400);
+    assert.equal(
+      (await response.json()).errors[0].code,
+      "invalid",
+    );
+
+    response = await fetch(`${base}/header-key`, {
+      headers: { "x-api-key": "key-1" },
+    });
+    assert.deepEqual(await response.json(), { key: "key-1" });
+    response = await fetch(`${base}/header-key`);
+    assert.equal(response.status, 400);
+    assert.equal(
+      (await response.json()).errors[0].pointer,
+      "#/headers/x-api-key",
+    );
+
+    response = await fetch(`${base}/query-key?api_key=key-2`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { key: "key-2" });
+    response = await fetch(`${base}/query-key?api_key=a&api_key=b`);
+    assert.equal(response.status, 400);
+    assert.equal(
+      (await response.json()).errors[0].code,
+      "duplicate",
+    );
+
+    response = await fetch(`${base}/cookie-key`, {
+      headers: { cookie: "api_key=key-3" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { key: "key-3" });
+    response = await fetch(`${base}/cookie-key`, {
+      headers: { cookie: "api_key=" },
+    });
+    assert.equal(response.status, 400);
+  });
+});
+
+test("authorization guards enforce principals, roles, scopes, and challenges", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.use(async (ctx, next) => {
+    const user = ctx.headers["x-user"];
+    if (user === "admin") {
+      ctx.principal = new Principal("admin-1", {
+        issuer: "test",
+        roles: ["admin"],
+        scopes: ["read", "write"],
+      });
+    } else if (user === "user") {
+      ctx.principal = new Principal("user-1", {
+        roles: ["user"],
+        scopes: ["read"],
+      });
+    }
+    return next();
+  });
+  server.get("/private", {
+    guards: [requireAuthenticated({ challenge: "Bearer" })],
+    handler: (ctx) => json({ subject: ctx.principal?.subject ?? null }),
+  });
+  server.get("/admin", {
+    guards: [requireRole("admin", { challenge: "Bearer" })],
+    handler: (ctx) => json({ subject: ctx.principal?.subject ?? null }),
+  });
+  server.get("/write", {
+    guards: [requireScope("write")],
+    handler: (ctx) => json({ subject: ctx.principal?.subject ?? null }),
+  });
+  server.get("/custom", {
+    guards: [requireRole("admin", { detail: "admins only" })],
+    handler: () => json({ ok: true }),
+  });
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/private`);
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get("www-authenticate"), "Bearer");
+    assert.deepEqual(await response.json(), {
+      type: "about:blank",
+      title: "Unauthorized",
+      status: 401,
+      detail: "authentication is required",
+    });
+
+    response = await fetch(`${base}/private`, {
+      headers: { "x-user": "user" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { subject: "user-1" });
+
+    response = await fetch(`${base}/admin`, {
+      headers: { "x-user": "user" },
+    });
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).detail, "authorization denied");
+    response = await fetch(`${base}/admin`, {
+      headers: { "x-user": "admin" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { subject: "admin-1" });
+
+    response = await fetch(`${base}/write`, {
+      headers: { "x-user": "user" },
+    });
+    assert.equal(response.status, 403);
+    response = await fetch(`${base}/write`, {
+      headers: { "x-user": "admin" },
+    });
+    assert.equal(response.status, 200);
+
+    response = await fetch(`${base}/custom`, {
+      headers: { "x-user": "user" },
+    });
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).detail, "admins only");
   });
 });

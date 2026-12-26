@@ -16,6 +16,10 @@ import {
   withHeaders,
   type HttpsOptions,
   type Middleware,
+  Principal,
+  requireAuthenticated,
+  requireRole,
+  requireScope,
   UploadedFile,
 } from "../dist/index.js";
 
@@ -96,6 +100,27 @@ server.raw("POST", "/streamed", async (ctx) => {
   }
   return json({ bytes: stream.bytesRead });
 }, { streamRequestBodies: true });
+server.use(async (ctx, next) => {
+  if (ctx.headers["x-user"] === "admin") {
+    ctx.principal = new Principal("admin", {
+      roles: ["admin"],
+      scopes: ["read"],
+    });
+  }
+  return next();
+});
+server.get("/auth", {
+  guards: [
+    requireAuthenticated({ challenge: "Bearer" }),
+    requireRole("admin", { challenge: "Bearer" }),
+    requireScope("read"),
+  ],
+  handler: (ctx) => {
+    const token = ctx.auth.bearer().token;
+    const subject: string | undefined = ctx.principal?.subject;
+    return json({ token, subject });
+  },
+});
 server.websocket("/ws/{id}", (socket, ctx) => {
   const id: string = ctx.params.id;
   socket.on("message", (data) => {

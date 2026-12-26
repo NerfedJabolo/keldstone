@@ -69,6 +69,23 @@ export type {
 } from "./csrf.js";
 export { CancellationToken } from "./cancellation.js";
 export {
+  ApiKey,
+  AuthExtractor,
+  AuthInputError,
+  AuthorizationError,
+  BasicCredentials,
+  BearerToken,
+  Principal,
+  requireAuthenticated,
+  requireRole,
+  requireScope,
+} from "./auth.js";
+export type {
+  ApiKeySource,
+  AuthorizationGuardOptions,
+  PrincipalOptions,
+} from "./auth.js";
+export {
   RateLimiter,
   RateLimitStoreError,
 } from "./rate_limit.js";

@@ -263,8 +263,8 @@ row lands in the first commit of that release.
 | Sessions, memory store, sliding TTL, key rotation | Yes | 0.3 | Both |
 | CSRF | Yes | 0.3 | Both |
 | Flash messages | Yes | 0.3 | Both |
-| Auth extractors: Bearer, Basic, API key | No | 0.4 | Both |
-| Authorization/principals/guards | No | 0.4 | Both |
+| Auth extractors: Bearer, Basic, API key | Yes | 0.4 | Both |
+| Authorization/principals/guards | Yes | 0.4 | Both |
 | Rate limiting | Yes (memory backend and custom store interface; Redis ecosystem pending) | 0.4 | Both |
 | Response cache | No | 0.4 | Both |
 | Idempotency | No | 0.4 | Both |

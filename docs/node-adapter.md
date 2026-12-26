@@ -174,6 +174,8 @@ A handler is a function `(ctx) => result`, or an object with `params`,
 - `csrfToken`: the current CSRF token when `csrf` is enabled;
 - `flash`: request-scoped flash messages when `flash` is enabled;
 - `cancellation`: cooperative cancellation token when `cancellation` is enabled;
+- `auth`: request-scoped Bearer, Basic, and API-key extractors;
+- `principal`: verified principal set by middleware or guards;
 - `files`: multipart file parts keyed by field name; empty for other content
   types;
 - `locals`: a request-scoped `Map` shared with middleware and guards;
@@ -867,6 +869,58 @@ routes bypass buffered request decompression. Middleware runs before the body is
 decoded, so middleware reading headers before `next()` still sees the original
 `Content-Encoding`.
 
+## Authentication and authorization
+
+Handler, raw, and middleware contexts expose `ctx.auth` for extracting
+credentials:
+
+```ts
+server.get("/me", (ctx) => {
+  const token = ctx.auth.bearer().token;
+  const credentials = ctx.auth.optionalBasic();
+  const key = ctx.auth.apiKey({ query: "api_key" });
+  return json({
+    token,
+    username: credentials?.username ?? null,
+    key: key.value,
+  });
+});
+```
+
+`bearer()` and `basic()` read the `Authorization` header (or a custom header
+name); `optionalBearer()` and `optionalBasic()` return `undefined` when the
+header is absent. `apiKey()` accepts a header name, or exactly one of
+`{ header }`, `{ query }`, and `{ cookie }`; `optionalApiKey()` has the same
+shape with optional absence. Bearer parsing requires the `Bearer` scheme and
+one token; Basic uses strict base64, UTF-8 decoding, and the first `:` as the
+separator. Missing, duplicate, and malformed inputs throw `AuthInputError` and
+become 400 Problem Details validation errors with pointers such as
+`#/headers/authorization` or `#/query/api_key`. `BearerToken`, `BasicCredentials`,
+and `ApiKey` redact secrets in string/JSON representations.
+
+Verified principals are represented by `Principal`, with `subject`, optional
+`issuer`, `roles`, `scopes`, and `claims`. Middleware, guards, and handlers can
+set or replace `ctx.principal`; the value is shared across the request pipeline.
+Authorization guard helpers are available for route definitions:
+
+```ts
+server.get("/admin", {
+  guards: [
+    requireAuthenticated({ challenge: "Bearer" }),
+    requireRole("admin", { challenge: "Bearer" }),
+    requireScope("write"),
+  ],
+  handler: (ctx) => json({ subject: ctx.principal?.subject }),
+});
+```
+
+`requireRole` and `requireScope` accept a string or an array and allow any
+listed value. Missing principals produce 401 `Unauthorized`; failed role/scope
+checks produce 403 `Forbidden`. Guards run after input validation and before
+the handler. `AuthorizationError` supports optional `detail` and a 401
+`WWW-Authenticate` challenge, and these controlled denials are not reported to
+`onError`.
+
 ## Health and metrics
 
 Liveness and readiness endpoints use explicit JSON status bodies:
@@ -1081,9 +1135,10 @@ These describe `rustify-node` 0.2.0. The
   request bodies; typed routes and multipart forms remain buffered. Streaming
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
   resolution, static files, cookie jars, sessions, CSRF, flash messages,
-  cooperative cancellation tokens, rate limiting, health checks, Prometheus
-  metrics, HTTP/1.1 WebSocket routes, buffered response compression, and buffered
-  request decompression are available. Streaming
+  cooperative cancellation tokens, rate limiting, auth extractors, principals,
+  authorization guards, health checks, Prometheus metrics, HTTP/1.1 WebSocket
+  routes, buffered response compression, and buffered request decompression are
+  available. Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header

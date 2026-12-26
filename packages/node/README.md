@@ -62,7 +62,8 @@ subprotocol selection, permessage-deflate, heartbeats, and idle timeouts. Per-ro
 `rateLimit` policies support fixed, sliding-window, and token-bucket accounting
 with response headers and custom stores. `serveLiveness`, `serveReadiness`, and
 `Health` add readiness endpoints, while `Metrics` records route-template request
-metrics and serves Prometheus text.
+metrics and serves Prometheus text. `ctx.auth` parses Bearer, Basic, and API-key
+credentials, and `Principal` with authorization guards enforces roles/scopes.
 
 ## TLS and HTTP/2
 

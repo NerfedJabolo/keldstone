@@ -125,6 +125,11 @@ import {
   RateLimitStoreError,
   type RateLimitOptions,
 } from "./rate_limit.js";
+import {
+  AuthExtractor,
+  AuthInputError,
+  AuthorizationError,
+} from "./auth.js";
 import { Health } from "./health.js";
 import { Metrics } from "./metrics.js";
 import {
@@ -303,6 +308,8 @@ interface RequestState {
   csrfToken?: string;
   flash?: FlashMessages;
   cancellation?: CancellationToken;
+  auth?: AuthExtractor;
+  principal?: import("./auth.js").Principal;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -2750,6 +2757,28 @@ export class Server {
   }
 
   #handleError(error: unknown): RouteResponse {
+    if (error instanceof AuthInputError) {
+      return validationProblem([
+        {
+          pointer: error.pointer,
+          code: error.code,
+          message: error.message,
+        },
+      ]);
+    }
+    if (error instanceof AuthorizationError) {
+      let response = problem(error.status, error.title, error.detail);
+      if (error.challenge !== undefined) {
+        try {
+          response = withHeaders(response, {
+            "www-authenticate": error.challenge,
+          });
+        } catch {
+          // An invalid challenge is omitted rather than masking the denial.
+        }
+      }
+      return response;
+    }
     if (error instanceof RequestBodyTooLargeError) {
       return problem(
         413,
@@ -3193,6 +3222,18 @@ class RequestContext
     return this.#state.cancellation;
   }
 
+  get auth(): AuthExtractor {
+    return requestAuth(this.#state, this.#request);
+  }
+
+  get principal(): import("./auth.js").Principal | undefined {
+    return this.#state.principal;
+  }
+
+  set principal(value: import("./auth.js").Principal | undefined) {
+    this.#state.principal = value;
+  }
+
   get accepted(): Accepted {
     return requestAccepted(this.#state, this.#request);
   }
@@ -3271,6 +3312,18 @@ class MiddlewareRequestContext implements MiddlewareContext {
 
   get cancellation(): CancellationToken | undefined {
     return this.#state.cancellation;
+  }
+
+  get auth(): AuthExtractor {
+    return requestAuth(this.#state, this.#request);
+  }
+
+  get principal(): import("./auth.js").Principal | undefined {
+    return this.#state.principal;
+  }
+
+  set principal(value: import("./auth.js").Principal | undefined) {
+    this.#state.principal = value;
   }
 
   get accepted(): Accepted {
@@ -3363,6 +3416,18 @@ class RawRequestContext implements RawContext {
     return this.#state.cancellation;
   }
 
+  get auth(): AuthExtractor {
+    return requestAuth(this.#state, this.#request);
+  }
+
+  get principal(): import("./auth.js").Principal | undefined {
+    return this.#state.principal;
+  }
+
+  set principal(value: import("./auth.js").Principal | undefined) {
+    this.#state.principal = value;
+  }
+
   get accepted(): Accepted {
     return requestAccepted(this.#state, this.#request);
   }
@@ -3434,6 +3499,25 @@ function requestHeaders(
     );
   }
   return state.requestHeaders;
+}
+
+function requestAuth(
+  state: RequestState,
+  request: AdapterRequest,
+): AuthExtractor {
+  if (state.auth === undefined) {
+    const target = parseTarget(request.url ?? "");
+    let query: RawQuery = {};
+    if (target?.query !== undefined && target.query.length > 0) {
+      query = parseQuery(target.query).query;
+    }
+    state.auth = new AuthExtractor({
+      headers: requestHeaders(state, request),
+      query,
+      cookies: buildCookies(request),
+    });
+  }
+  return state.auth;
 }
 
 function requestAccepted(

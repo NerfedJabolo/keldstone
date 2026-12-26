@@ -220,9 +220,10 @@ define the architecture and release gates. The items below are current
   request bodies (`bodyStream`). Typed and multipart request bodies remain
   buffered. Streaming responses, SSE, content negotiation, CORS, security
   headers, trusted-proxy resolution, static files, cookie jars, sessions, CSRF,
-  flash messages, cooperative cancellation tokens, rate limiting, health checks,
-  Prometheus metrics, HTTP/1.1 WebSocket routes, buffered response compression,
-  and buffered request decompression are available. Streaming compression,
+  flash messages, cooperative cancellation tokens, rate limiting, auth
+  extractors, principals and authorization guards, health checks, Prometheus
+  metrics, HTTP/1.1 WebSocket routes, buffered response compression, and
+  buffered request decompression are available. Streaming compression,
   streaming request decompression, response trailers, WebSocket middleware/session
   integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
