@@ -224,7 +224,7 @@ row lands in the first commit of that release.
 | Normalized validation issue codes | Partial | 0.4 | Both |
 | Configurable server/route body limits | Yes | 0.3 | Both |
 | Streaming request bodies | Yes (raw routes; typed/multipart remain buffered) | 0.3 | Both |
-| Request trailers | Partial (HTTP/1.1 buffered request trailers in Node-native and native bridge; streaming/HTTP2/HTTP3 coverage pending) | 0.5 | Both |
+| Request trailers | Partial (buffered HTTP/1.1 and HTTP/2 request trailers in Node-native and native bridge; streaming request and HTTP/3 coverage pending) | 0.5 | Both |
 | Raw request-body access | Yes (buffered/streamed body, raw target/version/peer port/protocol, trailers, query, and headers) | 0.3 | Both |
 | Request-scoped state/extensions | Yes | 0.3 | Both |
 | Request id and correlation metadata | Yes | 0.3 | Both |
@@ -240,7 +240,7 @@ row lands in the first commit of that release.
 | HEAD body suppression and 204/205/304 handling | Yes | — | Both |
 | Streaming responses | Yes | 0.3 | Both |
 | SSE | Yes | 0.3 | Both |
-| Response trailers | Partial (HTTP/1.1 buffered and streamed response trailers in Node-native and native bridge; HTTP2/HTTP3 e2e pending) | 0.5 | Both |
+| Response trailers | Partial (buffered HTTP/1.1 and HTTP/2 response trailers plus streamed HTTP/1.1 response trailers in Node-native and native bridge; HTTP/3 coverage pending) | 0.5 | Both |
 | Content negotiation and `Vary: Accept` | Yes | 0.3 | Both |
 | Response compression | Yes (buffered; streaming tracked below) | 0.3 | Both |
 | Streaming compression | Yes (opt-in streaming zlib transform; SSE excluded) | 0.5 | Both |
@@ -296,7 +296,7 @@ row lands in the first commit of that release.
 | HTTP/2 extended-CONNECT WebSockets | No | 0.5 | Both |
 | HTTP/2 WebSocket compression | No | 0.5 | Both |
 | Request/response streaming and backpressure | Yes (raw and multipart request streams plus backpressured buffered/compressed response streams; typed bodies buffer like Rust) | 0.3 | Both |
-| Request/response trailers | Partial (native HTTP/1.1 buffered/streamed response and buffered request trailers; HTTP2/HTTP3 e2e pending) | 0.5 | Native |
+| Request/response trailers | Partial (native HTTP/1.1 and HTTP/2 buffered/streamed coverage; HTTP/3 e2e pending) | 0.5 | Native |
 | Engine header limits, parser behavior, and timeout phases | No | 1.0 | Native |
 | h2spec and engine protocol requirements parity | No | 1.0 | Native |
 | HTTP/3 0-RTT for safe methods and Alt-Svc | Partial (native early-data option wired; Node e2e pending) | 1.0 | Native |

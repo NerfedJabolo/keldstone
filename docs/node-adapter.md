@@ -605,9 +605,10 @@ server.raw("POST", "/upload", (ctx) =>
 );
 ```
 
-Native transports exchange the same trailer fields through the N-API bridge;
-HTTP/2, HTTP/3, and streaming-request trailer certification remains on the
-0.5/1.0 protocol list.
+Native transports exchange the same trailer fields through the N-API bridge.
+HTTP/2 buffered request trailers and buffered/streamed response trailers are
+covered by Node-native and native tests; HTTP/3 and streaming-request trailer
+certification remains on the 0.5/1.0 protocol list.
 
 ## CORS and security headers
 

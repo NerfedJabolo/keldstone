@@ -863,3 +863,77 @@ test("native addon staples a valid OCSP response", { timeout: 120_000 }, async (
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("native addon carries HTTP/2 request and response trailers", { timeout: 120_000 }, async () => {
+  const { path, directory } = buildAddon();
+  const addon = require(path);
+  const server = createServer();
+  server.raw("POST", "/trailers", (ctx) =>
+    withTrailers(
+      json({
+        body: ctx.body?.toString("utf8"),
+        requestTrailers: ctx.trailers,
+      }),
+      { "x-response-trailer": "done" },
+    ),
+  );
+  server.get("/stream-trailers", () =>
+    withTrailers(
+      stream(
+        (async function* () {
+          yield "a";
+          yield "b";
+        })(),
+      ),
+      { "x-stream-trailer": "finished" },
+    ),
+  );
+  const dispatch = server.createNativeDispatcher();
+  const info = addon.listen("127.0.0.1", 0, dispatch, {
+    timeout: 30_000,
+    http2: true,
+  });
+  const client = http2.connect(`http://127.0.0.1:${info.port}`);
+  try {
+    const response = await new Promise((resolve, reject) => {
+      const chunks = [];
+      let responseTrailers;
+      let status = 0;
+      const stream = client.request(
+        { ":method": "POST", ":path": "/trailers" },
+        { waitForTrailers: true },
+      );
+      stream.on("response", (headers) => {
+        status = headers[":status"];
+      });
+      stream.on("wantTrailers", () => {
+        stream.sendTrailers({ "x-request-trailer": "received" });
+      });
+      stream.on("trailers", (trailers) => {
+        responseTrailers = trailers;
+      });
+      stream.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      stream.on("end", () => {
+        resolve({
+          status,
+          trailers: responseTrailers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+      });
+      stream.on("error", reject);
+      stream.write("payload");
+      stream.end();
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.trailers["x-response-trailer"], "done");
+    assert.deepEqual(JSON.parse(response.body), {
+      body: "payload",
+      requestTrailers: { "x-request-trailer": "received" },
+    });
+  } finally {
+    client.close();
+    await addon.close(info.server);
+    await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
