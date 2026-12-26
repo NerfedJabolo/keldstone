@@ -40,13 +40,23 @@ impl From<redis::RedisError> for RedisStoreError {
     }
 }
 
-#[cfg(any(feature = "sessions", feature = "rate-limit"))]
+#[cfg(any(
+    feature = "sessions",
+    feature = "rate-limit",
+    feature = "idempotency",
+    feature = "response-cache"
+))]
 async fn connect_manager(url: &str) -> Result<ConnectionManager, RedisStoreError> {
     let client = redis::Client::open(url)?;
     Ok(ConnectionManager::new(client).await?)
 }
 
-#[cfg(any(feature = "sessions", feature = "rate-limit"))]
+#[cfg(any(
+    feature = "sessions",
+    feature = "rate-limit",
+    feature = "idempotency",
+    feature = "response-cache"
+))]
 fn normalize_prefix(prefix: String) -> String {
     if prefix.is_empty() {
         "rustify:".to_owned()
@@ -54,6 +64,401 @@ fn normalize_prefix(prefix: String) -> String {
         prefix
     } else {
         format!("{prefix}:")
+    }
+}
+
+#[cfg(any(feature = "idempotency", feature = "response-cache"))]
+mod wire {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct WireResponse {
+        pub status: u16,
+        pub headers: Vec<(String, String)>,
+        pub body: String,
+    }
+
+    impl WireResponse {
+        pub fn encode(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> Self {
+            Self {
+                status: status.as_u16(),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| {
+                        (name.as_str().to_owned(), STANDARD.encode(value.as_bytes()))
+                    })
+                    .collect(),
+                body: STANDARD.encode(body),
+            }
+        }
+
+        pub fn decode(self) -> Result<(StatusCode, HeaderMap, Vec<u8>), String> {
+            let status =
+                StatusCode::from_u16(self.status).map_err(|_| "invalid HTTP status".to_owned())?;
+            let mut headers = HeaderMap::new();
+            for (name, value) in self.headers {
+                let name = HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| "invalid HTTP header name".to_owned())?;
+                let value = STANDARD
+                    .decode(value)
+                    .map_err(|_| "invalid base64 header value".to_owned())?;
+                let value = HeaderValue::from_bytes(&value)
+                    .map_err(|_| "invalid HTTP header value".to_owned())?;
+                headers.append(name, value);
+            }
+            let body = STANDARD
+                .decode(self.body)
+                .map_err(|_| "invalid base64 response body".to_owned())?;
+            Ok((status, headers, body))
+        }
+    }
+
+    pub fn unix_millis(time: std::time::SystemTime) -> u64 {
+        time.duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
+    }
+
+    pub fn duration_millis(duration: std::time::Duration) -> i64 {
+        i64::try_from(duration.as_millis())
+            .unwrap_or(i64::MAX)
+            .max(1)
+    }
+}
+
+#[cfg(feature = "idempotency")]
+mod idempotency {
+    use std::time::Duration;
+
+    use redis::aio::ConnectionManager;
+    use rustify::{IdempotencyClaim, IdempotencyResponse, IdempotencyStore, IdempotencyStoreError};
+    use serde::Deserialize;
+
+    use crate::wire::{WireResponse, duration_millis};
+
+    const BEGIN_SCRIPT: &str = r#"
+local state = redis.call('HGET', KEYS[1], 'state')
+if not state then
+  redis.call('HSET', KEYS[1], 'state', 'pending', 'fp', ARGV[1])
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+  return cjson.encode({status='acquired'})
+end
+local fp = redis.call('HGET', KEYS[1], 'fp')
+if fp ~= ARGV[1] then
+  return cjson.encode({status='mismatch'})
+end
+if state == 'pending' then
+  local ttl = redis.call('PTTL', KEYS[1])
+  if ttl < 0 then
+    ttl = tonumber(ARGV[2])
+  end
+  return cjson.encode({status='pending', retry_after=ttl})
+end
+return cjson.encode({status='completed', response=redis.call('HGET', KEYS[1], 'response')})
+"#;
+
+    const COMPLETE_SCRIPT: &str = r#"
+local state = redis.call('HGET', KEYS[1], 'state')
+local fp = redis.call('HGET', KEYS[1], 'fp')
+if state ~= 'pending' or fp ~= ARGV[1] then
+  return 0
+end
+redis.call('HSET', KEYS[1], 'state', 'complete', 'response', ARGV[2])
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
+return 1
+"#;
+
+    const ABORT_SCRIPT: &str = r#"
+local state = redis.call('HGET', KEYS[1], 'state')
+local fp = redis.call('HGET', KEYS[1], 'fp')
+if state == 'pending' and fp == ARGV[1] then
+  redis.call('DEL', KEYS[1])
+  return 1
+end
+return 0
+"#;
+
+    #[derive(Deserialize)]
+    struct BeginReply {
+        status: String,
+        #[serde(default)]
+        retry_after: u64,
+        #[serde(default)]
+        response: Option<String>,
+    }
+
+    /// A Redis-backed `IdempotencyStore`.
+    #[derive(Clone)]
+    pub struct RedisIdempotencyStore {
+        connection: ConnectionManager,
+        prefix: String,
+    }
+
+    impl RedisIdempotencyStore {
+        /// Wrap an existing Redis connection manager.
+        pub fn new(connection: ConnectionManager) -> Self {
+            Self {
+                connection,
+                prefix: "rustify:".to_owned(),
+            }
+        }
+
+        /// Connect to a Redis URL.
+        pub async fn connect(url: &str) -> Result<Self, crate::RedisStoreError> {
+            Ok(Self::new(crate::connect_manager(url).await?))
+        }
+
+        /// Change the key namespace prefix.
+        pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+            self.prefix = crate::normalize_prefix(prefix.into());
+            self
+        }
+
+        fn key(&self, key: &str) -> String {
+            format!("{}idempotency:{key}", self.prefix)
+        }
+    }
+
+    impl IdempotencyStore for RedisIdempotencyStore {
+        fn begin<'a>(
+            &'a self,
+            key: &'a str,
+            fingerprint: &'a str,
+            _ttl: Duration,
+            in_progress_ttl: Duration,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<IdempotencyClaim, IdempotencyStoreError>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            let mut connection = self.connection.clone();
+            let key = self.key(key);
+            let fingerprint = fingerprint.to_owned();
+            let lease_ms = duration_millis(in_progress_ttl);
+            Box::pin(async move {
+                let reply: String = redis::cmd("EVAL")
+                    .arg(BEGIN_SCRIPT)
+                    .arg(1)
+                    .arg(&key)
+                    .arg(&fingerprint)
+                    .arg(lease_ms)
+                    .query_async(&mut connection)
+                    .await
+                    .map_err(|error| IdempotencyStoreError::new(error.to_string()))?;
+                let reply: BeginReply = serde_json::from_str(&reply)
+                    .map_err(|error| IdempotencyStoreError::new(error.to_string()))?;
+                match reply.status.as_str() {
+                    "acquired" => Ok(IdempotencyClaim::Acquired),
+                    "mismatch" => Ok(IdempotencyClaim::Mismatch),
+                    "pending" => Ok(IdempotencyClaim::InProgress {
+                        retry_after: Duration::from_millis(reply.retry_after.max(1)),
+                    }),
+                    "completed" => {
+                        let response = reply.response.ok_or_else(|| {
+                            IdempotencyStoreError::new("stored response is missing")
+                        })?;
+                        let wire: WireResponse =
+                            serde_json::from_str(&response).map_err(|error| {
+                                IdempotencyStoreError::new(format!(
+                                    "invalid stored response: {error}"
+                                ))
+                            })?;
+                        let (status, headers, body) = wire.decode().map_err(|error| {
+                            IdempotencyStoreError::new(format!("invalid stored response: {error}"))
+                        })?;
+                        Ok(IdempotencyClaim::Completed(IdempotencyResponse {
+                            status,
+                            headers,
+                            body: body.into(),
+                        }))
+                    }
+                    _ => Err(IdempotencyStoreError::new("invalid idempotency reply")),
+                }
+            })
+        }
+
+        fn complete<'a>(
+            &'a self,
+            key: &'a str,
+            fingerprint: &'a str,
+            response: IdempotencyResponse,
+            ttl: Duration,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), IdempotencyStoreError>> + Send + 'a>,
+        > {
+            let mut connection = self.connection.clone();
+            let key = self.key(key);
+            let fingerprint = fingerprint.to_owned();
+            let response = WireResponse::encode(response.status, &response.headers, &response.body);
+            let response = serde_json::to_string(&response)
+                .map_err(|error| IdempotencyStoreError::new(error.to_string()));
+            let ttl_ms = duration_millis(ttl);
+            Box::pin(async move {
+                let response = response?;
+                let stored: i64 = redis::cmd("EVAL")
+                    .arg(COMPLETE_SCRIPT)
+                    .arg(1)
+                    .arg(&key)
+                    .arg(&fingerprint)
+                    .arg(&response)
+                    .arg(ttl_ms)
+                    .query_async(&mut connection)
+                    .await
+                    .map_err(|error| IdempotencyStoreError::new(error.to_string()))?;
+                if stored == 0 {
+                    return Err(IdempotencyStoreError::new(
+                        "idempotency claim is no longer pending",
+                    ));
+                }
+                Ok(())
+            })
+        }
+
+        fn abort<'a>(
+            &'a self,
+            key: &'a str,
+            fingerprint: &'a str,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), IdempotencyStoreError>> + Send + 'a>,
+        > {
+            let mut connection = self.connection.clone();
+            let key = self.key(key);
+            let fingerprint = fingerprint.to_owned();
+            Box::pin(async move {
+                let _: i64 = redis::cmd("EVAL")
+                    .arg(ABORT_SCRIPT)
+                    .arg(1)
+                    .arg(&key)
+                    .arg(&fingerprint)
+                    .query_async(&mut connection)
+                    .await
+                    .map_err(|error| IdempotencyStoreError::new(error.to_string()))?;
+                Ok(())
+            })
+        }
+    }
+}
+
+#[cfg(feature = "response-cache")]
+mod response_cache {
+    use std::time::{Duration, SystemTime};
+
+    use redis::aio::ConnectionManager;
+    use rustify::{CachedResponse, ResponseCacheStore};
+    use serde::{Deserialize, Serialize};
+
+    use crate::wire::{WireResponse, duration_millis, unix_millis};
+
+    #[derive(Serialize, Deserialize)]
+    struct StoredCache {
+        response: WireResponse,
+        stored_at_ms: u64,
+        expires_at_ms: u64,
+    }
+
+    /// A Redis-backed `ResponseCacheStore`.
+    #[derive(Clone)]
+    pub struct RedisResponseCacheStore {
+        connection: ConnectionManager,
+        prefix: String,
+    }
+
+    impl RedisResponseCacheStore {
+        /// Wrap an existing Redis connection manager.
+        pub fn new(connection: ConnectionManager) -> Self {
+            Self {
+                connection,
+                prefix: "rustify:".to_owned(),
+            }
+        }
+
+        /// Connect to a Redis URL.
+        pub async fn connect(url: &str) -> Result<Self, crate::RedisStoreError> {
+            Ok(Self::new(crate::connect_manager(url).await?))
+        }
+
+        /// Change the key namespace prefix.
+        pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+            self.prefix = crate::normalize_prefix(prefix.into());
+            self
+        }
+
+        fn key(&self, key: &str) -> String {
+            format!("{}response-cache:{key}", self.prefix)
+        }
+    }
+
+    impl ResponseCacheStore for RedisResponseCacheStore {
+        fn get<'a>(
+            &'a self,
+            key: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<CachedResponse>> + Send + 'a>>
+        {
+            let mut connection = self.connection.clone();
+            let key = self.key(key);
+            Box::pin(async move {
+                let value: Option<String> = redis::cmd("GET")
+                    .arg(&key)
+                    .query_async(&mut connection)
+                    .await
+                    .ok()?;
+                let stored: StoredCache = serde_json::from_str(&value?).ok()?;
+                let now = unix_millis(SystemTime::now());
+                if stored.expires_at_ms <= now {
+                    return None;
+                }
+                let (status, headers, body) = stored.response.decode().ok()?;
+                Some(CachedResponse {
+                    status,
+                    headers,
+                    body: body.into(),
+                    stored_at: SystemTime::UNIX_EPOCH + Duration::from_millis(stored.stored_at_ms),
+                    expires_at: SystemTime::UNIX_EPOCH
+                        + Duration::from_millis(stored.expires_at_ms),
+                })
+            })
+        }
+
+        fn put<'a>(
+            &'a self,
+            key: &'a str,
+            response: CachedResponse,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            let mut connection = self.connection.clone();
+            let key = self.key(key);
+            Box::pin(async move {
+                let now = unix_millis(SystemTime::now());
+                let expires_at_ms = unix_millis(response.expires_at);
+                if expires_at_ms <= now {
+                    return;
+                }
+                let stored = StoredCache {
+                    response: WireResponse::encode(
+                        response.status,
+                        &response.headers,
+                        &response.body,
+                    ),
+                    stored_at_ms: unix_millis(response.stored_at),
+                    expires_at_ms,
+                };
+                let Ok(value) = serde_json::to_string(&stored) else {
+                    return;
+                };
+                let ttl_ms = duration_millis(Duration::from_millis(expires_at_ms - now));
+                let _ = redis::cmd("SET")
+                    .arg(&key)
+                    .arg(value)
+                    .arg("PX")
+                    .arg(ttl_ms)
+                    .query_async::<()>(&mut connection)
+                    .await;
+            })
+        }
     }
 }
 
@@ -287,8 +692,12 @@ return {current, ttl}
     }
 }
 
+#[cfg(feature = "idempotency")]
+pub use idempotency::RedisIdempotencyStore;
 #[cfg(feature = "rate-limit")]
 pub use rate_limit::RedisRateLimitStore;
+#[cfg(feature = "response-cache")]
+pub use response_cache::RedisResponseCacheStore;
 #[cfg(feature = "sessions")]
 pub use sessions::RedisSessionStore;
 
@@ -351,5 +760,135 @@ mod tests {
         assert!(!third.allowed);
         assert_eq!(third.remaining, 0);
         assert!(third.reset_seconds >= 1);
+    }
+}
+
+#[cfg(all(test, feature = "idempotency", feature = "response-cache"))]
+mod extension_store_tests {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use http::{HeaderMap, HeaderValue, StatusCode};
+    use rustify::{
+        CachedResponse, IdempotencyClaim, IdempotencyResponse, IdempotencyStore, ResponseCacheStore,
+    };
+
+    use crate::{RedisIdempotencyStore, RedisResponseCacheStore};
+
+    fn prefix(label: &str) -> String {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("rustify-test-{label}-{}-{stamp}", std::process::id())
+    }
+
+    #[tokio::test]
+    async fn redis_idempotency_round_trip() {
+        let Ok(url) = std::env::var("RUSTIFY_REDIS_URL") else {
+            return;
+        };
+        let store = RedisIdempotencyStore::connect(&url)
+            .await
+            .unwrap()
+            .prefix(prefix("idempotency"));
+        let key = "key";
+        assert!(matches!(
+            store
+                .begin(
+                    key,
+                    "fingerprint",
+                    Duration::from_secs(30),
+                    Duration::from_secs(5)
+                )
+                .await
+                .unwrap(),
+            IdempotencyClaim::Acquired
+        ));
+        assert!(matches!(
+            store
+                .begin(
+                    key,
+                    "fingerprint",
+                    Duration::from_secs(30),
+                    Duration::from_secs(5)
+                )
+                .await
+                .unwrap(),
+            IdempotencyClaim::InProgress { .. }
+        ));
+        let mut headers = HeaderMap::new();
+        headers.append("content-type", HeaderValue::from_static("text/plain"));
+        store
+            .complete(
+                key,
+                "fingerprint",
+                IdempotencyResponse {
+                    status: StatusCode::CREATED,
+                    headers,
+                    body: b"stored".as_slice().into(),
+                },
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap();
+        match store
+            .begin(
+                key,
+                "fingerprint",
+                Duration::from_secs(30),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap()
+        {
+            IdempotencyClaim::Completed(response) => {
+                assert_eq!(response.status, StatusCode::CREATED);
+                assert_eq!(response.headers.get("content-type").unwrap(), "text/plain");
+                assert_eq!(response.body, b"stored".as_slice());
+            }
+            other => panic!("unexpected claim: {other:?}"),
+        }
+        assert!(matches!(
+            store
+                .begin(
+                    key,
+                    "other",
+                    Duration::from_secs(30),
+                    Duration::from_secs(5)
+                )
+                .await
+                .unwrap(),
+            IdempotencyClaim::Mismatch
+        ));
+    }
+
+    #[tokio::test]
+    async fn redis_response_cache_round_trip() {
+        let Ok(url) = std::env::var("RUSTIFY_REDIS_URL") else {
+            return;
+        };
+        let store = RedisResponseCacheStore::connect(&url)
+            .await
+            .unwrap()
+            .prefix(prefix("cache"));
+        let now = SystemTime::now();
+        let mut headers = HeaderMap::new();
+        headers.append("etag", HeaderValue::from_static("W/\"test\""));
+        store
+            .put(
+                "key",
+                CachedResponse {
+                    status: StatusCode::OK,
+                    headers,
+                    body: b"cached".as_slice().into(),
+                    stored_at: now,
+                    expires_at: now + Duration::from_secs(30),
+                },
+            )
+            .await;
+        let cached = store.get("key").await.unwrap();
+        assert_eq!(cached.status, StatusCode::OK);
+        assert_eq!(cached.body, b"cached".as_slice());
+        assert_eq!(cached.headers.get("etag").unwrap(), "W/\"test\"");
     }
 }
