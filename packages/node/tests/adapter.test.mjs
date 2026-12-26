@@ -38,6 +38,8 @@ import {
   requireScope,
   json,
   Metrics,
+  OpenApiInfo,
+  OpenApiSecurityScheme,
   problem,
   MemorySessionStore,
   RateLimitStoreError,
@@ -5127,5 +5129,328 @@ test("route contracts export v3 files and reject invalid manifest shapes", { tim
         handler: () => empty(204),
       }),
     /path fields do not match route parameters/,
+  );
+});
+
+test("route contracts generate OpenAPI 3.1 with parameters, bodies, and security", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.get("/things/{id}", {
+    contract: {
+      operationId: "getThing",
+      summary: "Get one thing",
+      description: "Returns a thing.",
+      tags: ["things", "read"],
+      security: [{ bearerAuth: [] }, { apiKeyAuth: [] }],
+      input: {
+        path: [
+          {
+            name: "id",
+            schema: { kind: "integer", format: "uint32" },
+            constraints: [
+              { kind: "minimum", value: 1 },
+              { kind: "maximum", value: 10 },
+            ],
+          },
+        ],
+        query: [
+          {
+            name: "q",
+            optional: true,
+            schema: { kind: "string" },
+            constraints: [
+              { kind: "min_length", value: 2 },
+              { kind: "max_length", value: 5 },
+            ],
+          },
+          {
+            name: "mode",
+            optional: true,
+            schema: { kind: "enum", values: ["fast", "slow"] },
+            constraints: [{ kind: "in", values: ["fast", "slow"] }],
+          },
+          {
+            name: "tags",
+            optional: true,
+            repeated: true,
+            schema: { kind: "array", items: { kind: "string" } },
+            constraints: [
+              { kind: "min_length", value: 1 },
+              { kind: "max_length", value: 4 },
+            ],
+          },
+        ],
+        headers: [
+          {
+            name: "x-request-id",
+            schema: { kind: "string" },
+            constraints: [{ kind: "min_length", value: 2 }],
+          },
+        ],
+        cookies: [
+          {
+            name: "sid",
+            schema: { kind: "string" },
+            constraints: [{ kind: "min_length", value: 2 }],
+          },
+        ],
+      },
+      response: {
+        status: 200,
+        body: {
+          kind: "object",
+          fields: [
+            { name: "id", schema: { kind: "integer", format: "uint32" } },
+          ],
+        },
+      },
+    },
+    handler: (ctx) => json({ id: Number(ctx.params.id) }),
+  });
+  server.post("/things", {
+    contract: {
+      operationId: "createThing",
+      tags: ["things"],
+      input: {
+        body: {
+          name: "draft",
+          format: "json",
+          schema: {
+            kind: "object",
+            fields: [
+              { name: "name", schema: { kind: "string" } },
+              { name: "email", optional: true, schema: { kind: "string" } },
+            ],
+          },
+        },
+      },
+      response: {
+        status: 201,
+        body: {
+          kind: "object",
+          fields: [
+            { name: "id", schema: { kind: "integer", format: "uint32" } },
+          ],
+        },
+      },
+    },
+    handler: () => json({ id: 1 }, { status: 201 }),
+  });
+  server.post("/upload", {
+    contract: {
+      operationId: "uploadFile",
+      tags: ["upload"],
+      input: {
+        body: {
+          name: "form",
+          format: "multipart",
+          schema: {
+            kind: "object",
+            fields: [
+              { name: "caption", optional: true, schema: { kind: "string" } },
+            ],
+          },
+        },
+        files: [
+          { name: "file" },
+          { name: "preview", optional: true, repeated: true },
+        ],
+      },
+      response: { status: 201, body: { kind: "string" } },
+    },
+    handler: () => text("ok", { status: 201 }),
+  });
+
+  const info = new OpenApiInfo("Things API", "2.0.0")
+    .description("Test API")
+    .securityScheme("bearerAuth", OpenApiSecurityScheme.bearer())
+    .securityScheme(
+      "apiKeyAuth",
+      OpenApiSecurityScheme.apiKey("x-api-key", "header"),
+    );
+  const api = server.openapi(info);
+  const doc = api.document;
+  assert.equal(doc.openapi, "3.1.0");
+  assert.deepEqual(doc.info, {
+    title: "Things API",
+    version: "2.0.0",
+    description: "Test API",
+  });
+  assert.deepEqual(doc.tags, [
+    { name: "read" },
+    { name: "things" },
+    { name: "upload" },
+  ]);
+
+  const get = doc.paths["/things/{id}"].get;
+  assert.equal(get.operationId, "getThing");
+  assert.equal(get.summary, "Get one thing");
+  assert.equal(get.description, "Returns a thing.");
+  assert.deepEqual(get.tags, ["things", "read"]);
+  assert.deepEqual(get.security, [
+    { bearerAuth: [] },
+    { apiKeyAuth: [] },
+  ]);
+  assert.equal(get.parameters.length, 6);
+  const parameter = (name, location) =>
+    get.parameters.find(
+      (entry) => entry.name === name && entry.in === location,
+    );
+  const id = parameter("id", "path");
+  assert.equal(id.required, true);
+  assert.deepEqual(id.schema, {
+    type: "integer",
+    format: "uint32",
+    minimum: 1,
+    maximum: 10,
+  });
+  const q = parameter("q", "query");
+  assert.equal(q.required, false);
+  assert.equal(q.schema.minLength, 2);
+  assert.equal(q.schema.maxLength, 5);
+  const mode = parameter("mode", "query");
+  assert.deepEqual(mode.schema.enum, ["fast", "slow", null]);
+  assert.deepEqual(parameter("tags", "query").schema, {
+    type: "array",
+    items: { type: "string" },
+    minItems: 1,
+    maxItems: 4,
+  });
+  assert.equal(parameter("x-request-id", "header").schema.minLength, 2);
+  assert.equal(parameter("sid", "cookie").schema.minLength, 2);
+  assert.equal(
+    get.responses["200"].content["application/json"].schema.type,
+    "object",
+  );
+  assert.deepEqual(get.responses["400"].content["application/problem+json"].schema, {
+    $ref: "#/components/schemas/ProblemDetails",
+  });
+  assert.equal(get.responses.default.description, "Error response");
+
+  const post = doc.paths["/things"].post;
+  assert.equal(post.requestBody.required, true);
+  assert.equal(
+    post.requestBody.content["application/json"].schema.type,
+    "object",
+  );
+  assert.deepEqual(
+    post.requestBody.content["application/json"].schema.required,
+    ["name"],
+  );
+  assert.equal(
+    post.responses["201"].content["application/json"].schema.type,
+    "object",
+  );
+
+  const upload = doc.paths["/upload"].post;
+  const uploadSchema =
+    upload.requestBody.content["multipart/form-data"].schema;
+  assert.equal(uploadSchema.allOf.length, 2);
+  assert.deepEqual(uploadSchema.allOf[1].properties, {
+    file: { type: "string", format: "binary" },
+    preview: {
+      type: "array",
+      items: { type: "string", format: "binary" },
+    },
+  });
+  assert.deepEqual(uploadSchema.allOf[1].required, ["file"]);
+  assert.deepEqual(doc.components.securitySchemes, {
+    bearerAuth: { type: "http", scheme: "bearer" },
+    apiKeyAuth: { type: "apiKey", in: "header", name: "x-api-key" },
+  });
+  assert.equal(
+    doc.components.schemas.ProblemDetails.properties.errors.items.$ref,
+    "#/components/schemas/ValidationIssue",
+  );
+  assert.ok(api.toJsonPretty().endsWith("\n"));
+  assert.equal(api.toJsonPretty(), server.openapiJson(info));
+  assert.equal(api.json, server.openapiJson(info));
+  assert.equal(api.json.includes("$defs"), false);
+
+  server.get("/openapi.json", api.handler());
+  const client = server.testClient();
+  try {
+    const response = await client.get("/openapi.json").send();
+    assert.equal(response.status, 200);
+    assert.equal(response.header("content-type"), "application/json");
+    assert.deepEqual(response.json(), doc);
+  } finally {
+    await client.close();
+  }
+
+  const defaultServer = createServer();
+  assert.deepEqual(defaultServer.openapi().document.info, {
+    title: "Rustify API",
+    version: "1.0.0",
+  });
+});
+
+test("OpenAPI generation rejects invalid security and document shapes", { timeout: 15_000 }, async () => {
+  const unknown = createServer();
+  unknown.get("/secret", {
+    contract: {
+      security: [{ missing: [] }],
+      response: { status: 204 },
+    },
+    handler: () => empty(204),
+  });
+  assert.throws(
+    () => unknown.openapi(),
+    /unknown security scheme `missing`/,
+  );
+
+  const empty = createServer();
+  empty.get("/secret", {
+    contract: {
+      security: [{}],
+      response: { status: 204 },
+    },
+    handler: () => empty(204),
+  });
+  assert.throws(
+    () => empty.openapi(),
+    /must name at least one scheme/,
+  );
+
+  const duplicateScheme = createServer();
+  duplicateScheme.get("/ok", {
+    contract: { response: { status: 204 } },
+    handler: () => empty(204),
+  });
+  const duplicateInfo = new OpenApiInfo()
+    .securityScheme("jwt", OpenApiSecurityScheme.bearer())
+    .securityScheme("jwt", OpenApiSecurityScheme.basic());
+  assert.throws(
+    () => duplicateScheme.openapi(duplicateInfo),
+    /duplicate OpenAPI security scheme `jwt`/,
+  );
+
+  const duplicateOperation = createServer();
+  duplicateOperation.get("/one", {
+    contract: { operationId: "sameOp", response: { status: 204 } },
+    handler: () => empty(204),
+  });
+  duplicateOperation.get("/two", {
+    contract: { operationId: "sameOp", response: { status: 204 } },
+    handler: () => empty(204),
+  });
+  assert.throws(
+    () => duplicateOperation.openapi(),
+    /duplicate operation id/,
+  );
+
+  const filesWithoutMultipart = createServer();
+  filesWithoutMultipart.post("/upload", {
+    contract: {
+      input: {
+        body: { format: "json", schema: { kind: "object", fields: [] } },
+        files: [{ name: "file" }],
+      },
+      response: { status: 201 },
+    },
+    handler: () => empty(201),
+  });
+  assert.throws(
+    () => filesWithoutMultipart.openapi(),
+    /multipart file fields require a multipart body/,
   );
 });

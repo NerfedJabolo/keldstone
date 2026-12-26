@@ -312,9 +312,9 @@ row lands in the first commit of that release.
 | Capability | Current | Target | Path |
 | --- | --- | --- | --- |
 | Manifest versions 1, 2, and 3 from Node routes | Yes | 0.4 | Both |
-| OpenAPI 3.1 generation from Node routes | No | 0.4 | Both |
+| OpenAPI 3.1 generation from Node routes | Yes | 0.4 | Both |
 | OpenAPI HTML docs viewer and scalar/ReDoc/Swagger presets | No | 0.4 | Both |
-| Operation metadata and security schemes | Partial (route metadata and security requirements stored; OpenAPI scheme export pending) | 0.4 | Both |
+| Operation metadata and security schemes | Yes (explicit route metadata, schemes, and requirements) | 0.4 | Both |
 | Standard JSON Schema / explicit contract schemas | Partial (explicit narrow contract schemas and manifests; raw JSON Schema support pending) | 0.4 | Both |
 | Generated TypeScript client from Node routes | Partial (Node manifests accepted by rustify-client-gen; Node e2e fixture pending) | 0.4 | Both |
 | Client generation parity tests against Node routes | No | 0.4 | Both |

@@ -135,6 +135,11 @@ import { Metrics } from "./metrics.js";
 import type { RequestTraceEvent, RequestTracer } from "./tracing.js";
 import { TestClient } from "./testing.js";
 import {
+  buildOpenApi,
+  type OpenApi as OpenApiDocument,
+  OpenApiInfo,
+} from "./openapi.js";
+import {
   contractManifest as buildContractManifest,
   contractManifestV2 as buildContractManifestV2,
   contractManifestV3 as buildContractManifestV3,
@@ -640,6 +645,16 @@ export class Server {
   /** Export deterministic version 3 manifest JSON. */
   contractManifestV3Json(): string {
     return manifestJson(this.contractManifestV3());
+  }
+
+  /** Generate an OpenAPI 3.1 document from explicit route contracts. */
+  openapi(info: OpenApiInfo = new OpenApiInfo()): OpenApiDocument {
+    return buildOpenApi(this.#contractRoutes(), info);
+  }
+
+  /** Generate deterministic OpenAPI 3.1 JSON. */
+  openapiJson(info: OpenApiInfo = new OpenApiInfo()): string {
+    return this.openapi(info).json;
   }
 
   #contractRoutes(): NormalizedRouteContract[] {

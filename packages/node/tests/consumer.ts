@@ -8,6 +8,8 @@ import {
   json,
   lastEventId,
   Metrics,
+  OpenApiInfo,
+  OpenApiSecurityScheme,
   problem,
   sse,
   SseEvent,
@@ -186,6 +188,13 @@ server.get("/session", (ctx) => {
   const value: unknown = session.get("value");
   return json({ value, id: session.id });
 });
+const openApiInfo = new OpenApiInfo("Consumer API", "1.0.0")
+  .description("Typecheck fixture")
+  .securityScheme("bearerAuth", OpenApiSecurityScheme.bearer());
+const openApi = server.openapi(openApiInfo);
+const openApiJson: string = server.openapiJson(openApiInfo);
+void openApi;
+void openApiJson;
 server.serveLiveness("/live");
 server.serveReadiness(
   "/ready",

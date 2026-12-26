@@ -92,6 +92,16 @@ export {
 } from "./rate_limit.js";
 export { Health } from "./health.js";
 export {
+  OpenApi,
+  OpenApiError,
+  OpenApiInfo,
+  OpenApiSecurityScheme,
+} from "./openapi.js";
+export type {
+  OpenApiApiKeyLocation,
+  OpenApiDocument,
+} from "./openapi.js";
+export {
   autoOperationId,
   ContractError,
   MANIFEST_VERSION,

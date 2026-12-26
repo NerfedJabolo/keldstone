@@ -1165,6 +1165,56 @@ method, path, operation id, name, summary, description, and tags for contract
 routes. OpenAPI generation, security scheme export, and raw Standard JSON Schema
 support build on this contract model.
 
+## OpenAPI 3.1
+
+Explicit route contracts export OpenAPI with `server.openapi(info?)` and
+`server.openapiJson(info?)`. The document follows Rustify's contract surface:
+OpenAPI 3.1.0, sorted paths, parameters from path/query/header/cookie fields,
+constraint mappings, request-body media types, declared success responses,
+`400`/`default` Problem Details, Problem Details components, global tags, and
+explicit security schemes and requirements.
+
+```ts
+import {
+  OpenApiInfo,
+  OpenApiSecurityScheme,
+} from "rustify-node";
+
+const info = new OpenApiInfo("Things API", "2.0.0")
+  .description("Test API")
+  .securityScheme("bearerAuth", OpenApiSecurityScheme.bearer())
+  .securityScheme(
+    "apiKeyAuth",
+    OpenApiSecurityScheme.apiKey("x-api-key", "header"),
+  );
+
+const api = server.openapi(info);
+server.get("/openapi.json", api.handler());
+```
+
+`OpenApiInfo` defaults to title `Rustify API` and version `1.0.0`;
+`OpenApiSecurityScheme` provides `bearer`, `basic`, `apiKey`, `oauth2`,
+`openIdConnect`, and `raw` factories. Route contracts declare `security` as OR
+alternatives of scheme-name objects, with scopes as arrays; each named scheme
+must be defined in `OpenApiInfo`. Security schemes are exported under
+`components.securitySchemes`. Route security requirements with no schemes,
+unknown schemes, duplicate schemes, duplicate operation ids, and multipart file
+fields without a multipart body fail with `OpenApiError`.
+
+Parameters set `required` from path/non-path field optionality. Constraint
+mapping uses `minimum`/`maximum`, `pattern`, `format`, `enum` (`in`; optional
+non-repeated fields also allow `null`), `minLength`/`maxLength` for scalar
+fields, and `minItems`/`maxItems` for repeated fields. JSON request bodies use
+`application/json`, URL-encoded forms use
+`application/x-www-form-urlencoded`, and multipart forms use
+`multipart/form-data`; file fields become binary strings or arrays of binary
+strings and are combined with text fields through `allOf`. The declared success
+response uses the contract media type and body schema.
+
+`OpenApi` exposes `document`, `json`, `toJsonPretty()`, `response()`, and
+`handler()` for serving the generated JSON. Raw Standard JSON Schema input,
+OpenAPI HTML viewer presets, and the client e2e fixture remain to be wired.
+
 ## Testing helpers
 
 Testing helpers drive a real loopback listener through the configured transport:
@@ -1375,8 +1425,9 @@ These describe `rustify-node` 0.2.0. The
   cooperative cancellation tokens, rate limiting, auth extractors, principals,
   authorization guards, health checks, Prometheus metrics, request tracing,
   response caching, idempotency, explicit route contracts and manifest exports,
-  testing helpers, HTTP/1.1 WebSocket routes, buffered response compression, and
-  buffered request decompression are available. Streaming
+  OpenAPI 3.1 generation, testing helpers, HTTP/1.1 WebSocket routes, buffered
+  response compression, and buffered request decompression are available.
+  Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
