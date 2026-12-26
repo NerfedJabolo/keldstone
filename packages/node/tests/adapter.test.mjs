@@ -27,6 +27,7 @@ import WebSocketClient from "ws";
 
 import {
   createServer,
+  formatRequestTrace,
   Health,
   HttpError,
   Principal,
@@ -4066,4 +4067,51 @@ test("authorization guards enforce principals, roles, scopes, and challenges", {
     assert.equal(response.status, 403);
     assert.equal((await response.json()).detail, "admins only");
   });
+});
+
+test("tracing emits final request events and isolates callback failures", { timeout: 15_000 }, async () => {
+  const events = [];
+  const server = createServer({
+    requestId: { header: "x-trace-id" },
+    tracing: (event) => {
+      events.push(event);
+      if (event.path === "/throw") {
+        throw new Error("logger failed");
+      }
+    },
+  });
+  server.get("/users/{id}", () => json({ ok: true }));
+  server.get("/throw", () => json({ ok: true }));
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/users/42?ignored=1`);
+    assert.equal(response.status, 200);
+    const requestId = response.headers.get("x-trace-id");
+    assert.ok(requestId);
+    await fetch(`${base}/missing`);
+    response = await fetch(`${base}/throw`);
+    assert.equal(response.status, 200);
+
+    assert.equal(events.length, 3);
+    assert.equal(events[0].method, "GET");
+    assert.equal(events[0].path, "/users/42");
+    assert.equal(events[0].status, 200);
+    assert.equal(events[0].requestId, requestId);
+    assert.ok(Number.isFinite(events[0].latencyMs));
+    assert.ok(events[0].latencyMs >= 0);
+    assert.equal(events[1].path, "/missing");
+    assert.equal(events[1].status, 404);
+    assert.equal(events[2].path, "/throw");
+    assert.equal(events[2].status, 200);
+  });
+
+  assert.equal(
+    formatRequestTrace({
+      method: "GET",
+      path: "/x",
+      status: 200,
+      latencyMs: 1.234,
+    }),
+    "GET /x 200 1.23ms",
+  );
 });

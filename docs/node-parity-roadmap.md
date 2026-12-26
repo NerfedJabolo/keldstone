@@ -270,7 +270,7 @@ row lands in the first commit of that release.
 | Idempotency | No | 0.4 | Both |
 | Metrics (Prometheus) | Yes | 0.4 | Both |
 | Health checks | Yes | 0.4 | Both |
-| Tracing/request logging | No | 0.4 | Both |
+| Tracing/request logging | Yes | 0.4 | Both |
 | OpenTelemetry integration | No | 0.5 | Both |
 | Testing helpers | No | 0.4 | Both |
 | Redis session/rate-limit/idempotency/cache stores | No | 0.4 | Eco |

@@ -91,6 +91,7 @@ export {
 } from "./rate_limit.js";
 export { Health } from "./health.js";
 export { Metrics } from "./metrics.js";
+export { formatRequestTrace } from "./tracing.js";
 export type {
   RateLimitAlgorithm,
   RateLimitDecision,
@@ -98,6 +99,10 @@ export type {
   RateLimitStore,
 } from "./rate_limit.js";
 export type { HealthCheck } from "./health.js";
+export type {
+  RequestTraceEvent,
+  RequestTracer,
+} from "./tracing.js";
 export type {
   WebSocketContext,
   WebSocketHandler,

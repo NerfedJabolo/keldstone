@@ -98,6 +98,7 @@ Server options:
 | `cancellation` | `false` | Enable cooperative cancellation tokens on contexts. |
 | `rateLimit` | off | Apply one or more rate-limit policies before routing. |
 | `metrics` | off | Record low-cardinality request metrics with a Prometheus exporter. |
+| `tracing` | off | Callback receiving one final trace event per request. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -966,6 +967,29 @@ route handler for it. Metrics are recorded after status handlers and other final
 response shaping; the metrics route's current request is recorded after its body
 is rendered.
 
+## Tracing and request logging
+
+`tracing` receives one event per completed HTTP response with the final method,
+path (without the query string), status, elapsed milliseconds, and request id
+when one was resolved:
+
+```ts
+const server = createServer({
+  requestId: { header: "x-request-id" },
+  tracing: (event) => {
+    console.info(formatRequestTrace(event));
+  },
+});
+```
+
+The callback runs after status handlers, metrics, rate-limit headers, and other
+final response shaping. It may be synchronous or asynchronous; an async callback
+is fire-and-forget. Exceptions and rejected promises from the callback are
+ignored so logging cannot break the response. `formatRequestTrace(event)` returns
+a compact line such as `GET /users/42 200 1.23ms request_id=...`. WebSocket
+upgrade requests bypass the HTTP finalizer and are not reported as trace
+events.
+
 ## Rate limiting
 
 Rate limiting is configured app-wide with one policy or an array of policies:
@@ -1136,9 +1160,9 @@ These describe `rustify-node` 0.2.0. The
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
   resolution, static files, cookie jars, sessions, CSRF, flash messages,
   cooperative cancellation tokens, rate limiting, auth extractors, principals,
-  authorization guards, health checks, Prometheus metrics, HTTP/1.1 WebSocket
-  routes, buffered response compression, and buffered request decompression are
-  available. Streaming
+  authorization guards, health checks, Prometheus metrics, request tracing,
+  HTTP/1.1 WebSocket routes, buffered response compression, and buffered request
+  decompression are available. Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header

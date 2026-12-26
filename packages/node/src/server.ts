@@ -132,6 +132,7 @@ import {
 } from "./auth.js";
 import { Health } from "./health.js";
 import { Metrics } from "./metrics.js";
+import type { RequestTraceEvent, RequestTracer } from "./tracing.js";
 import {
   createWebSocketEndpoint,
   resolveWebSocketOptions,
@@ -215,6 +216,8 @@ export interface ServerOptions {
   rateLimit?: RateLimitOptions | readonly RateLimitOptions[];
   /** Record low-cardinality route metrics for completed requests. */
   metrics?: Metrics;
+  /** Receive one final trace event per completed request. */
+  tracing?: RequestTracer;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -425,6 +428,7 @@ export class Server {
   readonly #cancellation: boolean;
   readonly #rateLimiters: readonly RateLimiter[];
   readonly #metrics: Metrics | undefined;
+  readonly #tracing: RequestTracer | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -525,6 +529,10 @@ export class Server {
       throw new TypeError("metrics must be a Metrics instance");
     }
     this.#metrics = options.metrics;
+    if (options.tracing !== undefined && typeof options.tracing !== "function") {
+      throw new TypeError("tracing must be a function");
+    }
+    this.#tracing = options.tracing;
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -2317,6 +2325,26 @@ export class Server {
         responseParts(final).status,
         performance.now() - (meta?.startedAt ?? performance.now()),
       );
+    }
+    if (this.#tracing !== undefined) {
+      const target = parseTarget(request.url ?? "");
+      const event: RequestTraceEvent = {
+        method,
+        path: target?.path ?? (request.url ?? ""),
+        status: responseParts(final).status,
+        latencyMs: performance.now() - (meta?.startedAt ?? performance.now()),
+      };
+      if (meta?.requestId !== undefined) {
+        event.requestId = meta.requestId;
+      }
+      try {
+        const result = this.#tracing(event);
+        if (isPromiseLike(result)) {
+          void Promise.resolve(result).catch(() => {});
+        }
+      } catch {
+        // A tracing or logging failure must not affect the response.
+      }
     }
     if (meta?.rateLimitHeaders !== undefined) {
       final = withResponseHeaders(final, meta.rateLimitHeaders);

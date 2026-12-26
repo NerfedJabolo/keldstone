@@ -64,6 +64,7 @@ with response headers and custom stores. `serveLiveness`, `serveReadiness`, and
 `Health` add readiness endpoints, while `Metrics` records route-template request
 metrics and serves Prometheus text. `ctx.auth` parses Bearer, Basic, and API-key
 credentials, and `Principal` with authorization guards enforces roles/scopes.
+`tracing` receives final request events for logging.
 
 ## TLS and HTTP/2
 
