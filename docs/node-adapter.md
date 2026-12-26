@@ -1212,8 +1212,32 @@ strings and are combined with text fields through `allOf`. The declared success
 response uses the contract media type and body schema.
 
 `OpenApi` exposes `document`, `json`, `toJsonPretty()`, `response()`, and
-`handler()` for serving the generated JSON. Raw Standard JSON Schema input,
-OpenAPI HTML viewer presets, and the client e2e fixture remain to be wired.
+`handler()` for serving the generated JSON.
+
+`OpenApiDocs` serves the HTML viewer for an OpenAPI URL:
+
+```ts
+import { OpenApiDocs } from "rustify-node";
+
+server.get("/docs", new OpenApiDocs("/openapi.json").handler());
+server.get("/scalar", OpenApiDocs.scalar("/openapi.json").handler());
+server.get("/redoc", OpenApiDocs.redoc("/openapi.json").handler());
+server.get("/swagger", OpenApiDocs.swaggerUi("/openapi.json").handler());
+```
+
+The default viewer is self-contained, fetches the spec URL, and displays
+operation metadata, parameters, and responses. `OpenApiUi` and the
+`OpenApiDocs.scalar`, `scalarWithScript`, `redoc`, `redocWithScript`,
+`swaggerUi`, and `swaggerUiWithAssets` presets load upstream Scalar, ReDoc, or
+Swagger UI bundles from the default CDN or custom asset URLs. `scriptIntegrity`
+and `styleIntegrity` add Subresource Integrity metadata with
+`crossorigin="anonymous"`; `nonce` adds a CSP nonce to generated script and
+style tags. URLs are HTML-escaped and JSON-encoded safely for inline scripts.
+External viewer assets require their origins in the application's CSP policy.
+`OpenApiDocs` also exposes `html()`, `response()`, and `handler()`.
+
+Raw Standard JSON Schema input and the Node client e2e fixture remain to be
+wired.
 
 ## Testing helpers
 
@@ -1425,9 +1449,9 @@ These describe `rustify-node` 0.2.0. The
   cooperative cancellation tokens, rate limiting, auth extractors, principals,
   authorization guards, health checks, Prometheus metrics, request tracing,
   response caching, idempotency, explicit route contracts and manifest exports,
-  OpenAPI 3.1 generation, testing helpers, HTTP/1.1 WebSocket routes, buffered
-  response compression, and buffered request decompression are available.
-  Streaming
+  OpenAPI 3.1 generation, OpenAPI HTML docs viewers, testing helpers, HTTP/1.1
+  WebSocket routes, buffered response compression, and buffered request
+  decompression are available. Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header

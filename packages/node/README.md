@@ -70,7 +70,8 @@ requests by `Idempotency-Key` with replay, conflict, and fingerprint checks.
 `TestClient`/`TestServer` provide request builders and responses over real
 loopback listeners for HTTP, HTTPS, h2c, and secure HTTP/2 servers. Route
 `contract` metadata exports deterministic manifest versions 1–3 and OpenAPI 3.1
-documents with security schemes and declared responses.
+documents with security schemes and declared responses; `OpenApiDocs` serves
+self-contained, Scalar, ReDoc, and Swagger UI viewers.
 
 ## TLS and HTTP/2
 

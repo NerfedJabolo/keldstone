@@ -38,8 +38,14 @@ import {
   requireScope,
   json,
   Metrics,
+  OpenApiDocs,
   OpenApiInfo,
   OpenApiSecurityScheme,
+  OpenApiUi,
+  REDOC_SCRIPT_URL,
+  SCALAR_SCRIPT_URL,
+  SWAGGER_UI_CSS_URL,
+  SWAGGER_UI_SCRIPT_URL,
   problem,
   MemorySessionStore,
   RateLimitStoreError,
@@ -5452,5 +5458,119 @@ test("OpenAPI generation rejects invalid security and document shapes", { timeou
   assert.throws(
     () => filesWithoutMultipart.openapi(),
     /multipart file fields require a multipart body/,
+  );
+});
+
+test("OpenAPI docs viewer serves a self-contained page and upstream presets", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.get("/ping", {
+    contract: {
+      operationId: "ping",
+      summary: "Ping",
+      input: { query: [{ name: "q", schema: { kind: "string" }, optional: true }] },
+      response: { status: 200, body: { kind: "string" } },
+    },
+    handler: () => text("pong"),
+  });
+  const api = server.openapi();
+  server.get("/openapi.json", api.handler());
+  server.get("/docs", new OpenApiDocs("/openapi.json").handler());
+
+  const client = server.testClient();
+  try {
+    const docs = await client.get("/docs").send();
+    assert.equal(docs.status, 200);
+    assert.equal(docs.header("content-type"), "text/html; charset=utf-8");
+    const html = docs.text();
+    assert.ok(html.includes('const specUrl = "/openapi.json";'));
+    assert.ok(html.includes("fetch(specUrl)"));
+    assert.ok(html.includes("Parameters ("));
+    assert.ok(html.includes("Responses"));
+    const spec = await client.get("/openapi.json").send();
+    assert.equal(spec.status, 200);
+    assert.deepEqual(spec.json(), api.document);
+  } finally {
+    await client.close();
+  }
+
+  const scalar = OpenApiDocs.scalar("/spec.json").html();
+  assert.ok(scalar.includes('id="api-reference" data-url="/spec.json"'));
+  assert.ok(scalar.includes(`src="${SCALAR_SCRIPT_URL}"`));
+
+  const redoc = OpenApiDocs.redoc("/spec.json").html();
+  assert.ok(redoc.includes('<redoc spec-url="/spec.json"></redoc>'));
+  assert.ok(redoc.includes(`src="${REDOC_SCRIPT_URL}"`));
+
+  const swagger = OpenApiDocs.swaggerUi("/spec.json").html();
+  assert.ok(swagger.includes(`href="${SWAGGER_UI_CSS_URL}"`));
+  assert.ok(swagger.includes(`src="${SWAGGER_UI_SCRIPT_URL}"`));
+  assert.ok(swagger.includes('url: "/spec.json"'));
+
+  const custom = OpenApiDocs.swaggerUiWithAssets(
+    "/spec.json",
+    "https://assets.example/swagger.css",
+    "https://assets.example/swagger.js",
+  )
+    .scriptIntegrity("sha384-script")
+    .styleIntegrity("sha384-style")
+    .nonce("abc123")
+    .html();
+  assert.ok(
+    custom.includes(
+      'href="https://assets.example/swagger.css" integrity="sha384-style" crossorigin="anonymous"',
+    ),
+  );
+  assert.ok(
+    custom.includes(
+      'src="https://assets.example/swagger.js" integrity="sha384-script" crossorigin="anonymous" nonce="abc123"',
+    ),
+  );
+  assert.ok(custom.includes('<script nonce="abc123">window.ui = SwaggerUIBundle'));
+
+  const scalarCustom = OpenApiDocs.scalarWithScript(
+    "/spec.json",
+    "https://assets.example/scalar.js",
+  )
+    .scriptIntegrity("sha384-scalar")
+    .nonce("n1")
+    .html();
+  assert.ok(
+    scalarCustom.includes(
+      'src="https://assets.example/scalar.js" integrity="sha384-scalar" crossorigin="anonymous" nonce="n1"',
+    ),
+  );
+  assert.ok(
+    scalarCustom.includes(
+      'id="api-reference" data-url="/spec.json" nonce="n1"',
+    ),
+  );
+
+  const customUi = new OpenApiDocs(
+    "/spec.json",
+    OpenApiUi.redocWithScript("https://assets.example/redoc.js"),
+  ).html();
+  assert.ok(customUi.includes('<redoc spec-url="/spec.json">'));
+  assert.ok(customUi.includes('src="https://assets.example/redoc.js"'));
+
+});
+
+test("OpenAPI docs presets escape URLs for HTML and inline scripts", { timeout: 15_000 }, async () => {
+  const url = '/spec.json?x="><script>';
+  const scalar = OpenApiDocs.scalar(url).html();
+  assert.ok(scalar.includes('data-url="/spec.json?x=&quot;&gt;&lt;script&gt;"'));
+  assert.ok(scalar.includes('src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"'));
+
+  const selfContained = new OpenApiDocs(url).html();
+  assert.ok(
+    selfContained.includes(
+      String.raw`const specUrl = "/spec.json?x=\">\u003cscript>";`,
+    ),
+  );
+
+  const swagger = OpenApiDocs.swaggerUi(url).html();
+  assert.ok(
+    swagger.includes(
+      String.raw`url: "/spec.json?x=\">\u003cscript>"`,
+    ),
   );
 });

@@ -8,8 +8,10 @@ import {
   json,
   lastEventId,
   Metrics,
+  OpenApiDocs,
   OpenApiInfo,
   OpenApiSecurityScheme,
+  OpenApiUi,
   problem,
   sse,
   SseEvent,
@@ -193,8 +195,13 @@ const openApiInfo = new OpenApiInfo("Consumer API", "1.0.0")
   .securityScheme("bearerAuth", OpenApiSecurityScheme.bearer());
 const openApi = server.openapi(openApiInfo);
 const openApiJson: string = server.openapiJson(openApiInfo);
+const openApiDocs = new OpenApiDocs(
+  "/openapi.json",
+  OpenApiUi.scalarWithScript("https://assets.example/scalar.js"),
+).nonce("csp-nonce");
 void openApi;
 void openApiJson;
+void openApiDocs;
 server.serveLiveness("/live");
 server.serveReadiness(
   "/ready",

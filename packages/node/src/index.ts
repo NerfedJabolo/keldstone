@@ -93,9 +93,15 @@ export {
 export { Health } from "./health.js";
 export {
   OpenApi,
+  OpenApiDocs,
   OpenApiError,
   OpenApiInfo,
   OpenApiSecurityScheme,
+  OpenApiUi,
+  REDOC_SCRIPT_URL,
+  SCALAR_SCRIPT_URL,
+  SWAGGER_UI_CSS_URL,
+  SWAGGER_UI_SCRIPT_URL,
 } from "./openapi.js";
 export type {
   OpenApiApiKeyLocation,

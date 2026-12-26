@@ -573,3 +573,298 @@ export function buildOpenApi(
   const document = buildOpenApiDocument(routes, info);
   return new OpenApi(document, `${JSON.stringify(document, null, 2)}\n`);
 }
+
+/** Default Scalar standalone bundle URL. */
+export const SCALAR_SCRIPT_URL =
+  "https://cdn.jsdelivr.net/npm/@scalar/api-reference";
+/** Default ReDoc standalone bundle URL. */
+export const REDOC_SCRIPT_URL =
+  "https://cdn.jsdelivr.net/npm/redoc@2/bundles/redoc.standalone.js";
+/** Default Swagger UI stylesheet URL. */
+export const SWAGGER_UI_CSS_URL =
+  "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css";
+/** Default Swagger UI bundle URL. */
+export const SWAGGER_UI_SCRIPT_URL =
+  "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js";
+
+/** The viewer used by `OpenApiDocs`. */
+export class OpenApiUi {
+  readonly kind: "self-contained" | "scalar" | "redoc" | "swagger-ui";
+  readonly scriptUrl?: string;
+  readonly cssUrl?: string;
+
+  private constructor(
+    kind: "self-contained" | "scalar" | "redoc" | "swagger-ui",
+    urls: { scriptUrl?: string; cssUrl?: string } = {},
+  ) {
+    this.kind = kind;
+    this.scriptUrl = urls.scriptUrl;
+    this.cssUrl = urls.cssUrl;
+  }
+
+  /** Built-in self-contained viewer with no external assets. */
+  static selfContained(): OpenApiUi {
+    return new OpenApiUi("self-contained");
+  }
+
+  /** Scalar with the default CDN script. */
+  static scalar(scriptUrl = SCALAR_SCRIPT_URL): OpenApiUi {
+    return new OpenApiUi("scalar", { scriptUrl });
+  }
+
+  /** Scalar with a custom script URL. */
+  static scalarWithScript(scriptUrl: string): OpenApiUi {
+    return new OpenApiUi("scalar", { scriptUrl });
+  }
+
+  /** ReDoc with the default CDN bundle. */
+  static redoc(scriptUrl = REDOC_SCRIPT_URL): OpenApiUi {
+    return new OpenApiUi("redoc", { scriptUrl });
+  }
+
+  /** ReDoc with a custom script URL. */
+  static redocWithScript(scriptUrl: string): OpenApiUi {
+    return new OpenApiUi("redoc", { scriptUrl });
+  }
+
+  /** Swagger UI with the default CDN assets. */
+  static swaggerUi(
+    cssUrl = SWAGGER_UI_CSS_URL,
+    scriptUrl = SWAGGER_UI_SCRIPT_URL,
+  ): OpenApiUi {
+    return new OpenApiUi("swagger-ui", { cssUrl, scriptUrl });
+  }
+
+  /** Swagger UI with custom asset URLs. */
+  static swaggerUiWithAssets(
+    cssUrl: string,
+    scriptUrl: string,
+  ): OpenApiUi {
+    return new OpenApiUi("swagger-ui", { cssUrl, scriptUrl });
+  }
+}
+
+function htmlEscape(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function jsString(value: string): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+function integrityAttr(integrity: string | undefined): string {
+  return integrity === undefined
+    ? ""
+    : ` integrity="${htmlEscape(integrity)}" crossorigin="anonymous"`;
+}
+
+function nonceAttr(nonce: string | undefined): string {
+  return nonce === undefined ? "" : ` nonce="${htmlEscape(nonce)}"`;
+}
+
+function selfContainedHtml(jsonUrl: string, nonce: string | undefined): string {
+  const nonceAttribute = nonceAttr(nonce);
+  const url = jsString(jsonUrl);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>API docs</title><style${nonceAttribute}>body{font-family:system-ui,sans-serif;margin:0;background:#f7f8fa;color:#17202a}main{max-width:1000px;margin:0 auto;padding:2rem 1rem}h1{margin:0 0 .25rem}#meta{color:#566573;margin-top:0}section{background:#fff;border:1px solid #d5dbdb;border-radius:8px;padding:1rem;margin:1rem 0}section h2{font-size:1rem;margin:0 0 .5rem}.method{display:inline-block;min-width:4rem;text-align:center;border-radius:4px;padding:.15rem .4rem;margin-right:.5rem;color:#fff;font-size:.8rem;text-transform:uppercase}.get{background:#2471a3}.post{background:#1e8449}.put{background:#b9770e}.patch{background:#7d3c98}.delete{background:#a93226}.head,.options,.trace{background:#566573}.meta{color:#566573;font-size:.9rem}details{margin:.5rem 0}pre{overflow:auto;background:#f4f6f7;padding:.75rem;border-radius:4px;font-size:.8rem}</style></head><body><main><h1 id="title">API docs</h1><p id="meta">Loading OpenAPI document…</p><div id="operations"></div></main><script${nonceAttribute}>
+const specUrl = ${url};
+const operations = document.getElementById('operations');
+const methods = ['get','post','put','patch','delete','head','options','trace'];
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+fetch(specUrl).then(response => {
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return response.json();
+}).then(doc => {
+  const info = doc.info || {};
+  document.getElementById('title').textContent = info.title || 'API docs';
+  document.getElementById('meta').textContent = [info.version, info.description]
+    .filter(Boolean).join(' — ');
+  for (const [path, item] of Object.entries(doc.paths || {})) {
+    for (const method of methods) {
+      const operation = item[method];
+      if (!operation) continue;
+      const section = el('section');
+      const heading = el('h2');
+      heading.appendChild(el('span', method, 'method ' + method));
+      heading.appendChild(document.createTextNode(' ' + path));
+      section.appendChild(heading);
+      if (operation.summary) section.appendChild(el('p', operation.summary));
+      if (operation.description) section.appendChild(el('p', operation.description, 'meta'));
+      const security = (operation.security || [])
+        .map(requirement => Object.keys(requirement).join(' & ') || 'none')
+        .join(' | ');
+      const metadata = [operation.operationId ? 'operationId: ' + operation.operationId : null,
+        (operation.tags || []).length ? 'tags: ' + operation.tags.join(', ') : null,
+        security ? 'security: ' + security : null]
+        .filter(Boolean).join(' · ');
+      if (metadata) section.appendChild(el('p', metadata, 'meta'));
+      const parameters = operation.parameters || [];
+      if (parameters.length) {
+        const details = el('details'); details.open = true;
+        details.appendChild(el('summary', 'Parameters (' + parameters.length + ')'));
+        const list = el('ul');
+        for (const parameter of parameters) {
+          const flags = [parameter.in, parameter.required ? 'required' : 'optional'].join(', ');
+          list.appendChild(el('li', parameter.name + ' (' + flags + ')'));
+        }
+        details.appendChild(list); section.appendChild(details);
+      }
+      const responses = operation.responses || {};
+      const details = el('details'); details.open = true;
+      details.appendChild(el('summary', 'Responses'));
+      const list = el('ul');
+      for (const [status, response] of Object.entries(responses)) {
+        list.appendChild(el('li', status + ': ' + (response.description || 'response')));
+      }
+      details.appendChild(list); section.appendChild(details);
+      operations.appendChild(section);
+    }
+  }
+}).catch(error => {
+  document.getElementById('meta').textContent = 'Failed to load OpenAPI document: ' + error;
+});
+</script></body></html>`;
+}
+
+function docsHtmlFor(
+  jsonUrl: string,
+  ui: OpenApiUi,
+  scriptIntegrity: string | undefined,
+  styleIntegrity: string | undefined,
+  nonce: string | undefined,
+): string {
+  const nonceAttribute = nonceAttr(nonce);
+  const scriptSri = integrityAttr(scriptIntegrity);
+  const styleSri = integrityAttr(styleIntegrity);
+  switch (ui.kind) {
+    case "self-contained":
+      return selfContainedHtml(jsonUrl, nonce);
+    case "scalar":
+      return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>API docs</title></head><body><script id="api-reference" data-url="${htmlEscape(jsonUrl)}"${nonceAttribute}></script><script src="${htmlEscape(ui.scriptUrl ?? "")}"${scriptSri}${nonceAttribute}></script></body></html>`;
+    case "redoc":
+      return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>API docs</title></head><body><redoc spec-url="${htmlEscape(jsonUrl)}"></redoc><script src="${htmlEscape(ui.scriptUrl ?? "")}"${scriptSri}${nonceAttribute}></script></body></html>`;
+    case "swagger-ui":
+      return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>API docs</title><link rel="stylesheet" href="${htmlEscape(ui.cssUrl ?? "")}"${styleSri}></head><body><div id="swagger-ui"></div><script src="${htmlEscape(ui.scriptUrl ?? "")}"${scriptSri}${nonceAttribute}></script><script${nonceAttribute}>window.ui = SwaggerUIBundle({ url: ${jsString(jsonUrl)}, dom_id: "#swagger-ui" });</script></body></html>`;
+  }
+}
+
+/** A generated HTML viewer for an OpenAPI JSON URL. */
+export class OpenApiDocs {
+  readonly #jsonUrl: string;
+  readonly #ui: OpenApiUi;
+  #scriptIntegrity: string | undefined;
+  #styleIntegrity: string | undefined;
+  #nonce: string | undefined;
+
+  constructor(
+    jsonUrl = "/openapi.json",
+    ui: OpenApiUi = OpenApiUi.selfContained(),
+  ) {
+    if (typeof jsonUrl !== "string") {
+      throw new TypeError("OpenAPI docs URL must be a string");
+    }
+    if (!(ui instanceof OpenApiUi)) {
+      throw new TypeError("OpenAPI docs UI must be an OpenApiUi");
+    }
+    this.#jsonUrl = jsonUrl;
+    this.#ui = ui;
+  }
+
+  /** Create a docs page with an explicit viewer preset. */
+  static withUi(jsonUrl: string, ui: OpenApiUi): OpenApiDocs {
+    return new OpenApiDocs(jsonUrl, ui);
+  }
+
+  /** Scalar with default CDN assets. */
+  static scalar(jsonUrl = "/openapi.json"): OpenApiDocs {
+    return new OpenApiDocs(jsonUrl, OpenApiUi.scalar());
+  }
+
+  /** Scalar with a custom script URL. */
+  static scalarWithScript(
+    jsonUrl: string,
+    scriptUrl: string,
+  ): OpenApiDocs {
+    return new OpenApiDocs(jsonUrl, OpenApiUi.scalarWithScript(scriptUrl));
+  }
+
+  /** ReDoc with the default CDN bundle. */
+  static redoc(jsonUrl = "/openapi.json"): OpenApiDocs {
+    return new OpenApiDocs(jsonUrl, OpenApiUi.redoc());
+  }
+
+  /** ReDoc with a custom script URL. */
+  static redocWithScript(
+    jsonUrl: string,
+    scriptUrl: string,
+  ): OpenApiDocs {
+    return new OpenApiDocs(jsonUrl, OpenApiUi.redocWithScript(scriptUrl));
+  }
+
+  /** Swagger UI with default CDN assets. */
+  static swaggerUi(jsonUrl = "/openapi.json"): OpenApiDocs {
+    return new OpenApiDocs(jsonUrl, OpenApiUi.swaggerUi());
+  }
+
+  /** Swagger UI with custom stylesheet and bundle URLs. */
+  static swaggerUiWithAssets(
+    jsonUrl: string,
+    cssUrl: string,
+    scriptUrl: string,
+  ): OpenApiDocs {
+    return new OpenApiDocs(
+      jsonUrl,
+      OpenApiUi.swaggerUiWithAssets(cssUrl, scriptUrl),
+    );
+  }
+
+  /** Add Subresource Integrity metadata for the external script. */
+  scriptIntegrity(value: string): this {
+    this.#scriptIntegrity = value;
+    return this;
+  }
+
+  /** Add Subresource Integrity metadata for the external stylesheet. */
+  styleIntegrity(value: string): this {
+    this.#styleIntegrity = value;
+    return this;
+  }
+
+  /** Add a CSP nonce to generated script and style tags. */
+  nonce(value: string): this {
+    this.#nonce = value;
+    return this;
+  }
+
+  /** Generate the HTML docs page. */
+  html(): string {
+    return docsHtmlFor(
+      this.#jsonUrl,
+      this.#ui,
+      this.#scriptIntegrity,
+      this.#styleIntegrity,
+      this.#nonce,
+    );
+  }
+
+  /** The HTML docs response. */
+  response(): RouteResponse {
+    return text(this.html(), {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  }
+
+  /** A route handler serving the HTML docs page. */
+  handler(): Handler {
+    return () => this.response();
+  }
+}
