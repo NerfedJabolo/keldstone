@@ -46,7 +46,7 @@ static NEXT_SERVER_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_REQUEST_ID: AtomicU32 = AtomicU32::new(1);
 static SERVERS: LazyLock<Mutex<HashMap<u32, ServerControl>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-type StreamSender = mpsc::UnboundedSender<std::result::Result<Bytes, io::Error>>;
+type StreamSender = mpsc::Sender<std::result::Result<Bytes, io::Error>>;
 static STREAMS: LazyLock<Mutex<HashMap<u32, StreamSender>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -63,6 +63,8 @@ pub struct ListenOptions {
     pub http2: Option<bool>,
     /// Enables streamed response handoff through `streamChunk`/`streamEnd`.
     pub streaming: Option<bool>,
+    /// Bounded per-stream buffer capacity. Defaults to 32.
+    pub capacity: Option<u32>,
 }
 
 /// The address and native server handle returned by [`listen`].
@@ -112,6 +114,7 @@ struct NodeService {
     dispatch: DispatchTsfn,
     timeout: Duration,
     streaming: bool,
+    stream_capacity: usize,
 }
 
 impl Service for NodeService {
@@ -127,7 +130,7 @@ impl Service for NodeService {
         let peer = request.peer_addr().map(|address| address.ip().to_string());
         let (stream_id, receiver) = if self.streaming {
             let id = next_request_id();
-            let (sender, receiver) = mpsc::unbounded_channel();
+            let (sender, receiver) = mpsc::channel(self.stream_capacity);
             STREAMS
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -263,6 +266,11 @@ pub fn listen(
             .as_ref()
             .and_then(|options| options.streaming)
             .unwrap_or(false),
+        stream_capacity: options
+            .as_ref()
+            .and_then(|options| options.capacity)
+            .unwrap_or(32)
+            .clamp(1, 4096) as usize,
     });
 
     let join = std::thread::Builder::new()
@@ -390,14 +398,25 @@ fn remove_stream(id: u32) {
 }
 
 /// Send one streamed response chunk to an active native response stream.
+///
+/// Returns 1 when accepted, 0 when the bounded buffer is full, and -1 when
+/// the stream is closed or unknown.
 #[napi]
-pub fn stream_chunk(id: u32, chunk: Buffer) -> bool {
-    let streams = STREAMS
+pub fn stream_chunk(id: u32, chunk: Buffer) -> i32 {
+    let mut streams = STREAMS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    streams
-        .get(&id)
-        .is_some_and(|sender| sender.send(Ok(Bytes::from(chunk.to_vec()))).is_ok())
+    let Some(sender) = streams.get(&id) else {
+        return -1;
+    };
+    match sender.try_send(Ok(Bytes::from(chunk.to_vec()))) {
+        Ok(()) => 1,
+        Err(mpsc::error::TrySendError::Full(_)) => 0,
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            streams.remove(&id);
+            -1
+        }
+    }
 }
 
 /// End one streamed response after all chunks have been accepted.
@@ -416,7 +435,7 @@ pub fn stream_abort(id: u32) -> bool {
         .remove(&id);
     match sender {
         Some(sender) => sender
-            .send(Err(io::Error::other("response stream aborted")))
+            .try_send(Err(io::Error::other("response stream aborted")))
             .is_ok(),
         None => false,
     }
@@ -424,7 +443,7 @@ pub fn stream_abort(id: u32) -> bool {
 
 struct ReceiverStream {
     id: u32,
-    receiver: mpsc::UnboundedReceiver<std::result::Result<Bytes, io::Error>>,
+    receiver: mpsc::Receiver<std::result::Result<Bytes, io::Error>>,
 }
 
 impl Stream for ReceiverStream {
@@ -462,7 +481,7 @@ fn parse_headers(headers: Vec<String>) -> std::result::Result<Vec<(HeaderName, H
 fn engine_stream_response(
     response: DispatchResponse,
     id: u32,
-    receiver: mpsc::UnboundedReceiver<std::result::Result<Bytes, io::Error>>,
+    receiver: mpsc::Receiver<std::result::Result<Bytes, io::Error>>,
 ) -> Response {
     let Some(status) = StatusCode::from_u16(response.status).ok() else {
         remove_stream(id);

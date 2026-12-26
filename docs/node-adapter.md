@@ -1264,10 +1264,12 @@ enables ALPN HTTP/2 with TLS or prior-knowledge h2c without TLS.
 Response streaming uses the native addon's `streamChunk`, `streamEnd`, and
 `streamAbort` functions through dispatcher hooks and `streaming: true` on the
 listener. The bridge resolves a streaming head on the first chunk, then forwards
-subsequent chunks directly into the Rust response stream instead of buffering.
-The current stream channel is unbounded, so bounded backpressure, streamed
-request handoff, and client-disconnect cancellation are still pending. Build and
-exercise it with:
+subsequent chunks into a bounded Rust response stream instead of buffering. The
+listener's `capacity` option sets the per-stream buffer (default 32, clamped to
+1–4096); `streamChunk` reports accepted (1), full (0), or closed (-1), and the
+TypeScript dispatcher queues and waits for a `drain` event when the buffer is
+full. Streamed request handoff and client-disconnect cancellation are still
+pending. Build and exercise it with:
 
 ```sh
 cargo build -p rustify-node-native

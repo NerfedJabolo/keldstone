@@ -3320,6 +3320,9 @@ class SyntheticResponse extends EventEmitter {
     | { id: number; hooks: NonNullable<NativeTransportDispatcherOptions["streaming"]> }
     | undefined;
   #streamingStarted = false;
+  #streamingPending: Buffer[] = [];
+  #streamingEndPending = false;
+  #flushScheduled = false;
   #status = 500;
   #headers: Record<string, string | string[]> = {};
   readonly #chunks: Buffer[] = [];
@@ -3399,6 +3402,66 @@ class SyntheticResponse extends EventEmitter {
     return this;
   }
 
+  #streamStatus(result: boolean | number | void): "accepted" | "full" | "closed" {
+    if (result === -1) {
+      return "closed";
+    }
+    if (result === false || result === 0) {
+      return "full";
+    }
+    return "accepted";
+  }
+
+  #scheduleFlush(): void {
+    if (this.#flushScheduled) {
+      return;
+    }
+    this.#flushScheduled = true;
+    setImmediate(() => {
+      this.#flushScheduled = false;
+      this.#flushStreaming();
+    });
+  }
+
+  #flushStreaming(): void {
+    const streaming = this.#streaming;
+    if (streaming === undefined || this.destroyed) {
+      return;
+    }
+    while (this.#streamingPending.length > 0) {
+      const chunk = this.#streamingPending[0];
+      const status = this.#streamStatus(
+        streaming.hooks.writeChunk(streaming.id, chunk),
+      );
+      if (status === "closed") {
+        this.#streamClosed();
+        return;
+      }
+      if (status === "full") {
+        this.#scheduleFlush();
+        return;
+      }
+      this.#streamingPending.shift();
+    }
+    if (this.#streamingEndPending) {
+      this.#streamingEndPending = false;
+      streaming.hooks.endStream(streaming.id);
+      this.writableEnded = true;
+      this.emit("close");
+      return;
+    }
+    this.emit("drain");
+  }
+
+  #streamClosed(): void {
+    this.#streamingPending.length = 0;
+    this.#streamingEndPending = false;
+    this.destroyed = true;
+    this.writableEnded = true;
+    this.emit("drain");
+    this.emit("close");
+  }
+
   write(chunk: Uint8Array | string): boolean {
     if (this.destroyed || this.writableEnded) {
       return false;
@@ -3408,11 +3471,25 @@ class SyntheticResponse extends EventEmitter {
       if (!this.#streamingStarted) {
         this.#streamingStarted = true;
         this.#settle(true);
-        this.#streaming.hooks.writeChunk(this.#streaming.id, buffer);
-      } else {
-        this.#streaming.hooks.writeChunk(this.#streaming.id, buffer);
       }
-      return true;
+      if (this.#streamingPending.length > 0) {
+        this.#streamingPending.push(buffer);
+        this.#scheduleFlush();
+        return false;
+      }
+      const status = this.#streamStatus(
+        this.#streaming.hooks.writeChunk(this.#streaming.id, buffer),
+      );
+      if (status === "accepted") {
+        return true;
+      }
+      if (status === "closed") {
+        this.#streamClosed();
+        return true;
+      }
+      this.#streamingPending.push(buffer);
+      this.#scheduleFlush();
+      return false;
     }
     this.#chunks.push(buffer);
     return true;
@@ -3424,7 +3501,13 @@ class SyntheticResponse extends EventEmitter {
     }
     if (this.#streaming !== undefined && this.#streamingStarted) {
       if (body !== undefined && body.length > 0) {
-        this.#streaming.hooks.writeChunk(this.#streaming.id, body);
+        this.#streamingPending.push(body);
+      }
+      if (this.#streamingPending.length > 0) {
+        this.#streamingEndPending = true;
+        this.writableEnded = true;
+        this.#scheduleFlush();
+        return this;
       }
       this.#streaming.hooks.endStream(this.#streaming.id);
       this.writableEnded = true;
@@ -3445,6 +3528,8 @@ class SyntheticResponse extends EventEmitter {
       return this;
     }
     this.destroyed = true;
+    this.#streamingPending.length = 0;
+    this.#streamingEndPending = false;
     if (this.#streaming !== undefined && this.#streamingStarted) {
       this.#streaming.hooks.abortStream?.(this.#streaming.id);
       this.writableEnded = true;

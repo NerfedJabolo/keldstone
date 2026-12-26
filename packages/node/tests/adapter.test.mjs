@@ -5677,3 +5677,51 @@ test("native dispatchers run the shared TypeScript pipeline", { timeout: 15_000 
     await server.close();
   }
 });
+
+test("native streaming hooks pause and drain when their buffer is full", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.get("/stream", () =>
+    stream(
+      (async function* () {
+        yield "a";
+        yield "b";
+        yield "c";
+      })(),
+    ),
+  );
+  const writes = [];
+  let ended = false;
+  let attempts = 0;
+  const dispatch = server.createNativeDispatcher({
+    streaming: {
+      writeChunk: (_id, chunk) => {
+        attempts += 1;
+        if (attempts < 3) {
+          return 0;
+        }
+        writes.push(Buffer.from(chunk).toString("utf8"));
+        return 1;
+      },
+      endStream: () => {
+        ended = true;
+      },
+    },
+  });
+  try {
+    const result = await dispatch({
+      id: 7,
+      method: "GET",
+      target: "/stream",
+      headers: ["host", "example.test"],
+    });
+    assert.equal(result.streaming, true);
+    for (let attempt = 0; attempt < 50 && !ended; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.equal(ended, true);
+    assert.equal(attempts >= 5, true);
+    assert.equal(writes.join(""), "abc");
+  } finally {
+    await server.close();
+  }
+});

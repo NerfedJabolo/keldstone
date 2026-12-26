@@ -26,7 +26,11 @@ export interface NativeTransportResponse {
 
 /** Callbacks used by a native transport to receive streamed response chunks. */
 export interface NativeTransportStreaming {
-  writeChunk(id: number, chunk: Uint8Array): void;
+  /**
+   * Returns true or 1 when accepted, false or 0 when the stream buffer is
+   * full and the chunk must be retried, and -1 when the stream is closed.
+   */
+  writeChunk(id: number, chunk: Uint8Array): boolean | number | void;
   endStream(id: number): void;
   abortStream?(id: number): void;
 }

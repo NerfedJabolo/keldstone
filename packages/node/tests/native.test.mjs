@@ -259,6 +259,15 @@ test("native addon streams response chunks before the stream ends", { timeout: 1
       })(),
     ),
   );
+  server.get("/chunks", () =>
+    stream(
+      (async function* () {
+        for (let index = 0; index < 50; index += 1) {
+          yield `chunk-${index};`;
+        }
+      })(),
+    ),
+  );
   const dispatch = server.createNativeDispatcher({
     streaming: {
       writeChunk: (id, chunk) => addon.streamChunk(id, Buffer.from(chunk)),
@@ -269,11 +278,19 @@ test("native addon streams response chunks before the stream ends", { timeout: 1
   const info = addon.listen("127.0.0.1", 0, dispatch, {
     timeout: 30_000,
     streaming: true,
+    capacity: 1,
   });
   try {
     const buffered = await httpGet(info.port, "/json");
     assert.equal(buffered.status, 200);
     assert.deepEqual(JSON.parse(buffered.body), { ok: true });
+
+    const chunksResponse = await httpGet(info.port, "/chunks");
+    assert.equal(chunksResponse.status, 200);
+    assert.equal(
+      chunksResponse.body,
+      Array.from({ length: 50 }, (_, index) => `chunk-${index};`).join(""),
+    );
 
     let firstChunkResolve;
     let firstChunkReject;
