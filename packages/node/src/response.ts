@@ -313,6 +313,50 @@ export function responseParts(response: RouteResponse): ResponseParts {
   return response as unknown as ResponseParts;
 }
 
+function mergedHeaderEntries(
+  existing: readonly HeaderEntry[],
+  overrides: HeaderEntry[],
+): HeaderEntry[] {
+  const replaced = new Set(
+    overrides.map((entry) => entry.name.toLowerCase()),
+  );
+  return [
+    ...existing
+      .filter((entry) => !replaced.has(entry.name.toLowerCase()))
+      .map((entry) => ({ ...entry })),
+    ...overrides,
+  ];
+}
+
+/** Internal: replace selected headers while preserving the response body. */
+export function withResponseHeaders(
+  response: RouteResponse,
+  headers: ResponseHeaders,
+): RouteResponse {
+  const parts = responseParts(response);
+  return makeResponse(
+    parts.status,
+    mergedHeaderEntries(parts.headers, normalizeHeaders(headers)),
+    parts.body,
+    {},
+    parts.stream,
+  );
+}
+
+/** Internal: replace the buffered response body and selected headers. */
+export function withResponseBody(
+  response: RouteResponse,
+  body: Buffer,
+  headers: ResponseHeaders,
+): RouteResponse {
+  const parts = responseParts(response);
+  return makeResponse(
+    parts.status,
+    mergedHeaderEntries(parts.headers, normalizeHeaders(headers)),
+    body,
+  );
+}
+
 /**
  * An error a handler can throw to return a controlled Problem Details
  * response without constructing a helper value.

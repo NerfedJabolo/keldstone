@@ -32,6 +32,16 @@ export type {
 export { RequestBody, RequestBodyTooLargeError } from "./request_body.js";
 export { Accepted } from "./negotiation.js";
 export {
+  RequestDecompressionError,
+  resolveCompressionOptions,
+  resolveRequestDecompressionOptions,
+} from "./compression.js";
+export type {
+  CompressionEncoding,
+  CompressionOptions,
+  RequestDecompressionOptions,
+} from "./compression.js";
+export {
   lastEventId,
   sse,
   SseEvent,

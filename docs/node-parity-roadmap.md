@@ -242,9 +242,9 @@ row lands in the first commit of that release.
 | SSE | Yes | 0.3 | Both |
 | Response trailers | No | 0.5 | Both |
 | Content negotiation and `Vary: Accept` | Yes | 0.3 | Both |
-| Response compression | No | 0.3 | Both |
+| Response compression | Yes (buffered; streaming tracked below) | 0.3 | Both |
 | Streaming compression | No | 0.5 | Both |
-| Request decompression | No | 0.3 | Both |
+| Request decompression | Partial (buffered matched routes; middleware runs before decoding; streaming tracked below) | 0.3 | Both |
 | Streaming request decompression | No | 0.5 | Both |
 | Handler error isolation via `onError` | Yes | — | Both |
 | Panic-equivalent failure isolation | Partial (JavaScript exceptions only) | — | Both |

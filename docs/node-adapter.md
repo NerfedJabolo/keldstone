@@ -86,6 +86,8 @@ Server options:
 | `bodyLimitBytes` | 16 MiB | Maximum buffered request-body size. |
 | `multipartLimits` | derived | Limits for multipart text/file parsing and file spooling. |
 | `streamRequestBodies` | `false` | Allows marked raw routes to consume the request body as a stream. |
+| `compression` | off | Buffered response compression policy (`minSize`, codecs, levels). |
+| `requestDecompression` | off | Bounded decoding of encoded buffered request bodies. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -528,6 +530,54 @@ The adapter produces the shared Problem Details shape for:
 - `503 Service Unavailable` when the in-flight bound is saturated;
 - `504 Gateway Timeout` when the request deadline expires.
 
+## Compression and decompression
+
+Response compression is opt-in:
+
+```ts
+const server = createServer({
+  compression: {
+    minSize: 1024,
+    encodings: ["br", "gzip"],
+    brotliQuality: 4,
+    gzipLevel: 6,
+  },
+});
+```
+
+The default policy is gzip-only with a 1 KiB minimum. Eligible complete buffered
+responses have a compressible media type (`text/*`, `application/json`,
+`application/problem+json`, `application/javascript`, `application/xml`,
+`image/svg+xml`, or `application/*+json`/`+xml`), no existing `Content-Encoding`,
+and at least `minSize` bytes. The adapter chooses the first configured codec the
+request's `Accept-Encoding` accepts, uses compressed bytes only when they are
+smaller, and adds `Vary: Accept-Encoding` to eligible responses even when the
+identity representation is sent. Streaming responses and SSE are left unchanged;
+streaming compression remains a later roadmap item. `gzip`, `deflate`, `br`, and
+`zstd` are supported when the Node runtime provides them.
+
+Request decompression is independently opt-in:
+
+```ts
+const server = createServer({
+  requestDecompression: {
+    encodings: ["gzip", "deflate", "br"],
+    maxBodyBytes: 1024 * 1024,
+  },
+});
+```
+
+The raw request body still obeys `bodyLimitBytes`; decoded bytes are bounded by
+`maxBodyBytes` (1 MiB by default). Supported request codings are `gzip`,
+zlib-wrapped `deflate`, `br`, and `zstd` when available. Stacked or unsupported
+codings return 415, malformed bodies return 400, and decoded bodies over the
+limit return 413. Successful decoding removes `Content-Encoding` and
+`Content-Length` from semantic handler/raw headers before body parsing. This
+buffered path applies to matched typed and buffered raw routes; streaming raw
+routes bypass buffered request decompression. Middleware runs before the body is
+decoded, so middleware reading headers before `next()` still sees the original
+`Content-Encoding`.
+
 ## Timeouts, cancellation, and backpressure
 
 A matched request receives a deadline from `requestTimeoutMs`. When it expires,
@@ -609,8 +659,9 @@ These describe `rustify-node` 0.2.0. The
 
 - Request bodies are buffered by default. Raw routes can opt into streaming
   request bodies; typed routes and multipart forms remain buffered. Streaming
-  responses, SSE, and content negotiation are available, but response trailers
-  and streaming compression/decompression are still pending.
+  responses, SSE, content negotiation, buffered response compression, and
+  buffered request decompression are available. Streaming compression, streaming
+  request decompression, and response trailers are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

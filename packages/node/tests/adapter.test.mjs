@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import http from "node:http";
 import http2 from "node:http2";
 import https from "node:https";
+import * as zlib from "node:zlib";
 
 import { z } from "zod";
 
@@ -68,6 +70,39 @@ function http2Request(client, options = {}) {
 function closeHttp2Session(client) {
   return new Promise((resolve) => {
     client.close(() => resolve());
+  });
+}
+
+function httpRequest(options) {
+  const method = options.method ?? "GET";
+  const path = options.path ?? "/";
+  return new Promise((resolve, reject) => {
+    const request = http.request(
+      {
+        host: "127.0.0.1",
+        port: options.port,
+        path,
+        method,
+        headers: options.headers,
+      },
+      (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode ?? 0,
+            headers: response.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+        response.on("error", reject);
+      },
+    );
+    request.on("error", reject);
+    if (options.body !== undefined) {
+      request.write(options.body);
+    }
+    request.end();
   });
 }
 
@@ -1704,4 +1739,254 @@ test("routes enforce consumes, produces, Vary, and Accepted helpers", { timeout:
     assert.equal(response.headers.get("vary"), "Accept");
     assert.equal((await response.json()).contentType, "application/json");
   });
+});
+
+test("buffered responses compress eligible bodies with server preference", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    compression: { minSize: 100, encodings: ["br", "gzip"] },
+  });
+  const large = "compress me ".repeat(200);
+  server.get("/large", () => text(large));
+  server.get("/small", () => text("tiny"));
+  server.get("/binary", () =>
+    raw(Buffer.alloc(2000, 7), { headers: { "content-type": "image/png" } }),
+  );
+  server.get("/stream", () =>
+    stream(
+      (async function* () {
+        yield large;
+      })(),
+      { headers: { "content-type": "text/plain" } },
+    ),
+  );
+  server.get("/preencoded", () =>
+    text(large, { headers: { "content-encoding": "identity" } }),
+  );
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    let response = await httpRequest({
+      port: info.port,
+      path: "/large",
+      headers: { "accept-encoding": "gzip, br" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["content-encoding"], "br");
+    assert.equal(response.headers.vary, "Accept-Encoding");
+    assert.equal(
+      response.headers["content-length"],
+      String(response.body.length),
+    );
+    assert.equal(zlib.brotliDecompressSync(response.body).toString(), large);
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/large",
+      headers: { "accept-encoding": "gzip" },
+    });
+    assert.equal(response.headers["content-encoding"], "gzip");
+    assert.equal(response.headers.vary, "Accept-Encoding");
+    assert.equal(zlib.gunzipSync(response.body).toString(), large);
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/large",
+      headers: { "accept-encoding": "identity" },
+    });
+    assert.equal(response.headers["content-encoding"], undefined);
+    assert.equal(response.headers.vary, "Accept-Encoding");
+    assert.equal(response.body.toString(), large);
+
+    response = await httpRequest({ port: info.port, path: "/large" });
+    assert.equal(response.headers["content-encoding"], undefined);
+    assert.equal(response.headers.vary, "Accept-Encoding");
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/small",
+      headers: { "accept-encoding": "gzip" },
+    });
+    assert.equal(response.headers["content-encoding"], undefined);
+    assert.equal(response.headers.vary, undefined);
+    assert.equal(response.body.toString(), "tiny");
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/binary",
+      headers: { "accept-encoding": "gzip" },
+    });
+    assert.equal(response.headers["content-encoding"], undefined);
+    assert.equal(response.headers.vary, undefined);
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/stream",
+      headers: { "accept-encoding": "gzip" },
+    });
+    assert.equal(response.headers["content-encoding"], undefined);
+    assert.equal(response.headers.vary, undefined);
+    assert.equal(response.body.toString(), large);
+
+    response = await httpRequest({
+      port: info.port,
+      path: "/preencoded",
+      headers: { "accept-encoding": "gzip" },
+    });
+    assert.equal(response.headers["content-encoding"], "identity");
+    assert.equal(response.headers.vary, undefined);
+    assert.equal(response.body.toString(), large);
+  } finally {
+    await server.close();
+  }
+});
+
+test("encoded request bodies decode within bounds and expose semantic headers", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    requestDecompression: { maxBodyBytes: 256 },
+  });
+  server.post("/echo", {
+    body: z.object({ message: z.string() }),
+    middleware: [
+      async (ctx, next) => {
+        const before = ctx.headers["content-encoding"] ?? "none";
+        const response = await next();
+        const after = ctx.headers["content-encoding"] ?? "none";
+        return withHeaders(response, {
+          "x-encoding-before": before,
+          "x-encoding-after": after,
+        });
+      },
+    ],
+    handler: (ctx) =>
+      json({
+        message: ctx.body.message,
+        encoding: ctx.headers["content-encoding"] ?? null,
+        contentLength: ctx.headers["content-length"] ?? null,
+        contentType: ctx.headers["content-type"] ?? null,
+      }),
+  });
+  server.raw("POST", "/raw", (ctx) =>
+    json({
+      text: ctx.body?.toString("utf8") ?? null,
+      encoding: ctx.headers["content-encoding"] ?? null,
+      contentLength: ctx.headers["content-length"] ?? null,
+    }),
+  );
+
+  await withServer(server, async (base) => {
+    const payload = Buffer.from(JSON.stringify({ message: "decoded" }));
+    const gzipped = zlib.gzipSync(payload);
+    let response = await fetch(`${base}/echo`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      body: gzipped,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-encoding-before"), "gzip");
+    assert.equal(response.headers.get("x-encoding-after"), "none");
+    assert.deepEqual(await response.json(), {
+      message: "decoded",
+      encoding: null,
+      contentLength: null,
+      contentType: "application/json",
+    });
+
+    const deflated = zlib.deflateSync(payload);
+    response = await fetch(`${base}/raw`, {
+      method: "POST",
+      headers: { "content-encoding": "deflate" },
+      body: deflated,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      text: payload.toString("utf8"),
+      encoding: null,
+      contentLength: null,
+    });
+
+    response = await fetch(`${base}/echo`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      body: Buffer.from("not gzip"),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(
+      (await response.json()).detail,
+      "request body is not valid for its Content-Encoding",
+    );
+
+    const oversized = zlib.gzipSync(Buffer.alloc(1000, 65));
+    response = await fetch(`${base}/echo`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      body: oversized,
+    });
+    assert.equal(response.status, 413);
+    assert.equal(
+      (await response.json()).detail,
+      "decoded request body exceeds the configured limit",
+    );
+
+    response = await fetch(`${base}/echo`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "compress",
+      },
+      body: gzipped,
+    });
+    assert.equal(response.status, 415);
+    assert.equal(
+      (await response.json()).detail,
+      "unsupported request Content-Encoding",
+    );
+
+    response = await fetch(`${base}/echo`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip, deflate",
+      },
+      body: gzipped,
+    });
+    assert.equal(response.status, 415);
+    assert.equal(
+      (await response.json()).detail,
+      "stacked request Content-Encoding values are not supported",
+    );
+  });
+});
+
+test("buffered compression works over prior-knowledge h2c", { timeout: 15_000 }, async () => {
+  const server = createServer({
+    http2: true,
+    compression: { minSize: 1, encodings: ["gzip"] },
+  });
+  const large = "h2 compression ".repeat(100);
+  server.get("/large", () => text(large));
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  const client = http2.connect(`http://127.0.0.1:${info.port}`);
+  try {
+    const response = await http2Request(client, {
+      path: "/large",
+      headers: { "accept-encoding": "gzip" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["content-encoding"], "gzip");
+    assert.equal(
+      zlib.gunzipSync(response.body).toString("utf8"),
+      large,
+    );
+  } finally {
+    await closeHttp2Session(client);
+    await server.close();
+  }
 });

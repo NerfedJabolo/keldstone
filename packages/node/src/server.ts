@@ -81,6 +81,19 @@ import {
   type MediaType,
 } from "./negotiation.js";
 import {
+  compressResponse,
+  decompressRequestBody,
+  RequestDecompressionError,
+  resolveCompressionOptions,
+  resolveRequestDecompressionOptions,
+  resolveRequestEncoding,
+  type CompressionEncoding,
+  type CompressionOptions,
+  type RequestDecompressionOptions,
+  type ResolvedCompressionOptions,
+  type ResolvedRequestDecompressionOptions,
+} from "./compression.js";
+import {
   MultipartError,
   parseMultipart,
   resolveMultipartLimits,
@@ -103,6 +116,10 @@ export interface ServerOptions {
   multipartLimits?: MultipartLimits;
   /** Allow raw routes to opt into streaming request bodies. */
   streamRequestBodies?: boolean;
+  /** Compress eligible buffered responses. */
+  compression?: CompressionOptions;
+  /** Decode encoded buffered request bodies before dispatch. */
+  requestDecompression?: RequestDecompressionOptions;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -179,6 +196,8 @@ interface RequestState {
   tempDirectories: string[];
   accepted?: Accepted;
   varyAccept: boolean;
+  requestHeaders?: IncomingHeaders;
+  decodedRequest: boolean;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -238,6 +257,7 @@ interface ParsedBody {
 
 interface RequestMeta {
   requestId?: string;
+  decoded?: boolean;
 }
 
 interface NormalizedRequestId {
@@ -264,6 +284,10 @@ export class Server {
   readonly #bodyLimitBytes: number;
   readonly #multipartLimits: ResolvedMultipartLimits;
   readonly #streamRequestBodies: boolean;
+  readonly #compression: ResolvedCompressionOptions | undefined;
+  readonly #requestDecompression:
+    | ResolvedRequestDecompressionOptions
+    | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -301,6 +325,16 @@ export class Server {
       throw new TypeError("streamRequestBodies must be a boolean");
     }
     this.#streamRequestBodies = options.streamRequestBodies ?? false;
+    this.#compression =
+      options.compression === undefined
+        ? undefined
+        : resolveCompressionOptions(options.compression);
+    this.#requestDecompression =
+      options.requestDecompression === undefined
+        ? undefined
+        : resolveRequestDecompressionOptions(
+            options.requestDecompression,
+          );
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -1119,6 +1153,7 @@ export class Server {
       request,
       tempDirectories: [],
       varyAccept: false,
+      decodedRequest: false,
     };
   }
 
@@ -1505,11 +1540,15 @@ export class Server {
     cleanup?: () => Promise<void>,
     varyAccept = false,
   ): void {
-    const write = (final: RouteResponse) => {
-      this.#writeResponse(response, method, final, varyAccept);
-      if (cleanup !== undefined) {
-        void cleanup();
-      }
+    const write = (final: RouteResponse): void => {
+      void this.#writeFinal(
+        request,
+        response,
+        method,
+        final,
+        cleanup,
+        varyAccept,
+      );
     };
     const parts = responseParts(result);
     const handler = this.#statusHandlers.get(parts.status);
@@ -1524,7 +1563,10 @@ export class Server {
       method,
       path: target?.path ?? request.url ?? "",
       query: target?.query,
-      headers: buildHeaders(request.rawHeaders),
+      headers: buildRequestHeaders(
+        request,
+        this.#requestMeta.get(response)?.decoded === true,
+      ),
       locals,
       requestId: this.#requestMeta.get(response)?.requestId,
     };
@@ -1540,6 +1582,32 @@ export class Server {
           write(this.#handleError(error));
         },
       );
+  }
+
+  async #writeFinal(
+    request: AdapterRequest,
+    response: AdapterResponse,
+    method: string,
+    result: RouteResponse,
+    cleanup: (() => Promise<void>) | undefined,
+    varyAccept: boolean,
+  ): Promise<void> {
+    let final = result;
+    if (this.#compression !== undefined) {
+      try {
+        final = await compressResponse(
+          result,
+          this.#compression,
+          request.headers["accept-encoding"],
+        );
+      } catch (error) {
+        this.#reportError(error);
+      }
+    }
+    this.#writeResponse(response, method, final, varyAccept);
+    if (cleanup !== undefined) {
+      void cleanup();
+    }
   }
 
   #cancel(state: RequestState): void {
@@ -1582,6 +1650,26 @@ export class Server {
   ): Promise<RouteResponse | undefined> {
     if (state.finished) {
       return undefined;
+    }
+    const streamRaw =
+      route.raw &&
+      route.streamRequestBodies &&
+      this.#streamRequestBodies;
+    const decompression = this.#requestDecompression;
+    let requestEncoding: CompressionEncoding | undefined;
+    if (!streamRaw && decompression !== undefined) {
+      try {
+        requestEncoding = resolveRequestEncoding(
+          request.headers["content-encoding"],
+          decompression,
+        );
+      } catch (error) {
+        if (error instanceof RequestDecompressionError) {
+          this.#discardBody(request);
+          return problem(error.status, error.title, error.detail);
+        }
+        throw error;
+      }
     }
     state.varyAccept = route.produces.length > 0;
     if (route.consumes.length > 0 && requestHasBody(request)) {
@@ -1631,10 +1719,6 @@ export class Server {
 
     let bodyBuffer: Buffer | undefined;
     let bodyStream: RequestBody | undefined;
-    const streamRaw =
-      route.raw &&
-      route.streamRequestBodies &&
-      this.#streamRequestBodies;
     if (streamRaw) {
       if (requestHasBody(request)) {
         bodyStream = new RequestBody(
@@ -1651,6 +1735,35 @@ export class Server {
           return problem(413, "Payload Too Large");
         }
         throw error;
+      }
+    }
+    if (requestEncoding !== undefined && decompression !== undefined) {
+      if (bodyBuffer === undefined) {
+        this.#discardBody(request);
+        return problem(
+          400,
+          "Bad Request",
+          "request body is not valid for its Content-Encoding",
+        );
+      }
+      try {
+        bodyBuffer = await decompressRequestBody(
+          bodyBuffer,
+          requestEncoding,
+          decompression.maxBodyBytes,
+        );
+      } catch (error) {
+        if (error instanceof RequestDecompressionError) {
+          this.#discardBody(request);
+          return problem(error.status, error.title, error.detail);
+        }
+        throw error;
+      }
+      state.decodedRequest = true;
+      state.requestHeaders = undefined;
+      const meta = this.#requestMeta.get(state.response);
+      if (meta !== undefined) {
+        meta.decoded = true;
       }
     }
     if (state.finished) {
@@ -1724,7 +1837,7 @@ export class Server {
       const rawHeaders =
         route.headers === undefined
           ? EMPTY_HEADERS
-          : buildHeaders(request.rawHeaders);
+          : requestHeaders(state, request);
       const rawCookies =
         route.cookies === undefined ? {} : buildCookies(request);
       const validated = await validateRouteInputs(route, {
@@ -2260,7 +2373,7 @@ class RequestContext
       return this.#headersValue;
     }
     if (this.#headers === undefined) {
-      this.#headers = buildHeaders(this.#request.rawHeaders);
+      this.#headers = requestHeaders(this.#state, this.#request);
     }
     return this.#headers;
   }
@@ -2313,10 +2426,7 @@ class MiddlewareRequestContext implements MiddlewareContext {
   }
 
   get headers(): IncomingHeaders {
-    if (this.#headers === undefined) {
-      this.#headers = buildHeaders(this.#request.rawHeaders);
-    }
-    return this.#headers;
+    return requestHeaders(this.#state, this.#request);
   }
 
   get cookies(): RawCookies {
@@ -2381,10 +2491,7 @@ class RawRequestContext implements RawContext {
   }
 
   get headers(): IncomingHeaders {
-    if (this.#headers === undefined) {
-      this.#headers = buildHeaders(this.#request.rawHeaders);
-    }
-    return this.#headers;
+    return requestHeaders(this.#state, this.#request);
   }
 
   get locals(): RequestLocals {
@@ -2435,6 +2542,37 @@ function waitForDrain(response: AdapterResponse): Promise<void> {
 
 async function removeTempDirectory(path: string): Promise<void> {
   await rm(path, { recursive: true, force: true }).catch(() => {});
+}
+
+function buildRequestHeaders(
+  request: AdapterRequest,
+  decoded: boolean,
+): IncomingHeaders {
+  const headers = buildHeaders(request.rawHeaders);
+  if (!decoded) {
+    return headers;
+  }
+  const filtered: Record<string, string | readonly string[]> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (name === "content-encoding" || name === "content-length") {
+      continue;
+    }
+    filtered[name] = value;
+  }
+  return filtered;
+}
+
+function requestHeaders(
+  state: RequestState,
+  request: AdapterRequest,
+): IncomingHeaders {
+  if (state.requestHeaders === undefined) {
+    state.requestHeaders = buildRequestHeaders(
+      request,
+      state.decodedRequest,
+    );
+  }
+  return state.requestHeaders;
 }
 
 function requestAccepted(

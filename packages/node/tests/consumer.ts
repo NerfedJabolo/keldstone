@@ -20,6 +20,8 @@ import {
 const server = createServer({
   bodyLimitBytes: 1024,
   streamRequestBodies: true,
+  compression: { minSize: 1024, encodings: ["gzip", "br"] },
+  requestDecompression: { maxBodyBytes: 1024 * 1024 },
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {

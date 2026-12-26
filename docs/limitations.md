@@ -218,8 +218,9 @@ define the architecture and release gates. The items below are current
 
 - Request bodies are buffered by default; raw routes can opt into streaming
   request bodies (`bodyStream`). Typed and multipart request bodies remain
-  buffered. Streaming responses, SSE, and content negotiation are available,
-  while response trailers and streaming compression/decompression are still
+  buffered. Streaming responses, SSE, content negotiation, buffered response
+  compression, and buffered request decompression are available. Streaming
+  compression, streaming request decompression, and response trailers are still
   pending.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
   parser error codes, and HTTP/1.0 edge behavior do not carry over.
