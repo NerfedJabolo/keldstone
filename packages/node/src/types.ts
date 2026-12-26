@@ -102,6 +102,12 @@ export interface MiddlewareContext {
   readonly path: string;
   /** The raw request target, including path and query. */
   readonly rawUrl: string;
+  /** Whether the request carries a body. */
+  readonly hasBody: boolean;
+  /** Whether the matched route consumes the body as a raw stream. */
+  readonly bodyStreaming: boolean;
+  /** Buffer the request body once for middleware and downstream handling. */
+  readBody(): Promise<Buffer | undefined>;
   readonly scheme: RequestScheme;
   readonly clientIp?: string;
   readonly peerIp?: string;

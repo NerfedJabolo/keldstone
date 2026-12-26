@@ -4,6 +4,7 @@ import {
   createServer,
   Health,
   HttpError,
+  idempotency,
   json,
   lastEventId,
   Metrics,
@@ -101,6 +102,13 @@ server.raw("POST", "/streamed", async (ctx) => {
   }
   return json({ bytes: stream.bytesRead });
 }, { streamRequestBodies: true });
+server.use(
+  idempotency({
+    ttlMs: 60_000,
+    headerName: "idempotency-key",
+    methods: ["POST", "PATCH"],
+  }),
+);
 server.use(
   responseCache({
     ttlMs: 10_000,

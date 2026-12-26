@@ -351,7 +351,7 @@ export class ResponseCache {
         }
       }
       const response = await next();
-      return this.#finishResponse(response, evaluation);
+      return this.#finishResponse(context, response, evaluation);
     };
   }
 
@@ -455,6 +455,7 @@ export class ResponseCache {
   }
 
   async #finishResponse(
+    context: MiddlewareContext,
     response: RouteResponse,
     evaluation: CacheEvaluation,
   ): Promise<RouteResponse> {
@@ -476,6 +477,8 @@ export class ResponseCache {
     if (
       evaluation.key !== undefined &&
       !evaluation.isHead &&
+      context.session?.wouldSetCookie() !== true &&
+      context.cookieJar?.hasPendingSetCookieHeaders() !== true &&
       this.#isCacheable(result)
     ) {
       const finalParts = responseParts(result);

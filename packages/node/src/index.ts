@@ -96,6 +96,12 @@ export {
   ResponseCache,
   responseCache,
 } from "./response_cache.js";
+export {
+  Idempotency,
+  IdempotencyStoreError,
+  MemoryIdempotencyStore,
+  idempotency,
+} from "./idempotency.js";
 export { formatRequestTrace } from "./tracing.js";
 export type {
   RateLimitAlgorithm,
@@ -113,6 +119,12 @@ export type {
   ResponseCacheOptions,
   ResponseCacheStore,
 } from "./response_cache.js";
+export type {
+  IdempotencyClaim,
+  IdempotencyOptions,
+  IdempotencyResponse,
+  IdempotencyStore,
+} from "./idempotency.js";
 export type {
   WebSocketContext,
   WebSocketHandler,

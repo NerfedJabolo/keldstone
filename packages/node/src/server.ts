@@ -313,6 +313,11 @@ interface RequestState {
   cancellation?: CancellationToken;
   auth?: AuthExtractor;
   principal?: import("./auth.js").Principal;
+  hasBody: boolean;
+  bodyStreaming: boolean;
+  bodyLimitBytes: number;
+  bodyRead: boolean;
+  bufferedBody?: Buffer;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -1762,6 +1767,13 @@ export class Server {
             return this.#withRouteVary(this.#handleError(error), state);
           }
         },
+        {
+          streaming:
+            route.raw &&
+            route.streamRequestBodies &&
+            this.#streamRequestBodies,
+          limit: route.bodyLimitBytes ?? this.#bodyLimitBytes,
+        },
       );
     } else if (
       !route.raw &&
@@ -1836,6 +1848,10 @@ export class Server {
       csrfToken: meta?.csrfToken,
       flash: meta?.flash,
       cancellation,
+      hasBody: requestHasBody(request),
+      bodyStreaming: false,
+      bodyLimitBytes: this.#bodyLimitBytes,
+      bodyRead: false,
     };
     if (controller !== undefined) {
       const onAbort = () => controller?.abort();
@@ -1895,9 +1911,14 @@ export class Server {
     path: string,
     middleware: readonly Middleware[],
     final: (state: RequestState) => Promise<RouteResponse>,
+    bodyContext?: { streaming: boolean; limit: number },
   ): void {
     this.#inFlight += 1;
     const state = this.#newState(method, response, request);
+    if (bodyContext !== undefined) {
+      state.bodyStreaming = bodyContext.streaming;
+      state.bodyLimitBytes = bodyContext.limit;
+    }
     this.#active.add(state);
     const context = new MiddlewareRequestContext(state, request, method, path);
     void runMiddlewareChain(middleware, context, () => final(state)).then(
@@ -2002,7 +2023,9 @@ export class Server {
       query = queryResult.query;
     }
     let bodyBuffer: Buffer | undefined;
-    if (requestHasBody(request)) {
+    if (state.bodyRead) {
+      bodyBuffer = state.bufferedBody;
+    } else if (requestHasBody(request)) {
       try {
         bodyBuffer = await readRequestBody(request, this.#bodyLimitBytes);
       } catch (error) {
@@ -2503,12 +2526,24 @@ export class Server {
     let bodyStream: RequestBody | undefined;
     const bodyLimitBytes = route.bodyLimitBytes ?? this.#bodyLimitBytes;
     if (streamRaw) {
-      if (requestHasBody(request)) {
+      if (state.bodyRead) {
+        if (state.bufferedBody !== undefined) {
+          const buffered = state.bufferedBody;
+          bodyStream = new RequestBody(
+            (async function* () {
+              yield buffered;
+            })(),
+            bodyLimitBytes,
+          );
+        }
+      } else if (requestHasBody(request)) {
         bodyStream = new RequestBody(
           request as unknown as AsyncIterable<Buffer>,
           bodyLimitBytes,
         );
       }
+    } else if (state.bodyRead) {
+      bodyBuffer = state.bufferedBody;
     } else if (requestHasBody(request)) {
       try {
         bodyBuffer = await readRequestBody(request, bodyLimitBytes);
@@ -2817,7 +2852,10 @@ export class Server {
       }
       return response;
     }
-    if (error instanceof RequestBodyTooLargeError) {
+    if (
+      error instanceof RequestBodyTooLargeError ||
+      error instanceof BodyTooLargeError
+    ) {
       return problem(
         413,
         "Payload Too Large",
@@ -2916,6 +2954,23 @@ function schemaOrUndefined(
 }
 
 class BodyTooLargeError extends Error {}
+
+async function readMiddlewareBody(
+  state: RequestState,
+  request: AdapterRequest,
+): Promise<Buffer | undefined> {
+  if (state.bodyRead) {
+    return state.bufferedBody;
+  }
+  if (!requestHasBody(request)) {
+    state.bodyRead = true;
+    return undefined;
+  }
+  const body = await readRequestBody(request, state.bodyLimitBytes);
+  state.bodyRead = true;
+  state.bufferedBody = body;
+  return body;
+}
 
 function requestHasBody(request: AdapterRequest): boolean {
   if (request.headers["transfer-encoding"] !== undefined) {
@@ -3312,6 +3367,18 @@ class MiddlewareRequestContext implements MiddlewareContext {
       this.#cookies = buildCookies(this.#request);
     }
     return this.#cookies;
+  }
+
+  get hasBody(): boolean {
+    return this.#state.hasBody;
+  }
+
+  get bodyStreaming(): boolean {
+    return this.#state.bodyStreaming;
+  }
+
+  readBody(): Promise<Buffer | undefined> {
+    return readMiddlewareBody(this.#state, this.#request);
   }
 
   get locals(): RequestLocals {

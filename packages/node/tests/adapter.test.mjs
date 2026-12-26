@@ -30,6 +30,7 @@ import {
   formatRequestTrace,
   Health,
   HttpError,
+  idempotency,
   Principal,
   requireAuthenticated,
   requireRole,
@@ -4305,5 +4306,401 @@ test("response cache respects Vary, authentication bypass, expiry, and store fai
     assert.deepEqual(await (await fetch(`${base}/expire`)).json(), {
       calls: 2,
     });
+  });
+});
+
+test("idempotency middleware replays completed requests and rejects mismatches", { timeout: 15_000 }, async () => {
+  let calls = 0;
+  const server = createServer();
+  server.use(idempotency());
+  server.post("/orders", {
+    body: z.any(),
+    handler: (ctx) => {
+      calls += 1;
+      return json({ calls, body: ctx.body });
+    },
+  });
+  server.get("/orders", () => json({ calls }));
+
+  const payload = JSON.stringify({ item: "a" });
+  const send = (base, key, body = payload) =>
+    fetch(`${base}/orders`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(key === undefined ? {} : { "idempotency-key": key }),
+      },
+      body,
+    });
+
+  await withServer(server, async (base) => {
+    let response = await send(base, "key-1");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("idempotent-replayed"), null);
+    assert.deepEqual(await response.json(), {
+      calls: 1,
+      body: { item: "a" },
+    });
+
+    response = await send(base, "key-1");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("idempotent-replayed"), "true");
+    assert.deepEqual(await response.json(), {
+      calls: 1,
+      body: { item: "a" },
+    });
+
+    response = await send(base, "key-1", JSON.stringify({ item: "b" }));
+    assert.equal(response.status, 422);
+    assert.equal(
+      (await response.json()).detail,
+      "Idempotency-Key was reused with a different request",
+    );
+    assert.equal(calls, 1);
+
+    response = await send(base, undefined);
+    assert.equal(response.status, 400);
+    assert.equal(
+      (await response.json()).detail,
+      "Idempotency-Key is required",
+    );
+    assert.equal(calls, 1);
+
+    response = await send(base, "x".repeat(256));
+    assert.equal(response.status, 400);
+    assert.equal(
+      (await response.json()).detail,
+      "Idempotency-Key is malformed",
+    );
+    assert.equal(calls, 1);
+
+    response = await fetch(`${base}/orders`);
+    assert.equal(response.status, 200);
+  });
+
+  let streamCalls = 0;
+  const streamServer = createServer({ streamRequestBodies: true });
+  streamServer.use(idempotency());
+  streamServer.raw(
+    "POST",
+    "/stream",
+    () => {
+      streamCalls += 1;
+      return json({ ok: true });
+    },
+    { streamRequestBodies: true },
+  );
+  await withServer(streamServer, async (base) => {
+    const response = await fetch(`${base}/stream`, {
+      method: "POST",
+      headers: {
+        "idempotency-key": "stream-1",
+        "content-type": "text/plain",
+      },
+      body: "payload",
+    });
+    assert.equal(response.status, 400);
+    assert.equal(
+      (await response.json()).detail,
+      "idempotency requires a buffered request body",
+    );
+    assert.equal(streamCalls, 0);
+  });
+});
+
+test("idempotency middleware handles in-progress claims, scopes, and optional keys", { timeout: 15_000 }, async () => {
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let started;
+  const startedPromise = new Promise((resolve) => {
+    started = resolve;
+  });
+  const server = createServer();
+  server.use(idempotency());
+  server.post("/slow", {
+    body: z.any(),
+    handler: async () => {
+      calls += 1;
+      started();
+      await gate;
+      return json({ calls });
+    },
+  });
+  const send = (base) =>
+    fetch(`${base}/slow`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": "slow-1",
+      },
+      body: '{"x":1}',
+    });
+  await withServer(server, async (base) => {
+    const first = send(base);
+    await startedPromise;
+    const concurrent = await send(base);
+    assert.equal(concurrent.status, 409);
+    assert.equal(
+      (await concurrent.json()).detail,
+      "a request with this Idempotency-Key is in progress",
+    );
+    assert.match(concurrent.headers.get("retry-after"), /^\d+$/);
+    release();
+    const completed = await first;
+    assert.equal(completed.status, 200);
+    assert.deepEqual(await completed.json(), { calls: 1 });
+    const replayed = await send(base);
+    assert.equal(replayed.headers.get("idempotent-replayed"), "true");
+    assert.deepEqual(await replayed.json(), { calls: 1 });
+  });
+
+  let optionalCalls = 0;
+  const optional = createServer();
+  optional.use(idempotency({ required: false }));
+  optional.post("/optional", {
+    body: z.any(),
+    handler: () => {
+      optionalCalls += 1;
+      return json({ calls: optionalCalls });
+    },
+  });
+  await withServer(optional, async (base) => {
+    const request = (key) =>
+      fetch(`${base}/optional`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(key === undefined ? {} : { "idempotency-key": key }),
+        },
+        body: "{}",
+      });
+    assert.deepEqual(await (await request()).json(), { calls: 1 });
+    assert.deepEqual(await (await request()).json(), { calls: 2 });
+    assert.deepEqual(await (await request("k")).json(), { calls: 3 });
+    assert.deepEqual(await (await request("k")).json(), { calls: 3 });
+  });
+
+  let scopedCalls = 0;
+  const scoped = createServer();
+  scoped.use(async (ctx, next) => {
+    const user = ctx.headers["x-user"];
+    if (user === "a" || user === "b") {
+      ctx.principal = new Principal(user);
+    }
+    return next();
+  });
+  scoped.use(idempotency());
+  scoped.post("/scoped", {
+    body: z.any(),
+    handler: () => {
+      scopedCalls += 1;
+      return json({ calls: scopedCalls });
+    },
+  });
+  await withServer(scoped, async (base) => {
+    const request = (user) =>
+      fetch(`${base}/scoped`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "shared",
+          "x-user": user,
+        },
+        body: "{}",
+      });
+    assert.deepEqual(await (await request("a")).json(), { calls: 1 });
+    assert.deepEqual(await (await request("b")).json(), { calls: 2 });
+    const replay = await request("a");
+    assert.equal(replay.headers.get("idempotent-replayed"), "true");
+    assert.deepEqual(await replay.json(), { calls: 1 });
+  });
+});
+
+test("idempotency middleware aborts failures, cookies, streaming responses, and store errors", { timeout: 15_000 }, async () => {
+  let failureCalls = 0;
+  let cookieCalls = 0;
+  let streamingCalls = 0;
+  const server = createServer();
+  server.use(idempotency());
+  server.post("/fail", {
+    body: z.any(),
+    handler: () => {
+      failureCalls += 1;
+      throw new Error("boom");
+    },
+  });
+  server.post("/cookie", {
+    body: z.any(),
+    handler: () => {
+      cookieCalls += 1;
+      return withHeaders(json({ cookieCalls }), {
+        "set-cookie": "a=1; Path=/",
+      });
+    },
+  });
+  server.post("/stream", {
+    body: z.any(),
+    handler: () => {
+      streamingCalls += 1;
+      return stream(
+        (async function* () {
+          yield "x";
+        })(),
+      );
+    },
+  });
+  await withServer(server, async (base) => {
+    const post = (path, key) =>
+      fetch(`${base}${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": key,
+        },
+        body: "{}",
+      });
+
+    let response = await post("/fail", "fail-1");
+    assert.equal(response.status, 500);
+    response = await post("/fail", "fail-1");
+    assert.equal(response.status, 500);
+    assert.equal(failureCalls, 2);
+
+    response = await post("/cookie", "cookie-1");
+    assert.equal(response.status, 200);
+    response = await post("/cookie", "cookie-1");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("idempotent-replayed"), null);
+    assert.equal(cookieCalls, 2);
+
+    response = await post("/stream", "stream-1");
+    assert.equal(response.status, 500);
+    assert.equal(
+      (await response.json()).detail,
+      "idempotent responses must be complete buffered bodies",
+    );
+    response = await post("/stream", "stream-1");
+    assert.equal(response.status, 500);
+    assert.equal(streamingCalls, 2);
+  });
+
+  let limitCalls = 0;
+  const limited = createServer();
+  limited.use(idempotency({ maxResponseBytes: 4 }));
+  limited.post("/big", {
+    body: z.any(),
+    handler: () => {
+      limitCalls += 1;
+      return json({ calls: limitCalls });
+    },
+  });
+  await withServer(limited, async (base) => {
+    const post = () =>
+      fetch(`${base}/big`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "big-1",
+        },
+        body: "{}",
+      });
+    let response = await post();
+    assert.equal(response.status, 500);
+    assert.equal(
+      (await response.json()).detail,
+      "idempotent response exceeds the configured response limit",
+    );
+    response = await post();
+    assert.equal(response.status, 500);
+    assert.equal(limitCalls, 2);
+  });
+
+  const unavailable = createServer();
+  unavailable.use(
+    idempotency({
+      store: {
+        begin() {
+          throw new Error("store down");
+        },
+        complete() {},
+        abort() {},
+      },
+    }),
+  );
+  unavailable.post("/store", {
+    body: z.any(),
+    handler: () => json({ ok: true }),
+  });
+  await withServer(unavailable, async (base) => {
+    const response = await fetch(`${base}/store`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": "store-1",
+      },
+      body: "{}",
+    });
+    assert.equal(response.status, 503);
+    assert.equal(
+      (await response.json()).detail,
+      "the idempotency store is unavailable",
+    );
+  });
+});
+
+test("idempotency aborts when session finalization would set a cookie", { timeout: 15_000 }, async () => {
+  let calls = 0;
+  const server = createServer({
+    sessions: { key: Buffer.alloc(64, 5), secure: false },
+  });
+  server.use(idempotency());
+  server.post("/session", {
+    body: z.any(),
+    handler: (ctx) => {
+      calls += 1;
+      ctx.session.set("visits", calls);
+      return json({ calls });
+    },
+  });
+  await withServer(server, async (base) => {
+    const request = () =>
+      fetch(`${base}/session`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "session-1",
+        },
+        body: "{}",
+      });
+    let response = await request();
+    assert.equal(response.status, 200);
+    assert.ok(response.headers.get("set-cookie"));
+    assert.deepEqual(await response.json(), { calls: 1 });
+    response = await request();
+    assert.equal(response.headers.get("idempotent-replayed"), null);
+    assert.deepEqual(await response.json(), { calls: 2 });
+  });
+});
+
+test("response cache skips responses whose session would set a cookie", { timeout: 15_000 }, async () => {
+  let calls = 0;
+  const server = createServer({
+    sessions: { key: Buffer.alloc(64, 6), secure: false },
+  });
+  server.use(responseCache({ ttlMs: 5_000 }));
+  server.get("/session", (ctx) => {
+    calls += 1;
+    ctx.session.set("visits", calls);
+    return json({ calls });
+  });
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/session`);
+    assert.ok(response.headers.get("set-cookie"));
+    assert.deepEqual(await response.json(), { calls: 1 });
+    response = await fetch(`${base}/session`);
+    assert.deepEqual(await response.json(), { calls: 2 });
   });
 });

@@ -189,6 +189,14 @@ export class Session {
     this.#destroyed = true;
   }
 
+  /** Whether finishing this session will issue a session cookie. */
+  wouldSetCookie(): boolean {
+    if (this.#dirty || this.#destroyed) {
+      return true;
+    }
+    return sessionMeta.get(this)?.reissue ?? false;
+  }
+
   /** @internal */
   snapshot(): SessionSnapshot {
     const data = Object.create(null) as Record<string, unknown>;
@@ -233,6 +241,7 @@ export interface SessionsOptions {
 interface SessionMeta {
   existing: boolean;
   matchedPreviousKey: boolean;
+  reissue: boolean;
 }
 
 const sessionMeta = new WeakMap<Session, SessionMeta>();
@@ -399,7 +408,11 @@ export class SessionManager {
     }
     const id = existing ? (incomingId as string) : randomUUID();
     const session = new Session(id, data);
-    sessionMeta.set(session, { existing, matchedPreviousKey });
+    sessionMeta.set(session, {
+      existing,
+      matchedPreviousKey,
+      reissue: existing && (this.#sliding || matchedPreviousKey),
+    });
     return session;
   }
 
@@ -411,6 +424,7 @@ export class SessionManager {
     const meta = sessionMeta.get(session) ?? {
       existing: false,
       matchedPreviousKey: false,
+      reissue: false,
     };
     const snapshot = session.snapshot();
     if (snapshot.destroyed) {

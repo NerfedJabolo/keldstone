@@ -267,7 +267,7 @@ row lands in the first commit of that release.
 | Authorization/principals/guards | Yes | 0.4 | Both |
 | Rate limiting | Yes (memory backend and custom store interface; Redis ecosystem pending) | 0.4 | Both |
 | Response cache | Yes (memory backend and custom store interface; Redis ecosystem pending) | 0.4 | Both |
-| Idempotency | No | 0.4 | Both |
+| Idempotency | Yes (memory backend and custom store interface; Redis ecosystem pending) | 0.4 | Both |
 | Metrics (Prometheus) | Yes | 0.4 | Both |
 | Health checks | Yes | 0.4 | Both |
 | Tracing/request logging | Yes | 0.4 | Both |

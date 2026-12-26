@@ -244,10 +244,14 @@ server.group("/api", (api) => {
 ```
 
 Middleware is raw request middleware: its context exposes `method`, `path`,
-`headers`, `cookies`, `locals`, `requestId`, and `signal`. Call `await next()` for the
-downstream response or return a response directly to short-circuit. `withHeaders`
-returns a copy of a response with additional headers. A thrown `HttpError`
-becomes a Problem Details response.
+`rawUrl`, `hasBody`, `bodyStreaming`, `headers`, `cookies`, `locals`,
+`requestId`, `signal`, `session`, `cookieJar`, and the request extensions. Call
+`await next()` for the downstream response or return a response directly to
+short-circuit. `await ctx.readBody()` buffers the request body once and
+downstream parsing reuses that buffer; `hasBody` and `bodyStreaming` describe
+whether the incoming request has a body and whether the matched route consumes
+it as a raw stream. `withHeaders` returns a copy of a response with additional
+headers. A thrown `HttpError` becomes a Problem Details response.
 
 `requestId` accepts `true` for generated ids on `x-request-id`, or options:
 
@@ -1036,6 +1040,57 @@ are therefore stored uncompressed and still pass through final response shaping
 on every hit. `ResponseCache` exposes `.middleware()`; `responseCache(options)`
 is the shorthand factory.
 
+## Idempotency
+
+Idempotency is a middleware for request deduplication:
+
+```ts
+import { idempotency } from "rustify-node";
+
+server.use(
+  idempotency({
+    ttlMs: 24 * 60 * 60 * 1000,
+    inProgressTtlMs: 30_000,
+    required: true,
+    namespace: "orders",
+  }),
+);
+```
+
+By default, `POST` and `PATCH` requests require a single `Idempotency-Key`
+header containing 1–255 visible ASCII characters. Missing keys return 400
+`Idempotency-Key is required` when `required` is true; malformed or duplicate
+keys return 400 `Idempotency-Key is malformed`. Routes that stream request
+bodies reject idempotent requests carrying a body, and buffered bodies are read
+once through `ctx.readBody()` before fingerprinting. The fingerprint hashes the
+method, host, raw target, `Content-Type` headers, and buffered body. The store
+scope defaults to the verified principal subject, or can be supplied with a
+`scope(context)` hook. Store keys are `namespace:scope:key`.
+
+A claimed key reports its state as follows:
+
+- another request with the same fingerprint is pending → 409 `Conflict` with
+  `Retry-After`;
+- a completed response exists → replay it with `idempotent-replayed: true`;
+- the key was reused with a different fingerprint → 422 `Unprocessable Entity`;
+- the key was acquired → run the downstream pipeline.
+
+Server-error responses release the claim so a retry can run again. Responses
+that set `Set-Cookie`, would set a cookie through the cookie jar or session
+finalization, stream their body, or exceed `maxResponseBytes` also release the
+claim. Streamed or oversized responses become 500 Problem Details; 4xx
+responses are stored for replay. Store failures return 503 `Service
+Unavailable`. The shared default memory store retains at most 4096 entries and
+honors completed TTLs and in-progress leases; `IdempotencyStore` exposes
+`begin(key, fingerprint, ttlMs, inProgressTtlMs)`, `complete(...)`, and
+`abort(...)`. `Idempotency` exposes `.middleware()`, and `idempotency(options)`
+is the shorthand factory.
+
+As with response caching, the middleware captures the downstream response
+before status handlers, CORS, security headers, compression, request IDs,
+metrics, and tracing; those still run for original and replayed responses.
+Redis-backed stores remain part of the separate ecosystem tier.
+
 ## Rate limiting
 
 Rate limiting is configured app-wide with one policy or an array of policies:
@@ -1207,8 +1262,8 @@ These describe `rustify-node` 0.2.0. The
   resolution, static files, cookie jars, sessions, CSRF, flash messages,
   cooperative cancellation tokens, rate limiting, auth extractors, principals,
   authorization guards, health checks, Prometheus metrics, request tracing,
-  response caching, HTTP/1.1 WebSocket routes, buffered response compression, and
-  buffered request decompression are available. Streaming
+  response caching, idempotency, HTTP/1.1 WebSocket routes, buffered response
+  compression, and buffered request decompression are available. Streaming
   compression, streaming request decompression, response trailers, WebSocket
   middleware/session integration, and HTTP/2 WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header

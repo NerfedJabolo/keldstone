@@ -362,6 +362,11 @@ export class CookieJar {
   }
 
   /** Take and clear the generated `Set-Cookie` header values. */
+  /** Whether an outgoing Set-Cookie header is pending. */
+  hasPendingSetCookieHeaders(): boolean {
+    return this.#pending.size > 0;
+  }
+
   takeSetCookieHeaders(): string[] {
     if (this.#pending.size === 0) {
       return [];

@@ -65,7 +65,8 @@ with response headers and custom stores. `serveLiveness`, `serveReadiness`, and
 metrics and serves Prometheus text. `ctx.auth` parses Bearer, Basic, and API-key
 credentials, and `Principal` with authorization guards enforces roles/scopes.
 `tracing` receives final request events for logging. `responseCache` adds GET/HEAD
-response caching, weak ETags, and conditional responses.
+response caching, weak ETags, and conditional responses; `idempotency` deduplicates
+requests by `Idempotency-Key` with replay, conflict, and fingerprint checks.
 
 ## TLS and HTTP/2
 
