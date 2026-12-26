@@ -25,14 +25,15 @@
 - Explicit OpenAPI security-scheme definitions and per-route requirement
   alternatives.
 - Safe-method opt-in HTTP/3 0-RTT and a passive `AltSvc` response middleware.
+- Opt-in WebSocket `permessage-deflate` via `websocket-deflate`,
+  `accept_deflate_with_options`, and `DeflateWebSocket`, with `ws-pmd`
+  negotiation/codecs and bounded decompressed message sizes.
 - Redis stores for idempotency and response caching in `rustify-redis`; its
   test suite is now exercised by the CI Redis job.
 - [ADR 0021](docs/adr/0021-batteries-completion-and-auth-hardening.md).
 
 ### Limitations
 
-- WebSocket `permessage-deflate` is not exposed: the evaluated Soketto 0.8.1
-  deflate path failed local client/server round-trip validation.
 - HTTP/3 still excludes WebTransport, extended CONNECT, server push, and
   trailer visibility; 0-RTT only dispatches safe methods and `Alt-Svc` is
   configured without discovery. Interactive OAuth/OIDC login and

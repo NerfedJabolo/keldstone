@@ -74,9 +74,11 @@ follow-up is covered by
   bounded memory/temp-file spooling with named accessors and async reader
   access. Typed URL-encoded and multipart form bodies cover text fields;
   typed multipart file parts are rejected and file uploads use the raw
-  `MultipartForm`/`Upload` API. `permessage-deflate` is not enabled in this
-  release: the evaluated Soketto 0.8.1 deflate path failed local client/server
-  round-trip validation and is not exposed without a validated codec path.
+  `MultipartForm`/`Upload` API. WebSocket `permessage-deflate` is available
+  through the opt-in `websocket-deflate` feature and the
+  `accept_deflate_with_options` / `DeflateWebSocket` API (Soketto framing with
+  the RFC 7692 `ws-pmd` negotiation and codec layer). The original managed
+  Tungstenite API keeps its existing behavior without extension negotiation.
 - Response compression supports gzip, zlib-wrapped deflate, Brotli
   (`compression-brotli`), and Zstandard (`compression-zstd`), with opt-in
   streaming compression and skipped SSE. Request decompression

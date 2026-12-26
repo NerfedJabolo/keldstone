@@ -940,9 +940,7 @@ fn sync_stream(
                         return Some((Err(error), (stream_body, None, true)));
                     }
                     None => {
-                        let Some(active) = encoder.as_mut() else {
-                            return None;
-                        };
+                        let active = encoder.as_mut()?;
                         if let Err(error) = active.try_finish() {
                             return Some((Err(error), (stream_body, encoder, true)));
                         }

@@ -114,8 +114,10 @@ sliding-window/token-bucket rate limits. Auth is provided through the core
 `authorization` feature plus the opt-in `rustify-auth-jwt`,
 `rustify-auth-password`, and `rustify-authz-casbin` crates, and OpenAPI now
 accepts explicit security-scheme metadata. The Redis companion also provides
-idempotency and response-cache stores. WebSocket permessage-deflate and the
-later HTTP/3 protocol extensions remain documented limitations. See
+idempotency and response-cache stores. WebSocket permessage-deflate is
+available through `websocket-deflate`; safe-method HTTP/3 0-RTT and an
+`AltSvc` middleware are also available. HTTP trailers remain a documented
+limitation. See
 [ADR 0021](docs/adr/0021-batteries-completion-and-auth-hardening.md).
 
 ## Direction

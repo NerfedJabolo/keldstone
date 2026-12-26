@@ -2255,6 +2255,7 @@ dependencies = [
  "serde_html_form",
  "serde_json",
  "sha2",
+ "soketto",
  "subtle",
  "tokio",
  "tokio-rustls",
@@ -2262,6 +2263,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "ws-pmd",
  "zstd",
 ]
 
@@ -2704,6 +2706,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "soketto"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e859df029d160cb88608f5d7df7fb4753fd20fdfb4de5644f3d8b8440841721"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "httparse",
+ "log",
+ "rand 0.8.8",
+ "sha1",
+]
+
+[[package]]
 name = "spin"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3062,6 +3079,7 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",
@@ -3535,6 +3553,17 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "ws-pmd"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c5ba7a073061f7797f894f29bc4a6d15c40052656dcf9491297ef5195ee7f08"
+dependencies = [
+ "flate2",
+ "http",
+ "thiserror 2.0.24",
+]
 
 [[package]]
 name = "x509-parser"

@@ -90,10 +90,11 @@ default dependency graph.
   and trailer visibility. Safe-method 0-RTT is opt-in and defaults off.
   `Alt-Svc` is available as a passive response middleware; it does not
   discover the public hostname or UDP endpoint.
-- WebSocket `permessage-deflate` is not exposed. The evaluated Soketto 0.8.1
-  deflate path failed local client/server round-trip validation, and shipping
-  an unvalidated compression path was rejected. Subprotocol selection, idle
-  timeouts, and heartbeats remain available on the supported WebSocket path.
+- WebSocket `permessage-deflate` is available through the opt-in
+  `websocket-deflate` feature. Soketto's 0.8.1 deflate codec failed local
+  round-trip validation, so Rustify uses Soketto framing with `ws-pmd` for
+  RFC 7692 negotiation and DEFLATE codecs. The original Tungstenite managed
+  API remains unchanged and does not negotiate extensions.
 - Redis-backed session, idempotency, response-cache, and rate-limit stores
   are provided. The Redis rate-limit store implements fixed-window,
   sliding-window-counter, and token-bucket algorithms with server-time Lua

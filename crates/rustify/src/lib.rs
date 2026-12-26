@@ -213,6 +213,8 @@ pub use sse::{Sse, SseEvent};
 pub use sse::{SseEventLog, SseReplayError, last_event_id};
 #[cfg(feature = "static-files")]
 pub use static_files::{StaticFileError, StaticFiles};
+#[cfg(feature = "websocket-deflate")]
+pub use websocket::{DeflateWebSocket, DeflateWebSocketOptions, accept_deflate_with_options};
 #[cfg(feature = "websocket")]
 pub use websocket::{
     ManagedWebSocket, Message, WebSocket, WebSocketConfig, WebSocketError, WebSocketOptions,
