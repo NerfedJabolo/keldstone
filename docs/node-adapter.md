@@ -93,6 +93,8 @@ Server options:
 | `trustedProxies` | off | Trust peer addresses/CIDRs for `Forwarded` and `X-Forwarded-*`. |
 | `cookies` | off | Enable a request cookie jar plus signed/private cookie keys. |
 | `sessions` | off | Enable server-side sessions with a signed cookie and store. |
+| `csrf` | off | Enable session-backed CSRF protection. |
+| `flash` | off | Enable session-backed one-shot flash messages. |
 | `requestId` | off | Accept or generate a request id and add it to responses. |
 | `https` | none | Node TLS options; enables HTTPS (and secure HTTP/2 with `http2: true`). |
 | `http2` | `false` | Enables HTTP/2. With `https` this is secure HTTP/2 with HTTP/1.1 fallback; without `https` it is prior-knowledge h2c. |
@@ -164,6 +166,8 @@ A handler is a function `(ctx) => result`, or an object with `params`,
   enabled;
 - `session`: request-scoped session when the `sessions` server option is
   enabled;
+- `csrfToken`: the current CSRF token when `csrf` is enabled;
+- `flash`: request-scoped flash messages when `flash` is enabled;
 - `files`: multipart file parts keyed by field name; empty for other content
   types;
 - `locals`: a request-scoped `Map` shared with middleware and guards;
@@ -736,6 +740,45 @@ Session loading runs before routing and middleware, so `ctx.session` is
 available throughout the request pipeline. Sessions do not implicitly enable the
 cookie jar.
 
+## CSRF and flash
+
+CSRF protection is session-backed and opt-in:
+
+```ts
+const server = createServer({
+  sessions: { key: randomBytes(64) },
+  csrf: { headerName: "x-csrf-token" },
+});
+```
+
+Safe methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`) create or reuse a UUID token in
+the session under `__rustify_csrf` and expose it as `ctx.csrfToken`. Unsafe
+methods require that token in the configured header; a missing session, token,
+or matching value returns a 403 Problem Details response with `Cache-Control:
+no-store`. The comparison is constant-time. A request without a session, or
+with `csrf` enabled without `sessions`, receives a 500 response. CSRF runs
+before routing and application middleware.
+
+Flash messages are also session-backed and opt-in:
+
+```ts
+const server = createServer({
+  sessions: { key: randomBytes(64) },
+  flash: { maxMessages: 8, maxMessageBytes: 4096 },
+});
+```
+
+Incoming messages are removed from the session under `__rustify_flash` before
+routing and exposed through `ctx.flash`. `FlashMessages` provides `messages()`,
+`incoming()`, `length`, `isEmpty`, and `push(message)`. Limits default to 8
+messages per direction and 4096 UTF-8 bytes per message. Incoming entries over
+the byte limit are dropped and the list is truncated to the count limit. Pushes
+over either limit throw `FlashError` with code `message_too_large` or
+`too_many_messages`; outgoing messages are written back after the inner
+pipeline, unless the session was destroyed. Flash without sessions returns a
+500 Problem Details response explaining the requirement. When both features are
+enabled, CSRF validation runs before incoming flash messages are consumed.
+
 ## Static files
 
 Mount a static-file service with `serveStatic`:
@@ -900,10 +943,10 @@ These describe `rustify-node` 0.2.0. The
 - Request bodies are buffered by default. Raw routes can opt into streaming
   request bodies; typed routes and multipart forms remain buffered. Streaming
   responses, SSE, content negotiation, CORS, security headers, trusted-proxy
-  resolution, static files, cookie jars, sessions, buffered response compression,
-  and buffered request decompression are available. Streaming compression,
-  streaming request decompression, response trailers, CSRF/flash, and WebSockets
-  are still pending.
+  resolution, static files, cookie jars, sessions, CSRF, flash messages, buffered
+  response compression, and buffered request decompression are available.
+  Streaming compression, streaming request decompression, response trailers, and
+  WebSockets are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

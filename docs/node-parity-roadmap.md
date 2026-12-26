@@ -261,8 +261,8 @@ row lands in the first commit of that release.
 | Static files, ranges, `If-Range`, directory listings | Yes | 0.3 | Both |
 | Cookies, signed cookies, private cookies | Yes | 0.3 | Both |
 | Sessions, memory store, sliding TTL, key rotation | Yes | 0.3 | Both |
-| CSRF | No | 0.3 | Both |
-| Flash messages | No | 0.3 | Both |
+| CSRF | Yes | 0.3 | Both |
+| Flash messages | Yes | 0.3 | Both |
 | Auth extractors: Bearer, Basic, API key | No | 0.4 | Both |
 | Authorization/principals/guards | No | 0.4 | Both |
 | Rate limiting | No | 0.4 | Both |

@@ -55,7 +55,8 @@ mounts streaming static files with validators, byte ranges, precompressed
 variants, SPA fallback, and optional directory listings. The `cookies` option
 enables `ctx.cookieJar` with plain, signed, and AES-GCM private cookies and key
 rotation. The `sessions` option adds lazy server-side sessions with an in-memory
-store, sliding TTLs, and signing-key rotation.
+store, sliding TTLs, and signing-key rotation; `csrf` and `flash` build on those
+sessions.
 
 ## TLS and HTTP/2
 

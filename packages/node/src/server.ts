@@ -104,6 +104,17 @@ import {
   type SessionsOptions,
 } from "./sessions.js";
 import {
+  checkCsrf,
+  resolveCsrfOptions,
+  type CsrfSetting,
+  type ResolvedCsrfOptions,
+} from "./csrf.js";
+import {
+  FlashManager,
+  type FlashMessages,
+  type FlashSetting,
+} from "./flash.js";
+import {
   applyCorsHeaders,
   corsPreflightResponse,
   isCorsPreflight,
@@ -167,6 +178,10 @@ export interface ServerOptions {
   cookies?: CookieManagerOptions;
   /** Enable server-side sessions. */
   sessions?: SessionsOptions;
+  /** Enable session-backed CSRF protection. */
+  csrf?: CsrfSetting;
+  /** Enable session-backed one-shot flash messages. */
+  flash?: FlashSetting;
   /**
    * Generate or accept a request id and add it to responses.
    *
@@ -250,6 +265,8 @@ interface RequestState {
   peerIp?: string;
   cookieJar?: CookieJar;
   session?: Session;
+  csrfToken?: string;
+  flash?: FlashMessages;
 }
 
 type Transport = "http" | "https" | "h2c" | "http2";
@@ -318,6 +335,8 @@ interface RequestMeta {
   peerIp?: string;
   cookieJar?: CookieJar;
   session?: Session;
+  csrfToken?: string;
+  flash?: FlashMessages;
 }
 
 interface NormalizedRequestId {
@@ -355,6 +374,8 @@ export class Server {
   readonly #trustedProxies: ResolvedTrustedProxies | undefined;
   readonly #cookieOptions: ResolvedCookieManagerOptions | undefined;
   readonly #sessionManager: SessionManager | undefined;
+  readonly #csrfOptions: ResolvedCsrfOptions | undefined;
+  readonly #flashManager: FlashManager | undefined;
   readonly #requestId: NormalizedRequestId | undefined;
   readonly #transport: Transport;
   readonly #https: HttpsOptions | undefined;
@@ -424,6 +445,14 @@ export class Server {
       options.sessions === undefined
         ? undefined
         : new SessionManager(options.sessions);
+    this.#csrfOptions =
+      options.csrf === undefined || options.csrf === false
+        ? undefined
+        : resolveCsrfOptions(options.csrf);
+    this.#flashManager =
+      options.flash === undefined || options.flash === false
+        ? undefined
+        : new FlashManager(options.flash);
     this.#requestId = normalizeRequestId(options.requestId);
     if (options.onError !== undefined && typeof options.onError !== "function") {
       throw new TypeError("onError must be a function");
@@ -1035,8 +1064,12 @@ export class Server {
       );
       const meta: RequestMeta = { requestId, ...network };
       this.#requestMeta.set(response, meta);
-      if (this.#sessionManager !== undefined) {
-        void this.#openSessionAndRoute(request, response, meta);
+      if (
+        this.#sessionManager !== undefined ||
+        this.#csrfOptions !== undefined ||
+        this.#flashManager !== undefined
+      ) {
+        void this.#prepareRequestAndRoute(request, response, meta);
       } else {
         this.#routeRequest(request, response);
       }
@@ -1053,19 +1086,60 @@ export class Server {
     }
   }
 
-  async #openSessionAndRoute(
+  async #prepareRequestAndRoute(
     request: AdapterRequest,
     response: AdapterResponse,
     meta: RequestMeta,
   ): Promise<void> {
     try {
-      const session = await this.#sessionManager!.open(
-        buildCookies(request),
-      );
-      if (request.aborted || response.destroyed) {
-        return;
+      if (this.#sessionManager !== undefined) {
+        const session = await this.#sessionManager.open(
+          buildCookies(request),
+        );
+        if (request.aborted || response.destroyed) {
+          return;
+        }
+        meta.session = session;
       }
-      meta.session = session;
+      const method = request.method ?? "GET";
+      if (this.#csrfOptions !== undefined) {
+        const result = checkCsrf(
+          meta.session,
+          method,
+          request.headers,
+          this.#csrfOptions,
+        );
+        if (result.response !== undefined) {
+          this.#discardBody(request);
+          this.#finalize(
+            request,
+            response,
+            method,
+            result.response,
+            new Map(),
+          );
+          return;
+        }
+        meta.csrfToken = result.token;
+      }
+      if (this.#flashManager !== undefined) {
+        if (meta.session === undefined) {
+          this.#discardBody(request);
+          this.#finalize(
+            request,
+            response,
+            method,
+            problem(
+              500,
+              "Internal Server Error",
+              "flash middleware requires sessions middleware outside it",
+            ),
+            new Map(),
+          );
+          return;
+        }
+        meta.flash = this.#flashManager.open(meta.session);
+      }
       this.#routeRequest(request, response);
     } catch (error) {
       if (request.aborted || response.destroyed) {
@@ -1334,6 +1408,8 @@ export class Server {
       peerIp: meta?.peerIp,
       cookieJar,
       session: meta?.session,
+      csrfToken: meta?.csrfToken,
+      flash: meta?.flash,
     };
   }
 
@@ -1780,6 +1856,18 @@ export class Server {
   ): Promise<void> {
     let final = result;
     const meta = this.#requestMeta.get(response);
+    if (
+      this.#flashManager !== undefined &&
+      meta?.session !== undefined &&
+      meta.flash !== undefined
+    ) {
+      try {
+        this.#flashManager.finish(meta.session, meta.flash);
+      } catch (error) {
+        this.#reportError(error);
+        final = problem(500, "Internal Server Error");
+      }
+    }
     if (this.#sessionManager !== undefined && meta?.session !== undefined) {
       try {
         const cookie = await this.#sessionManager.finish(meta.session);
@@ -2637,6 +2725,14 @@ class RequestContext
     return this.#state.session;
   }
 
+  get csrfToken(): string | undefined {
+    return this.#state.csrfToken;
+  }
+
+  get flash(): FlashMessages | undefined {
+    return this.#state.flash;
+  }
+
   get accepted(): Accepted {
     return requestAccepted(this.#state, this.#request);
   }
@@ -2703,6 +2799,14 @@ class MiddlewareRequestContext implements MiddlewareContext {
 
   get session(): Session | undefined {
     return this.#state.session;
+  }
+
+  get csrfToken(): string | undefined {
+    return this.#state.csrfToken;
+  }
+
+  get flash(): FlashMessages | undefined {
+    return this.#state.flash;
   }
 
   get accepted(): Accepted {
@@ -2781,6 +2885,14 @@ class RawRequestContext implements RawContext {
 
   get session(): Session | undefined {
     return this.#state.session;
+  }
+
+  get csrfToken(): string | undefined {
+    return this.#state.csrfToken;
+  }
+
+  get flash(): FlashMessages | undefined {
+    return this.#state.flash;
   }
 
   get accepted(): Accepted {

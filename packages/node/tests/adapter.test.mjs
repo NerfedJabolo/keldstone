@@ -3099,3 +3099,210 @@ test("sessions load lazily, persist, slide, rotate keys, expire, and destroy", {
     assert.equal(response.headers["set-cookie"], undefined);
   });
 });
+
+test("CSRF generates tokens on safe methods and validates unsafe requests", { timeout: 20_000 }, async () => {
+  const server = createServer({
+    sessions: { key: Buffer.alloc(64, 21), secure: false },
+    csrf: true,
+  });
+  server.get("/token", (ctx) =>
+    json({ token: ctx.csrfToken ?? null, id: ctx.session.id }),
+  );
+  server.post("/submit", (ctx) => json({ token: ctx.csrfToken ?? null }));
+
+  await withServer(server, async (_base, info) => {
+    const request = (requestPath, options = {}) =>
+      httpRequest({
+        port: info.port,
+        path: requestPath,
+        method: options.method ?? "GET",
+        headers: options.headers,
+      });
+
+    let response = await request("/token");
+    let setCookie = response.headers["set-cookie"];
+    assert.ok(Array.isArray(setCookie));
+    let body = JSON.parse(response.body.toString());
+    assert.equal(typeof body.token, "string");
+    const cookiePair = setCookie[0].split(";", 1)[0];
+
+    response = await request("/token", { headers: { cookie: cookiePair } });
+    assert.equal(response.headers["set-cookie"], undefined);
+    assert.equal(JSON.parse(response.body.toString()).token, body.token);
+
+    response = await request("/submit", {
+      method: "POST",
+      headers: { cookie: cookiePair },
+    });
+    assert.equal(response.status, 403);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.equal(
+      JSON.parse(response.body.toString()).detail,
+      "CSRF token is missing or invalid",
+    );
+
+    response = await request("/submit", {
+      method: "POST",
+      headers: { cookie: cookiePair, "x-csrf-token": "wrong" },
+    });
+    assert.equal(response.status, 403);
+
+    response = await request("/submit", {
+      method: "POST",
+      headers: { cookie: cookiePair, "x-csrf-token": body.token },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["set-cookie"], undefined);
+    assert.equal(JSON.parse(response.body.toString()).token, body.token);
+
+    response = await request("/submit", { method: "POST" });
+    assert.equal(response.status, 403);
+  });
+
+  const custom = createServer({
+    sessions: { key: Buffer.alloc(64, 22), secure: false },
+    csrf: { headerName: "x-custom-csrf" },
+  });
+  custom.get("/token", (ctx) => json({ token: ctx.csrfToken }));
+  custom.post("/submit", () => json({ ok: true }));
+  await withServer(custom, async (_base, info) => {
+    const tokenResponse = await httpRequest({
+      port: info.port,
+      path: "/token",
+    });
+    const cookiePair = tokenResponse.headers["set-cookie"][0].split(";", 1)[0];
+    const token = JSON.parse(tokenResponse.body.toString()).token;
+    let response = await httpRequest({
+      port: info.port,
+      path: "/submit",
+      method: "POST",
+      headers: { cookie: cookiePair, "x-custom-csrf": token },
+    });
+    assert.equal(response.status, 200);
+    response = await httpRequest({
+      port: info.port,
+      path: "/submit",
+      method: "POST",
+      headers: { cookie: cookiePair, "x-csrf-token": token },
+    });
+    assert.equal(response.status, 403);
+  });
+
+  const noSession = createServer({ csrf: true });
+  noSession.get("/token", () => json({ ok: true }));
+  await withServer(noSession, async (_base, info) => {
+    const response = await httpRequest({
+      port: info.port,
+      path: "/token",
+    });
+    assert.equal(response.status, 500);
+  });
+});
+
+test("flash messages are one-shot, bounded, and require sessions", { timeout: 20_000 }, async () => {
+  const server = createServer({
+    sessions: { key: Buffer.alloc(64, 31), secure: false },
+    flash: { maxMessages: 1, maxMessageBytes: 5 },
+  });
+  server.get("/flash/set", (ctx) => {
+    ctx.flash.push("ok");
+    return text("queued");
+  });
+  server.get("/flash/read", (ctx) =>
+    json({
+      messages: ctx.flash.messages(),
+      length: ctx.flash.length,
+      empty: ctx.flash.isEmpty,
+    }),
+  );
+  server.get("/flash/too-large", (ctx) => {
+    try {
+      ctx.flash.push("123456");
+      return json({ code: null });
+    } catch (error) {
+      return json({
+        code: error.code,
+        max: error.maxMessageBytes,
+      });
+    }
+  });
+  server.get("/flash/too-many", (ctx) => {
+    ctx.flash.push("ok");
+    try {
+      ctx.flash.push("no");
+      return json({ code: null });
+    } catch (error) {
+      return json({
+        code: error.code,
+        max: error.maxMessages,
+      });
+    }
+  });
+  server.get("/flash/seed", (ctx) => {
+    ctx.session.set("__rustify_flash", ["123456", "ok", "extra"]);
+    return text("seeded");
+  });
+
+  await withServer(server, async (_base, info) => {
+    const request = (requestPath, headers = {}) =>
+      httpRequest({ port: info.port, path: requestPath, headers });
+
+    let response = await request("/flash/set");
+    let setCookie = response.headers["set-cookie"];
+    assert.ok(Array.isArray(setCookie));
+    const cookiePair = setCookie[0].split(";", 1)[0];
+
+    response = await request("/flash/read", { cookie: cookiePair });
+    assert.ok(Array.isArray(response.headers["set-cookie"]));
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      messages: ["ok"],
+      length: 1,
+      empty: false,
+    });
+
+    response = await request("/flash/read", { cookie: cookiePair });
+    assert.equal(response.headers["set-cookie"], undefined);
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      messages: [],
+      length: 0,
+      empty: true,
+    });
+
+    response = await request("/flash/too-large", { cookie: cookiePair });
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      code: "message_too_large",
+      max: 5,
+    });
+
+    response = await request("/flash/too-many", { cookie: cookiePair });
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      code: "too_many_messages",
+      max: 1,
+    });
+
+    response = await request("/flash/seed");
+    setCookie = response.headers["set-cookie"];
+    assert.ok(Array.isArray(setCookie));
+    const seededCookie = setCookie[0].split(";", 1)[0];
+    response = await request("/flash/read", { cookie: seededCookie });
+    assert.deepEqual(JSON.parse(response.body.toString()), {
+      messages: ["ok"],
+      length: 1,
+      empty: false,
+    });
+  });
+
+  const noSession = createServer({ flash: true });
+  noSession.get("/flash", () => json({ ok: true }));
+  await withServer(noSession, async (_base, info) => {
+    const response = await httpRequest({
+      port: info.port,
+      path: "/flash",
+    });
+    assert.equal(response.status, 500);
+    assert.equal(
+      JSON.parse(response.body.toString()).detail,
+      "flash middleware requires sessions middleware outside it",
+    );
+  });
+});

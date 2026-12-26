@@ -47,6 +47,8 @@ const server = createServer({
     cookieName: "sid",
     sameSite: "lax",
   },
+  csrf: { headerName: "x-csrf-token" },
+  flash: { maxMessages: 8, maxMessageBytes: 4096 },
   requestId: { header: "x-request-id", trustIncoming: true, generate: () => "id" },
 });
 const traceMiddleware: Middleware = async (ctx, next) => {
@@ -91,6 +93,12 @@ server.serveStatic("/assets", {
   precompressed: true,
   directoryListing: true,
   cacheControl: "public, max-age=60",
+});
+server.get("/csrf", (ctx) => {
+  const token: string | undefined = ctx.csrfToken;
+  const flash = ctx.flash;
+  const messages: string[] = flash?.messages() ?? [];
+  return json({ token, messages });
 });
 server.get("/session", (ctx) => {
   const session = ctx.session;
