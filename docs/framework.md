@@ -225,6 +225,76 @@ With `#[input(body, validate)]` under the `validation` feature, `garde`
 validation runs after deserialization and reports `invalid` issues at JSON
 pointers below `#/body`.
 
+### XML, YAML, and MessagePack bodies
+
+Three independent opt-in features extend typed bodies beyond JSON and forms:
+
+```toml
+rustify = { version = "1.0.0", features = ["xml", "yaml", "messagepack"] }
+```
+
+```rust
+#[derive(Input)]
+struct XmlInput {
+    #[input(body, format = "xml")]
+    payload: Payload,
+}
+
+#[derive(Input)]
+struct YamlInput {
+    #[input(body, format = "yaml")]
+    payload: Payload,
+}
+
+#[derive(Input)]
+struct MessagePackInput {
+    #[input(body, format = "messagepack")] // `msgpack` is also accepted
+    payload: Payload,
+}
+```
+
+The accepted request media types are:
+
+- XML: `application/xml`, `text/xml`, and `application/*+xml`;
+- YAML: `application/yaml`, `text/yaml`, and `application/x-yaml`;
+- MessagePack: `application/msgpack` and `application/x-msgpack`.
+
+Decoding uses `quick-xml`, the maintained YAML organization's `yaml_serde`, and
+`rmp-serde`; no format parser is hand-written. XML bodies must be UTF-8, are
+limited to 64 levels of nesting, and reject `<!DOCTYPE`/`<!ENTITY`
+declarations; the parser resolves only predefined XML entities. MessagePack
+decoding uses a 64-level depth limit and rejects trailing bytes. YAML uses the
+parser's bounded nesting. All three remain bounded by the engine's
+`ServerConfig::limits.max_body_bytes` and return `#/body` validation issues on
+malformed input. Request body format features are independent opt-ins, not part
+of `batteries`.
+
+Response wrappers mirror the request formats:
+
+```rust
+use rustify::{MessagePack, Xml, Yaml};
+
+async fn xml_response(ctx: Ctx<XmlInput, ()>) -> Xml<Payload> {
+    Xml(ctx.payload.clone())
+}
+
+async fn yaml_response(ctx: Ctx<YamlInput, ()>) -> Yaml<Payload> {
+    Yaml(ctx.payload.clone())
+}
+
+async fn messagepack_response(ctx: Ctx<MessagePackInput, ()>) -> MessagePack<Payload> {
+    MessagePack(ctx.payload.clone())
+}
+```
+
+They emit `application/xml`, `application/yaml`, and `application/msgpack`
+respectively, require `Serialize + JsonSchema`, and contribute their media type
+to OpenAPI. MessagePack responses use named (string-keyed) maps. XML response
+root names follow `quick-xml`'s serde convention. OpenAPI still describes body
+schemas with JSON Schema; client generation does not support these formats, so
+manifest v1/v2/v3 export rejects routes using them or returning non-JSON
+wrappers.
+
 Typed multipart forms can combine a serde-decoded text body with file fields:
 
 ```rust
@@ -282,6 +352,8 @@ Success responses can return:
 
 - `Json<T>` — 200 JSON; `T` must also implement `JsonSchema`;
 - `Created<T>` — 201 JSON; `T` must also implement `JsonSchema`;
+- `Xml<T>` (feature `xml`), `Yaml<T>` (feature `yaml`), and `MessagePack<T>`
+  (feature `messagepack`) — 200 responses in the corresponding format;
 - `NoContent` — 204 with no body;
 - `Text<T>` — 200 plain text (`text/plain; charset=utf-8`);
 - `Html<T>` — 200 HTML (`text/html; charset=utf-8`);
@@ -293,7 +365,7 @@ Success responses can return:
 - `ProblemDetails` or `Result<R, E>` where both sides implement
   `IntoResponse`.
 
-JSON serialization failure becomes a 500 Problem Details response. Outputs are
+Serialization failure becomes a 500 Problem Details response. Outputs are
 trusted application data and are not revalidated on the request path. Raw
 responses opt out of generated client response metadata; custom response
 wrappers opt out unless they implement `IntoResponse::contract`.
@@ -868,7 +940,7 @@ app.get("/docs").handle_raw(OpenApiDocs::new("/openapi.json"))?;
 ```
 
 The document is OpenAPI 3.1 and includes path/query/header/cookie parameters
-with constraints, JSON request bodies, declared success responses, 400 and
+with constraints, typed request bodies and their media types, declared success responses, 400 and
 default Problem Details responses, operation ids, summaries/descriptions, and
 tags. Nested schema `$defs` are hoisted into `components.schemas` and
 references are rewritten. Canonical auth extractors produce

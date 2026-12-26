@@ -195,6 +195,12 @@ pub use rate_limit::{
     RateLimitStoreErrorKind, RateLimitStoreFuture,
 };
 pub use raw::{RawCtx, RawHandler, RawRequest};
+#[cfg(feature = "messagepack")]
+pub use response::MessagePack;
+#[cfg(feature = "xml")]
+pub use response::Xml;
+#[cfg(feature = "yaml")]
+pub use response::Yaml;
 pub use response::{Bytes, Created, Html, IntoResponse, Json, NoContent, Redirect, Text};
 pub use rustify_core::{
     BodyFormat, FromInput, Input, InputBody, InputBound, InputConstraint, InputContract,

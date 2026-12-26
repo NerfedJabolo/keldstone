@@ -152,6 +152,11 @@ follow-up is covered by
   buffered, so `ServerConfig::limits.max_body_bytes` remains the global pre-read
   guard. Unbounded streaming bodies without `Content-Length` need an
   application/engine strategy.
+- XML, YAML, and MessagePack typed bodies and response wrappers are independent
+  opt-in features using `quick-xml`, `yaml_serde`, and `rmp-serde`. Parsing is
+  depth/DTD/trailing-data hardened and bounded by the engine body limit, but
+  OpenAPI schemas remain JSON Schema approximations and generated TypeScript
+  clients reject these formats; manifest export rejects those routes.
 - OpenAPI UI presets (Scalar/ReDoc/Swagger UI) load upstream assets from
   configurable URLs and do not bundle or SRI-verify them; the default
   `SecurityHeaders` CSP blocks the viewers until the docs route or app allows

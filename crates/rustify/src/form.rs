@@ -22,7 +22,101 @@ pub fn parse_body<T: DeserializeOwned>(
         BodyFormat::Json => raw.parse_body::<T>(),
         BodyFormat::UrlEncoded => parse_urlencoded(raw.body()),
         BodyFormat::Multipart => parse_multipart(raw),
+        BodyFormat::Xml => parse_xml_body(raw.body()),
+        BodyFormat::Yaml => parse_yaml_body(raw.body()),
+        BodyFormat::MessagePack => parse_messagepack_body(raw.body()),
     }
+}
+
+#[cfg(any(feature = "xml", feature = "messagepack"))]
+const MAX_STRUCTURED_DEPTH: usize = 64;
+
+#[cfg(feature = "xml")]
+fn parse_xml_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ValidationIssue> {
+    if body.is_empty() {
+        return Err(missing_body());
+    }
+    let text = std::str::from_utf8(body).map_err(|_| {
+        ValidationIssue::new("#/body", "invalid_body", "XML body is not valid UTF-8")
+    })?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<!doctype") || lower.contains("<!entity") {
+        return Err(ValidationIssue::new(
+            "#/body",
+            "invalid_body",
+            "XML DTD and entity declarations are not allowed",
+        ));
+    }
+    let mut deserializer = quick_xml::de::Deserializer::from_str(text);
+    deserializer.recursion_limit(MAX_STRUCTURED_DEPTH);
+    T::deserialize(&mut deserializer)
+        .map_err(|error| ValidationIssue::new("#/body", "invalid_body", error.to_string()))
+}
+
+#[cfg(not(feature = "xml"))]
+fn parse_xml_body<T: DeserializeOwned>(_body: &[u8]) -> Result<T, ValidationIssue> {
+    format_disabled("xml")
+}
+
+#[cfg(feature = "yaml")]
+fn parse_yaml_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ValidationIssue> {
+    if body.is_empty() {
+        return Err(missing_body());
+    }
+    let text = std::str::from_utf8(body).map_err(|_| {
+        ValidationIssue::new("#/body", "invalid_body", "YAML body is not valid UTF-8")
+    })?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    yaml_serde::from_str::<T>(text)
+        .map_err(|error| ValidationIssue::new("#/body", "invalid_body", error.to_string()))
+}
+
+#[cfg(not(feature = "yaml"))]
+fn parse_yaml_body<T: DeserializeOwned>(_body: &[u8]) -> Result<T, ValidationIssue> {
+    format_disabled("yaml")
+}
+
+#[cfg(feature = "messagepack")]
+fn parse_messagepack_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ValidationIssue> {
+    if body.is_empty() {
+        return Err(missing_body());
+    }
+    let mut deserializer = rmp_serde::Deserializer::new(std::io::Cursor::new(body));
+    deserializer.set_max_depth(MAX_STRUCTURED_DEPTH);
+    let value = T::deserialize(&mut deserializer)
+        .map_err(|error| ValidationIssue::new("#/body", "invalid_body", error.to_string()))?;
+    if deserializer.position() as usize != body.len() {
+        return Err(ValidationIssue::new(
+            "#/body",
+            "invalid_body",
+            "MessagePack body has trailing bytes",
+        ));
+    }
+    Ok(value)
+}
+
+#[cfg(not(feature = "messagepack"))]
+fn parse_messagepack_body<T: DeserializeOwned>(_body: &[u8]) -> Result<T, ValidationIssue> {
+    format_disabled("messagepack")
+}
+
+#[cfg(any(feature = "xml", feature = "yaml", feature = "messagepack"))]
+fn missing_body() -> ValidationIssue {
+    ValidationIssue::new("#/body", "missing", "request body is required")
+}
+
+#[cfg(any(
+    not(feature = "xml"),
+    not(feature = "yaml"),
+    not(feature = "messagepack")
+))]
+fn format_disabled<T>(format: &'static str) -> Result<T, ValidationIssue> {
+    Err(ValidationIssue::new(
+        "#/body",
+        "invalid_body",
+        format!("{format} body format requires the `{format}` feature"),
+    ))
 }
 
 fn parse_urlencoded<T: DeserializeOwned>(body: &[u8]) -> Result<T, ValidationIssue> {

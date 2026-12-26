@@ -16,6 +16,12 @@ pub enum BodyFormat {
     UrlEncoded,
     /// `multipart/form-data` text fields.
     Multipart,
+    /// `application/xml` (and XML media types); requires Rustify's `xml` feature.
+    Xml,
+    /// `application/yaml`; requires Rustify's `yaml` feature.
+    Yaml,
+    /// `application/msgpack`; requires Rustify's `messagepack` feature.
+    MessagePack,
 }
 
 impl BodyFormat {
@@ -25,6 +31,9 @@ impl BodyFormat {
             Self::Json => "json",
             Self::UrlEncoded => "urlencoded",
             Self::Multipart => "multipart",
+            Self::Xml => "xml",
+            Self::Yaml => "yaml",
+            Self::MessagePack => "messagepack",
         }
     }
 
@@ -34,6 +43,9 @@ impl BodyFormat {
             Self::Json => "application/json",
             Self::UrlEncoded => "application/x-www-form-urlencoded",
             Self::Multipart => "multipart/form-data",
+            Self::Xml => "application/xml",
+            Self::Yaml => "application/yaml",
+            Self::MessagePack => "application/msgpack",
         }
     }
 }
@@ -120,4 +132,6 @@ pub struct ResponseContract {
     pub status: u16,
     /// Success body schema, or `None` for a bodyless response.
     pub body: Option<JsonSchemaDocument>,
+    /// Response media type used by the success wrapper.
+    pub media_type: &'static str,
 }

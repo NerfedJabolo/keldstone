@@ -92,6 +92,10 @@ its own contract.
 `App::contract_manifest_v3()` returns version 3; JSON export is deterministic
 in all. Version 3 adds multipart file fields and is required for file-bearing
 routes; version 1 and 2 export reject those routes rather than dropping data.
+Generated clients support JSON and form request bodies only: manifest export
+rejects XML, YAML, and MessagePack route bodies and non-JSON response wrappers
+rather than emitting a contract the client cannot encode or decode. Use OpenAPI
+for those formats until client generation supports them.
 Routes are sorted by path and method, input fields are sorted by name, and
 object properties are sorted by name. Route order does not depend on
 registration order. Version 3 adds a top-level `files` field array with

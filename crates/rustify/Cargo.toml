@@ -18,6 +18,9 @@ compression-zstd = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", 
 request-decompression = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/gzip", "async-compression/zlib"]
 request-limits = []
 form = ["dep:serde_html_form", "dep:form_urlencoded", "multipart"]
+xml = ["dep:quick-xml"]
+yaml = ["dep:yaml_serde"]
+messagepack = ["dep:rmp-serde"]
 negotiation = ["dep:mime", "dep:negotiator"]
 response-cache = ["dep:sha2"]
 idempotency = ["dep:sha2"]
@@ -90,6 +93,9 @@ httpdate = { workspace = true, optional = true }
 ipnet = { workspace = true, optional = true }
 mime = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
+quick-xml = { workspace = true, optional = true }
+rmp-serde = { workspace = true, optional = true }
+yaml_serde = { workspace = true, optional = true }
 negotiator = { workspace = true, optional = true }
 multer = { version = "3", optional = true }
 opentelemetry = { version = "0.31", optional = true }

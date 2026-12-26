@@ -480,6 +480,22 @@ fn capitalize(word: &str) -> String {
     }
 }
 
+fn ensure_client_body_format(route: &RouteContract) -> Result<(), ManifestError> {
+    if matches!(
+        route.body_format,
+        BodyFormat::Xml | BodyFormat::Yaml | BodyFormat::MessagePack
+    ) {
+        return Err(route_error(
+            route,
+            format!(
+                "request body format `{}` is not supported by generated clients",
+                route.body_format.as_str()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn ensure_no_file_fields(route: &RouteContract) -> Result<(), ManifestError> {
     if route.input.files.is_empty() {
         return Ok(());
@@ -510,6 +526,7 @@ pub(crate) fn build_manifest(
     for route in ordered {
         validate_manifest_route(route, &mut operation_ids)?;
         ensure_no_file_fields(route)?;
+        ensure_client_body_format(route)?;
 
         routes.push(ManifestRoute {
             method: route.method.as_str().to_owned(),
@@ -544,6 +561,7 @@ pub(crate) fn build_manifest_v2(
     for route in ordered {
         validate_manifest_route(route, &mut operation_ids)?;
         ensure_no_file_fields(route)?;
+        ensure_client_body_format(route)?;
         let base_input = build_input(route)?;
         let path = base_input
             .path
@@ -614,6 +632,7 @@ pub(crate) fn build_manifest_v3(
     let mut routes = Vec::with_capacity(ordered.len());
     for route in ordered {
         validate_manifest_route(route, &mut operation_ids)?;
+        ensure_client_body_format(route)?;
         if !route.input.files.is_empty() && route.body_format != BodyFormat::Multipart {
             return Err(route_error(
                 route,
@@ -987,6 +1006,15 @@ fn build_input(route: &RouteContract) -> Result<ManifestInput, ManifestError> {
 }
 
 fn build_response(route: &RouteContract) -> Result<ManifestResponse, ManifestError> {
+    if route.response.media_type != "application/json" {
+        return Err(route_error(
+            route,
+            format!(
+                "response media type `{}` is not supported by generated clients",
+                route.response.media_type
+            ),
+        ));
+    }
     let body = route
         .response
         .body

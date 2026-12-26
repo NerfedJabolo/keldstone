@@ -284,10 +284,19 @@ impl Parse for InputArgs {
                             return Err(syn::Error::new_spanned(&key, "duplicate body format"));
                         }
                         let format = value.value();
-                        if !matches!(format.as_str(), "json" | "urlencoded" | "multipart") {
+                        if !matches!(
+                            format.as_str(),
+                            "json"
+                                | "urlencoded"
+                                | "multipart"
+                                | "xml"
+                                | "yaml"
+                                | "messagepack"
+                                | "msgpack"
+                        ) {
                             return Err(syn::Error::new_spanned(
                                 &value,
-                                "unsupported body format; expected json, urlencoded, or multipart",
+                                "unsupported body format; expected json, urlencoded, multipart, xml, yaml, or messagepack",
                             ));
                         }
                         body_format = Some(format);
@@ -471,6 +480,9 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     let body_format_tokens = match body_format {
         "urlencoded" => quote!(::rustify::BodyFormat::UrlEncoded),
         "multipart" => quote!(::rustify::BodyFormat::Multipart),
+        "xml" => quote!(::rustify::BodyFormat::Xml),
+        "yaml" => quote!(::rustify::BodyFormat::Yaml),
+        "messagepack" | "msgpack" => quote!(::rustify::BodyFormat::MessagePack),
         _ => quote!(::rustify::BodyFormat::Json),
     };
 

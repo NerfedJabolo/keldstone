@@ -1964,6 +1964,26 @@ fn is_body_media_type(value: &[u8], format: BodyFormat) -> bool {
         BodyFormat::Json => is_json_media_type(value),
         BodyFormat::UrlEncoded => media.eq_ignore_ascii_case(b"application/x-www-form-urlencoded"),
         BodyFormat::Multipart => media.eq_ignore_ascii_case(b"multipart/form-data"),
+        BodyFormat::Xml => {
+            media.eq_ignore_ascii_case(b"application/xml")
+                || media.eq_ignore_ascii_case(b"text/xml")
+                || media
+                    .rsplit(|byte| *byte == b'/')
+                    .next()
+                    .is_some_and(|subtype| {
+                        subtype.len() >= 4
+                            && subtype[subtype.len() - 4..].eq_ignore_ascii_case(b"+xml")
+                    })
+        }
+        BodyFormat::Yaml => {
+            media.eq_ignore_ascii_case(b"application/yaml")
+                || media.eq_ignore_ascii_case(b"text/yaml")
+                || media.eq_ignore_ascii_case(b"application/x-yaml")
+        }
+        BodyFormat::MessagePack => {
+            media.eq_ignore_ascii_case(b"application/msgpack")
+                || media.eq_ignore_ascii_case(b"application/x-msgpack")
+        }
     }
 }
 

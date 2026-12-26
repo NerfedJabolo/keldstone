@@ -673,12 +673,12 @@ pub(crate) fn build_openapi(
                 body,
                 &format!("{}_response_{}", route.operation_id, success_status),
             );
-            success.insert(
-                "content".to_owned(),
-                json!({
-                    "application/json": {"schema": schema}
-                }),
+            let mut content = Map::new();
+            content.insert(
+                route.response.media_type.to_owned(),
+                json!({"schema": schema}),
             );
+            success.insert("content".to_owned(), Value::Object(content));
         }
         let mut responses = Map::new();
         responses.insert(success_status, Value::Object(success));

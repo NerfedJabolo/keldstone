@@ -78,6 +78,7 @@ impl<T: Serialize + JsonSchema> IntoResponse for Json<T> {
         Some(ResponseContract {
             status: StatusCode::OK.as_u16(),
             body: Some(document_for::<T>()),
+            media_type: "application/json",
         })
     }
 }
@@ -102,6 +103,7 @@ impl<T: Serialize + JsonSchema> IntoResponse for Created<T> {
         Some(ResponseContract {
             status: StatusCode::CREATED.as_u16(),
             body: Some(document_for::<T>()),
+            media_type: "application/json",
         })
     }
 }
@@ -119,6 +121,7 @@ impl IntoResponse for NoContent {
         Some(ResponseContract {
             status: StatusCode::NO_CONTENT.as_u16(),
             body: None,
+            media_type: "application/json",
         })
     }
 }
@@ -295,4 +298,111 @@ pub(crate) fn handler_timeout() -> Response {
         &ProblemDetails::new(StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout")
             .with_detail("the application handler exceeded its execution budget"),
     )
+}
+
+/// A `200 OK` XML response.
+#[cfg(feature = "xml")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Xml<T>(pub T);
+
+#[cfg(feature = "xml")]
+impl<T> Xml<T> {
+    /// Wrap a value as XML.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+}
+
+#[cfg(feature = "xml")]
+impl<T: Serialize + JsonSchema> IntoResponse for Xml<T> {
+    fn into_response(self) -> Response {
+        match quick_xml::se::to_string(&self.0) {
+            Ok(body) => xml_response(StatusCode::OK, body.into_bytes()),
+            Err(_) => internal_server_error(),
+        }
+    }
+
+    fn contract() -> Option<ResponseContract> {
+        Some(ResponseContract {
+            status: StatusCode::OK.as_u16(),
+            body: Some(document_for::<T>()),
+            media_type: "application/xml",
+        })
+    }
+}
+
+/// A `200 OK` YAML response.
+#[cfg(feature = "yaml")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Yaml<T>(pub T);
+
+#[cfg(feature = "yaml")]
+impl<T> Yaml<T> {
+    /// Wrap a value as YAML.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+}
+
+#[cfg(feature = "yaml")]
+impl<T: Serialize + JsonSchema> IntoResponse for Yaml<T> {
+    fn into_response(self) -> Response {
+        match yaml_serde::to_string(&self.0) {
+            Ok(body) => text_response(StatusCode::OK, "application/yaml", body),
+            Err(_) => internal_server_error(),
+        }
+    }
+
+    fn contract() -> Option<ResponseContract> {
+        Some(ResponseContract {
+            status: StatusCode::OK.as_u16(),
+            body: Some(document_for::<T>()),
+            media_type: "application/yaml",
+        })
+    }
+}
+
+/// A `200 OK` MessagePack response.
+#[cfg(feature = "messagepack")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessagePack<T>(pub T);
+
+#[cfg(feature = "messagepack")]
+impl<T> MessagePack<T> {
+    /// Wrap a value as named-key MessagePack.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+}
+
+#[cfg(feature = "messagepack")]
+impl<T: Serialize + JsonSchema> IntoResponse for MessagePack<T> {
+    fn into_response(self) -> Response {
+        match rmp_serde::to_vec_named(&self.0) {
+            Ok(body) => binary_response(StatusCode::OK, "application/msgpack", body),
+            Err(_) => internal_server_error(),
+        }
+    }
+
+    fn contract() -> Option<ResponseContract> {
+        Some(ResponseContract {
+            status: StatusCode::OK.as_u16(),
+            body: Some(document_for::<T>()),
+            media_type: "application/msgpack",
+        })
+    }
+}
+
+#[cfg(feature = "xml")]
+fn xml_response(status: StatusCode, body: Vec<u8>) -> Response {
+    binary_response(status, "application/xml", body)
+}
+
+#[cfg(any(feature = "xml", feature = "messagepack"))]
+fn binary_response(status: StatusCode, content_type: &'static str, body: Vec<u8>) -> Response {
+    let mut response = Response::full(status, body);
+    response
+        .headers_mut()
+        .append(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
 }
