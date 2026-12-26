@@ -38,3 +38,19 @@ openssl x509 -req -in /tmp/rustify-client.csr \
 
 `client-cert.pem` is signed by the `localhost-cert.pem` test CA so the mTLS
 test can use `localhost-cert.pem` as its client CA bundle.
+
+`localhost-ocsp.der` is a DER OCSP response for `localhost-cert.pem`, signed by
+the same test CA/key and valid for ten years. Regenerate it with:
+
+```sh
+printf 'V\t361223104330Z\t\t1C74BAA20B01F251FB48E06DEEC9F8EB555E4E52\tunknown\tCN=localhost\n' \
+  > /tmp/rustify-ocsp-index.txt
+openssl ocsp -issuer localhost-cert.pem -cert localhost-cert.pem \
+  -reqout /tmp/rustify-ocsp-req.der -no_nonce
+openssl ocsp -index /tmp/rustify-ocsp-index.txt \
+  -rsigner localhost-cert.pem -rkey localhost-key.pem -CA localhost-cert.pem \
+  -reqin /tmp/rustify-ocsp-req.der -respout localhost-ocsp.der -ndays 3650
+```
+
+The Node native test verifies the stapled `Cert Status: good` response with
+`openssl s_client -status`.

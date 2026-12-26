@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import http2 from "node:http2";
@@ -794,6 +794,69 @@ test("native addon carries request and response trailers", { timeout: 120_000 },
     assert.equal(streamed.status, 200);
     assert.equal(streamed.trailers["x-stream-trailer"], "finished");
     assert.equal(streamed.body, "ab");
+  } finally {
+    await addon.close(info.server);
+    await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("native addon staples a valid OCSP response", { timeout: 120_000 }, async (context) => {
+  const { path, directory } = buildAddon();
+  const addon = require(path);
+  const certPath = fileURLToPath(
+    new URL("./fixtures/localhost-cert.pem", import.meta.url),
+  );
+  const ocsp = readFileSync(
+    new URL("./fixtures/localhost-ocsp.der", import.meta.url),
+  );
+  const server = createServer();
+  server.get("/json", () => json({ ok: true }));
+  const dispatch = server.createNativeDispatcher({ scheme: "https" });
+  const info = addon.listen("127.0.0.1", 0, dispatch, {
+    timeout: 30_000,
+    ...TLS_OPTIONS,
+    ocsp,
+  });
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(
+        "openssl",
+        [
+          "s_client",
+          "-connect",
+          `127.0.0.1:${info.port}`,
+          "-servername",
+          "localhost",
+          "-status",
+          "-CAfile",
+          certPath,
+        ],
+        { stdio: ["pipe", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        resolve({ code, stdout, stderr });
+      });
+      child.stdin.end(
+        "GET /json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      );
+    });
+    if (result.code === 127 || /ENOENT/.test(result.stderr)) {
+      context.skip("openssl s_client is not available");
+      return;
+    }
+    assert.equal(result.code, 0);
+    assert.match(result.stdout, /OCSP Response Status: successful \(0x0\)/);
+    assert.match(result.stdout, /Cert Status: good/);
   } finally {
     await addon.close(info.server);
     await server.close();

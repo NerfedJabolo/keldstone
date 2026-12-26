@@ -1359,8 +1359,9 @@ addon exposes `reloadCertificate(server, cert, key, ocsp?)`,
 `reloadSniCertificate(server, name, cert, key)`, `removeSniCertificate`,
 `setOcspResponse`, and `clearOcspResponse` for rotation without restarting the
 listener. Rustify does not fetch or validate OCSP responses; the caller supplies
-DER bytes. Client-side stapling verification and ACME provisioning remain
-pending.
+DER bytes. The native addon test verifies stapling with `openssl s_client
+-status` (`Cert Status: good`). Node-native OCSP attachment beyond Node TLS
+options and ACME provisioning remain pending.
 
 Request streaming uses `requestStreaming: true` on the native listener and a
 `requestStreaming.readChunk(id)` dispatcher hook; the addon exports the

@@ -303,7 +303,7 @@ row lands in the first commit of that release.
 | TLS SNI and wildcard convenience | Yes (native addon SNI entries and Node-native `createSniCallback` helper; tested) | 0.5 | Both |
 | Certificate reload | Yes (native addon default/SNI reload APIs and Node-native `setSecureContext`; tested) | 0.5 | Both |
 | mTLS | Yes (native addon client-CA and Node-native `ca`/`requestCert` options; tested) | 0.5 | Both |
-| OCSP response attachment | Partial (native addon DER attachment and reload APIs; client stapling verification pending) | 0.5 | Both |
+| OCSP response attachment | Partial (native addon DER attachment and reload APIs with verified stapling; Node-native attachment pending) | 0.5 | Both |
 | ACME certificate provisioning | No | 0.5 | Both |
 | Graceful shutdown | Yes | — | Both |
 | Node TLS/HTTP limits and timeout-phase parity | Partial | 1.0 | Native |
