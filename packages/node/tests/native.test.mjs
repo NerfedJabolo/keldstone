@@ -11,7 +11,14 @@ import { fileURLToPath } from "node:url";
 
 import { z } from "zod";
 
-import { createServer, json, stream, text, withHeaders } from "../dist/index.js";
+import {
+  createServer,
+  json,
+  stream,
+  text,
+  withHeaders,
+  withTrailers,
+} from "../dist/index.js";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const repoRoot = resolve(packageRoot, "..", "..");
@@ -672,6 +679,99 @@ test("native addon requires client certificates for mTLS", { timeout: 120_000 },
       /native TLS options require cert and key/,
     );
     await withoutTls.close();
+  } finally {
+    await addon.close(info.server);
+    await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("native addon carries request and response trailers", { timeout: 120_000 }, async () => {
+  const { path, directory } = buildAddon();
+  const addon = require(path);
+  const server = createServer();
+  server.raw("POST", "/trailers", (ctx) =>
+    withTrailers(
+      json({
+        body: ctx.body?.toString("utf8"),
+        requestTrailers: ctx.trailers,
+      }),
+      { "x-response-trailer": "done" },
+    ),
+  );
+  server.get("/stream-trailers", () =>
+    withTrailers(
+      stream(
+        (async function* () {
+          yield "a";
+          yield "b";
+        })(),
+      ),
+      { "x-stream-trailer": "finished" },
+    ),
+  );
+  const dispatch = server.createNativeDispatcher();
+  const info = addon.listen("127.0.0.1", 0, dispatch, { timeout: 30_000 });
+  try {
+    const response = await new Promise((resolve, reject) => {
+      const request = http.request(
+        {
+          host: "127.0.0.1",
+          port: info.port,
+          path: "/trailers",
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          agent: false,
+        },
+        (incoming) => {
+          const chunks = [];
+          incoming.on("data", (chunk) => chunks.push(chunk));
+          incoming.on("end", () => {
+            resolve({
+              status: incoming.statusCode,
+              trailers: incoming.trailers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      );
+      request.on("error", reject);
+      request.write("payload");
+      request.addTrailers({ "x-request-trailer": "received" });
+      request.end();
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.trailers["x-response-trailer"], "done");
+    assert.deepEqual(JSON.parse(response.body), {
+      body: "payload",
+      requestTrailers: { "x-request-trailer": "received" },
+    });
+
+    const streamed = await new Promise((resolve, reject) => {
+      const request = http.get(
+        {
+          host: "127.0.0.1",
+          port: info.port,
+          path: "/stream-trailers",
+          agent: false,
+        },
+        (incoming) => {
+          const chunks = [];
+          incoming.on("data", (chunk) => chunks.push(chunk));
+          incoming.on("end", () => {
+            resolve({
+              status: incoming.statusCode,
+              trailers: incoming.trailers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      );
+      request.on("error", reject);
+    });
+    assert.equal(streamed.status, 200);
+    assert.equal(streamed.trailers["x-stream-trailer"], "finished");
+    assert.equal(streamed.body, "ab");
   } finally {
     await addon.close(info.server);
     await server.close();

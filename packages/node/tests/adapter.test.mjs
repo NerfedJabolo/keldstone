@@ -71,6 +71,7 @@ import {
   text,
   timeout,
   withHeaders,
+  withTrailers,
   xml,
   yaml,
 } from "../dist/index.js";
@@ -5923,6 +5924,96 @@ test("native streaming hooks pause and drain when their buffer is full", { timeo
     assert.equal(ended, true);
     assert.equal(attempts >= 5, true);
     assert.equal(writes.join(""), "abc");
+  } finally {
+    await server.close();
+  }
+});
+
+
+test("request and response trailers round-trip over HTTP/1.1", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.raw("POST", "/trailers", (ctx) =>
+    withTrailers(
+      json({
+        body: ctx.body?.toString("utf8"),
+        requestTrailers: ctx.trailers,
+      }),
+      { "x-response-trailer": "done" },
+    ),
+  );
+  server.get("/stream-trailers", () =>
+    withTrailers(
+      stream(
+        (async function* () {
+          yield "a";
+          yield "b";
+        })(),
+      ),
+      { "x-stream-trailer": "finished" },
+    ),
+  );
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    const response = await new Promise((resolve, reject) => {
+      const request = http.request(
+        {
+          host: "127.0.0.1",
+          port: info.port,
+          path: "/trailers",
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+        },
+        (incoming) => {
+          const chunks = [];
+          incoming.on("data", (chunk) => chunks.push(chunk));
+          incoming.on("end", () => {
+            resolve({
+              status: incoming.statusCode,
+              headers: incoming.headers,
+              trailers: incoming.trailers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      );
+      request.on("error", reject);
+      request.write("payload");
+      request.addTrailers({ "x-request-trailer": "received" });
+      request.end();
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["content-length"], undefined);
+    assert.equal(response.headers["transfer-encoding"], "chunked");
+    assert.equal(response.trailers["x-response-trailer"], "done");
+    assert.deepEqual(JSON.parse(response.body), {
+      body: "payload",
+      requestTrailers: { "x-request-trailer": "received" },
+    });
+
+    const streamed = await new Promise((resolve, reject) => {
+      const request = http.get(
+        {
+          host: "127.0.0.1",
+          port: info.port,
+          path: "/stream-trailers",
+        },
+        (incoming) => {
+          const chunks = [];
+          incoming.on("data", (chunk) => chunks.push(chunk));
+          incoming.on("end", () => {
+            resolve({
+              status: incoming.statusCode,
+              trailers: incoming.trailers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      );
+      request.on("error", reject);
+    });
+    assert.equal(streamed.status, 200);
+    assert.equal(streamed.trailers["x-stream-trailer"], "finished");
+    assert.equal(streamed.body, "ab");
   } finally {
     await server.close();
   }

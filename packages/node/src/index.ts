@@ -23,6 +23,7 @@ export {
   xml,
   yaml,
   withHeaders,
+  withTrailers,
 } from "./response.js";
 export type {
   StreamBody,

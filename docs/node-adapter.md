@@ -507,7 +507,8 @@ A handler may return:
   (root defaults to `root`), `yaml(value)` for `application/yaml`, and
   `msgpack(value)`/`messagePack(value)` for `application/msgpack`;
 - a helper result from `json`, `xml`, `yaml`, `msgpack`/`messagePack`, `text`,
-  `raw`, `stream`, `empty`, `redirect`, or `problem`.
+  `raw`, `stream`, `empty`, `redirect`, or `problem`; response modifiers such as
+  `withHeaders` and `withTrailers` attach headers or trailing fields.
 
 The helpers accept a status and headers where applicable:
 
@@ -573,6 +574,30 @@ The adapter produces the shared Problem Details shape for:
 - `413 Payload Too Large` when the buffered body exceeds 16 MiB;
 - `503 Service Unavailable` when the in-flight bound is saturated;
 - `504 Gateway Timeout` when the request deadline expires.
+
+## Trailers
+
+Raw routes expose any request trailers received after the body as
+`ctx.trailers`, including when accessed after consuming a streamed request.
+Attach response trailers with `withTrailers(response, headers)`; reserved
+transport fields (`content-length`, `transfer-encoding`, `connection`, and
+similar) are rejected. A response with trailers omits `Content-Length` so
+HTTP/1.1 sends a chunked body and trailing fields, and it works for both
+buffered and streamed response bodies:
+
+```ts
+import { json, withTrailers } from "rustify-node";
+
+server.raw("POST", "/upload", (ctx) =>
+  withTrailers(json({ size: ctx.body?.length ?? 0 }), {
+    "x-checksum": "abc123",
+  }),
+);
+```
+
+Native transports exchange the same trailer fields through the N-API bridge;
+HTTP/2, HTTP/3, and streaming-request trailer certification remains on the
+0.5/1.0 protocol list.
 
 ## CORS and security headers
 

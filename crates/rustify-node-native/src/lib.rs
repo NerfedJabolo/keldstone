@@ -112,6 +112,8 @@ pub struct DispatchRequest {
     pub id: u32,
     /// Whether the body must be pulled through `requestChunk`.
     pub request_streaming: Option<bool>,
+    /// Flattened request trailers (`name`, `value`, ...).
+    pub trailers: Option<Vec<String>>,
     /// Request method.
     pub method: String,
     /// Raw request target, including path and query.
@@ -133,6 +135,8 @@ pub struct DispatchResponse {
     pub headers: Vec<String>,
     /// Complete buffered response body.
     pub body: Option<Buffer>,
+    /// Flattened response trailers (`name`, `value`, ...).
+    pub trailers: Option<Vec<String>>,
     /// When true the body is streamed through `streamChunk`/`streamEnd`.
     pub streaming: Option<bool>,
 }
@@ -186,9 +190,21 @@ impl Service for NodeService {
             (!request.body().is_empty()).then(|| Buffer::from(request.body().to_vec()))
         };
         let peer = request.peer_addr().map(|address| address.ip().to_string());
+        let trailers = request
+            .trailers()
+            .map(|map| {
+                let mut entries = Vec::with_capacity(map.len() * 2);
+                for (name, value) in map.iter() {
+                    entries.push(name.as_str().to_owned());
+                    entries.push(latin1(value.as_bytes()));
+                }
+                entries
+            })
+            .unwrap_or_default();
         let message = DispatchRequest {
             id: stream_id,
             request_streaming: Some(wants_request_stream),
+            trailers: Some(trailers),
             method,
             target,
             headers,
@@ -736,6 +752,13 @@ fn engine_stream_response(
             return problem_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error", message);
         }
     };
+    let trailers = match parse_headers(response.trailers.unwrap_or_default()) {
+        Ok(trailers) => trailers,
+        Err(message) => {
+            remove_stream(id);
+            return problem_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error", message);
+        }
+    };
     let mut result = Response::new(
         status,
         ResponseBody::stream(ReceiverStream { id, receiver }),
@@ -743,7 +766,11 @@ fn engine_stream_response(
     for (name, value) in headers {
         result.headers_mut().append(name, value);
     }
-    result
+    let mut trailer_map = http::HeaderMap::new();
+    for (name, value) in trailers {
+        trailer_map.append(name, value);
+    }
+    result.with_trailers(trailer_map)
 }
 
 fn next_server_id(servers: &HashMap<u32, ServerControl>) -> u32 {
@@ -790,6 +817,16 @@ fn engine_response(response: DispatchResponse) -> Response {
             return problem_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error", message);
         }
     };
+    let trailers = match parse_headers(response.trailers.unwrap_or_default()) {
+        Ok(trailers) => trailers,
+        Err(message) => {
+            return problem_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                message,
+            );
+        }
+    };
     let body = response
         .body
         .map(|buffer| buffer.to_vec())
@@ -798,5 +835,9 @@ fn engine_response(response: DispatchResponse) -> Response {
     for (name, value) in headers {
         result.headers_mut().append(name, value);
     }
-    result
+    let mut trailer_map = http::HeaderMap::new();
+    for (name, value) in trailers {
+        trailer_map.append(name, value);
+    }
+    result.with_trailers(trailer_map)
 }

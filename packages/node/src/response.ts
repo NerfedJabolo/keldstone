@@ -57,6 +57,7 @@ export interface RouteResponse {
 interface InternalResponse {
   status: number;
   headers: HeaderEntry[];
+  trailers: HeaderEntry[];
   body?: Buffer;
   stream?: StreamBody;
   streamLength?: number;
@@ -137,6 +138,7 @@ function makeResponse(
   defaults: Readonly<Record<string, string>> = {},
   stream?: StreamBody,
   streamLength?: number,
+  trailers: HeaderEntry[] = [],
 ): RouteResponse {
   validateStatus(status);
   for (const [name, value] of Object.entries(defaults)) {
@@ -177,7 +179,7 @@ function makeResponse(
       writeHeaders["content-length"] = String(body?.length ?? 0);
     }
   }
-  const response: InternalResponse = { status, headers, writeHeaders };
+  const response: InternalResponse = { status, headers, trailers, writeHeaders };
   if (body !== undefined) {
     response.body = body;
   }
@@ -427,6 +429,7 @@ export function validationProblem(
 export interface ResponseParts {
   readonly status: number;
   readonly headers: readonly HeaderEntry[];
+  readonly trailers: readonly HeaderEntry[];
   readonly body?: Buffer;
   readonly stream?: StreamBody;
   readonly streamLength?: number;
@@ -479,6 +482,35 @@ export function withResponseHeaders(
     {},
     parts.stream,
     parts.streamLength,
+    [...parts.trailers],
+  );
+}
+
+/**
+ * Attach one or more HTTP trailer fields to a response. Trailer names are
+ * validated and transport-owned fields are rejected.
+ */
+export function withTrailers(
+  response: RouteResponse,
+  trailers: ResponseHeaders,
+): RouteResponse {
+  const entries = normalizeHeaders(trailers);
+  for (const entry of entries) {
+    if (RESERVED_RESPONSE_HEADERS.has(entry.name.toLowerCase())) {
+      throw new TypeError(
+        `trailer field ${JSON.stringify(entry.name)} is reserved by the transport`,
+      );
+    }
+  }
+  const parts = responseParts(response);
+  return makeResponse(
+    parts.status,
+    parts.headers.map((entry) => ({ ...entry })),
+    parts.body,
+    {},
+    parts.stream,
+    parts.streamLength,
+    mergedHeaderEntries(parts.trailers, entries),
   );
 }
 
@@ -493,6 +525,10 @@ export function withResponseBody(
     parts.status,
     mergedHeaderEntries(parts.headers, normalizeHeaders(headers)),
     body,
+    {},
+    parts.stream,
+    parts.streamLength,
+    [...parts.trailers],
   );
 }
 

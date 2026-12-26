@@ -168,6 +168,8 @@ export interface RawContext {
   readonly bodyStream?: RequestBody;
   /** The computed method list for a method-not-allowed handler. */
   readonly allowed?: readonly string[];
+  /** Trailer fields received after the request body, when available. */
+  readonly trailers: IncomingHeaders;
   /** Lazy Accept and Content-Type negotiation for this request. */
   readonly accepted: Accepted;
   /** Cookie jar when the `cookies` server option is enabled. */

@@ -6,6 +6,8 @@ export interface NativeTransportRequest {
   id?: number;
   /** Whether the body is delivered through the request-streaming hook. */
   requestStreaming?: boolean;
+  /** Flattened lower-case request trailer name/value pairs. */
+  trailers?: string[];
   method: string;
   /** The raw request target, including path and query. */
   target: string;
@@ -22,6 +24,8 @@ export interface NativeTransportResponse {
   /** Flattened lower-case header name/value pairs. */
   headers: string[];
   body?: Buffer;
+  /** Flattened lower-case response trailer name/value pairs. */
+  trailers?: string[];
   /** The response body will be delivered through streaming callbacks. */
   streaming?: boolean;
 }

@@ -361,6 +361,7 @@ interface AdapterRequest {
   readonly httpVersion?: string;
   readonly headers: IncomingHttpHeaders;
   readonly rawHeaders: readonly string[];
+  readonly trailers?: IncomingHttpHeaders;
   readonly socket?: {
     readonly remoteAddress?: string;
   };
@@ -391,6 +392,7 @@ interface AdapterResponse {
     headers: Record<string, string | string[]>,
   ): unknown;
   write(chunk: Uint8Array | string): boolean;
+  addTrailers?(headers: Record<string, string | string[]>): void;
   end(): unknown;
   end(body: Buffer): unknown;
   once(event: "close", listener: () => void): unknown;
@@ -702,6 +704,7 @@ export class Server {
         body,
         request.peer,
         bodySource,
+        request.trailers,
       );
       const syntheticResponse = new SyntheticResponse(
         options.streaming !== undefined &&
@@ -729,6 +732,7 @@ export class Server {
         status: number;
         headers: Record<string, string | string[]>;
         body: Buffer;
+        trailers?: Record<string, string | string[]>;
         streaming?: boolean;
       }): NativeTransportResponse => {
         const headers: string[] = [];
@@ -738,9 +742,21 @@ export class Server {
             headers.push(name, String(entry));
           }
         }
+        const trailers: string[] = [];
+        for (const [name, value] of Object.entries(result.trailers ?? {})) {
+          const values = Array.isArray(value) ? value : [value];
+          for (const entry of values) {
+            trailers.push(name, String(entry));
+          }
+        }
+        const common = {
+          status: result.status,
+          headers,
+          ...(trailers.length === 0 ? {} : { trailers }),
+        };
         return result.streaming === true
-          ? { status: result.status, headers, streaming: true }
-          : { status: result.status, headers, body: result.body };
+          ? { ...common, streaming: true }
+          : { ...common, body: result.body };
       };
       const settled = syntheticResponse.snapshot();
       if (settled !== undefined) {
@@ -3158,13 +3174,16 @@ export class Server {
       if (varyAccept) {
         appendVaryAccept(writeHeaders);
       }
-      if (streamEncoding !== undefined) {
+      if (streamEncoding !== undefined || parts.trailers.length > 0) {
         delete writeHeaders["content-length"];
       }
       if (this.#transport === "http2" || this.#transport === "h2c") {
         writeHeaders = filterHttp2ResponseHeaders(writeHeaders);
       }
       response.writeHead(parts.status, writeHeaders);
+      if (!noBody && parts.trailers.length > 0) {
+        response.addTrailers?.(headerEntriesToRecord(parts.trailers));
+      }
       if (noBody) {
         cancelStream(parts.stream);
         response.end();
@@ -3383,6 +3402,7 @@ class SyntheticRequest extends EventEmitter {
   readonly httpVersion = "1.1";
   readonly headers: Record<string, string | string[]>;
   readonly rawHeaders: string[];
+  readonly trailers: IncomingHeaders;
   readonly socket?: { readonly remoteAddress?: string };
   readonly stream?: { readonly endAfterHeaders?: boolean };
   aborted = false;
@@ -3400,6 +3420,7 @@ class SyntheticRequest extends EventEmitter {
     body: Buffer | undefined,
     peer: string | undefined,
     bodySource?: AsyncIterable<Buffer>,
+    trailers?: readonly string[],
   ) {
     super();
     if (flatHeaders.length % 2 !== 0) {
@@ -3432,6 +3453,7 @@ class SyntheticRequest extends EventEmitter {
     }
     this.headers = headers;
     this.rawHeaders = rawHeaders;
+    this.trailers = trailers === undefined ? {} : buildHeaders(trailers);
   }
 
   override on(
@@ -3553,11 +3575,13 @@ class SyntheticResponse extends EventEmitter {
   #flushScheduled = false;
   #status = 500;
   #headers: Record<string, string | string[]> = {};
+  #trailers: Record<string, string | string[]> = {};
   readonly #chunks: Buffer[] = [];
   #settled:
     | {
         status: number;
         headers: Record<string, string | string[]>;
+        trailers: Record<string, string | string[]>;
         body: Buffer;
         streaming?: boolean;
       }
@@ -3565,13 +3589,16 @@ class SyntheticResponse extends EventEmitter {
   readonly result: Promise<{
     status: number;
     headers: Record<string, string | string[]>;
+    trailers: Record<string, string | string[]>;
     body: Buffer;
     streaming?: boolean;
   }>;
   readonly #resolve: (value: {
     status: number;
     headers: Record<string, string | string[]>;
+    trailers: Record<string, string | string[]>;
     body: Buffer;
+    streaming?: boolean;
   }) => void;
 
   constructor(
@@ -3584,6 +3611,7 @@ class SyntheticResponse extends EventEmitter {
     let resolve!: (value: {
       status: number;
       headers: Record<string, string | string[]>;
+      trailers: Record<string, string | string[]>;
       body: Buffer;
       streaming?: boolean;
     }) => void;
@@ -3597,11 +3625,21 @@ class SyntheticResponse extends EventEmitter {
     | {
         status: number;
         headers: Record<string, string | string[]>;
+        trailers: Record<string, string | string[]>;
         body: Buffer;
         streaming?: boolean;
       }
     | undefined {
     return this.#settled;
+  }
+
+  addTrailers(headers: Record<string, string | string[]>): void {
+    for (const [name, value] of Object.entries(headers)) {
+      const values = Array.isArray(value) ? value : [value];
+      for (const entry of values) {
+        addValue(this.#trailers, name.toLowerCase(), String(entry));
+      }
+    }
   }
 
   #settle(streaming = false): void {
@@ -3611,6 +3649,7 @@ class SyntheticResponse extends EventEmitter {
     this.#settled = {
       status: this.#status,
       headers: this.#headers,
+      trailers: { ...this.#trailers },
       body: streaming ? Buffer.alloc(0) : Buffer.concat(this.#chunks),
       ...(streaming ? { streaming: true } : {}),
     };
@@ -3880,6 +3919,35 @@ function buildCookies(request: AdapterRequest): RawCookies {
     }
   }
   return cookies;
+}
+
+function buildRequestTrailers(
+  trailers: IncomingHttpHeaders | undefined,
+): IncomingHeaders {
+  if (trailers === undefined) {
+    return EMPTY_HEADERS;
+  }
+  const headers: Record<string, string | string[]> = {};
+  for (const [name, raw] of Object.entries(trailers)) {
+    if (raw === undefined) {
+      continue;
+    }
+    const values = Array.isArray(raw) ? raw : [raw];
+    for (const value of values) {
+      addValue(headers, name.toLowerCase(), String(value));
+    }
+  }
+  return headers;
+}
+
+function headerEntriesToRecord(
+  entries: readonly { name: string; value: string }[],
+): Record<string, string | string[]> {
+  const headers: Record<string, string | string[]> = {};
+  for (const entry of entries) {
+    addValue(headers, entry.name.toLowerCase(), entry.value);
+  }
+  return headers;
 }
 
 function buildHeaders(rawHeaders: readonly string[]): IncomingHeaders {
@@ -4361,6 +4429,7 @@ class RawRequestContext implements RawContext {
   readonly #state: RequestState;
   readonly #request: AdapterRequest;
   #headers: IncomingHeaders | undefined;
+  #trailers: IncomingHeaders | undefined;
 
   constructor(
     state: RequestState,
@@ -4388,6 +4457,13 @@ class RawRequestContext implements RawContext {
 
   get headers(): IncomingHeaders {
     return requestHeaders(this.#state, this.#request);
+  }
+
+  get trailers(): IncomingHeaders {
+    if (this.#trailers === undefined) {
+      this.#trailers = buildRequestTrailers(this.#request.trailers);
+    }
+    return this.#trailers;
   }
 
   get locals(): RequestLocals {
