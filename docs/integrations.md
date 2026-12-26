@@ -131,6 +131,56 @@ errors are returned to session handling and fail open for rate limiting.
 The stores currently use a single connection manager; Redis Cluster and
 Sentinel discovery are not included.
 
+The crate also has opt-in `idempotency` and `response-cache` features:
+
+```toml
+rustify-redis = { version = "1.0.0", default-features = false, features = ["idempotency", "response-cache"] }
+```
+
+`RedisIdempotencyStore` implements the `IdempotencyStore` claim/complete/abort
+protocol with atomic Lua transitions and in-progress leases.
+`RedisResponseCacheStore` implements `ResponseCacheStore` and stores the
+uncompressed response snapshot with a TTL. Session, idempotency, and cache
+stores use a single `ConnectionManager`; the rate-limit store currently
+implements the fixed-window algorithm. Redis Cluster and Sentinel discovery
+are not included.
+
+## Authentication companions
+
+Auth integrations are separate crates so the default dependency graph does not
+include crypto or HTTP client stacks:
+
+```toml
+[dependencies]
+rustify-auth-jwt = "1.0.0"
+rustify-auth-password = "1.0.0"
+# optional policy engine
+rustify-authz-casbin = "1.0.0"
+```
+
+- `rustify` feature `authorization` provides `Principal`, `Authorizer`,
+  `Require`, and role/scope/authentication guards. A guard returns 401 when
+  no verified principal exists and 403 when a verified principal is not
+  allowed.
+- `rustify-auth-jwt` validates compact JWTs against static or remote JWKS
+  with `jsonwebtoken` (aws-lc-rs) and `reqwest`/rustls. Configure issuer,
+  audience, algorithm allowlist, token-size cap, and JWKS cache/refresh
+  settings, then register `JwtAuthentication` before authorization guards.
+  The middleware inserts `VerifiedJwt` and `Principal` into request
+  extensions. Embedded `jwk`/`jku` headers are rejected; remote JWKS requires
+  HTTPS by default.
+- `rustify-auth-password` provides Argon2id hashing and verification with
+  PHC strings, random salts, OWASP baseline parameters, blocking-pool async
+  helpers, rehash detection, and a bounded input length.
+- `rustify-authz-casbin` adapts an application-owned Apache Casbin
+  `Enforcer` to `Authorizer` using `(subject, route template or path,
+  method)`. Policy loading and updates remain application-owned.
+
+Generic JWT/JWKS validation supports tokens issued by OIDC providers.
+Interactive OAuth/OIDC login, discovery-driven browser flows, and an
+authorization server are intentionally out of scope; use an established
+provider.
+
 ## Tracing and OpenTelemetry
 
 `App::with_tracing(TracingConfig::new())` opens a `rustify.request` tracing

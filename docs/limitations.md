@@ -12,7 +12,9 @@ The [M6 plan](m6-tls-http2-plan.md),
 [ADR 0018](adr/0018-wave5-batteries-cli-and-integrations.md), remain the
 detailed references. Follow-up gaps 3–8 are covered by
 [ADR 0019](adr/0019-wave5-follow-up-hardening.md). HTTP/3 over QUIC is covered
-by [ADR 0020](adr/0020-http3-over-quic.md).
+by [ADR 0020](adr/0020-http3-over-quic.md). The batteries completion and auth
+follow-up is covered by
+[ADR 0021](adr/0021-batteries-completion-and-auth-hardening.md).
 
 ## Transport and protocol
 
@@ -67,30 +69,49 @@ by [ADR 0020](adr/0020-http3-over-quic.md).
   CONNECT or extension negotiation); subprotocol selection and managed
   idle-timeout/heartbeat sessions are available. Streamed multipart files use
   bounded memory/temp-file spooling with named accessors and async reader
-  access.
-- Streaming compression is gzip-only, opt-in, and skipped for SSE; buffered
-  compression policy is unchanged.
+  access. Typed URL-encoded and multipart form bodies cover text fields;
+  typed multipart file parts are rejected and file uploads use the raw
+  `MultipartForm`/`Upload` API. `permessage-deflate` is not enabled in this
+  release: the evaluated Soketto 0.8.1 deflate path failed local client/server
+  round-trip validation and is not exposed without a validated codec path.
+- Response compression supports gzip, zlib-wrapped deflate, Brotli
+  (`compression-brotli`), and Zstandard (`compression-zstd`), with opt-in
+  streaming compression and skipped SSE. Request decompression
+  (`request-decompression`) is bounded and removes `Content-Encoding` from the
+  semantic request headers. The default compression policy remains gzip-only.
 - Static files support single byte ranges; multiple ranges are served in full,
   `If-Range` is not implemented, and directory listings are not provided.
   Precompressed siblings are assumed to be valid `.br`/`.gz` content.
-- Sessions use an absolute TTL without sliding expiration or key rotation;
-  `MemorySessionStore` is in-process and bounded by entry count, while the
-  opt-in `rustify-redis` crate adds Redis-backed shared session and
-  rate-limit stores. Each store uses one `ConnectionManager`; Redis Cluster
-  and Sentinel discovery are not provided. CSRF is header-only and
-  session-backed.
-- Trusted-proxy handling uses exact peer IPs and `X-Forwarded-For`/
-  `X-Forwarded-Proto`, not RFC `Forwarded` or CIDR policy lists. Rate limiting
-  is a fixed-window limiter with a bounded in-memory default and a pluggable
-  `RateLimitStore`. Custom store errors fail open.
-- SSE does not implement replay from `Last-Event-ID`.
+- Sessions support absolute or sliding TTLs and a previous-key verification
+  ring that re-signs old cookies with the current key. `MemorySessionStore` is
+  in-process and bounded by entry count, while the opt-in `rustify-redis`
+  crate adds Redis-backed shared stores. Each store uses one
+  `ConnectionManager`; Redis Cluster and Sentinel discovery are not provided.
+  CSRF remains header-only and session-backed.
+- Trusted-proxy handling supports exact peer IPs, CIDR networks, RFC 7239
+  `Forwarded`, and the legacy `X-Forwarded-For`/`X-Forwarded-Proto` fallback
+  when `Forwarded` is absent; malformed RFC chains fail closed. Rate limiting
+  supports fixed-window, sliding-window-counter, and token-bucket policies in
+  memory. The Redis rate-limit store currently implements only the fixed
+  window; custom stores that do not implement an extended policy return a
+  safe 500, while storage I/O failures keep the existing fail-open behavior.
+- SSE includes a bounded `SseEventLog` replay helper and `Last-Event-ID`
+  parsing; handlers compose replay events with their live stream.
 - `TestClient`/`TestServer` require the optional `testing` feature.
 - OpenAPI export covers schema-bearing typed routes; raw routes, raw/text
   responses, and HEAD/OPTIONS routes are excluded. Security schemes are
   inferred for canonical `BearerToken`, `BasicCredentials`, and `ApiKey`
-  input fields; custom auth types are not inferred, and the built-in
-  docs page is a compact self-contained viewer rather than a full Swagger
-  UI/Redoc replacement.
+  input fields; custom auth types can declare explicit security schemes and
+  operation requirements through `OpenApiInfo::security_scheme` and
+  `TypedRouteBuilder::security`. The built-in docs page is a compact
+  self-contained viewer rather than a full Swagger UI/Redoc replacement.
+- Authorization adds verified `Principal` guards, JWT/JWKS verification,
+  Argon2id password hashing, and an optional Casbin adapter in separate
+  crates. Generic JWT validation supports issuer/audience/expiry checks and
+  static or remote JWKS; OIDC discovery/ID-token helpers and interactive
+  OAuth/OIDC login flows are not included. The idempotency middleware uses
+  buffered responses and supports memory or Redis stores; streaming responses
+  and oversized responses are rejected rather than silently replayed.
 - Manifest v1 remains supported; manifest v2 is consumed by `rustify-client`
   and `rustify-client-gen` and exported by the starter templates. Version 2
   adds header/cookie fields, constraints, and route summary/description/tags.

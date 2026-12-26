@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased — batteries completion and auth hardening
+
+### Added
+
+- Negotiated gzip, deflate, Brotli (`compression-brotli`), and Zstandard
+  (`compression-zstd`) response compression; bounded request decompression
+  (`request-decompression`) with semantic header replacement.
+- Typed URL-encoded and multipart text-field bodies via
+  `#[input(body, format = "urlencoded" | "multipart")]`, manifest v2 body
+  formats, OpenAPI request media types, and generated client form serialization.
+- `response-cache`: bounded response caching, weak ETag generation, and
+  conditional GET/HEAD responses with Vary and authenticated/cookie bypass
+  rules.
+- `idempotency`: `Idempotency-Key` claim/replay semantics with bounded memory
+  and Redis stores.
+- `authorization`: verified `Principal`, asynchronous `Authorizer`, and
+  authentication/role/scope guards. Companion crates `rustify-auth-jwt`
+  (JSON Web Key Set verification), `rustify-auth-password` (Argon2id), and
+  `rustify-authz-casbin`.
+- Trusted-proxy CIDR networks and RFC 7239 `Forwarded`; session sliding TTLs
+  and previous-key rotation; SSE `SseEventLog` replay; sliding-window and
+  token-bucket rate limits in memory.
+- Explicit OpenAPI security-scheme definitions and per-route requirement
+  alternatives.
+- Redis stores for idempotency and response caching in `rustify-redis`; its
+  test suite is now exercised by the CI Redis job.
+- [ADR 0021](docs/adr/0021-batteries-completion-and-auth-hardening.md).
+
+### Limitations
+
+- WebSocket `permessage-deflate` is not exposed: the evaluated Soketto 0.8.1
+  deflate path failed local client/server round-trip validation.
+- HTTP/3 still excludes WebTransport, extended CONNECT, server push, 0-RTT,
+  trailer visibility, and `Alt-Svc`; interactive OAuth/OIDC login and
+  authorization-server behavior remain out of scope.
+- The Redis rate-limit store remains fixed-window; extended algorithms use
+  the memory or a custom store.
+
 ## Unreleased — HTTP/3 over QUIC
 
 ### Added

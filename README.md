@@ -105,6 +105,19 @@ CONNECT, 0-RTT, server push, and trailer visibility; no HTTP/3 conformance or
 performance claim is published. See
 [ADR 0020](docs/adr/0020-http3-over-quic.md).
 
+The follow-up batteries pass adds negotiated responses with gzip/deflate/
+Brotli/zstd (`compression-brotli`, `compression-zstd`), bounded request
+decompression, typed URL-encoded/multipart form bodies, weak-ETag conditional
+responses and a bounded response cache, idempotency keys, sliding sessions
+with signing-key rotation, proxy CIDR/RFC 7239 trust, SSE replay, and
+sliding-window/token-bucket rate limits. Auth is provided through the core
+`authorization` feature plus the opt-in `rustify-auth-jwt`,
+`rustify-auth-password`, and `rustify-authz-casbin` crates, and OpenAPI now
+accepts explicit security-scheme metadata. The Redis companion also provides
+idempotency and response-cache stores. WebSocket permessage-deflate and the
+later HTTP/3 protocol extensions remain documented limitations. See
+[ADR 0021](docs/adr/0021-batteries-completion-and-auth-hardening.md).
+
 ## Direction
 
 - **Rust first.** For Rust applications, the server, router, contracts,
@@ -180,7 +193,10 @@ performance claim is published. See
 | `crates/rustify` | Public facade: context, guards/layers, handlers, and server lifecycle |
 | `crates/rustify-derive` | Input contract decode and schema metadata derive |
 | `crates/rustify-node` | Experimental N-API bridge from the M5 Node adapter spike |
-| `crates/rustify-redis` | Official opt-in Redis session and rate-limit stores |
+| `crates/rustify-redis` | Official opt-in Redis stores for sessions, rate limits, idempotency, and response caching |
+| `crates/rustify-auth-jwt` | JWT/JWKS verification and authentication middleware |
+| `crates/rustify-auth-password` | Argon2id password hashing |
+| `crates/rustify-authz-casbin` | Optional Apache Casbin authorization adapter |
 | `packages/client` | `rustify-client` fetch runtime and `rustify-client-gen` TypeScript generator |
 | `packages/node` | `rustify-node` Node-native TypeScript adapter (HTTP/HTTPS/HTTP2) and Standard Schema validation |
 | `benchmarks` | Baseline servers and benchmark tooling |
