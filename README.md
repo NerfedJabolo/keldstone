@@ -36,9 +36,10 @@ Phase 0 tooling is in place and smoke-tested, but the gate has not been run on
 a dedicated host; no engine optimization or fallback decision has been made.
 See the [Phase 0 readiness record](benchmarks/results/2026-12-26-performance-phase0-readiness.md).
 
-M6.0 (native TLS/HTTP2 foundation decisions, HTTP/2 requirements draft, and a
-rustls+h2 protocol spike) and M6.1 (feature-gated HTTP/1.1 over TLS) are
-complete. HTTP/2 transport is not exposed yet; M6.2 is next. See the
+M6.0 (native TLS/HTTP2 foundation decisions, HTTP/2 requirements, and a
+rustls+h2 protocol spike), M6.1 (feature-gated HTTP/1.1 over TLS), and M6.2
+(feature-gated HTTP/2 over TLS and prior-knowledge h2c) are complete. M6.3
+(hardening, docs, and release preparation) is next. See the
 [M6 plan](docs/m6-tls-http2-plan.md) and the
 [Rust framework guide](docs/framework.md).
 
@@ -58,8 +59,9 @@ complete. HTTP/2 transport is not exposed yet; M6.2 is next. See the
   bottleneck with a proven foundation instead of extending effort
   indefinitely.
 - **HTTP/1.1 first.** Native TLS is available behind the optional `tls`
-  feature; HTTP/2 follows in M6.2. Deployments can still terminate TLS at a
-  proxy.
+  feature. HTTP/2 over TLS or prior-knowledge h2c is available behind the
+  optional `http2` feature; HTTP/1.1 remains the default. Deployments can
+  still terminate TLS at a proxy.
 
 ## Documents
 
@@ -76,7 +78,7 @@ complete. HTTP/2 transport is not exposed yet; M6.2 is next. See the
 - [ADR 0011: TLS and HTTP/2 implementation foundations](docs/adr/0011-tls-http2-foundations.md)
 - [ADR 0012: M6 transport API, limits, and compatibility](docs/adr/0012-m6-transport-api-and-limits.md)
 - [HTTP/1.1 requirements matrix](docs/http11-requirements.md)
-- [HTTP/2 requirements matrix (draft)](docs/http2-requirements.md)
+- [HTTP/2 requirements matrix](docs/http2-requirements.md)
 - [M6 TLS/HTTP2 plan](docs/m6-tls-http2-plan.md)
 - [Rust framework guide](docs/framework.md)
 - [Typed TypeScript client guide](docs/client.md)
@@ -94,7 +96,7 @@ complete. HTTP/2 transport is not exposed yet; M6.2 is next. See the
 
 | Path | Purpose |
 |---|---|
-| `crates/rustify-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS transport |
+| `crates/rustify-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS/HTTP2 transport |
 | `crates/rustify-core` | Router, typed input contracts, validation, and Problem Details |
 | `crates/rustify` | Public facade: context, guards/layers, handlers, and server lifecycle |
 | `crates/rustify-derive` | Input contract decode and schema metadata derive |
@@ -115,12 +117,18 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo check -p rustify-http --features fuzz
+cargo test -p rustify-http --features tls,http2
+cargo test -p rustify --features tls,http2
+bash scripts/h2spec.sh
 
 pnpm install
 pnpm --filter rustify-client test
 pnpm --filter rustify-client test:e2e
 pnpm --filter rustify-node test
 ```
+
+`scripts/h2spec.sh` downloads the checksum-pinned h2spec 2.6.0 Linux binary
+and runs strict HTTP/2 conformance against the h2c example server.
 
 Coverage-guided fuzzing uses the standalone `fuzz/` crate; see
 [fuzz/README.md](fuzz/README.md) for the nightly setup and commands.

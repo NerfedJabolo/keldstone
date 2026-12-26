@@ -6,12 +6,12 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
-#[cfg(feature = "tls")]
-use tokio::time::timeout;
 use tokio::time::{Instant, timeout_at};
 
 use crate::config::ServerConfig;
 use crate::conn::serve_connection;
+#[cfg(feature = "http2")]
+use crate::http2::serve_http2_connection;
 use crate::request::Scheme;
 use crate::service::Service;
 use crate::transport::TransportConfig;
@@ -50,8 +50,9 @@ where
 /// This is the transport-aware counterpart of [`serve`]. The default
 /// [`TransportConfig`] preserves plain HTTP/1.1 behavior. With the `tls`
 /// feature, a TLS configuration performs the handshake under the transport
-/// handshake deadline and then runs the existing HTTP/1.1 connection engine
-/// with `Scheme::Https`.
+/// handshake deadline. With the `http2` feature, HTTP/2 is selected by ALPN
+/// when TLS is configured, or by prior knowledge when TLS is not configured;
+/// a TLS listener without an ALPN selection falls back to HTTP/1.1.
 pub async fn serve_transport<S>(
     listener: TcpListener,
     service: Arc<S>,
@@ -64,9 +65,15 @@ where
 {
     #[cfg(feature = "tls")]
     let tls_acceptor = transport.tls_acceptor();
-    #[cfg(feature = "tls")]
+    #[cfg(any(feature = "tls", feature = "http2"))]
     let handshake_timeout = transport.handshake_timeout;
-    #[cfg(not(feature = "tls"))]
+    #[cfg(feature = "http2")]
+    let h2_config = transport.http2.clone();
+    #[cfg(feature = "http2")]
+    let h2_in_flight = h2_config
+        .as_ref()
+        .map(|config| Arc::new(Semaphore::new(config.max_in_flight_requests)));
+    #[cfg(all(not(feature = "tls"), not(feature = "http2")))]
     let _ = transport;
 
     let config = Arc::new(config);
@@ -119,21 +126,47 @@ where
         let connection_shutdown = shutdown.clone();
         #[cfg(feature = "tls")]
         let connection_tls = tls_acceptor.clone();
+        #[cfg(feature = "http2")]
+        let connection_h2 = h2_config.clone();
+        #[cfg(feature = "http2")]
+        let connection_h2_in_flight = h2_in_flight.clone();
 
         connections.spawn(async move {
             let _permit = permit;
+            #[cfg(any(feature = "tls", feature = "http2"))]
+            let handshake_deadline = Instant::now() + handshake_timeout;
             #[cfg(feature = "tls")]
             if let Some(acceptor) = connection_tls {
                 let mut handshake_shutdown = connection_shutdown.clone();
                 let handshake = tokio::select! {
                     biased;
                     _ = wait_for_shutdown(&mut handshake_shutdown) => return,
-                    result = timeout(handshake_timeout, acceptor.accept(stream)) => result,
+                    result = timeout_at(handshake_deadline, acceptor.accept(stream)) => result,
                 };
                 let stream = match handshake {
                     Ok(Ok(stream)) => stream,
                     _ => return,
                 };
+                #[cfg(feature = "http2")]
+                if stream.get_ref().1.alpn_protocol() == Some(b"h2".as_slice()) {
+                    if let (Some(http2_config), Some(http2_in_flight)) =
+                        (connection_h2, connection_h2_in_flight)
+                    {
+                        let _ = serve_http2_connection(
+                            stream,
+                            service,
+                            config,
+                            http2_config,
+                            http2_in_flight,
+                            connection_shutdown,
+                            Some(peer_addr),
+                            Scheme::Https,
+                            handshake_deadline,
+                        )
+                        .await;
+                    }
+                    return;
+                }
                 let _ = serve_connection(
                     stream,
                     service,
@@ -141,6 +174,24 @@ where
                     connection_shutdown,
                     Some(peer_addr),
                     Scheme::Https,
+                )
+                .await;
+                return;
+            }
+            #[cfg(feature = "http2")]
+            if let (Some(http2_config), Some(http2_in_flight)) =
+                (connection_h2, connection_h2_in_flight)
+            {
+                let _ = serve_http2_connection(
+                    stream,
+                    service,
+                    config,
+                    http2_config,
+                    http2_in_flight,
+                    connection_shutdown,
+                    Some(peer_addr),
+                    Scheme::Http,
+                    handshake_deadline,
                 )
                 .await;
                 return;

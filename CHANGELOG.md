@@ -1,5 +1,53 @@
 # Changelog
 
+## Unreleased — M6 native TLS and HTTP/2
+
+### Added
+
+- Optional `tls` feature with `TlsConfig`, `TransportConfig`,
+  `App::bind_transport`, `Server::bind_transport`, and
+  `rustify_http::serve_transport`. TLS uses rustls, TLS 1.2/1.3, ALPN, and a
+  configurable 10-second handshake default.
+- Optional `http2` feature with `Http2Config`, HTTP/2 over TLS with ALPN
+  `h2`/`http/1.1` fallback, and prior-knowledge h2c. Defaults are 32
+  concurrent streams per connection and 256 in-flight requests per listener;
+  both are configurable with validated builders.
+- HTTP/2 request/response mapping over the existing semantic `Service` seam,
+  including buffered bodies, streaming responses with send-window
+  backpressure, trailers drained and discarded, `100-continue`, CONNECT
+  rejection, stream-local errors, idle close, and GOAWAY graceful shutdown.
+- ADR 0011, ADR 0012, the HTTP/2 requirements matrix, and pinned h2spec 2.6.0
+  CI coverage (`scripts/h2spec.sh`).
+
+### Changed
+
+- HTTP/1.1 connection exits now perform a write-timeout-bounded transport
+  shutdown, so TLS peers receive `close_notify` on normal, half-close, timeout,
+  and error paths. Existing H1 TCP behavior and allocation budgets are
+  unchanged.
+- CI runs the expanded `tls`/`http2` feature matrix and the pinned h2spec job.
+- The Node adapter and generated TypeScript client are unchanged.
+
+### Verification
+
+- `cargo test --workspace` and `cargo test --workspace --all-features` pass,
+  including TLS and HTTP/2 engine/framework tests.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
+  formatting, rustdoc, and the HTTP/1.1 requirements matrix remain clean.
+- h2spec 2.6.0 strict mode reports 147 tests, 146 passed, 1 skipped (disabled
+  server push), 0 failed.
+
+### Known limitations
+
+- HTTP/2 is not exposed through the Node adapter or generated TypeScript
+  client; those packages are unchanged.
+- Server push, CONNECT/extended CONNECT, HTTP/3, request-body streaming, and
+  application-visible trailers remain outside the M6 HTTP/2 surface.
+- A per-stream header-read timeout has no direct h2 equivalent; the accepted
+  gap and its compensating header/stream/connection/idle limits are recorded
+  in ADR 0012 and the HTTP/2 requirements matrix.
+- No TLS/HTTP2 performance parity claim is made.
+
 ## Unreleased — M5 Node adapter
 
 ### Added

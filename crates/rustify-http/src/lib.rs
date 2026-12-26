@@ -1,9 +1,13 @@
-//! HTTP/1.1 protocol engine for Rustify.
+//! HTTP/1.1 engine and optional TLS/HTTP2 transports for Rustify.
 //!
 //! This crate owns the initial in-house HTTP/1.1 parser, connection lifecycle,
 //! response writer, and server limits. The public framework talks to it through
 //! Rustify-owned semantic request and response types so the engine can be
 //! replaced under the fallback policy without changing user code.
+//!
+//! The optional `tls` feature adds a rustls transport and the optional `http2`
+//! feature adds HTTP/2 over TLS or prior-knowledge h2c. HTTP/1.1 remains the
+//! default transport.
 //!
 //! The engine API is stable for Rust v1 and is the seam used by the fallback
 //! policy described in ADR 0004.
@@ -16,6 +20,8 @@ mod error;
 #[cfg(feature = "fuzz")]
 pub mod fuzz;
 mod headers;
+#[cfg(feature = "http2")]
+mod http2;
 mod parser;
 mod request;
 mod response;
@@ -24,12 +30,12 @@ mod service;
 #[cfg(feature = "tls")]
 mod tls;
 mod transport;
-#[cfg(all(test, feature = "tls", feature = "http2"))]
-mod transport_spike;
 
 pub use config::{Limits, ServerConfig, Timeouts};
 pub use error::{ProtocolError, ProtocolErrorKind};
 pub use headers::{Header, RequestHeaders, RequestHeadersIter};
+#[cfg(feature = "http2")]
+pub use http2::Http2Config;
 pub use request::{Request, RequestHead, Scheme, TargetKind, Version};
 pub use response::{Response, ResponseBody, ResponseHeaders, ResponseStream};
 pub use server::{serve, serve_transport};

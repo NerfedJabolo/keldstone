@@ -1,10 +1,11 @@
 # M6 plan: native TLS and HTTP/2
 
-- Status: M6.0 and M6.1 complete; M6.2 not started
+- Status: M6.0, M6.1, and M6.2 complete; M6.3 next
 - Date: 2026-12-26
 - Scope: native TLS and HTTP/2 for the Rust server
 - M6.1 implements the public transport seam and HTTP/1.1 over TLS behind the
-  `tls` feature; HTTP/2 transport is not exposed yet
+  `tls` feature; M6.2 adds feature-gated HTTP/2 over TLS and prior-knowledge
+  h2c
 
 ## Confirmed decisions (2026-12-26)
 
@@ -30,7 +31,7 @@
   `h2` foundations, scope exclusions, and feature-gated compatibility policy.
 - [ADR 0012](adr/0012-m6-transport-api-and-limits.md) settles the additive
   transport API names, HTTP/2 safety defaults, and timeout/close mapping.
-- [HTTP/2 requirements draft](http2-requirements.md) records the M6
+- [HTTP/2 requirements matrix](http2-requirements.md) records the M6
   protocol checklist.
 - The test-only `transport_spike` module validates HTTP/1.1 over TLS and
   HTTP/2 over TLS through the existing `Service` seam:
@@ -64,6 +65,41 @@
 - H1 cleartext tests and allocation budgets remain unchanged; no Node or
   TypeScript package changes were made.
 
+## M6.2 outcome (2026-12-26)
+
+- Public HTTP/2 configuration implemented: feature-gated `Http2Config` with
+  validated `max_concurrent_streams` (default 32) and
+  `max_in_flight_requests` (default 256) builders,
+  `TransportConfig::http2`, and handshake deadlines for both `tls` and
+  `http2`.
+- TLS+HTTP/2 listeners offer ALPN `h2` then `http/1.1`; a no-ALPN or
+  `http/1.1` selection uses the existing H1 engine. HTTP/2 without TLS is a
+  prior-knowledge h2c listener. There is no sniffing or HTTP/1.1 Upgrade.
+- The production h2 loop owns stream tasks, a shared per-server in-flight
+  semaphore, buffered request bodies, stream-local errors, response
+  backpressure, idle close, and GOAWAY graceful shutdown. The M6.0 test-only
+  H2 spike was removed once the production loop tests landed.
+- Semantic mapping covers authority/Host and scheme validation, target forms
+  including `OPTIONS *`, repeated headers, `Expect: 100-continue`, trailers
+  drained and discarded, CONNECT rejection, response status/body rules, date
+  and content length, and connection-specific response-header stripping.
+- Limits and timeouts cover body limits/read deadlines, `max_header_bytes` /
+  `max_header_count`, per-connection and global stream limits, response
+  capacity waits, idle close, and shutdown grace. Excess global streams reset
+  with `REFUSED_STREAM` without reading a body.
+- The slow-HEADERS gap is explicitly accepted with header-list, stream,
+  connection, and idle limits and recorded in ADR 0012 and the requirements
+  matrix.
+- Engine tests cover TLS/h2 and h2c, error/limit paths, 100-continue,
+  trailers, large flow-controlled bodies, stream errors, idle timeout,
+  graceful shutdown, and grace expiry. Framework tests cover typed and raw
+  routes over h2/TLS and h2c.
+- The pinned h2spec 2.6.0 job (`scripts/h2spec.sh`) passes 146 tests in strict
+  mode, skips the disabled server-push test, and fails none. CI runs it with
+  the expanded `http2`/`tls` feature checks.
+- No Node or TypeScript package changes, and no TLS/HTTP2 performance claim,
+  were made.
+
 ## Summary
 
 M6 adds direct HTTPS and HTTP/2 support to the Rust server without disturbing
@@ -89,9 +125,10 @@ HTTP stack rather than the Rust engine.
 - Connection code in `crates/rustify-http/src/conn.rs` is already generic over
   `AsyncRead + AsyncWrite`, but the public server entry point and accept loop
   are `TcpListener`-specific.
-- `Scheme::Https` already exists; `Version` currently has only HTTP/1.0 and
-  HTTP/1.1 variants. Request headers are borrowed views over connection
-  buffers, and request bodies are buffered before dispatch.
+- `Scheme::Https` already exists; `Version` has HTTP/1.0 and HTTP/1.1
+  variants plus the feature-gated `Version::Http2`. Request headers are
+  borrowed views over H1 connection buffers (owned per-stream buffers for
+  H2), and request bodies are buffered before dispatch.
 - Request bodies are buffered for both HTTP/1.1 and the existing typed API;
   response bodies may stream. The allocation budget for a typed static GET on
   cleartext HTTP/1.1 must not change.
@@ -360,7 +397,7 @@ half-close, and shutdown coverage in addition to TLS handshake, TLS 1.2/1.3,
 ALPN, certificate-loading, and untrusted-client cases. Allocation and H1
 regression tests remain green.
 
-### M6.2 — HTTP/2 over TLS
+### M6.2 — HTTP/2 over TLS and prior-knowledge h2c (complete)
 
 Deliverables:
 
@@ -480,12 +517,12 @@ it is shown to be deterministic in CI.
   cargo test -p rustify-http --features tls,http2
   ```
 
-  The pinned `h2spec` job remains an M6.2 addition pending a deterministic CI
-  invocation.
+  The pinned h2spec 2.6.0 job is now part of CI and passes all in-scope tests.
 
-## Next step: M6.2
+## Next step: M6.3
 
-Implement HTTP/2 over TLS and prior-knowledge h2c. The transport seam, TLS
-configuration, scheme handling, and HTTP/1.1-over-TLS behavior are in place;
-M6.2 adds the `Http2Config`/ALPN h2 path, stream lifecycle, HTTP/2 limits and
-timeouts, and the M6 requirements coverage.
+Complete M6 hardening, final TLS/HTTP2 documentation and examples, and the
+release checklist. The transport API, HTTP/1.1 over TLS, HTTP/2 over TLS,
+prior-knowledge h2c, limits/timeouts, shutdown behavior, tests, and the pinned
+h2spec job are in place; M6.3 owns final hardening, documentation, and
+release preparation.

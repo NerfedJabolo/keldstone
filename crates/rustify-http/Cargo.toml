@@ -27,3 +27,7 @@ tokio-rustls = { workspace = true, optional = true }
 [dev-dependencies]
 rcgen.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread"] }
+
+[[example]]
+name = "h2c_conformance"
+required-features = ["http2"]

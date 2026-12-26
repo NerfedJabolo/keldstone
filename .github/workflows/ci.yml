@@ -29,8 +29,14 @@ jobs:
         run: |
           cargo test -p rustify-http --features tls,http2
           cargo clippy -p rustify-http --all-targets --features tls,http2 -- -D warnings
+          cargo test -p rustify-http --features http2
+          cargo clippy -p rustify-http --all-targets --features http2 -- -D warnings
           cargo test -p rustify --features tls
           cargo clippy -p rustify --all-targets --features tls -- -D warnings
+          cargo test -p rustify --features tls,http2
+          cargo clippy -p rustify --all-targets --features tls,http2 -- -D warnings
+      - name: HTTP/2 conformance (h2spec 2.6.0)
+        run: bash scripts/h2spec.sh
       - name: Fuzz feature compiles
         run: cargo check -p rustify-http --features fuzz
       - name: Requirements matrix is current

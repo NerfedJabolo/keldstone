@@ -45,17 +45,18 @@ for the transport pairing type itself:
   ALPN; without TLS it creates a prior-knowledge h2c listener.
 - `TransportConfig::handshake_timeout(Duration)` sets the TLS/h2-preface
   handshake deadline, defaulting to 10 seconds. It is compiled with the
-  transport features that can use it; M6.1 exposes it with `tls`.
+  transport features that can use it (`tls` and/or `http2`).
 - `TlsConfig::from_pem_files(...)`, `TlsConfig::from_pem(...)`, and
   `TlsConfig::from_rustls(Arc<rustls::ServerConfig>)` are the initial TLS
   constructors. The conventional path is one certificate chain and key; the
   rustls constructor is the escape hatch for SNI/mTLS policy.
 - `Http2Config::new()`/`Default` and its initial builder methods are
-  `max_concurrent_streams` and `max_in_flight_requests`. Both settings are
-  validated before binding.
+  `max_concurrent_streams` and `max_in_flight_requests`. Both methods validate
+  before returning the updated config: zero is rejected, and the in-flight
+  limit must not exceed Tokio's semaphore capacity.
 
-M6.1 implements the TLS portion of this surface. The `Http2Config` type,
-`TransportConfig::http2`, and HTTP/2 protocol dispatch are added in M6.2.
+M6.1 implements the TLS portion of this surface. M6.2 adds `Http2Config`,
+`TransportConfig::http2`, ALPN dispatch, and the h2/h2c protocol loop.
 
 The transport owns ALPN. When TLS and HTTP/2 transport are both configured
 (M6.2), it offers `h2` then `http/1.1`; an `Arc<rustls::ServerConfig>`
@@ -98,16 +99,16 @@ are documented as not applicable to HTTP/2 rather than silently reinterpreted.
 | Setting/phase | HTTP/1.1 over TLS | HTTP/2 |
 |---|---|---|
 | `TransportConfig::handshake_timeout` (default 10 s) | TLS handshake; close on expiry | TLS handshake and h2 connection preface; close on expiry |
-| `Timeouts.header_read` (10 s) | Existing H1 head deadline | No direct per-stream equivalent: h2 parses a complete header block before yielding the stream. The handshake deadline covers connection setup; h2 header-list and stream/connection limits bound header memory. A slow-HEADERS timeout is a known M6.2 security review item. |
+| `Timeouts.header_read` (10 s) | Existing H1 head deadline | No direct per-stream equivalent: h2 parses a complete header block before yielding the stream. This gap is explicitly accepted in M6.2; h2 header-list limits and the connection idle deadline bound slow or oversized header phases. |
 | `Timeouts.body_read` (30 s) | Existing H1 body deadline | Per-stream deadline from stream acceptance to `END_STREAM`; on expiry the stream is failed (a 408 response where still possible, otherwise a stream reset) without terminating unrelated streams. |
 | `Timeouts.write` (10 s) | Existing per-write H1 deadline | Per-stream response-capacity/write wait; expiry resets the affected stream. h2's send-buffer limit bounds queued response data. |
-| `Timeouts.keep_alive_idle` (30 s) | Existing idle-request deadline | Connection-level idle deadline when there are no active streams; close after the deadline (GOAWAY where possible). Server-initiated PINGs are not planned for M6. |
+| `Timeouts.keep_alive_idle` (30 s) | Existing idle-request deadline | Connection-level idle deadline when no application stream task is active; close after the deadline (GOAWAY where possible). A stalled header phase does not create a stream task, so it is also bounded by this deadline. Server-initiated PINGs are not planned for M6. |
 | `Timeouts.close_drain` (250 ms) | Existing H1 close-drain behavior | Not applicable; HTTP/2 uses GOAWAY and graceful stream completion. |
 | `Timeouts.shutdown_grace` (10 s) | Existing H1 drain deadline | GOAWAY, then drain active streams until the same grace deadline; abort/close remaining streams after it. |
 
 HTTP/2 does not gain a new independent keep-alive policy in M6. All H1
-behavior remains unchanged. Any newly discovered HTTP/2-specific timeout gap
-must be resolved or explicitly documented before M6.2 exits.
+behavior remains unchanged. The slow-HEADERS gap is accepted as described
+above and in the [HTTP/2 requirements matrix](../http2-requirements.md).
 
 ### HTTP/2 request and response semantics
 
@@ -152,8 +153,8 @@ The semantic seam is unchanged:
   footprint over maximum HTTP/2 parallelism; applications can tune them after
   M6 without an API break.
 - Per-stream header-read pacing is the main timeout gap inherited from the h2
-  crate's API. It must be addressed or explicitly accepted with compensating
-  limits before M6.2 completes.
+  crate's API. M6.2 accepts it with header-list, stream, connection, and idle
+  limits; the gap is recorded in the requirements matrix.
 - H2 stream errors become stream-local while H1 retains connection-level
   behavior. Protocol-specific tests and documentation must keep that
   distinction visible.
@@ -178,3 +179,14 @@ The spike validated:
 The spike does not yet validate HTTP/2 request bodies, streaming responses,
 the stated timeout/concurrency limits, h2c, GOAWAY shutdown, PING handling, or
 the public API names. Those are M6.1/M6.2 work.
+
+## M6.2 validation
+
+M6.2 adds:
+
+- engine tests for ALPN h2/h1 fallback, h2c, request/response mapping, limits,
+  body-read deadlines, streaming/backpressure, trailers, `Expect`
+  100-continue, CONNECT, idle timeout, graceful shutdown, and grace expiry;
+- framework tests for typed and raw routes over h2/TLS and h2c; and
+- a pinned h2spec 2.6.0 CI job in `scripts/h2spec.sh`. Strict mode passes all
+  in-scope tests (146 passed, 1 skipped server-push test, 0 failed).

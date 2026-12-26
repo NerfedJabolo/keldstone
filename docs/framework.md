@@ -366,13 +366,51 @@ let (server, handle) = app
 
 `App::bind` remains plain HTTP/1.1; `App::bind_transport` and
 `Server::bind_transport` select the transport. TLS connections use TLS 1.2 or
-1.3, ALPN `http/1.1`, and the existing HTTP/1.1 engine with `Scheme::Https`.
-`TlsConfig::from_pem` accepts PEM bytes, while `from_rustls` is the escape
-hatch for an already-built `rustls::ServerConfig` (for example SNI or mTLS
-policy). The convenience API supports one certificate and does not reload
-certificates; HTTP/2 is not exposed yet.
+1.3 and the existing HTTP/1.1 engine with `Scheme::Https` unless HTTP/2 is
+also configured. `TlsConfig::from_pem` accepts PEM bytes, while `from_rustls`
+is the escape hatch for an already-built `rustls::ServerConfig` (for example
+SNI or mTLS policy). The convenience API supports one certificate and does not
+reload certificates.
 Low-level engine callers can use `rustify_http::serve_transport` with the same
 `TransportConfig`.
+
+### HTTP/2 transport
+
+HTTP/2 is available behind the optional `http2` feature
+(`rustify = { features = ["tls", "http2"] }`, or `["http2"]` for h2c only).
+It can run over TLS with ALPN, or as a prior-knowledge h2c listener without
+TLS:
+
+```rust
+use rustify::{Http2Config, TlsConfig, TransportConfig};
+
+let h2 = Http2Config::new()
+    .max_concurrent_streams(64)?
+    .max_in_flight_requests(512)?;
+
+let transport = TransportConfig::new()
+    .tls(TlsConfig::from_pem_files("cert.pem", "key.pem")?)
+    .http2(h2);
+let (server, handle) = app
+    .bind_transport("0.0.0.0:443", ServerConfig::default(), transport)
+    .await?;
+
+// Prior-knowledge h2c, with no TLS and no HTTP/1.1 fallback.
+let h2c = TransportConfig::new().http2(Http2Config::new());
+```
+
+With both TLS and HTTP/2 configured, listeners offer ALPN `h2` followed by
+`http/1.1`; a client that does not negotiate h2 uses the existing HTTP/1.1
+engine. HTTP/2 without TLS accepts prior-knowledge h2c only; there is no
+protocol sniffing and no HTTP/1.1 `Upgrade: h2c`. `Http2Config` defaults to 32
+concurrent streams per connection and 256 in-flight requests per listener;
+both builder methods validate before returning the configuration.
+
+`App::bind` and `App::bind_transport` keep the plain HTTP/1.1 default unless
+`TransportConfig::http2` is set. Request bodies are buffered under the existing
+`Limits.max_body_bytes`; response bodies can stream with h2 send-window
+backpressure. HTTP/2 uses `Version::Http2` and `Scheme::Https` over TLS or
+`Scheme::Http` for h2c.
 
 ## Allocation evidence
 
@@ -404,7 +442,8 @@ outstanding dedicated-host parity check in
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies remain fully buffered, as fixed by the M1 engine.
 - Built-in compression applies only to complete buffered responses.
-- Native TLS is feature-gated behind `tls`; HTTP/2 transport is not exposed
-  yet.
+- Native TLS and HTTP/2 are feature-gated behind `tls` and `http2`; HTTP/1.1
+  remains the default. Clear-text HTTP/2 is prior-knowledge only, and
+  HTTP/1.1 Upgrade to h2c is not supported.
 - Generated clients cover schema-bearing non-HEAD/OPTIONS routes only; see the
   [client guide](client.md) for the supported schema subset.

@@ -1,0 +1,863 @@
+//! HTTP/2 transport configuration and the h2 server connection loop.
+
+use std::future::poll_fn;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime};
+
+use bytes::Bytes;
+use h2::server::{self, SendResponse};
+use h2::{Reason, RecvStream, SendStream};
+use http::header::{self, CONTENT_LENGTH, HOST};
+use http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Request as HttpRequest, Response as HttpResponse,
+    StatusCode,
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until, timeout, timeout_at};
+
+use crate::config::ServerConfig;
+use crate::date::format_http_date;
+use crate::headers::{HeaderSpan, Span};
+use crate::request::{Request, RequestHead, Scheme, TargetKind, Version};
+use crate::response::{Response, ResponseBody, error_response};
+use crate::service::Service;
+
+const DEFAULT_MAX_CONCURRENT_STREAMS: u32 = 32;
+const DEFAULT_MAX_IN_FLIGHT_REQUESTS: usize = 256;
+const MAX_CAPACITY_RESERVE: usize = 64 * 1024;
+const CONNECTION_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+const PROTOCOL_ERROR_GOAWAY: [u8; 17] = [
+    0, 0, 8, // length: 8
+    7, // GOAWAY
+    0, // flags
+    0, 0, 0, 0, // stream identifier
+    0, 0, 0, 0, // last stream identifier
+    0, 0, 0, 1, // PROTOCOL_ERROR
+];
+
+/// HTTP/2 transport limits.
+///
+/// Both limits are request-count limits. The per-connection stream limit is
+/// advertised to clients as `SETTINGS_MAX_CONCURRENT_STREAMS`; the in-flight
+/// limit is shared by every HTTP/2 connection owned by the same listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Http2Config {
+    pub(crate) max_concurrent_streams: u32,
+    pub(crate) max_in_flight_requests: usize,
+}
+
+impl Http2Config {
+    /// Create a configuration with the safety defaults of 32 concurrent
+    /// streams per connection and 256 in-flight requests per listener.
+    pub fn new() -> Self {
+        Self {
+            max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+            max_in_flight_requests: DEFAULT_MAX_IN_FLIGHT_REQUESTS,
+        }
+    }
+
+    /// Set the per-connection concurrent stream limit.
+    ///
+    /// The limit must be greater than zero. It is validated when set so an
+    /// invalid configuration cannot reach a listener.
+    pub fn max_concurrent_streams(mut self, max: u32) -> io::Result<Self> {
+        if max == 0 {
+            return Err(invalid_config(
+                "HTTP/2 max concurrent streams must be greater than zero",
+            ));
+        }
+        self.max_concurrent_streams = max;
+        Ok(self)
+    }
+
+    /// Set the in-flight request limit shared by all HTTP/2 connections on the
+    /// listener.
+    ///
+    /// The limit must be greater than zero and no greater than Tokio's
+    /// semaphore capacity.
+    pub fn max_in_flight_requests(mut self, max: usize) -> io::Result<Self> {
+        if max == 0 || max > Semaphore::MAX_PERMITS {
+            return Err(invalid_config(
+                "HTTP/2 max in-flight requests must be between 1 and Semaphore::MAX_PERMITS",
+            ));
+        }
+        self.max_in_flight_requests = max;
+        Ok(self)
+    }
+}
+
+impl Default for Http2Config {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn invalid_config(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+/// Serve one HTTP/2 connection after the TLS handshake (or directly for h2c).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_http2_connection<S, V>(
+    mut stream: S,
+    service: Arc<V>,
+    config: Arc<ServerConfig>,
+    http2: Http2Config,
+    in_flight: Arc<Semaphore>,
+    mut shutdown: watch::Receiver<bool>,
+    peer_addr: Option<SocketAddr>,
+    scheme: Scheme,
+    handshake_deadline: Instant,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    V: Service + Send + Sync + 'static,
+{
+    let header_list_size = u32::try_from(config.limits.max_header_bytes).unwrap_or(u32::MAX);
+    let mut builder = server::Builder::new();
+    builder
+        .max_concurrent_streams(http2.max_concurrent_streams)
+        .max_header_list_size(header_list_size);
+
+    let mut preface = [0u8; 24];
+    let preface_read = tokio::select! {
+        biased;
+        _ = wait_for_shutdown(&mut shutdown) => return Ok(()),
+        result = timeout_at(handshake_deadline, stream.read_exact(&mut preface)) => result,
+    };
+    match preface_read {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "HTTP/2 connection preface timed out",
+            ));
+        }
+    }
+    if &preface != CONNECTION_PREFACE {
+        send_protocol_error_goaway(&mut stream).await;
+        return Ok(());
+    }
+    let stream = PrefixedStream::new(preface.to_vec(), stream);
+
+    let mut handshake_shutdown = shutdown.clone();
+    let handshake = tokio::select! {
+        biased;
+        _ = wait_for_shutdown(&mut handshake_shutdown) => return Ok(()),
+        result = timeout_at(handshake_deadline, builder.handshake(stream)) => result,
+    };
+    let mut connection = match handshake {
+        Ok(Ok(connection)) => connection,
+        Ok(Err(error)) => return Err(io::Error::other(error)),
+        Err(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "HTTP/2 connection preface timed out",
+            ));
+        }
+    };
+
+    let mut tasks: JoinSet<()> = JoinSet::new();
+    let mut server_shutting_down = false;
+    let mut idle_closing = false;
+    let mut idle_close_deadline: Option<Instant> = None;
+    let mut idle_deadline = Some(Instant::now() + config.timeouts.keep_alive_idle);
+
+    loop {
+        if !server_shutting_down && !idle_closing {
+            if !tasks.is_empty() {
+                idle_deadline = None;
+            } else if idle_deadline.is_none() {
+                idle_deadline = Some(Instant::now() + config.timeouts.keep_alive_idle);
+            }
+        } else {
+            idle_deadline = None;
+        }
+
+        let idle_wait = async {
+            match idle_deadline {
+                Some(deadline) => sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        };
+        let idle_close_wait = async {
+            match idle_close_deadline {
+                Some(deadline) => sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        };
+
+        tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown), if !server_shutting_down => {
+                server_shutting_down = true;
+                connection.graceful_shutdown();
+            }
+            maybe = connection.accept() => {
+                match maybe {
+                    Some(Ok((request, respond))) => {
+                        if idle_closing {
+                            let mut respond = respond;
+                            respond.send_reset(Reason::REFUSED_STREAM);
+                            continue;
+                        }
+                        match in_flight.clone().try_acquire_owned() {
+                            Ok(permit) => {
+                                let service = Arc::clone(&service);
+                                let config = Arc::clone(&config);
+                                tasks.spawn(async move {
+                                    let _permit = permit;
+                                    handle_h2_stream(
+                                        request,
+                                        respond,
+                                        service,
+                                        config,
+                                        scheme,
+                                        peer_addr,
+                                    ).await;
+                                });
+                                idle_deadline = None;
+                            }
+                            Err(_) => {
+                                let mut respond = respond;
+                                respond.send_reset(Reason::REFUSED_STREAM);
+                            }
+                        }
+                    }
+                    Some(Err(_)) | None => break,
+                }
+            }
+            joined = tasks.join_next(), if !tasks.is_empty() => {
+                // A stream task's panic or cancellation is stream-local. The
+                // h2 connection remains available for other streams, and the
+                // dropped response handle lets h2 reset only that stream.
+                let _ = joined;
+            }
+            _ = idle_close_wait, if idle_close_deadline.is_some() => {
+                break;
+            }
+            _ = idle_wait, if idle_deadline.is_some()
+                && !server_shutting_down
+                && !idle_closing =>
+            {
+                // No stream is active. Send GOAWAY and give the flush a
+                // bounded window before dropping the connection.
+                connection.abrupt_shutdown(Reason::NO_ERROR);
+                idle_closing = true;
+                idle_close_deadline = Some(Instant::now() + config.timeouts.write);
+            }
+        }
+    }
+
+    while let Some(joined) = tasks.join_next().await {
+        let _ = joined;
+    }
+    Ok(())
+}
+
+async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        if shutdown.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+struct PrefixedStream<S> {
+    prefix: Vec<u8>,
+    offset: usize,
+    inner: S,
+}
+
+impl<S> PrefixedStream<S> {
+    fn new(prefix: Vec<u8>, inner: S) -> Self {
+        Self {
+            prefix,
+            offset: 0,
+            inner,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for PrefixedStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let remaining = &this.prefix[this.offset..];
+        if !remaining.is_empty() {
+            let length = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..length]);
+            this.offset += length;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+}
+
+async fn send_protocol_error_goaway<S>(stream: &mut S)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let _ = stream.write_all(&PROTOCOL_ERROR_GOAWAY).await;
+    let _ = stream.flush().await;
+    let _ = stream.shutdown().await;
+    // The invalid preface can be longer than the 24 bytes we inspected.
+    // Drain briefly so closing the socket does not turn into a TCP reset
+    // that hides the GOAWAY frame from the peer.
+    let _ = timeout(Duration::from_millis(100), async {
+        let mut buffer = [0u8; 256];
+        loop {
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
+}
+
+async fn handle_h2_stream<V>(
+    request: HttpRequest<RecvStream>,
+    mut respond: SendResponse<Bytes>,
+    service: Arc<V>,
+    config: Arc<ServerConfig>,
+    listener_scheme: Scheme,
+    peer_addr: Option<SocketAddr>,
+) where
+    V: Service + Send + Sync + 'static,
+{
+    let write_timeout = config.timeouts.write;
+    let body_deadline = Instant::now() + config.timeouts.body_read;
+    let (parts, mut recv) = request.into_parts();
+    let method = parts.method;
+    let uri = parts.uri;
+    let headers = parts.headers;
+    let is_head = method == Method::HEAD;
+    let has_body = !recv.is_end_stream();
+
+    if method == Method::CONNECT {
+        reject_h2_stream(respond, StatusCode::NOT_IMPLEMENTED, is_head, write_timeout).await;
+        return;
+    }
+
+    if headers.iter().count() > config.limits.max_header_count {
+        reject_h2_stream(
+            respond,
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            is_head,
+            write_timeout,
+        )
+        .await;
+        return;
+    }
+
+    let Some(authority) = uri.authority() else {
+        reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+        return;
+    };
+    if authority.as_str().is_empty() {
+        reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+        return;
+    }
+
+    let request_scheme = match uri.scheme_str() {
+        Some(value) if value.eq_ignore_ascii_case("https") => Scheme::Https,
+        Some(value) if value.eq_ignore_ascii_case("http") => Scheme::Http,
+        _ => {
+            reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+            return;
+        }
+    };
+    if request_scheme != listener_scheme {
+        reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+        return;
+    }
+
+    let authority = authority.as_str().as_bytes().to_vec();
+    let mut hosts = headers.get_all(HOST).iter();
+    if let Some(host) = hosts.next() {
+        let conflicts = hosts.next().is_some()
+            || !trim_ows(host.as_bytes()).eq_ignore_ascii_case(authority.as_slice());
+        if conflicts {
+            reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+            return;
+        }
+    }
+
+    let Some(target) = uri
+        .path_and_query()
+        .map(|path| path.as_str().as_bytes().to_vec())
+    else {
+        reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+        return;
+    };
+    let target_kind = if target == b"*" {
+        if method != Method::OPTIONS {
+            reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+            return;
+        }
+        TargetKind::Asterisk
+    } else if target.starts_with(b"/") {
+        TargetKind::Origin
+    } else {
+        reject_h2_stream(respond, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+        return;
+    };
+
+    let oversized_declared_body = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .is_some_and(|length| length > config.limits.max_body_bytes);
+    if oversized_declared_body {
+        reject_h2_stream(
+            respond,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            is_head,
+            write_timeout,
+        )
+        .await;
+        return;
+    }
+
+    match expect_state(&headers) {
+        ExpectState::Unsupported => {
+            reject_h2_stream(
+                respond,
+                StatusCode::EXPECTATION_FAILED,
+                is_head,
+                write_timeout,
+            )
+            .await;
+            return;
+        }
+        ExpectState::Continue if has_body => {
+            let mut informational = HttpResponse::new(());
+            *informational.status_mut() = StatusCode::CONTINUE;
+            if respond.send_informational(informational).is_err() {
+                respond.send_reset(Reason::CANCEL);
+                return;
+            }
+        }
+        ExpectState::None | ExpectState::Continue => {}
+    }
+
+    let body = match read_h2_body(&mut recv, body_deadline, config.limits.max_body_bytes).await {
+        BodyRead::Complete(body) => body,
+        BodyRead::TooLarge => {
+            reject_h2_stream(
+                respond,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                is_head,
+                write_timeout,
+            )
+            .await;
+            return;
+        }
+        BodyRead::TimedOut => {
+            reject_h2_stream(respond, StatusCode::REQUEST_TIMEOUT, is_head, write_timeout).await;
+            return;
+        }
+        BodyRead::Error => return,
+    };
+
+    let mut header_buffer = Vec::new();
+    let mut header_spans = Vec::new();
+    for (name, value) in headers.iter() {
+        let value = trim_ows(value.as_bytes());
+        let start = header_buffer.len();
+        header_buffer.extend_from_slice(name.as_str().as_bytes());
+        header_buffer.extend_from_slice(b": ");
+        let value_start = header_buffer.len();
+        header_buffer.extend_from_slice(value);
+        header_buffer.extend_from_slice(b"\r\n");
+        header_spans.push(HeaderSpan {
+            name: Span::new(start, value_start - 2),
+            value: Span::new(value_start, value_start + value.len()),
+        });
+    }
+
+    let (path_end, query) = match target.iter().position(|&byte| byte == b'?') {
+        Some(index) => (&target[..index], Some(&target[index + 1..])),
+        None => (target.as_slice(), None),
+    };
+    let path = if target_kind == TargetKind::Asterisk {
+        target.as_slice()
+    } else {
+        path_end
+    };
+
+    let request = {
+        let head = RequestHead::new(
+            &method,
+            Version::Http2,
+            listener_scheme,
+            target_kind,
+            &header_buffer,
+            &header_spans,
+            &target,
+            path,
+            query,
+            Some(authority.as_slice()),
+        );
+        Request::new(head, &body, peer_addr)
+    };
+    let response = service.call(request).await;
+    let _ = send_h2_response(response, respond, is_head, write_timeout).await;
+}
+
+enum ExpectState {
+    None,
+    Continue,
+    Unsupported,
+}
+
+fn expect_state(headers: &HeaderMap) -> ExpectState {
+    let mut continue_seen = false;
+    for value in headers.get_all(header::EXPECT).iter() {
+        for item in value.as_bytes().split(|&byte| byte == b',') {
+            let item = trim_ows(item);
+            if item.is_empty() {
+                continue;
+            }
+            if !item.eq_ignore_ascii_case(b"100-continue") {
+                return ExpectState::Unsupported;
+            }
+            continue_seen = true;
+        }
+    }
+    if continue_seen {
+        ExpectState::Continue
+    } else {
+        ExpectState::None
+    }
+}
+
+enum BodyRead {
+    Complete(Vec<u8>),
+    TooLarge,
+    TimedOut,
+    Error,
+}
+
+async fn read_h2_body(recv: &mut RecvStream, deadline: Instant, max_body_bytes: u64) -> BodyRead {
+    let mut body = Vec::new();
+    loop {
+        match timeout_at(deadline, recv.data()).await {
+            Err(_) => return BodyRead::TimedOut,
+            Ok(None) => break,
+            Ok(Some(Err(_))) => return BodyRead::Error,
+            Ok(Some(Ok(data))) => {
+                let next_len = (body.len() as u64).saturating_add(data.len() as u64);
+                if next_len > max_body_bytes {
+                    return BodyRead::TooLarge;
+                }
+                let len = data.len();
+                body.extend_from_slice(&data);
+                let _ = recv.flow_control().release_capacity(len);
+            }
+        }
+    }
+
+    match timeout_at(deadline, recv.trailers()).await {
+        Err(_) => BodyRead::TimedOut,
+        Ok(Err(_)) => BodyRead::Error,
+        Ok(Ok(_)) => BodyRead::Complete(body),
+    }
+}
+
+async fn reject_h2_stream(
+    respond: SendResponse<Bytes>,
+    status: StatusCode,
+    is_head: bool,
+    write_timeout: Duration,
+) {
+    let _ = send_h2_response(error_response(status), respond, is_head, write_timeout).await;
+}
+
+enum SendBody {
+    None,
+    Full(Bytes),
+    Stream(crate::response::ResponseStream),
+}
+
+#[derive(Debug)]
+enum H2SendError {
+    H2,
+    Timeout,
+    Body,
+    InvalidHeader,
+}
+
+impl H2SendError {
+    fn reset_reason(&self) -> Reason {
+        match self {
+            Self::Timeout => Reason::CANCEL,
+            Self::Body | Self::InvalidHeader => Reason::INTERNAL_ERROR,
+            Self::H2 => Reason::CANCEL,
+        }
+    }
+}
+
+async fn send_h2_response(
+    response: Response,
+    mut respond: SendResponse<Bytes>,
+    is_head: bool,
+    write_timeout: Duration,
+) -> Result<(), H2SendError> {
+    let response = if response.status().is_informational() {
+        error_response(StatusCode::INTERNAL_SERVER_ERROR)
+    } else {
+        response
+    };
+    let status = response.status();
+    let response_headers = response.headers().clone();
+    let body = response.into_body();
+
+    let no_content = status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED;
+    let reset_content = status == StatusCode::RESET_CONTENT;
+    let (content_length, send_body) = if no_content {
+        (None, SendBody::None)
+    } else if reset_content {
+        (Some(0), SendBody::None)
+    } else if is_head {
+        match body {
+            ResponseBody::Empty => (Some(0), SendBody::None),
+            ResponseBody::Full(body) => (Some(body.len() as u64), SendBody::None),
+            ResponseBody::Stream(_) => (None, SendBody::None),
+        }
+    } else {
+        match body {
+            ResponseBody::Empty => (Some(0), SendBody::None),
+            ResponseBody::Full(body) => (Some(body.len() as u64), SendBody::Full(body)),
+            ResponseBody::Stream(stream) => (None, SendBody::Stream(stream)),
+        }
+    };
+
+    let mut http_response = HttpResponse::new(());
+    *http_response.status_mut() = status;
+    for (name, value) in response_headers.iter() {
+        if is_h2_managed_response_header(name) {
+            continue;
+        }
+        http_response
+            .headers_mut()
+            .append(name.clone(), value.clone());
+    }
+    if let Some(length) = content_length {
+        let value =
+            HeaderValue::from_str(&length.to_string()).map_err(|_| H2SendError::InvalidHeader)?;
+        http_response.headers_mut().insert(CONTENT_LENGTH, value);
+    }
+    let date = format_http_date(SystemTime::now());
+    let date = HeaderValue::from_bytes(&date).map_err(|_| H2SendError::InvalidHeader)?;
+    http_response.headers_mut().insert(header::DATE, date);
+
+    let needs_body = !matches!(send_body, SendBody::None);
+    let mut send = match respond.send_response(http_response, !needs_body) {
+        Ok(send) => send,
+        Err(_) => {
+            respond.send_reset(Reason::INTERNAL_ERROR);
+            return Err(H2SendError::H2);
+        }
+    };
+
+    match send_body {
+        SendBody::None => {}
+        SendBody::Full(body) => {
+            if let Err(error) = send_body_bytes(&mut send, body, true, write_timeout).await {
+                send.send_reset(error.reset_reason());
+                return Err(error);
+            }
+        }
+        SendBody::Stream(mut stream) => {
+            loop {
+                match poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+                    Some(Ok(chunk)) => {
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        if let Err(error) =
+                            send_body_bytes(&mut send, chunk, false, write_timeout).await
+                        {
+                            send.send_reset(error.reset_reason());
+                            return Err(error);
+                        }
+                    }
+                    Some(Err(_)) => {
+                        send.send_reset(Reason::INTERNAL_ERROR);
+                        return Err(H2SendError::Body);
+                    }
+                    None => break,
+                }
+            }
+            if send.send_data(Bytes::new(), true).is_err() {
+                send.send_reset(Reason::CANCEL);
+                return Err(H2SendError::H2);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+impl From<h2::Error> for H2SendError {
+    fn from(_: h2::Error) -> Self {
+        Self::H2
+    }
+}
+
+fn is_h2_managed_response_header(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "transfer-encoding"
+            | "upgrade"
+            | "te"
+            | "trailer"
+            | "date"
+            | "content-length"
+            | "http2-settings"
+    )
+}
+
+async fn send_body_bytes(
+    send: &mut SendStream<Bytes>,
+    mut data: Bytes,
+    end_of_stream: bool,
+    write_timeout: Duration,
+) -> Result<(), H2SendError> {
+    if data.is_empty() {
+        if end_of_stream {
+            send.send_data(Bytes::new(), true)?;
+        }
+        return Ok(());
+    }
+
+    let deadline = Instant::now() + write_timeout;
+    while !data.is_empty() {
+        if send.capacity() == 0 {
+            send.reserve_capacity(data.len().min(MAX_CAPACITY_RESERVE));
+            wait_for_capacity(send, deadline).await?;
+        }
+        let capacity = send.capacity();
+        if capacity == 0 {
+            wait_for_capacity(send, deadline).await?;
+            continue;
+        }
+        let take = capacity.min(data.len());
+        let piece = data.split_to(take);
+        let last = data.is_empty();
+        send.send_data(piece, end_of_stream && last)?;
+        if !last {
+            send.reserve_capacity(data.len().min(MAX_CAPACITY_RESERVE));
+        }
+    }
+    Ok(())
+}
+
+async fn wait_for_capacity(
+    send: &mut SendStream<Bytes>,
+    deadline: Instant,
+) -> Result<(), H2SendError> {
+    let capacity = poll_fn(|cx| match send.poll_capacity(cx) {
+        Poll::Ready(Some(Ok(capacity))) => Poll::Ready(Ok(capacity)),
+        Poll::Ready(Some(Err(_))) => Poll::Ready(Err(H2SendError::H2)),
+        Poll::Ready(None) => Poll::Ready(Err(H2SendError::H2)),
+        Poll::Pending => Poll::Pending,
+    });
+    match timeout_at(deadline, capacity).await {
+        Ok(result) => result.map(|_| ()),
+        Err(_) => Err(H2SendError::Timeout),
+    }
+}
+
+fn trim_ows(value: &[u8]) -> &[u8] {
+    let mut start = 0;
+    while matches!(value.get(start), Some(b' ' | b'\t')) {
+        start += 1;
+    }
+    let mut end = value.len();
+    while end > start && matches!(value.get(end - 1), Some(b' ' | b'\t')) {
+        end -= 1;
+    }
+    &value[start..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn h2_lim_001_config_defaults_and_validation() {
+        let defaults = Http2Config::new();
+        assert_eq!(defaults.max_concurrent_streams, 32);
+        assert_eq!(defaults.max_in_flight_requests, 256);
+
+        let configured = Http2Config::new()
+            .max_concurrent_streams(64)
+            .expect("positive stream limit")
+            .max_in_flight_requests(512)
+            .expect("positive in-flight limit");
+        assert_eq!(configured.max_concurrent_streams, 64);
+        assert_eq!(configured.max_in_flight_requests, 512);
+
+        assert!(Http2Config::new().max_concurrent_streams(0).is_err());
+        assert!(Http2Config::new().max_in_flight_requests(0).is_err());
+        assert!(
+            Http2Config::new()
+                .max_in_flight_requests(Semaphore::MAX_PERMITS)
+                .is_ok()
+        );
+        assert!(
+            Http2Config::new()
+                .max_in_flight_requests(Semaphore::MAX_PERMITS + 1)
+                .is_err()
+        );
+    }
+}

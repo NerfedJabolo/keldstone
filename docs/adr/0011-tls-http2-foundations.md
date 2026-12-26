@@ -155,7 +155,8 @@ The spike deliberately does not implement the public transport API, HTTP/2
 request bodies, streaming response mapping, per-stream deadlines, global
 stream limits, h2c, or connection shutdown. Those are M6.1/M6.2 work.
 
-Run the spike with:
+The spike module was removed in M6.2 after the production HTTP/2 loop and its
+tests landed. Run the equivalent production coverage with:
 
 ```sh
 cargo test -p rustify-http --features tls,http2

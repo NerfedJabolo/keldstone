@@ -817,8 +817,10 @@ dependencies = [
 name = "rustify"
 version = "1.0.0"
 dependencies = [
+ "bytes",
  "flate2",
  "futures-util",
+ "h2",
  "http",
  "rcgen",
  "rustify-core",
