@@ -566,6 +566,13 @@ let app = App::new(())
   to collect spans/events. A `tracing-opentelemetry` layer can bridge the
   spans to OpenTelemetry; no SDK or exporter is bundled. The default is
   disabled.
+- **Content negotiation:** enable `with_content_negotiation()` to insert an
+  `Accepted` extension containing the parsed `Accept` and `Content-Type`
+  headers. `Accepted::best_of(&[MediaType])` evaluates q-values, wildcards, and
+  specificity and returns the preferred available type; `vary_accept` adds
+  `Vary: Accept`, and `not_acceptable()` builds a 406 Problem Details response.
+  This feature is opt-in and route-level produces/consumes declarations remain
+  application-owned.
 
 With all built-ins disabled, the default typed path remains allocation-free
 apart from the erased handler future. Enabling a built-in opts into the

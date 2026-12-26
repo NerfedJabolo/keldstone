@@ -22,6 +22,9 @@
 - Optional `private-cookies` feature using `cookie`'s authenticated encryption:
   separate encryption keys, `CookieJar::add_private`/`get_private`, and
   previous-key rotation that reissues verified cookies under the current key.
+- Optional `negotiation` feature with `Accept`/`MediaType`/`Accepted`,
+  q-value and wildcard preference selection, `App::with_content_negotiation`,
+  `Vary: Accept` helpers, and a 406 Problem Details helper.
 
 # Changelog
 

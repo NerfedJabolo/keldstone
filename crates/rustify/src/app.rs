@@ -467,6 +467,8 @@ pub struct App<S> {
     #[cfg(feature = "metrics")]
     metrics: Option<Metrics>,
     error_hook: Option<ErrorHook>,
+    #[cfg(feature = "negotiation")]
+    negotiation: bool,
     #[cfg(feature = "form")]
     typed_multipart_limits: MultipartLimits,
     fallback: Option<Arc<dyn FallbackEndpoint<S>>>,
@@ -495,6 +497,8 @@ impl<S> App<S> {
             #[cfg(feature = "metrics")]
             metrics: None,
             error_hook: None,
+            #[cfg(feature = "negotiation")]
+            negotiation: false,
             #[cfg(feature = "form")]
             typed_multipart_limits: MultipartLimits::default(),
             fallback: None,
@@ -584,6 +588,16 @@ impl<S> App<S> {
         F: Fn(&ErrorContext) + Send + Sync + 'static,
     {
         self.error_hook = Some(Arc::new(hook));
+        self
+    }
+
+    /// Insert a request-scoped [`Accepted`] content-negotiation extension.
+    ///
+    /// The extension exposes the parsed `Accept` and `Content-Type` headers.
+    /// It is opt-in so the default request path performs no negotiation work.
+    #[cfg(feature = "negotiation")]
+    pub fn with_content_negotiation(mut self) -> Self {
+        self.negotiation = true;
         self
     }
 
@@ -984,6 +998,10 @@ impl<S> App<S> {
         }
         if let Some(encoding) = decoded_encoding {
             extensions.insert(DecodedContentEncoding(encoding));
+        }
+        #[cfg(feature = "negotiation")]
+        if self.negotiation {
+            extensions.insert(crate::negotiation::Accepted::from_request(&request));
         }
 
         let request_snapshot = request;

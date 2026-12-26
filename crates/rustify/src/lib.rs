@@ -91,6 +91,8 @@ pub mod metrics;
 pub mod middleware;
 #[cfg(feature = "multipart")]
 pub mod multipart;
+#[cfg(feature = "negotiation")]
+pub mod negotiation;
 #[cfg(feature = "openapi")]
 pub mod openapi;
 #[cfg(feature = "rate-limit")]
@@ -172,6 +174,8 @@ pub use middleware::{
 pub use multipart::{
     MultipartError, MultipartField, MultipartForm, MultipartLimits, Upload, UploadData,
 };
+#[cfg(feature = "negotiation")]
+pub use negotiation::{Accept, Accepted, MediaType, MediaTypeError, not_acceptable};
 #[cfg(feature = "openapi")]
 pub use openapi::{
     OpenApi, OpenApiApiKeyLocation, OpenApiDocs, OpenApiError, OpenApiInfo,

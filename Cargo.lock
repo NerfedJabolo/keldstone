@@ -2131,6 +2131,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "negotiator"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f3527dd5f9e904b119418f5246d2701ba72ec5f8381223a455fa27a0c2df80d"
+
+[[package]]
 name = "no-std-compat"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3004,8 +3010,10 @@ dependencies = [
  "http",
  "httpdate",
  "ipnet",
+ "mime",
  "mime_guess",
  "multer",
+ "negotiator",
  "opentelemetry",
  "quinn",
  "rcgen",

@@ -136,6 +136,9 @@ follow-up is covered by
   included. The idempotency middleware uses buffered responses and supports
   memory or Redis stores; streaming responses and oversized responses are
   rejected rather than silently replayed.
+- Content negotiation is an opt-in helper extension (`negotiation` feature);
+  route-level `produces`/`consumes` constraints and automatic content-type
+  selection for handlers are not part of the current API.
 - Manifest v1 and v2 remain supported; manifest v3 adds multipart file fields
   and is consumed by `rustify-client` and `rustify-client-gen`. Version 2 adds
   header/cookie fields, constraints, and route summary/description/tags. File

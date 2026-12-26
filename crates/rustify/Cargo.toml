@@ -17,6 +17,7 @@ compression-brotli = ["dep:async-compression", "dep:tokio-util", "tokio/io-util"
 compression-zstd = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/zstd"]
 request-decompression = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/gzip", "async-compression/zlib"]
 form = ["dep:serde_html_form", "dep:form_urlencoded", "multipart"]
+negotiation = ["dep:mime", "dep:negotiator"]
 response-cache = ["dep:sha2"]
 idempotency = ["dep:sha2"]
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
@@ -64,6 +65,7 @@ batteries = [
     "compression-zstd",
     "request-decompression",
     "form",
+    "negotiation",
     "response-cache",
     "idempotency",
     "testing",
@@ -82,7 +84,9 @@ garde = { workspace = true, optional = true }
 http.workspace = true
 httpdate = { workspace = true, optional = true }
 ipnet = { workspace = true, optional = true }
+mime = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
+negotiator = { workspace = true, optional = true }
 multer = { version = "3", optional = true }
 opentelemetry = { version = "0.31", optional = true }
 regex = { workspace = true, optional = true }
