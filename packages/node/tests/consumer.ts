@@ -5,6 +5,7 @@ import {
   HttpError,
   json,
   problem,
+  stream,
   text,
   withHeaders,
   type HttpsOptions,
@@ -51,6 +52,14 @@ server.raw("POST", "/streamed", async (ctx) => {
   }
   return json({ bytes: stream.bytesRead });
 }, { streamRequestBodies: true });
+server.get("/stream", () =>
+  stream(
+    (async function* () {
+      yield "hello";
+    })(),
+    { headers: { "content-type": "text/plain" } },
+  ),
+);
 server.raw("GET", "/raw/{id}", (ctx) => {
   const id: string = ctx.params.id;
   const rawQuery: string | undefined = ctx.rawQuery;

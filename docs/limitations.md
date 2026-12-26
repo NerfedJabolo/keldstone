@@ -218,7 +218,9 @@ define the architecture and release gates. The items below are current
 
 - Request bodies are buffered by default; raw routes can opt into streaming
   request bodies (`bodyStream`). Typed and multipart request bodies remain
-  buffered, and streaming responses are deferred.
+  buffered. Streaming responses are available through `stream()`, while SSE
+  helpers, response trailers, and negotiated response variants are still
+  pending.
 - The HTTP stack is Node's. Rust-engine-specific header limits, timeout phases,
   parser error codes, and HTTP/1.0 edge behavior do not carry over.
 - TLS and HTTP/2 use Node's built-in servers and OpenSSL/HTTP/2 stack.

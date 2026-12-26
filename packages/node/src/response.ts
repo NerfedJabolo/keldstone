@@ -14,6 +14,12 @@ export type HeaderValue = string | number | readonly (string | number)[];
 /** Response headers accepted by the route response helpers. */
 export type ResponseHeaders = Record<string, HeaderValue>;
 
+/** One chunk accepted by the streaming response helper. */
+export type StreamChunk = string | Uint8Array;
+
+/** A streaming response body. */
+export type StreamBody = AsyncIterable<StreamChunk>;
+
 /** Options for a route response helper. */
 export interface ResponseOptions {
   status?: number;
@@ -36,6 +42,7 @@ interface InternalResponse {
   status: number;
   headers: HeaderEntry[];
   body?: Buffer;
+  stream?: StreamBody;
   writeHeaders: Record<string, string | string[]>;
 }
 
@@ -106,6 +113,7 @@ function makeResponse(
   headers: HeaderEntry[],
   body: Buffer | undefined,
   defaults: Readonly<Record<string, string>> = {},
+  stream?: StreamBody,
 ): RouteResponse {
   validateStatus(status);
   for (const [name, value] of Object.entries(defaults)) {
@@ -137,12 +145,15 @@ function makeResponse(
   for (const [name, values] of groups) {
     writeHeaders[name] = values.length === 1 ? values[0] : values;
   }
-  if (status !== 204 && status !== 205 && status !== 304) {
+  if (status !== 204 && status !== 205 && status !== 304 && stream === undefined) {
     writeHeaders["content-length"] = String(body?.length ?? 0);
   }
   const response: InternalResponse = { status, headers, writeHeaders };
   if (body !== undefined) {
     response.body = body;
+  }
+  if (stream !== undefined) {
+    response.stream = stream;
   }
   responses.add(response);
   return response as unknown as RouteResponse;
@@ -183,6 +194,29 @@ export function raw(
     normalizeHeaders(options.headers),
     body,
     { "content-type": "application/octet-stream" },
+  );
+}
+
+/** Return a streaming response. The default status is 200. */
+export function stream(
+  body: StreamBody,
+  options: ResponseOptions = {},
+): RouteResponse {
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    typeof (body as { [Symbol.asyncIterator]?: unknown })[
+      Symbol.asyncIterator
+    ] !== "function"
+  ) {
+    throw new TypeError("stream body must be async iterable");
+  }
+  return makeResponse(
+    options.status ?? 200,
+    normalizeHeaders(options.headers),
+    undefined,
+    {},
+    body,
   );
 }
 
@@ -270,6 +304,7 @@ export interface ResponseParts {
   readonly status: number;
   readonly headers: readonly HeaderEntry[];
   readonly body?: Buffer;
+  readonly stream?: StreamBody;
   readonly writeHeaders: Record<string, string | string[]>;
 }
 
@@ -339,6 +374,8 @@ export function withHeaders(
       ...normalizeHeaders(headers),
     ],
     parts.body,
+    {},
+    parts.stream,
   );
 }
 

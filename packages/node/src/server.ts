@@ -204,9 +204,13 @@ interface AdapterResponse {
     status: number,
     headers: Record<string, string | string[]>,
   ): unknown;
+  write(chunk: Uint8Array | string): boolean;
   end(): unknown;
   end(body: Buffer): unknown;
   once(event: "close", listener: () => void): unknown;
+  once(event: "drain", listener: () => void): unknown;
+  off(event: "close", listener: () => void): unknown;
+  off(event: "drain", listener: () => void): unknown;
   destroy(): unknown;
 }
 
@@ -1765,13 +1769,47 @@ export class Server {
         writeHeaders = filterHttp2ResponseHeaders(writeHeaders);
       }
       response.writeHead(parts.status, writeHeaders);
-      if (noBody || parts.body === undefined) {
+      if (noBody) {
+        cancelStream(parts.stream);
+        response.end();
+      } else if (parts.stream !== undefined) {
+        void this.#streamResponse(response, parts.stream);
+      } else if (parts.body === undefined) {
         response.end();
       } else {
         response.end(parts.body);
       }
     } catch {
       response.destroy();
+    }
+  }
+
+  async #streamResponse(
+    response: AdapterResponse,
+    body: AsyncIterable<string | Uint8Array>,
+  ): Promise<void> {
+    try {
+      for await (const chunk of body) {
+        if (response.destroyed || response.writableEnded) {
+          return;
+        }
+        const buffer =
+          typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk);
+        if (buffer.length === 0) {
+          continue;
+        }
+        if (!response.write(buffer)) {
+          await waitForDrain(response);
+        }
+      }
+      if (!response.destroyed && !response.writableEnded) {
+        response.end();
+      }
+    } catch (error) {
+      this.#reportError(error);
+      if (!response.destroyed) {
+        response.destroy();
+      }
     }
   }
 
@@ -2294,6 +2332,35 @@ class RawRequestContext implements RawContext {
   get signal(): AbortSignal {
     return requestSignal(this.#state, this.#request);
   }
+}
+
+function cancelStream(
+  stream: AsyncIterable<unknown> | undefined,
+): void {
+  if (stream === undefined) {
+    return;
+  }
+  const iterator = stream[Symbol.asyncIterator]();
+  void iterator.return?.();
+  const destroy = (stream as { destroy?: () => void }).destroy;
+  if (typeof destroy === "function") {
+    destroy.call(stream);
+  }
+}
+
+function waitForDrain(response: AdapterResponse): Promise<void> {
+  if (response.destroyed || response.writableEnded) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const finish = () => {
+      response.off("drain", finish);
+      response.off("close", finish);
+      resolve();
+    };
+    response.once("drain", finish);
+    response.once("close", finish);
+  });
 }
 
 async function removeTempDirectory(path: string): Promise<void> {

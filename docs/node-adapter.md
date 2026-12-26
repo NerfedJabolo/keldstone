@@ -442,7 +442,7 @@ A handler may return:
 - a string: UTF-8 `text/plain`;
 - a `Buffer` or `Uint8Array`: `application/octet-stream`;
 - any other JSON-serializable value: `application/json`;
-- a helper result from `json`, `text`, `raw`, `empty`, `redirect`, or
+- a helper result from `json`, `text`, `raw`, `stream`, `empty`, `redirect`, or
   `problem`.
 
 The helpers accept a status and headers where applicable:
@@ -554,8 +554,9 @@ These describe `rustify-node` 0.2.0. The
 [parity roadmap](node-parity-roadmap.md) targets closing them for 1.0.
 
 - Request bodies are buffered by default. Raw routes can opt into streaming
-  request bodies; typed routes and multipart forms remain buffered, and
-  streaming responses are deferred.
+  request bodies; typed routes and multipart forms remain buffered. Streaming
+  responses are available through `stream()`, but SSE helpers, response
+  trailers, and negotiated response variants are still pending.
 - The HTTP stack is Node's. Strict Rust-engine protocol details (custom header
   limits, engine timeout phases, parser error codes, HTTP/1.0 edge behavior)
   do not carry over to this adapter.

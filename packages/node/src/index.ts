@@ -15,8 +15,13 @@ export {
   problem,
   raw,
   redirect,
+  stream,
   text,
   withHeaders,
+} from "./response.js";
+export type {
+  StreamBody,
+  StreamChunk,
 } from "./response.js";
 export { UploadedFile } from "./multipart.js";
 export type {

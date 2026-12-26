@@ -13,6 +13,7 @@ import {
   problem,
   raw,
   redirect,
+  stream,
   withHeaders,
 } from "../dist/index.js";
 
@@ -1468,4 +1469,68 @@ test("raw routes can stream request bodies when opted in", { timeout: 15_000 }, 
     assert.equal(response.status, 413);
     assert.equal((await response.json()).title, "Payload Too Large");
   });
+});
+
+test("streaming responses send chunks and preserve status-handler headers", { timeout: 15_000 }, async () => {
+  const server = createServer();
+  server.status(200, (ctx) =>
+    withHeaders(ctx.response, { "x-stream-handler": "yes" }),
+  );
+  server.get("/stream", () =>
+    stream(
+      (async function* () {
+        yield "hello ";
+        yield Buffer.from("stream");
+        yield new Uint8Array([33]);
+      })(),
+      { headers: { "content-type": "text/plain" } },
+    ),
+  );
+  server.get("/empty-stream", () =>
+    stream(
+      (async function* () {
+        // intentionally empty
+      })(),
+      { headers: { "content-type": "text/plain" } },
+    ),
+  );
+
+  await withServer(server, async (base) => {
+    let response = await fetch(`${base}/stream`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-stream-handler"), "yes");
+    assert.equal(response.headers.get("content-type"), "text/plain");
+    assert.equal(await response.text(), "hello stream!");
+
+    response = await fetch(`${base}/stream`, { method: "HEAD" });
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "");
+
+    response = await fetch(`${base}/empty-stream`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "");
+  });
+});
+
+test("streaming responses work over prior-knowledge h2c", { timeout: 15_000 }, async () => {
+  const server = createServer({ http2: true });
+  server.get("/stream", () =>
+    stream(
+      (async function* () {
+        yield "h2 ";
+        yield "stream";
+      })(),
+      { headers: { "content-type": "text/plain" } },
+    ),
+  );
+  const info = await server.listen({ host: "127.0.0.1", port: 0 });
+  const client = http2.connect(`http://127.0.0.1:${info.port}`);
+  try {
+    const response = await http2Request(client, { path: "/stream" });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.toString("utf8"), "h2 stream");
+  } finally {
+    await closeHttp2Session(client);
+    await server.close();
+  }
 });

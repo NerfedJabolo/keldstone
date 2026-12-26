@@ -238,7 +238,7 @@ row lands in the first commit of that release.
 | Problem Details and validation error shape | Yes | — | Both |
 | 404/405/413/503/504 mapping | Yes | — | Both |
 | HEAD body suppression and 204/205/304 handling | Yes | — | Both |
-| Streaming responses | No | 0.3 | Both |
+| Streaming responses | Yes | 0.3 | Both |
 | SSE | No | 0.3 | Both |
 | Response trailers | No | 0.5 | Both |
 | Content negotiation and `Vary: Accept` | No | 0.3 | Both |
