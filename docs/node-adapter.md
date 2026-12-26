@@ -1502,6 +1502,31 @@ Renewal scheduling, account storage, and port-80 listener management remain
 application responsibilities. Native listeners can supply an
 `installCertificate` callback that calls the addon's `reloadCertificate`.
 
+## CLI and project scaffolding
+
+The package exposes a `rustify-node` CLI:
+
+```sh
+rustify-node new my-api
+rustify-node new my-site --template web
+rustify-node new my-app --template full
+rustify-node routes contract-manifest.json
+rustify-node openapi openapi.json --out openapi.pretty.json
+rustify-node client contract-manifest.json src/client.ts
+rustify-node dev
+```
+
+`new` refuses to overwrite an existing directory and writes a runnable
+TypeScript project with `package.json`, `tsconfig.json`, `src/app.ts`,
+`src/server.ts`, a manifest/OpenAPI exporter, README, Dockerfile, and ignore
+files. The `api` template provides health and typed JSON routes; `web` adds a
+`public/` static mount; `full` adds sessions, an HTML page, and a SQL/Redis
+session-store placeholder. `routes` reads contract manifests or OpenAPI 3.1 and
+prints method/path/operation/summary rows. `openapi` validates OpenAPI 3.1 and
+writes deterministic pretty JSON (stdout or `--out`). `client` delegates to
+`RUSTIFY_CLIENT_GEN`, local `node_modules/.bin/rustify-client-gen`, or the
+generator on `PATH`. `dev` forwards to the project's `npm run dev` script.
+
 ## Native-engine transport spike
 
 The 0.5 native-engine spike lives in two pieces:

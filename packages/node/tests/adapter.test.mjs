@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8553,4 +8554,119 @@ test("Casbin guards authorize matched route templates and fail closed", { timeou
     () => new CasbinAuthorizer({}),
     /must expose enforce/,
   );
+});
+
+test("Node CLI scaffolds projects and inspects manifests and OpenAPI", { timeout: 20_000 }, async () => {
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const workspace = mkdtempSync(path.join(tmpdir(), "rustify-node-cli-"));
+  try {
+    const run = (args, options = {}) =>
+      spawnSync(process.execPath, [cli, ...args], {
+        cwd: options.cwd ?? workspace,
+        encoding: "utf8",
+      });
+    let result = run(["new", "api-app", "--template", "api"]);
+    assert.equal(result.status, 0, result.stderr);
+    for (const file of [
+      "package.json",
+      "tsconfig.json",
+      "src/app.ts",
+      "src/server.ts",
+      "src/export.ts",
+      "README.md",
+      "Dockerfile",
+      ".gitignore",
+    ]) {
+      assert.equal(existsSync(path.join(workspace, "api-app", file)), true, file);
+    }
+    assert.match(
+      readFileSync(path.join(workspace, "api-app", "package.json"), "utf8"),
+      /"rustify-node"/,
+    );
+    assert.equal(
+      readFileSync(path.join(workspace, "api-app", "src", "app.ts"), "utf8").includes('"/users/{id}"'),
+      true,
+    );
+    result = run(["new", "api-app"]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /already exists/);
+    result = run(["new", "web-app", "--template", "web"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      existsSync(path.join(workspace, "web-app", "public", "index.html")),
+      true,
+    );
+    assert.match(
+      readFileSync(path.join(workspace, "web-app", "src", "app.ts"), "utf8"),
+      /serveStatic/,
+    );
+    result = run(["new", "full-app", "--template", "full"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      existsSync(path.join(workspace, "full-app", "src", "session_store.ts")),
+      true,
+    );
+    assert.match(
+      readFileSync(path.join(workspace, "full-app", "src", "app.ts"), "utf8"),
+      /sessions:/,
+    );
+
+    const manifest = path.join(workspace, "manifest.json");
+    writeFileSync(
+      manifest,
+      JSON.stringify({
+        version: 1,
+        routes: [
+          {
+            method: "GET",
+            path: "/users/{id}",
+            operationId: "getUser",
+            input: { path: [], query: [], body: null },
+            response: { status: 200, body: null },
+          },
+        ],
+      }),
+    );
+    result = run(["routes", "manifest.json"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /GET\s+\/users\/\{id\}\s+getUser/);
+
+    const openapi = path.join(workspace, "openapi.json");
+    writeFileSync(
+      openapi,
+      JSON.stringify({
+        openapi: "3.1.0",
+        info: { title: "Test", version: "1.0.0" },
+        paths: {
+          "/health": {
+            get: { operationId: "getHealth", summary: "Health check" },
+          },
+        },
+      }),
+    );
+    result = run(["openapi", "openapi.json"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).openapi, "3.1.0");
+    writeFileSync(openapi, JSON.stringify({ openapi: "3.0.0", paths: {} }));
+    result = run(["openapi", "openapi.json"]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /OpenAPI 3.1/);
+
+    const generatorDir = path.join(workspace, "node_modules", ".bin");
+    mkdirSync(generatorDir, { recursive: true });
+    const generator = path.join(generatorDir, "rustify-client-gen");
+    writeFileSync(
+      generator,
+      "#!/bin/sh\nprintf '%s' \"$1\" > generated.txt\n",
+    );
+    chmodSync(generator, 0o755);
+    result = run(["client", "manifest.json", "client.ts"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(path.join(workspace, "generated.txt"), "utf8"),
+      "manifest.json",
+    );
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
 });

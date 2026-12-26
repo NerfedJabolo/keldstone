@@ -53,7 +53,9 @@ decompression (including decoded-before-middleware buffered, fallback, and raw
 streaming routes) are available through the `compression` and
 `requestDecompression` server options. `AcmeProvisioner` and
 `ACME_HTTP01_ROUTE` add HTTP-01 certificate provisioning with account reuse and
-TLS install callbacks. App-wide `cors` and
+TLS install callbacks. The `rustify-node` CLI scaffolds `api`, `web`, and
+`full` projects, prints route tables, validates OpenAPI 3.1, and delegates
+client generation. App-wide `cors` and
 `securityHeaders` options handle preflights, origin policies, and secure response
 headers. `trustedProxies` honors `Forwarded` and `X-Forwarded-*` only from trusted
 peers and exposes `ctx.clientIp`, `ctx.peerIp`, and `ctx.scheme`. `serveStatic`
