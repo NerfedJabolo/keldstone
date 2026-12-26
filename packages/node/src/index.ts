@@ -109,8 +109,10 @@ export type {
 } from "./openapi.js";
 export type {
   NativeTransportDispatcher,
+  NativeTransportDispatcherOptions,
   NativeTransportRequest,
   NativeTransportResponse,
+  NativeTransportStreaming,
 } from "./native_transport.js";
 export {
   autoOperationId,

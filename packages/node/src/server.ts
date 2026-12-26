@@ -136,6 +136,7 @@ import type { RequestTraceEvent, RequestTracer } from "./tracing.js";
 import { TestClient } from "./testing.js";
 import type {
   NativeTransportDispatcher,
+  NativeTransportDispatcherOptions,
   NativeTransportRequest,
   NativeTransportResponse,
 } from "./native_transport.js";
@@ -606,7 +607,7 @@ export class Server {
    * dispatcher. The native transport calls this before binding its listener.
    */
   createNativeDispatcher(
-    options: { scheme?: RequestScheme } = {},
+    options: NativeTransportDispatcherOptions = {},
   ): NativeTransportDispatcher {
     if (typeof options !== "object" || options === null) {
       throw new TypeError("native dispatcher options must be an object");
@@ -617,6 +618,18 @@ export class Server {
       options.scheme !== "https"
     ) {
       throw new TypeError("native dispatcher scheme must be http or https");
+    }
+    if (options.streaming !== undefined) {
+      if (
+        typeof options.streaming !== "object" ||
+        options.streaming === null ||
+        typeof options.streaming.writeChunk !== "function" ||
+        typeof options.streaming.endStream !== "function"
+      ) {
+        throw new TypeError(
+          "native streaming hooks must implement writeChunk() and endStream()",
+        );
+      }
     }
     if (this.#listening) {
       throw new Error("the server has already been started");
@@ -641,7 +654,13 @@ export class Server {
         body,
         request.peer,
       );
-      const syntheticResponse = new SyntheticResponse();
+      const syntheticResponse = new SyntheticResponse(
+        options.streaming !== undefined &&
+          request.id !== undefined &&
+          request.id > 0
+          ? { id: request.id, hooks: options.streaming }
+          : undefined,
+      );
       try {
         this.#handleRequest(
           syntheticRequest as unknown as AdapterRequest,
@@ -661,6 +680,7 @@ export class Server {
         status: number;
         headers: Record<string, string | string[]>;
         body: Buffer;
+        streaming?: boolean;
       }): NativeTransportResponse => {
         const headers: string[] = [];
         for (const [name, value] of Object.entries(result.headers)) {
@@ -669,7 +689,9 @@ export class Server {
             headers.push(name, String(entry));
           }
         }
-        return { status: result.status, headers, body: result.body };
+        return result.streaming === true
+          ? { status: result.status, headers, streaming: true }
+          : { status: result.status, headers, body: result.body };
       };
       const settled = syntheticResponse.snapshot();
       if (settled !== undefined) {
@@ -3294,6 +3316,10 @@ class SyntheticRequest extends EventEmitter {
 class SyntheticResponse extends EventEmitter {
   writableEnded = false;
   destroyed = false;
+  readonly #streaming:
+    | { id: number; hooks: NonNullable<NativeTransportDispatcherOptions["streaming"]> }
+    | undefined;
+  #streamingStarted = false;
   #status = 500;
   #headers: Record<string, string | string[]> = {};
   readonly #chunks: Buffer[] = [];
@@ -3302,12 +3328,14 @@ class SyntheticResponse extends EventEmitter {
         status: number;
         headers: Record<string, string | string[]>;
         body: Buffer;
+        streaming?: boolean;
       }
     | undefined;
   readonly result: Promise<{
     status: number;
     headers: Record<string, string | string[]>;
     body: Buffer;
+    streaming?: boolean;
   }>;
   readonly #resolve: (value: {
     status: number;
@@ -3315,12 +3343,18 @@ class SyntheticResponse extends EventEmitter {
     body: Buffer;
   }) => void;
 
-  constructor() {
+  constructor(
+    streaming?:
+      | { id: number; hooks: NonNullable<NativeTransportDispatcherOptions["streaming"]> }
+      | undefined,
+  ) {
     super();
+    this.#streaming = streaming;
     let resolve!: (value: {
       status: number;
       headers: Record<string, string | string[]>;
       body: Buffer;
+      streaming?: boolean;
     }) => void;
     this.result = new Promise((resolvePromise) => {
       resolve = resolvePromise;
@@ -3328,22 +3362,26 @@ class SyntheticResponse extends EventEmitter {
     this.#resolve = resolve;
   }
 
-  snapshot(): {
-    status: number;
-    headers: Record<string, string | string[]>;
-    body: Buffer;
-  } | undefined {
+  snapshot():
+    | {
+        status: number;
+        headers: Record<string, string | string[]>;
+        body: Buffer;
+        streaming?: boolean;
+      }
+    | undefined {
     return this.#settled;
   }
 
-  #settle(): void {
+  #settle(streaming = false): void {
     if (this.#settled !== undefined) {
       return;
     }
     this.#settled = {
       status: this.#status,
       headers: this.#headers,
-      body: Buffer.concat(this.#chunks),
+      body: streaming ? Buffer.alloc(0) : Buffer.concat(this.#chunks),
+      ...(streaming ? { streaming: true } : {}),
     };
     this.#resolve(this.#settled);
   }
@@ -3365,14 +3403,32 @@ class SyntheticResponse extends EventEmitter {
     if (this.destroyed || this.writableEnded) {
       return false;
     }
-    this.#chunks.push(
-      typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk),
-    );
+    const buffer = Buffer.from(chunk);
+    if (this.#streaming !== undefined) {
+      if (!this.#streamingStarted) {
+        this.#streamingStarted = true;
+        this.#settle(true);
+        this.#streaming.hooks.writeChunk(this.#streaming.id, buffer);
+      } else {
+        this.#streaming.hooks.writeChunk(this.#streaming.id, buffer);
+      }
+      return true;
+    }
+    this.#chunks.push(buffer);
     return true;
   }
 
   end(body?: Buffer): this {
     if (this.writableEnded) {
+      return this;
+    }
+    if (this.#streaming !== undefined && this.#streamingStarted) {
+      if (body !== undefined && body.length > 0) {
+        this.#streaming.hooks.writeChunk(this.#streaming.id, body);
+      }
+      this.#streaming.hooks.endStream(this.#streaming.id);
+      this.writableEnded = true;
+      this.emit("close");
       return this;
     }
     if (body !== undefined) {
@@ -3389,7 +3445,10 @@ class SyntheticResponse extends EventEmitter {
       return this;
     }
     this.destroyed = true;
-    if (!this.writableEnded) {
+    if (this.#streaming !== undefined && this.#streamingStarted) {
+      this.#streaming.hooks.abortStream?.(this.#streaming.id);
+      this.writableEnded = true;
+    } else if (!this.writableEnded) {
       this.writableEnded = true;
       this.#settle();
     }

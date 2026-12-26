@@ -1253,13 +1253,20 @@ The 0.5 native-engine spike lives in two pieces:
   route table or application decoding.
 
 The current prototype covers cleartext HTTP/1.1, native TLS, prior-knowledge
-h2c, and secure HTTP/2 with ALPN HTTP/1.1 fallback. It uses buffered request
-bodies and buffered response collection, including TypeScript timeouts and the
-normal 404/405/error paths. Native TLS takes separate `cert` and `key` PEM
+h2c, and secure HTTP/2 with ALPN HTTP/1.1 fallback. Request bodies are buffered;
+responses are buffered by default and can be streamed when both the native
+listener and dispatcher opt in. Native TLS takes separate `cert` and `key` PEM
 strings in the native listen options, not Node `https` options; pass
 `scheme: "https"` to `createNativeDispatcher` for TLS and secure HTTP/2 so
 contexts, security headers, and cookies see the correct scheme. `http2: true`
-enables ALPN HTTP/2 with TLS or prior-knowledge h2c without TLS. Build and
+enables ALPN HTTP/2 with TLS or prior-knowledge h2c without TLS.
+
+Response streaming uses the native addon's `streamChunk`, `streamEnd`, and
+`streamAbort` functions through dispatcher hooks and `streaming: true` on the
+listener. The bridge resolves a streaming head on the first chunk, then forwards
+subsequent chunks directly into the Rust response stream instead of buffering.
+The current stream channel is unbounded, so bounded backpressure, streamed
+request handoff, and client-disconnect cancellation are still pending. Build and
 exercise it with:
 
 ```sh
@@ -1267,10 +1274,10 @@ cargo build -p rustify-node-native
 pnpm --filter rustify-node test:native
 ```
 
-The native transport is not shipped or loaded by default. Streaming
-request/response handoff, cancellation and backpressure across the bridge,
-HTTP/3, optional prebuilt packaging, protocol suites, and dedicated-host
-performance gates are still pending for the 0.5 spike. A shared-host smoke
+The native transport is not shipped or loaded by default. Streaming request
+handoff, cancellation and bounded backpressure across the bridge, HTTP/3,
+optional prebuilt packaging, protocol suites, and dedicated-host performance
+gates are still pending for the 0.5 spike. A shared-host smoke
 measurement is recorded in
 [the native-engine spike report](../benchmarks/results/2026-12-26-native-engine-spike-smoke.md);
 the prototype currently trails the Node-native and Fastify `/json` baselines on

@@ -7,12 +7,17 @@
 //! no route table or application request decoding.
 
 use std::collections::HashMap;
+use std::io;
 use std::net::TcpListener as StdTcpListener;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::task::{Context as TaskContext, Poll};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use bytes::Bytes;
+use futures_core::Stream;
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use http::StatusCode;
 use napi::bindgen_prelude::{AsyncTask, Buffer, Either, Function, Promise};
@@ -20,10 +25,10 @@ use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Env, Result, Status, Task};
 use napi_derive::napi;
 use rustify_http::{
-    Http2Config, Request, Response, ServerConfig, Service, TlsConfig, TransportConfig,
-    serve_transport,
+    Http2Config, Request, Response, ResponseBody, ServerConfig, Service, TlsConfig,
+    TransportConfig, serve_transport,
 };
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 type DispatchResult = Either<Promise<DispatchResponse>, DispatchResponse>;
 
@@ -38,7 +43,11 @@ type DispatchTsfn = ThreadsafeFunction<
 >;
 
 static NEXT_SERVER_ID: AtomicU32 = AtomicU32::new(1);
+static NEXT_REQUEST_ID: AtomicU32 = AtomicU32::new(1);
 static SERVERS: LazyLock<Mutex<HashMap<u32, ServerControl>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+type StreamSender = mpsc::UnboundedSender<std::result::Result<Bytes, io::Error>>;
+static STREAMS: LazyLock<Mutex<HashMap<u32, StreamSender>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Server options supplied at listen time.
@@ -52,6 +61,8 @@ pub struct ListenOptions {
     pub key: Option<String>,
     /// Enable HTTP/2: ALPN with TLS, or prior-knowledge h2c without TLS.
     pub http2: Option<bool>,
+    /// Enables streamed response handoff through `streamChunk`/`streamEnd`.
+    pub streaming: Option<bool>,
 }
 
 /// The address and native server handle returned by [`listen`].
@@ -70,6 +81,8 @@ pub struct ListenResult {
 /// One request handed to the TypeScript application layer.
 #[napi(object)]
 pub struct DispatchRequest {
+    /// Request/stream id used by streamed responses.
+    pub id: u32,
     /// Request method.
     pub method: String,
     /// Raw request target, including path and query.
@@ -91,11 +104,14 @@ pub struct DispatchResponse {
     pub headers: Vec<String>,
     /// Complete buffered response body.
     pub body: Option<Buffer>,
+    /// When true the body is streamed through `streamChunk`/`streamEnd`.
+    pub streaming: Option<bool>,
 }
 
 struct NodeService {
     dispatch: DispatchTsfn,
     timeout: Duration,
+    streaming: bool,
 }
 
 impl Service for NodeService {
@@ -109,7 +125,19 @@ impl Service for NodeService {
         }
         let body = (!request.body().is_empty()).then(|| Buffer::from(request.body().to_vec()));
         let peer = request.peer_addr().map(|address| address.ip().to_string());
+        let (stream_id, receiver) = if self.streaming {
+            let id = next_request_id();
+            let (sender, receiver) = mpsc::unbounded_channel();
+            STREAMS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(id, sender);
+            (id, Some(receiver))
+        } else {
+            (0, None)
+        };
         let message = DispatchRequest {
+            id: stream_id,
             method,
             target,
             headers,
@@ -128,6 +156,7 @@ impl Service for NodeService {
         let response = match dispatched {
             Ok(Ok(response)) => response,
             Ok(Err(error)) if matches!(error.status, Status::QueueFull | Status::Closing) => {
+                remove_stream(stream_id);
                 return problem_response(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Service Unavailable",
@@ -135,6 +164,7 @@ impl Service for NodeService {
                 );
             }
             Ok(Err(_)) => {
+                remove_stream(stream_id);
                 return problem_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Internal Server Error",
@@ -142,6 +172,7 @@ impl Service for NodeService {
                 );
             }
             Err(_) => {
+                remove_stream(stream_id);
                 return problem_response(
                     StatusCode::GATEWAY_TIMEOUT,
                     "Gateway Timeout",
@@ -149,6 +180,17 @@ impl Service for NodeService {
                 );
             }
         };
+        if response.streaming.unwrap_or(false) {
+            let Some(receiver) = receiver else {
+                return problem_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal Server Error",
+                    "streaming is not enabled for this listener",
+                );
+            };
+            return engine_stream_response(response, stream_id, receiver);
+        }
+        remove_stream(stream_id);
         engine_response(response)
     }
 }
@@ -217,6 +259,10 @@ pub fn listen(
     let service = Arc::new(NodeService {
         dispatch: tsfn,
         timeout,
+        streaming: options
+            .as_ref()
+            .and_then(|options| options.streaming)
+            .unwrap_or(false),
     });
 
     let join = std::thread::Builder::new()
@@ -325,6 +371,124 @@ impl Task for CloseTask {
     }
 }
 
+fn next_request_id() -> u32 {
+    loop {
+        let id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
+}
+
+fn remove_stream(id: u32) {
+    if id != 0 {
+        STREAMS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&id);
+    }
+}
+
+/// Send one streamed response chunk to an active native response stream.
+#[napi]
+pub fn stream_chunk(id: u32, chunk: Buffer) -> bool {
+    let streams = STREAMS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    streams
+        .get(&id)
+        .is_some_and(|sender| sender.send(Ok(Bytes::from(chunk.to_vec()))).is_ok())
+}
+
+/// End one streamed response after all chunks have been accepted.
+#[napi]
+pub fn stream_end(id: u32) -> bool {
+    remove_stream(id);
+    true
+}
+
+/// Abort one streamed response, causing the engine to drop the connection.
+#[napi]
+pub fn stream_abort(id: u32) -> bool {
+    let sender = STREAMS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&id);
+    match sender {
+        Some(sender) => sender
+            .send(Err(io::Error::other("response stream aborted")))
+            .is_ok(),
+        None => false,
+    }
+}
+
+struct ReceiverStream {
+    id: u32,
+    receiver: mpsc::UnboundedReceiver<std::result::Result<Bytes, io::Error>>,
+}
+
+impl Stream for ReceiverStream {
+    type Item = io::Result<Bytes>;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        self.get_mut().receiver.poll_recv(context)
+    }
+}
+
+impl Drop for ReceiverStream {
+    fn drop(&mut self) {
+        remove_stream(self.id);
+    }
+}
+
+fn parse_headers(headers: Vec<String>) -> std::result::Result<Vec<(HeaderName, HeaderValue)>, &'static str> {
+    if headers.len() % 2 != 0 {
+        return Err("the Node handler returned malformed headers");
+    }
+    let mut output = Vec::with_capacity(headers.len() / 2);
+    let mut iterator = headers.into_iter();
+    while let (Some(name), Some(value)) = (iterator.next(), iterator.next()) {
+        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+            return Err("the Node handler returned an invalid header name");
+        };
+        let Ok(value) = HeaderValue::from_str(&value) else {
+            return Err("the Node handler returned an invalid header value");
+        };
+        output.push((name, value));
+    }
+    Ok(output)
+}
+
+fn engine_stream_response(
+    response: DispatchResponse,
+    id: u32,
+    receiver: mpsc::UnboundedReceiver<std::result::Result<Bytes, io::Error>>,
+) -> Response {
+    let Some(status) = StatusCode::from_u16(response.status).ok() else {
+        remove_stream(id);
+        return problem_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal Server Error",
+            "the Node handler returned an invalid status",
+        );
+    };
+    let headers = match parse_headers(response.headers) {
+        Ok(headers) => headers,
+        Err(message) => {
+            remove_stream(id);
+            return problem_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error", message);
+        }
+    };
+    let mut result = Response::new(
+        status,
+        ResponseBody::stream(ReceiverStream { id, receiver }),
+    );
+    for (name, value) in headers {
+        result.headers_mut().append(name, value);
+    }
+    result
+}
+
 fn next_server_id(servers: &HashMap<u32, ServerControl>) -> u32 {
     loop {
         let id = NEXT_SERVER_ID.fetch_add(1, Ordering::Relaxed);
@@ -363,32 +527,12 @@ fn engine_response(response: DispatchResponse) -> Response {
             "the Node handler returned an invalid status",
         );
     };
-    if response.headers.len() % 2 != 0 {
-        return problem_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal Server Error",
-            "the Node handler returned malformed headers",
-        );
-    }
-    let mut headers = Vec::with_capacity(response.headers.len() / 2);
-    let mut iterator = response.headers.into_iter();
-    while let (Some(name), Some(value)) = (iterator.next(), iterator.next()) {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
-            return problem_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal Server Error",
-                "the Node handler returned an invalid header name",
-            );
-        };
-        let Ok(value) = HeaderValue::from_str(&value) else {
-            return problem_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal Server Error",
-                "the Node handler returned an invalid header value",
-            );
-        };
-        headers.push((name, value));
-    }
+    let headers = match parse_headers(response.headers) {
+        Ok(headers) => headers,
+        Err(message) => {
+            return problem_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error", message);
+        }
+    };
     let body = response
         .body
         .map(|buffer| buffer.to_vec())

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import http from "node:http";
 import http2 from "node:http2";
 import https from "node:https";
 import { createRequire } from "node:module";
@@ -211,6 +212,117 @@ test("native addon supports native TLS, h2c, and secure HTTP/2", { timeout: 120_
     );
     await invalid.close();
   } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function httpGet(port, path) {
+  return new Promise((resolve, reject) => {
+    http
+      .get(
+        {
+          host: "127.0.0.1",
+          port,
+          path,
+          agent: false,
+        },
+        (response) => {
+          const chunks = [];
+          response.on("data", (chunk) => chunks.push(chunk));
+          response.on("end", () => {
+            resolve({
+              status: response.statusCode,
+              body: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      )
+      .on("error", reject);
+  });
+}
+
+test("native addon streams response chunks before the stream ends", { timeout: 120_000 }, async () => {
+  const { path, directory } = buildAddon();
+  const addon = require(path);
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const server = createServer();
+  server.get("/json", () => json({ ok: true }));
+  server.get("/stream", () =>
+    stream(
+      (async function* () {
+        yield "a";
+        await gate;
+        yield "b";
+      })(),
+    ),
+  );
+  const dispatch = server.createNativeDispatcher({
+    streaming: {
+      writeChunk: (id, chunk) => addon.streamChunk(id, Buffer.from(chunk)),
+      endStream: (id) => addon.streamEnd(id),
+      abortStream: (id) => addon.streamAbort(id),
+    },
+  });
+  const info = addon.listen("127.0.0.1", 0, dispatch, {
+    timeout: 30_000,
+    streaming: true,
+  });
+  try {
+    const buffered = await httpGet(info.port, "/json");
+    assert.equal(buffered.status, 200);
+    assert.deepEqual(JSON.parse(buffered.body), { ok: true });
+
+    let firstChunkResolve;
+    let firstChunkReject;
+    const firstChunk = new Promise((resolve, reject) => {
+      firstChunkResolve = resolve;
+      firstChunkReject = reject;
+    });
+    const chunks = [];
+    const ended = new Promise((resolve, reject) => {
+      const request = http.get(
+        {
+          host: "127.0.0.1",
+          port: info.port,
+          path: "/stream",
+          agent: false,
+        },
+        (response) => {
+          assert.equal(response.statusCode, 200);
+          response.on("data", (chunk) => {
+            chunks.push(chunk);
+            if (chunks.length === 1) {
+              firstChunkResolve();
+            }
+          });
+          response.on("end", resolve);
+          response.on("error", reject);
+        },
+      );
+      request.on("error", reject);
+    });
+    const timer = setTimeout(
+      () => firstChunkReject(new Error("first chunk was not streamed")),
+      5_000,
+    );
+    try {
+      await firstChunk;
+      clearTimeout(timer);
+      assert.equal(Buffer.concat(chunks).toString("utf8"), "a");
+      release();
+      await ended;
+      assert.equal(Buffer.concat(chunks).toString("utf8"), "ab");
+    } catch (error) {
+      clearTimeout(timer);
+      release();
+      throw error;
+    }
+  } finally {
+    await addon.close(info.server);
+    await server.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });

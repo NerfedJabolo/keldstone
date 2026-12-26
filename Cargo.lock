@@ -3369,6 +3369,8 @@ dependencies = [
 name = "rustify-node-native"
 version = "1.0.0"
 dependencies = [
+ "bytes",
+ "futures-core",
  "http",
  "napi",
  "napi-build",
