@@ -31,6 +31,8 @@ export interface ClientOptions {
   fetch?: typeof fetch;
   /** Default headers, optionally resolved asynchronously for each request. */
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
+  /** WebSocket implementation override. Defaults to `globalThis.WebSocket`. */
+  webSocket?: WebSocketFactory;
 }
 
 /** Per-call overrides. */
@@ -39,6 +41,48 @@ export interface RequestOptions {
   signal?: AbortSignal;
   /** Headers merged over the client defaults. */
   headers?: HeadersInit;
+}
+
+/** Factory used by generated WebSocket clients. */
+export type WebSocketFactory = (
+  url: string,
+  protocols: readonly string[],
+  options: { headers?: HeadersInit; signal?: AbortSignal },
+) => WebSocket;
+
+/** Per-call WebSocket options. */
+export interface WebSocketOptions {
+  signal?: AbortSignal;
+  headers?: HeadersInit;
+}
+
+/** Information delivered when a WebSocket closes. */
+export interface WebSocketCloseInfo {
+  code: number;
+  reason: string;
+  wasClean: boolean;
+}
+
+/** A typed JSON WebSocket connection. `In` is received; `Out` is sent. */
+export interface WebSocketConnection<In, Out> extends AsyncIterable<In> {
+  /** Resolves when the handshake completes. */
+  readonly ready: Promise<void>;
+  /** Resolves when the socket closes. */
+  readonly closed: Promise<WebSocketCloseInfo>;
+  /** Send one JSON message. */
+  send(message: Out): void;
+  /** Close the socket. */
+  close(code?: number, reason?: string): void;
+}
+
+/** Low-level description of one WebSocket connection. */
+export interface WebSocketSpec {
+  path: string;
+  query?: Record<string, QueryValue | readonly QueryValue[] | undefined>;
+  headers?: Record<string, FieldValue | readonly FieldValue[] | undefined>;
+  cookies?: Record<string, FieldValue | readonly FieldValue[] | undefined>;
+  validations?: readonly FieldValidation[];
+  protocols?: readonly string[];
 }
 
 /** A query value accepted by the runtime. Arrays are repeated parameters. */
@@ -73,16 +117,30 @@ export interface RequestSpec {
   /** Present for routes whose input contract contains a body field. */
   body?: unknown;
   /** Serialization format for the request body; defaults to JSON. */
-  bodyFormat?: "json" | "urlencoded" | "multipart";
+  bodyFormat?: "json" | "urlencoded" | "multipart" | "ndjson";
   /** Exact success status declared by the contract. */
   expectedStatus: number;
   /** Whether the success response carries a JSON body. */
   expectBody: boolean;
 }
 
+/** One parsed server-sent event with typed JSON data. */
+export interface SseEvent<T> {
+  event?: string;
+  id?: string;
+  data: T;
+}
+
 /** The runtime transport used by generated clients. */
 export interface Transport {
   request<T>(spec: RequestSpec, options?: RequestOptions): Promise<T>;
+  sse<T>(spec: RequestSpec, options?: RequestOptions): AsyncIterable<SseEvent<T>>;
+  ndjson<T>(spec: RequestSpec, options?: RequestOptions): AsyncIterable<T>;
+  bytes(spec: RequestSpec, options?: RequestOptions): AsyncIterable<Uint8Array>;
+  webSocket<In, Out>(
+    spec: WebSocketSpec,
+    options?: WebSocketOptions,
+  ): Promise<WebSocketConnection<In, Out>>;
   encodePathValue(value: unknown): string;
 }
 
@@ -135,11 +193,17 @@ export function createTransport(options: ClientOptions): Transport {
       "Rustify client requires a fetch implementation; pass options.fetch",
     );
   }
+  const defaultWebSocketFactory: WebSocketFactory | undefined =
+    typeof globalThis.WebSocket === "function"
+      ? (url, protocols) => new globalThis.WebSocket(url, [...protocols])
+      : undefined;
+  const webSocketFactory = options.webSocket ?? defaultWebSocketFactory;
+  const usingDefaultWebSocket = options.webSocket === undefined;
 
   async function resolveHeaders(
     requestOptions: RequestOptions | undefined,
     hasBody: boolean,
-    bodyFormat: "json" | "urlencoded" | "multipart",
+    bodyFormat: "json" | "urlencoded" | "multipart" | "ndjson",
   ): Promise<Headers> {
     const provider = options.headers;
     const defaultHeaders =
@@ -158,10 +222,64 @@ export function createTransport(options: ClientOptions): Transport {
         "content-type",
         bodyFormat === "urlencoded"
           ? "application/x-www-form-urlencoded"
-          : "application/json",
+          : bodyFormat === "ndjson"
+            ? "application/x-ndjson"
+            : "application/json",
       );
     }
     return headers;
+  }
+
+  function specUrl(spec: RequestSpec): string {
+    let query = "";
+    if (spec.query !== undefined) {
+      const params = new URLSearchParams();
+      for (const [name, value] of Object.entries(spec.query)) {
+        if (value === undefined) continue;
+        if (Array.isArray(value)) {
+          for (const item of value) params.append(name, String(item));
+        } else {
+          params.append(name, String(value));
+        }
+      }
+      query = params.toString();
+    }
+    return query.length > 0 ? `${baseUrl}${spec.path}?${query}` : `${baseUrl}${spec.path}`;
+  }
+
+  async function openStream(
+    spec: RequestSpec,
+    requestOptions: RequestOptions | undefined,
+    accept: string,
+  ): Promise<ReadableStream<Uint8Array>> {
+    for (const validation of spec.validations ?? []) validateField(validation);
+    const bodyFormat = spec.bodyFormat ?? "json";
+    const hasBody = spec.body !== undefined;
+    const headers = await resolveHeaders(requestOptions, hasBody, bodyFormat);
+    headers.set("accept", accept);
+    applyFieldHeaders(headers, spec.headers);
+    applyCookies(headers, spec.cookies);
+    const body = encodeRequestBody(spec.body, bodyFormat);
+    const init: RequestInit & { duplex?: "half" } = {
+      method: spec.method,
+      headers,
+      signal: requestOptions?.signal,
+    };
+    if (body !== undefined) init.body = body;
+    if (bodyFormat === "ndjson") init.duplex = "half";
+    const response = await fetchImpl!(specUrl(spec), init);
+    if (response.status !== spec.expectedStatus) {
+      throw await errorFromResponse(response);
+    }
+    if (response.body === null) {
+      throw new RustifyError(
+        "expected a streaming response body, but the body was empty",
+        response.status,
+        undefined,
+        undefined,
+      );
+    }
+    return response.body;
   }
 
   return {
@@ -205,81 +323,17 @@ export function createTransport(options: ClientOptions): Transport {
       applyFieldHeaders(headers, spec.headers);
       applyCookies(headers, spec.cookies);
 
-      let body: BodyInit | undefined;
-      if (hasBody) {
-        if (bodyFormat === "json") {
-          const serialized = JSON.stringify(spec.body);
-          if (serialized === undefined) {
-            throw new TypeError("request body is not JSON-serializable");
-          }
-          body = serialized;
-        } else {
-          const fields = spec.body;
-          if (
-            fields === null ||
-            typeof fields !== "object" ||
-            Array.isArray(fields)
-          ) {
-            throw new TypeError(
-              `${bodyFormat} request bodies must be form objects`,
-            );
-          }
-          if (bodyFormat === "urlencoded") {
-            const params = new URLSearchParams();
-            for (const [name, value] of Object.entries(
-              fields as Record<string, unknown>,
-            )) {
-              if (value === undefined) {
-                continue;
-              }
-              if (Array.isArray(value)) {
-                for (const item of value) {
-                  if (item !== undefined) {
-                    params.append(name, formScalar(item, name));
-                  }
-                }
-              } else {
-                params.append(name, formScalar(value, name));
-              }
-            }
-            body = params.toString();
-          } else {
-            const form = new FormData();
-            const append = (name: string, value: unknown) => {
-              if (value instanceof Blob) {
-                form.append(name, value);
-              } else {
-                form.append(name, formScalar(value, name));
-              }
-            };
-            for (const [name, value] of Object.entries(
-              fields as Record<string, unknown>,
-            )) {
-              if (value === undefined) {
-                continue;
-              }
-              if (Array.isArray(value)) {
-                for (const item of value) {
-                  if (item !== undefined) {
-                    append(name, item);
-                  }
-                }
-              } else {
-                append(name, value);
-              }
-            }
-            body = form;
-          }
-        }
-      }
-
-      const init: RequestInit = {
+      const body = encodeRequestBody(spec.body, bodyFormat);
+      const init: RequestInit & { duplex?: "half" } = {
         method: spec.method,
         headers,
         signal: requestOptions?.signal,
       };
       if (body !== undefined) {
         init.body = body;
+      }
+      if (bodyFormat === "ndjson") {
+        init.duplex = "half";
       }
 
       const response = await fetchImpl!(url, init);
@@ -311,7 +365,342 @@ export function createTransport(options: ClientOptions): Transport {
         );
       }
     },
+
+    async *sse<T>(
+      spec: RequestSpec,
+      requestOptions?: RequestOptions,
+    ): AsyncIterable<SseEvent<T>> {
+      const body = await openStream(spec, requestOptions, "text/event-stream");
+      yield* parseSseEvents<T>(body);
+    },
+
+    async *ndjson<T>(
+      spec: RequestSpec,
+      requestOptions?: RequestOptions,
+    ): AsyncIterable<T> {
+      const body = await openStream(spec, requestOptions, "application/x-ndjson");
+      yield* parseNdjson<T>(body);
+    },
+
+    async *bytes(
+      spec: RequestSpec,
+      requestOptions?: RequestOptions,
+    ): AsyncIterable<Uint8Array> {
+      const body = await openStream(
+        spec,
+        requestOptions,
+        "application/octet-stream",
+      );
+      yield* readBytes(body);
+    },
+
+    async webSocket<In, Out>(
+      spec: WebSocketSpec,
+      requestOptions?: WebSocketOptions,
+    ): Promise<WebSocketConnection<In, Out>> {
+      for (const validation of spec.validations ?? []) {
+        validateField(validation);
+      }
+      const headers = await resolveHeaders(requestOptions, false, "json");
+      headers.delete("accept");
+      applyFieldHeaders(headers, spec.headers);
+      applyCookies(headers, spec.cookies);
+      const hasHeaders = [...headers.keys()].length > 0;
+      if (usingDefaultWebSocket && hasHeaders) {
+        throw new TypeError(
+          "browser WebSocket cannot set custom headers; provide options.webSocket",
+        );
+      }
+      if (webSocketFactory === undefined) {
+        throw new TypeError(
+          "Rustify client requires a WebSocket implementation; pass options.webSocket",
+        );
+      }
+      const socket = webSocketFactory(webSocketUrl(baseUrl, spec), spec.protocols ?? [], {
+        ...(hasHeaders ? { headers } : {}),
+        ...(requestOptions?.signal === undefined ? {} : { signal: requestOptions.signal }),
+      });
+      return new DefaultWebSocketConnection<In, Out>(socket);
+    },
   };
+}
+
+function webSocketUrl(baseUrl: string, spec: WebSocketSpec): string {
+  let url: URL;
+  try {
+    url = new URL(`${baseUrl}${spec.path}`);
+  } catch {
+    throw new TypeError("invalid WebSocket URL");
+  }
+  if (url.protocol === "http:") {
+    url.protocol = "ws:";
+  } else if (url.protocol === "https:") {
+    url.protocol = "wss:";
+  } else if (url.protocol !== "ws:" && url.protocol !== "wss:") {
+    throw new TypeError("baseUrl must use http, https, ws, or wss for WebSocket clients");
+  }
+  if (spec.query !== undefined) {
+    for (const [name, value] of Object.entries(spec.query)) {
+      if (value === undefined) continue;
+      if (Array.isArray(value)) {
+        for (const item of value) url.searchParams.append(name, String(item));
+      } else {
+        url.searchParams.append(name, String(value));
+      }
+    }
+  }
+  return url.toString();
+}
+
+interface WebSocketWaiter<In> {
+  resolve: (result: IteratorResult<In>) => void;
+  reject: (reason: unknown) => void;
+}
+
+class DefaultWebSocketConnection<In, Out>
+  implements WebSocketConnection<In, Out>
+{
+  private readonly socket: WebSocket;
+  private readonly queue: In[] = [];
+  private readonly waiters: WebSocketWaiter<In>[] = [];
+  private failure: unknown;
+  private finished = false;
+  private opened = false;
+  private resolveReady!: () => void;
+  private rejectReady!: (reason: unknown) => void;
+  private resolveClosed!: (info: WebSocketCloseInfo) => void;
+  readonly ready: Promise<void>;
+  readonly closed: Promise<WebSocketCloseInfo>;
+
+  constructor(socket: WebSocket) {
+    this.socket = socket;
+    this.ready = new Promise<void>((resolve, reject) => {
+      this.resolveReady = resolve;
+      this.rejectReady = reject;
+    });
+    this.closed = new Promise<WebSocketCloseInfo>((resolve) => {
+      this.resolveClosed = resolve;
+    });
+    void this.ready.catch(() => {});
+    socket.addEventListener("open", () => {
+      this.opened = true;
+      this.resolveReady();
+    });
+    socket.addEventListener("message", (event) => {
+      const data = (event as MessageEvent).data;
+      if (typeof data !== "string") {
+        this.fail(
+          new RustifyError(
+            "binary WebSocket messages are not supported",
+            0,
+            undefined,
+            data,
+          ),
+        );
+        try {
+          socket.close(1003, "binary messages are not supported");
+        } catch {
+          // The transport is already unusable.
+        }
+        return;
+      }
+      try {
+        this.push(JSON.parse(data) as In);
+      } catch {
+        this.fail(
+          new RustifyError(
+            "failed to parse the WebSocket message as JSON",
+            0,
+            undefined,
+            data,
+          ),
+        );
+        try {
+          socket.close(1003, "invalid JSON");
+        } catch {
+          // The transport is already unusable.
+        }
+      }
+    });
+    socket.addEventListener("error", () => {
+      this.fail(new RustifyError("WebSocket connection error", 0, undefined, undefined));
+    });
+    socket.addEventListener("close", (event) => {
+      const info: WebSocketCloseInfo = {
+        code: (event as CloseEvent).code,
+        reason: (event as CloseEvent).reason,
+        wasClean: (event as CloseEvent).wasClean,
+      };
+      this.resolveClosed(info);
+      if (info.code !== 1000 && info.code !== 1001) {
+        this.fail(
+          new RustifyError(
+            `WebSocket closed with code ${info.code}${info.reason ? `: ${info.reason}` : ""}`,
+            0,
+            undefined,
+            info,
+          ),
+        );
+      } else {
+        this.finish();
+      }
+    });
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<In> {
+    while (true) {
+      const result = await this.next();
+      if (result.done) return;
+      yield result.value;
+    }
+  }
+
+  private next(): Promise<IteratorResult<In>> {
+    if (this.queue.length > 0) {
+      return Promise.resolve({ value: this.queue.shift() as In, done: false });
+    }
+    if (this.failure !== undefined) {
+      return Promise.reject(this.failure);
+    }
+    if (this.finished) {
+      return Promise.resolve({ value: undefined as unknown as In, done: true });
+    }
+    return new Promise<IteratorResult<In>>((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
+    });
+  }
+
+  send(message: Out): void {
+    const encoded = JSON.stringify(message);
+    if (encoded === undefined) {
+      throw new TypeError("WebSocket message is not JSON-serializable");
+    }
+    this.socket.send(encoded);
+  }
+
+  close(code = 1000, reason = ""): void {
+    this.socket.close(code, reason);
+  }
+
+  private push(value: In): void {
+    const waiter = this.waiters.shift();
+    if (waiter === undefined) {
+      this.queue.push(value);
+    } else {
+      waiter.resolve({ value, done: false });
+    }
+  }
+
+  private fail(error: unknown): void {
+    if (this.failure === undefined) {
+      this.failure = error;
+    }
+    if (!this.opened) {
+      this.rejectReady(error);
+    }
+    for (const waiter of this.waiters.splice(0)) {
+      waiter.reject(error);
+    }
+  }
+
+  private finish(): void {
+    this.finished = true;
+    for (const waiter of this.waiters.splice(0)) {
+      waiter.resolve({ value: undefined as unknown as In, done: true });
+    }
+  }
+}
+
+async function* readBytes(
+  body: ReadableStream<Uint8Array>,
+): AsyncGenerator<Uint8Array> {
+  const reader = body.getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value !== undefined) yield value;
+      if (done) break;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function* parseSseEvents<T>(
+  body: ReadableStream<Uint8Array>,
+): AsyncGenerator<SseEvent<T>> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value !== undefined) buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary >= 0) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const event = parseSseBlock<T>(block);
+        if (event !== undefined) yield event;
+        boundary = buffer.indexOf("\n\n");
+      }
+      if (done) break;
+    }
+    if (buffer.trim().length > 0) {
+      const event = parseSseBlock<T>(buffer);
+      if (event !== undefined) yield event;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function parseSseBlock<T>(block: string): SseEvent<T> | undefined {
+  let eventName: string | undefined;
+  let id: string | undefined;
+  const data: string[] = [];
+  for (const rawLine of block.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (line.startsWith(":")) continue;
+    const separator = line.indexOf(":");
+    const field = separator < 0 ? line : line.slice(0, separator);
+    const value = separator < 0 ? "" : line.slice(separator + 1).replace(/^ /, "");
+    if (field === "event") eventName = value;
+    else if (field === "id") id = value;
+    else if (field === "data") data.push(value);
+  }
+  if (data.length === 0) return undefined;
+  return {
+    ...(eventName === undefined ? {} : { event: eventName }),
+    ...(id === undefined ? {} : { id }),
+    data: JSON.parse(data.join("\n")) as T,
+  };
+}
+
+async function* parseNdjson<T>(
+  body: ReadableStream<Uint8Array>,
+): AsyncGenerator<T> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value !== undefined) buffer += decoder.decode(value, { stream: true });
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (line.length > 0) yield JSON.parse(line) as T;
+        newline = buffer.indexOf("\n");
+      }
+      if (done) break;
+    }
+    const line = buffer.trim();
+    if (line.length > 0) yield JSON.parse(line) as T;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 function applyFieldHeaders(
@@ -359,6 +748,92 @@ function applyCookies(
   if (pairs.length > 0) {
     headers.set("cookie", pairs.join("; "));
   }
+}
+
+type RequestBodyFormat = "json" | "urlencoded" | "multipart" | "ndjson";
+
+function encodeRequestBody(
+  body: unknown,
+  bodyFormat: RequestBodyFormat,
+): BodyInit | undefined {
+  if (body === undefined) return undefined;
+  if (bodyFormat === "ndjson") return encodeNdjson(body);
+  if (bodyFormat === "json") {
+    const serialized = JSON.stringify(body);
+    if (serialized === undefined) {
+      throw new TypeError("request body is not JSON-serializable");
+    }
+    return serialized;
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw new TypeError(`${bodyFormat} request bodies must be form objects`);
+  }
+  if (bodyFormat === "urlencoded") {
+    const params = new URLSearchParams();
+    for (const [name, value] of Object.entries(body as Record<string, unknown>)) {
+      if (value === undefined) continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item !== undefined) params.append(name, formScalar(item, name));
+        }
+      } else {
+        params.append(name, formScalar(value, name));
+      }
+    }
+    return params.toString();
+  }
+  const form = new FormData();
+  const append = (name: string, value: unknown) => {
+    if (value instanceof Blob) {
+      form.append(name, value);
+    } else {
+      form.append(name, formScalar(value, name));
+    }
+  };
+  for (const [name, value] of Object.entries(body as Record<string, unknown>)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item !== undefined) append(name, item);
+      }
+    } else {
+      append(name, value);
+    }
+  }
+  return form;
+}
+
+function encodeNdjson(body: unknown): ReadableStream<Uint8Array> {
+  if (
+    body === null ||
+    (typeof body !== "object" && typeof body !== "function") ||
+    typeof (body as AsyncIterable<unknown>)[Symbol.asyncIterator] !== "function"
+  ) {
+    throw new TypeError("ndjson request bodies must be async iterables");
+  }
+  const iterator = (body as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const item = await iterator.next();
+        if (item.done) {
+          controller.close();
+          return;
+        }
+        const line = JSON.stringify(item.value);
+        if (line === undefined) {
+          throw new TypeError("ndjson items must be JSON-serializable");
+        }
+        controller.enqueue(encoder.encode(`${line}\n`));
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      await iterator.return?.();
+    },
+  });
 }
 
 function validateField(validation: FieldValidation): void {

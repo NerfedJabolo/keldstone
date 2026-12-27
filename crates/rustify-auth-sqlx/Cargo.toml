@@ -1,0 +1,26 @@
+[package]
+name = "rustify-auth-sqlx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+description = "SQLx-backed fixed-schema auth stores for Rustify"
+
+[features]
+default = []
+mysql = ["sqlx/mysql"]
+postgres = ["sqlx/postgres"]
+sqlite = ["sqlx/sqlite"]
+
+[dependencies]
+rustify-auth-session = { version = "1.0.0", path = "../rustify-auth-session" }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"] }
+uuid.workspace = true
+
+[dev-dependencies]
+rustify-auth-session = { version = "1.0.0", path = "../rustify-auth-session" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

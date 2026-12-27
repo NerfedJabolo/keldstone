@@ -2,11 +2,18 @@ import {
   MANIFEST_VERSION,
   MANIFEST_VERSION_V2,
   MANIFEST_VERSION_V3,
+  MANIFEST_VERSION_V4,
+  MANIFEST_VERSION_V5,
   type ContractManifest,
   type ManifestConstraint,
   type ManifestField,
   type ManifestInput,
   type ManifestRoute,
+  type ManifestRouteKind,
+  type ManifestRequestStream,
+  type ManifestResponse,
+  type ManifestResponseKind,
+  type ManifestWebSocket,
   type ManifestVersion,
   type Schema,
 } from "./manifest.js";
@@ -32,7 +39,7 @@ export class ClientGenerationError extends Error {
 }
 
 /**
- * Generate a typed fetch client from a version 1, 2, or 3 contract manifest.
+ * Generate a typed fetch client from a version 1, 2, 3, 4, or 5 contract manifest.
  *
  * The input is validated before code is emitted. Unsupported schema kinds,
  * malformed manifests, and name collisions throw ClientGenerationError.
@@ -65,9 +72,120 @@ function generateValidated(manifest: ContractManifest): string {
 
     const typeBase = typeNameBase(route.operationId);
     const fields = collectInputFields(route, location);
+    const requestStream = route.requestStream ?? null;
+    if (requestStream !== null) {
+      if (fields.some((field) => field.name === requestStream.name)) {
+        throw new ClientGenerationError(
+          `${location}: streaming request field ${JSON.stringify(requestStream.name)} collides with another input field`,
+        );
+      }
+      fields.push({
+        name: requestStream.name,
+        optional: false,
+        repeated: false,
+        schema: requestStream.schema,
+        constraints: [],
+      });
+    }
+    if (route.kind === "websocket") {
+      const websocket = route.websocket;
+      if (websocket === undefined || websocket === null) {
+        throw new ClientGenerationError(`${location}: missing WebSocket contract`);
+      }
+      const inputTypeName = fields.length > 0 ? `${typeBase}Input` : null;
+      const clientTypeName = `${typeBase}ClientMessage`;
+      const serverTypeName = `${typeBase}ServerMessage`;
+      for (const typeName of [inputTypeName, clientTypeName, serverTypeName]) {
+        if (typeName === null) continue;
+        if (typeNames.has(typeName)) {
+          throw new ClientGenerationError(
+            `${location}: generated type name ${typeName} collides with another operation`,
+          );
+        }
+        typeNames.add(typeName);
+      }
+      if (inputTypeName !== null) {
+        const sortedFields = [...fields].sort((left, right) =>
+          left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+        );
+        const lines = sortedFields.map((field) => {
+          const baseType = renderType(field.schema, "  ");
+          const type = field.repeated ? `Array<${baseType}>` : baseType;
+          return `  ${propertyName(field.name)}${field.optional ? "?" : ""}: ${type};`;
+        });
+        typeDeclarations.push(
+          `export interface ${inputTypeName} {\n${lines.join("\n")}\n}`,
+        );
+      }
+      typeDeclarations.push(
+        `export type ${clientTypeName} = ${renderType(websocket.clientMessage, "")};`,
+        `export type ${serverTypeName} = ${renderType(websocket.serverMessage, "")};`,
+      );
+      const pathExpression = compilePath(route, location);
+      const inputParameter =
+        inputTypeName === null
+          ? "options?: WebSocketOptions"
+          : `input: ${inputTypeName}, options?: WebSocketOptions`;
+      methodDeclarations.push(
+        `${routeDocumentation(route)}  ${route.operationId}(${inputParameter}): Promise<WebSocketConnection<${serverTypeName}, ${clientTypeName}>>;`,
+      );
+      const specLines = [
+        `        path: ${pathExpression},`,
+        `        protocols: ${JSON.stringify(websocket.subprotocols)},`,
+      ];
+      if (route.input.query.length > 0) {
+        specLines.push("        query: {");
+        for (const field of route.input.query) {
+          specLines.push(
+            `          ${propertyName(field.name)}: ${access("input", field.name)},`,
+          );
+        }
+        specLines.push("        },");
+      }
+      if (route.input.headers.length > 0) {
+        specLines.push("        headers: {");
+        for (const field of route.input.headers) {
+          specLines.push(
+            `          ${propertyName(field.name)}: ${access("input", field.name)},`,
+          );
+        }
+        specLines.push("        },");
+      }
+      if (route.input.cookies.length > 0) {
+        specLines.push("        cookies: {");
+        for (const field of route.input.cookies) {
+          specLines.push(
+            `          ${propertyName(field.name)}: ${access("input", field.name)},`,
+          );
+        }
+        specLines.push("        },");
+      }
+      const validations = validationLines(route);
+      if (validations.length > 0) {
+        specLines.push("        validations: [");
+        for (const validation of validations) {
+          specLines.push(`          ${validation},`);
+        }
+        specLines.push("        ],");
+      }
+      methodImplementations.push(
+        [
+          `    ${route.operationId}(${inputParameter}): Promise<WebSocketConnection<${serverTypeName}, ${clientTypeName}>> {`,
+          `      return transport.webSocket<${serverTypeName}, ${clientTypeName}>({`,
+          specLines.join("\n"),
+          "      }, options);",
+          "    },",
+        ].join("\n"),
+      );
+      continue;
+    }
+    const response = route.response;
+    if (response === undefined) {
+      throw new ClientGenerationError(`${location}: missing HTTP response`);
+    }
     const inputTypeName = fields.length > 0 ? `${typeBase}Input` : null;
     const responseTypeName =
-      route.response.body !== null ? `${typeBase}Response` : null;
+      response.body !== null ? `${typeBase}Response` : null;
 
     for (const typeName of [inputTypeName, responseTypeName]) {
       if (typeName === null) {
@@ -83,22 +201,35 @@ function generateValidated(manifest: ContractManifest): string {
 
     const pathExpression = compilePath(route, location);
     const queryFields = route.input.query.map((field) => field.name);
-    const bodyName = route.input.body?.name ?? null;
+    const bodyName = requestStream?.name ?? route.input.body?.name ?? null;
     const fileFields = route.input.files;
     const hasBody = bodyName !== null || fileFields.length > 0;
     const bodyFormat =
-      route.input.body?.format ?? (fileFields.length > 0 ? "multipart" : "json");
-    const expectedStatus = route.response.status;
-    const expectBody = route.response.body !== null;
+      requestStream !== null
+        ? "ndjson"
+        : (route.input.body?.format ??
+          (fileFields.length > 0 ? "multipart" : "json"));
+    const expectedStatus = response.status;
+    const expectBody = response.body !== null;
+    const responseKind = route.responseKind ?? "json";
     const returnType =
-      responseTypeName === null ? "void" : responseTypeName;
+      responseKind === "json"
+        ? responseTypeName === null
+          ? "Promise<void>"
+          : `Promise<${responseTypeName}>`
+        : responseKind === "sse"
+          ? `AsyncIterable<SseEvent<${responseTypeName}>>`
+          : responseKind === "ndjson"
+            ? `AsyncIterable<${responseTypeName}>`
+            : "AsyncIterable<Uint8Array>";
+    const resultType = responseTypeName ?? "void";
     const inputParameter =
       inputTypeName === null
         ? "options?: RequestOptions"
         : `input: ${inputTypeName}, options?: RequestOptions`;
 
     methodDeclarations.push(
-      `${routeDocumentation(route)}  ${route.operationId}(${inputParameter}): Promise<${returnType}>;`,
+      `${routeDocumentation(route)}  ${route.operationId}(${inputParameter}): ${returnType};`,
     );
 
     if (inputTypeName !== null) {
@@ -107,7 +238,12 @@ function generateValidated(manifest: ContractManifest): string {
       );
       const lines = sortedFields.map((field) => {
         const baseType = renderType(field.schema, "  ");
-        const type = field.repeated ? `Array<${baseType}>` : baseType;
+        const type =
+          requestStream !== null && requestStream.name === field.name
+            ? `AsyncIterable<${baseType}>`
+            : field.repeated
+              ? `Array<${baseType}>`
+              : baseType;
         return `  ${propertyName(field.name)}${field.optional ? "?" : ""}: ${type};`;
       });
       typeDeclarations.push(
@@ -117,7 +253,7 @@ function generateValidated(manifest: ContractManifest): string {
 
     if (responseTypeName !== null) {
       typeDeclarations.push(
-        `export type ${responseTypeName} = ${renderType(route.response.body as Schema, "")};`,
+        `export type ${responseTypeName} = ${renderType(response.body as Schema, "")};`,
       );
     }
 
@@ -177,15 +313,31 @@ function generateValidated(manifest: ContractManifest): string {
     specLines.push(`        expectBody: ${expectBody},`);
 
     const spec = specLines.join("\n");
-    methodImplementations.push(
-      [
-        `    async ${route.operationId}(${inputParameter}): Promise<${returnType}> {`,
-        `      return transport.request<${returnType}>({`,
-        spec,
-        "      }, options);",
-        "    },",
-      ].join("\n"),
-    );
+    if (responseKind === "json") {
+      methodImplementations.push(
+        [
+          `    async ${route.operationId}(${inputParameter}): ${returnType} {`,
+          `      return transport.request<${resultType}>({`,
+          spec,
+          "      }, options);",
+          "    },",
+        ].join("\n"),
+      );
+    } else {
+      const transportMethod =
+        responseKind === "sse" ? "sse" : responseKind === "ndjson" ? "ndjson" : "bytes";
+      const generic =
+        responseKind === "bytes" ? "" : `<${responseTypeName}>`;
+      methodImplementations.push(
+        [
+          `    ${route.operationId}(${inputParameter}): ${returnType} {`,
+          `      return transport.${transportMethod}${generic}({`,
+          spec,
+          "      }, options);",
+          "    },",
+        ].join("\n"),
+      );
+    }
   }
 
   const output: string[] = [
@@ -193,7 +345,7 @@ function generateValidated(manifest: ContractManifest): string {
     `// version ${manifest.version}. Do not edit it by hand.`,
     "",
     'import { createTransport } from "rustify-client";',
-    'import type { ClientOptions, RequestOptions } from "rustify-client";',
+  'import type { ClientOptions, RequestOptions, SseEvent, WebSocketConnection, WebSocketOptions } from "rustify-client";',
     "",
     'export { ClientValidationError, RustifyError } from "rustify-client";',
     "export type {",
@@ -488,10 +640,12 @@ function validateManifest(value: unknown): ContractManifest {
   if (
     value.version !== MANIFEST_VERSION &&
     value.version !== MANIFEST_VERSION_V2 &&
-    value.version !== MANIFEST_VERSION_V3
+    value.version !== MANIFEST_VERSION_V3 &&
+    value.version !== MANIFEST_VERSION_V4 &&
+    value.version !== MANIFEST_VERSION_V5
   ) {
     throw new ClientGenerationError(
-      `unsupported manifest version ${String(value.version)}; expected ${MANIFEST_VERSION}, ${MANIFEST_VERSION_V2}, or ${MANIFEST_VERSION_V3}`,
+      `unsupported manifest version ${String(value.version)}; expected ${MANIFEST_VERSION}, ${MANIFEST_VERSION_V2}, ${MANIFEST_VERSION_V3}, ${MANIFEST_VERSION_V4}, or ${MANIFEST_VERSION_V5}`,
     );
   }
   const version: ManifestVersion = value.version;
@@ -519,13 +673,68 @@ function validateRoute(
     `${location}.operationId`,
   );
   const input = validateInput(value.input, `${location}.input`, version);
+  const routeKind = validateRouteKind(value.kind, `${location}.kind`, version);
+  if (routeKind === "websocket") {
+    if (method !== "GET") {
+      throw new ClientGenerationError(
+        `${method} ${path}: WebSocket routes require logical method GET`,
+      );
+    }
+    if (
+      value.response !== undefined ||
+      value.responseKind !== undefined ||
+      value.mediaType !== undefined ||
+      (value.requestStream !== undefined && value.requestStream !== null)
+    ) {
+      throw new ClientGenerationError(
+        `${method} ${path}: WebSocket routes cannot declare HTTP response or request-stream metadata`,
+      );
+    }
+    if (input.body !== null || input.files.length > 0) {
+      throw new ClientGenerationError(
+        `${method} ${path}: WebSocket handshake input cannot contain a body or files`,
+      );
+    }
+    const websocket = validateWebSocket(value.websocket, `${location}.websocket`);
+    const summary = optionalString(value.summary, `${location}.summary`);
+    const description = optionalString(
+      value.description,
+      `${location}.description`,
+    );
+    const tags = optionalStringArray(value.tags, `${location}.tags`);
+    return {
+      kind: "websocket",
+      method,
+      path,
+      operationId,
+      ...(summary === undefined ? {} : { summary }),
+      ...(description === undefined ? {} : { description }),
+      ...(tags === undefined ? {} : { tags }),
+      input,
+      websocket,
+    };
+  }
   const response = validateResponse(value.response, `${location}.response`);
+  const responseKind = validateResponseKind(
+    value.responseKind,
+    `${location}.responseKind`,
+    version,
+  );
+  const mediaType = validateMediaType(
+    value.mediaType,
+    `${location}.mediaType`,
+    version,
+  );
   const summary = optionalString(value.summary, `${location}.summary`);
   const description = optionalString(
     value.description,
     `${location}.description`,
   );
   const tags = optionalStringArray(value.tags, `${location}.tags`);
+  const requestStream =
+    version === MANIFEST_VERSION_V5
+      ? validateRequestStream(value.requestStream, `${location}.requestStream`, input)
+      : undefined;
 
   if (method === "HEAD" || method === "OPTIONS") {
     throw new ClientGenerationError(
@@ -537,6 +746,16 @@ function validateRoute(
       `${method} ${path}: GET routes with a request body are not supported`,
     );
   }
+  if (
+    responseKind !== undefined &&
+    responseKind !== "json" &&
+    responseKind !== "bytes" &&
+    response.body === null
+  ) {
+    throw new ClientGenerationError(
+      `${method} ${path}: streaming responses require a response schema`,
+    );
+  }
   return {
     method,
     path,
@@ -544,9 +763,116 @@ function validateRoute(
     ...(summary === undefined ? {} : { summary }),
     ...(description === undefined ? {} : { description }),
     ...(tags === undefined ? {} : { tags }),
+    ...(routeKind === undefined ? {} : { kind: routeKind }),
     input,
     response,
+    ...(responseKind === undefined ? {} : { responseKind }),
+    ...(mediaType === undefined ? {} : { mediaType }),
+    ...(requestStream === undefined ? {} : { requestStream }),
   };
+}
+
+function validateRouteKind(
+  value: unknown,
+  location: string,
+  version: ManifestVersion,
+): ManifestRouteKind | undefined {
+  if (version !== MANIFEST_VERSION_V5) {
+    if (value !== undefined) {
+      throw new ClientGenerationError(
+        `${location} requires manifest version ${MANIFEST_VERSION_V5}`,
+      );
+    }
+    return undefined;
+  }
+  if (value === "http" || value === "websocket") {
+    return value;
+  }
+  throw new ClientGenerationError(`${location} must be "http" or "websocket"`);
+}
+
+function validateRequestStream(
+  value: unknown,
+  location: string,
+  input: ManifestInput,
+): ManifestRequestStream | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    throw new ClientGenerationError(`${location} must be an object or null`);
+  }
+  if (input.body !== null || input.files.length > 0) {
+    throw new ClientGenerationError(
+      `${location}: streaming request bodies cannot also declare body or file fields`,
+    );
+  }
+  if (value.format !== "ndjson") {
+    throw new ClientGenerationError(`${location}.format must be "ndjson"`);
+  }
+  return {
+    name: requireString(value.name, `${location}.name`),
+    format: "ndjson",
+    schema: validateSchema(value.schema, `${location}.schema`),
+  };
+}
+
+function validateWebSocket(value: unknown, location: string): ManifestWebSocket {
+  if (!isRecord(value)) {
+    throw new ClientGenerationError(`${location} must be an object`);
+  }
+  if (!Array.isArray(value.subprotocols)) {
+    throw new ClientGenerationError(`${location}.subprotocols must be an array`);
+  }
+  return {
+    clientMessage: validateSchema(value.clientMessage, `${location}.clientMessage`),
+    serverMessage: validateSchema(value.serverMessage, `${location}.serverMessage`),
+    subprotocols: value.subprotocols.map((item, index) =>
+      requireString(item, `${location}.subprotocols[${index}]`),
+    ),
+  };
+}
+
+function validateResponseKind(
+  value: unknown,
+  location: string,
+  version: ManifestVersion,
+): ManifestResponseKind | undefined {
+  if (version !== MANIFEST_VERSION_V4 && version !== MANIFEST_VERSION_V5) {
+    if (value !== undefined) {
+      throw new ClientGenerationError(
+        `${location} requires manifest version ${MANIFEST_VERSION_V4} or ${MANIFEST_VERSION_V5}`,
+      );
+    }
+    return undefined;
+  }
+  if (value === "json" || value === "sse" || value === "ndjson" || value === "bytes") {
+    return value;
+  }
+  throw new ClientGenerationError(
+    `${location} must be "json", "sse", "ndjson", or "bytes"`,
+  );
+}
+
+function validateMediaType(
+  value: unknown,
+  location: string,
+  version: ManifestVersion,
+): string | undefined {
+  if (value === undefined) {
+    if (version === MANIFEST_VERSION_V4 || version === MANIFEST_VERSION_V5) {
+      throw new ClientGenerationError(
+        `${location} is required in manifest v4/v5`,
+      );
+    }
+    return undefined;
+  }
+  if (version !== MANIFEST_VERSION_V4 && version !== MANIFEST_VERSION_V5) {
+    throw new ClientGenerationError(
+      `${location} requires manifest version ${MANIFEST_VERSION_V4} or ${MANIFEST_VERSION_V5}`,
+    );
+  }
+  return requireString(value, location);
 }
 
 function validateInput(
@@ -606,7 +932,7 @@ function validateInput(
   }
 
   const files =
-    version === MANIFEST_VERSION_V3
+    version >= MANIFEST_VERSION_V3
       ? requireFieldArray(value.files, `${location}.files`).map((field, index) => {
           const validated = validateField(
             field,
@@ -622,7 +948,7 @@ function validateInput(
           return validated;
         })
       : [];
-  if (version !== MANIFEST_VERSION_V3 && (value.files as unknown[] | undefined)?.length) {
+  if (version < MANIFEST_VERSION_V3 && (value.files as unknown[] | undefined)?.length) {
     throw new ClientGenerationError(
       `${location}: file fields require manifest version 3`,
     );
@@ -768,7 +1094,7 @@ function optionalStringArray(
 function validateResponse(
   value: unknown,
   location: string,
-): ManifestRoute["response"] {
+): ManifestResponse {
   if (!isRecord(value)) {
     throw new ClientGenerationError(`${location} must be an object`);
   }

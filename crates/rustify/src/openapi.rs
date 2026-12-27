@@ -17,7 +17,7 @@ use rustify_core::{
 use serde_json::{Map, Value, json};
 
 use crate::contract::InputFieldV2;
-use crate::manifest::{RouteContract, bound_value};
+use crate::manifest::{RouteContract, WebSocketContract, bound_value};
 use crate::{RawCtx, RawHandler, Response};
 
 /// Information for the OpenAPI `info` object.
@@ -505,6 +505,7 @@ where
 
 pub(crate) fn build_openapi(
     contracts: &[RouteContract],
+    websocket_contracts: &[WebSocketContract],
     info: OpenApiInfo,
 ) -> Result<OpenApi, OpenApiError> {
     let OpenApiInfo {
@@ -653,7 +654,22 @@ pub(crate) fn build_openapi(
                 route.method, route.path
             )));
         }
-        if route.input.body.is_some() || !route.input.files.is_empty() {
+        if let Some(stream) = &route.request_stream {
+            let schema = registry.schema(
+                &stream.schema,
+                &format!("{}_request_stream_item", route.operation_id),
+            );
+            operation.insert(
+                "requestBody".to_owned(),
+                json!({
+                    "required": true,
+                    "content": {
+                        "application/x-ndjson": {"schema": schema}
+                    },
+                    "x-rustify-stream": {"kind": "ndjson"}
+                }),
+            );
+        } else if route.input.body.is_some() || !route.input.files.is_empty() {
             let text_schema =
                 route.input.body.as_ref().map(|body| {
                     registry.schema(&body.schema, &format!("{}_body", route.operation_id))
@@ -719,6 +735,26 @@ pub(crate) fn build_openapi(
             );
             success.insert("content".to_owned(), Value::Object(content));
         }
+        match route.response_kind {
+            crate::manifest::ResponseKind::Json => {}
+            crate::manifest::ResponseKind::Sse => {
+                success.insert("x-rustify-stream".to_owned(), json!({"kind": "sse"}));
+            }
+            crate::manifest::ResponseKind::Ndjson => {
+                success.insert("x-rustify-stream".to_owned(), json!({"kind": "ndjson"}));
+            }
+            crate::manifest::ResponseKind::Bytes => {
+                success.insert(
+                    "content".to_owned(),
+                    json!({
+                        "application/octet-stream": {
+                            "schema": {"type": "string", "format": "binary"}
+                        }
+                    }),
+                );
+                success.insert("x-rustify-stream".to_owned(), json!({"kind": "bytes"}));
+            }
+        }
         let mut responses = Map::new();
         responses.insert(success_status, Value::Object(success));
         responses.insert("400".to_owned(), problem_response("Validation error"));
@@ -733,6 +769,143 @@ pub(crate) fn build_openapi(
                 route.method.as_str().to_ascii_lowercase(),
                 Value::Object(operation),
             );
+        }
+    }
+
+    for route in websocket_contracts {
+        if !operation_ids.insert(route.operation_id.clone()) {
+            return Err(OpenApiError::new(format!(
+                "GET {}: duplicate operation id `{}`",
+                route.path, route.operation_id
+            )));
+        }
+        let mut operation = Map::new();
+        operation.insert(
+            "operationId".to_owned(),
+            Value::String(route.operation_id.clone()),
+        );
+        if let Some(summary) = &route.summary {
+            operation.insert("summary".to_owned(), Value::String(summary.clone()));
+        }
+        if let Some(description) = &route.description {
+            operation.insert("description".to_owned(), Value::String(description.clone()));
+        }
+        if !route.tags.is_empty() {
+            tags.extend(route.tags.iter().cloned());
+            operation.insert(
+                "tags".to_owned(),
+                Value::Array(route.tags.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        if !route.explicit_security.is_empty() {
+            let mut requirements = Vec::new();
+            for requirement in &route.explicit_security {
+                if requirement.is_empty() {
+                    return Err(OpenApiError::new(format!(
+                        "GET {}: explicit security requirement must name at least one scheme",
+                        route.path
+                    )));
+                }
+                for name in requirement.schemes.keys() {
+                    if !security_schemes.contains_key(name) {
+                        return Err(OpenApiError::new(format!(
+                            "GET {}: unknown security scheme `{name}`",
+                            route.path
+                        )));
+                    }
+                }
+                requirements.push(requirement.to_value());
+            }
+            operation.insert("security".to_owned(), Value::Array(requirements));
+        } else if !route.security.is_empty() {
+            let mut required = Vec::new();
+            let mut optional = Vec::new();
+            for security in &route.security {
+                let Some((name, definition)) = security_scheme(security) else {
+                    continue;
+                };
+                if let Some(existing) = security_schemes.get(&name) {
+                    if existing != &definition {
+                        return Err(OpenApiError::new(format!(
+                            "GET {}: inferred security scheme `{name}` conflicts with explicit definition",
+                            route.path
+                        )));
+                    }
+                } else {
+                    security_schemes.insert(name.clone(), definition);
+                }
+                if security.optional {
+                    optional.push(name);
+                } else {
+                    required.push(name);
+                }
+            }
+            let requirements = security_requirements(required, optional);
+            if !requirements.is_empty() {
+                operation.insert("security".to_owned(), Value::Array(requirements));
+            }
+        }
+        let mut parameters = Vec::new();
+        add_parameters(
+            &mut registry,
+            &mut parameters,
+            &route.input_v2.path,
+            "path",
+            true,
+        )?;
+        add_parameters(
+            &mut registry,
+            &mut parameters,
+            &route.input_v2.query,
+            "query",
+            false,
+        )?;
+        add_parameters(
+            &mut registry,
+            &mut parameters,
+            &route.input_v2.headers,
+            "header",
+            false,
+        )?;
+        add_parameters(
+            &mut registry,
+            &mut parameters,
+            &route.input_v2.cookies,
+            "cookie",
+            false,
+        )?;
+        if !parameters.is_empty() {
+            operation.insert("parameters".to_owned(), Value::Array(parameters));
+        }
+        let client_message = registry.schema(
+            &route.client_message,
+            &format!("{}_client_message", route.operation_id),
+        );
+        let server_message = registry.schema(
+            &route.server_message,
+            &format!("{}_server_message", route.operation_id),
+        );
+        operation.insert(
+            "x-rustify-websocket".to_owned(),
+            json!({
+                "clientMessage": client_message,
+                "serverMessage": server_message,
+                "subprotocols": route.subprotocols,
+            }),
+        );
+        operation.insert(
+            "responses".to_owned(),
+            json!({
+                "101": {"description": "Switching Protocols"},
+                "400": problem_response("Validation error"),
+                "default": problem_response("Error response"),
+            }),
+        );
+        let path_item = paths
+            .entry(route.path.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(path_item) = path_item.as_object_mut() {
+            path_item.insert("get".to_owned(), Value::Object(operation));
         }
     }
 

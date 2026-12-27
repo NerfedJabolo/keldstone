@@ -128,6 +128,21 @@ and nonce helpers, SQLx expired-session cleanup with PostgreSQL/MySQL test
 features, and an ACME custom-root/Pebble harness. See
 [ADR 0034](docs/adr/0034-release-followup-hardening.md).
 
+The application capability expansion adds opt-in companion crates without
+adding dependencies to the default `rustify` build: `rustify-jobs`/
+`rustify-mail`/`rustify-notify` (jobs, mail, notifications), interactive auth
+and OAuth/passkeys (`rustify-auth-*`), `rustify-pubsub` (pub/sub, presence,
+SSE/WebSocket bridges), `rustify-storage` (local/memory/OpenDAL providers,
+signed direct upload/download, streaming, presign), and `rustify-config`
+plus an extended CLI `doctor` command and manifest v4/v5 streaming clients.
+Core additions include a safe route catalog, named-route URL generation,
+metrics/tracing conveniences, typed WebSocket routes, typed NDJSON streaming
+request bodies, and CSRF form tokens (ADRs 0043–0046).
+See the [application capability roadmap](docs/application-capabilities-roadmap.md)
+and ADRs 0037–0046. Node adapter manifest v4/v5 export remains on a separate
+track; typed WebSocket binary codecs and nested multipart file fields are
+deferred.
+
 Node adapter full parity is now a committed program targeting `rustify-node`
 1.0. The architecture was approved in
 [ADR 0035](docs/adr/0035-node-adapter-full-parity-architecture.md). The 0.5

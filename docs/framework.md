@@ -30,6 +30,11 @@ managed WebSocket/multipart helpers; see
 is available behind the optional `http3` feature; see
 [ADR 0020](adr/0020-http3-over-quic.md).
 
+Core expansion adds a safe route catalog and named-route URL rendering,
+`serve_metrics` and route-template tracing labels, typed WebSocket routes with
+manifest v5 and generated clients, typed NDJSON streaming request bodies behind
+`streaming-input`, and CSRF form tokens; see ADRs 0043–0046.
+
 ## Quick start
 
 ```rust
@@ -475,10 +480,19 @@ app.get("/users/{id}")
     .handle(get_user)?;
 ```
 
-`RouteMetadata` exposes the name, summary, description, and tags. Typed route
-builders accept `.summary(...)`, `.description(...)`, `.tag(...)`, and
-`.tags(...)`. Groups also accept `.tag(...)` and `.tags(...)` before routes are
-registered; nested groups inherit the group tags.
+`RouteMetadata` exposes the name, summary, description, tags, route kind,
+operation id, and request-streaming flag. Typed route builders accept
+`.summary(...)`, `.description(...)`, `.tag(...)`, and `.tags(...)`. Groups also
+accept `.tag(...)` and `.tags(...)` before routes are registered; nested groups
+inherit the group tags.
+
+`App::route_catalog()` returns a deterministic, safe snapshot of every route
+(typed, raw, and WebSocket). Contract lowering is per route, so an unsupported
+schema is reported as that route's `contract_error` instead of failing the
+whole catalog. `App::url_for("get_user", [("id", "42")])` renders named routes;
+normal path values are percent-encoded, catch-all values preserve `/` with each
+segment encoded, and unknown/ambiguous/missing/extra parameters are errors.
+Query strings remain caller-owned.
 
 ## Guards
 
@@ -798,6 +812,19 @@ Safe methods expose `CsrfToken` in extensions. Unsafe methods require the
 `x-csrf-token` header (configurable with `Csrf::header_name`) and return 403
 Problem Details when the session token is missing or invalid.
 
+For classic HTML forms, `.form_field("_csrf")` also accepts the token from a
+buffered `application/x-www-form-urlencoded` body:
+
+```rust
+let app = App::new(())
+    .layer(sessions)
+    .layer(rustify::Csrf::new().form_field("_csrf").max_form_bytes(64 * 1024));
+```
+
+The form body is parsed without being consumed. If the configured header is
+present it takes precedence; multipart, streaming, oversized, or non-URL-
+encoded bodies require a valid header.
+
 Enable `flash` and register `Sessions` outside `Flash`:
 
 ```rust
@@ -1029,7 +1056,7 @@ use rustify::Metrics;
 
 let metrics = Metrics::new();
 let mut app = App::new(()).with_metrics(metrics.clone());
-app.get("/metrics").handle_raw(metrics.clone())?;
+app.serve_metrics("/metrics", metrics)?;
 ```
 
 Metrics are keyed by method, registered route template, and status, with fixed
@@ -1043,8 +1070,10 @@ Enable `otel` (which implies `metrics`) to also record the OpenTelemetry
 histogram with method, route, and status attributes. Initialize your own
 OpenTelemetry global meter provider and exporter. Rustify does not bundle an
 SDK, exporter, or provider lifecycle. `with_tracing(TracingConfig::new())`
-additionally emits `rustify.request` spans and completion events; bridge those
-with a `tracing-opentelemetry` subscriber when OpenTelemetry traces are needed.
+additionally emits `rustify.request` spans and completion events with method,
+raw path, matched route template (`route`), status, latency, and request-id
+fields; bridge those with a `tracing-opentelemetry` subscriber when
+OpenTelemetry traces are needed.
 
 Enable `health` for liveness and readiness routes:
 
@@ -1103,6 +1132,45 @@ rather than reuse it. The engine body limit/body-read timeout still apply, and
 or Malformed to 413/408/400 Problem Details; propagating it with `?` gives
 streaming handlers the same status behavior as auto-buffered routes. `BodyLimit`
 adds a route- or app-scoped byte budget to streamed bodies as chunks are read.
+
+#### Typed NDJSON streaming requests
+
+Enable `streaming-input` and mark a typed route with `.ndjson_body::<T>()`.
+The route requires the server's `with_streaming_request_bodies()` opt-in and
+`Content-Type: application/x-ndjson`; otherwise it returns 500 or 415 Problem
+Details. The handler receives an `NdjsonStream<T>`:
+
+```rust
+use rustify::{Ctx, Json, NdjsonStream, StreamingBodyError};
+
+#[derive(serde::Deserialize, rustify::JsonSchema)]
+struct Event { n: u32 }
+
+async fn ingest(
+    ctx: Ctx<(), ()>,
+    mut body: NdjsonStream<Event>,
+) -> Result<Json<serde_json::Value>, StreamingBodyError> {
+    let mut count = 0_u32;
+    while body.next().await?.is_some() {
+        count += 1;
+    }
+    Ok(Json(serde_json::json!({ "count": count })))
+}
+
+app.post("/ingest")
+    .input::<()>()
+    .ndjson_body::<Event>()
+    .max_line_bytes(64 * 1024)
+    .handle(ingest)?;
+```
+
+The parser handles chunk boundaries, CRLF, blank lines, and a final line
+without a trailing newline. Blank lines are ignored; each line is bounded by
+`max_line_bytes` (default 1 MiB). Malformed JSON maps to 400, line/body limits
+to 413, and `StreamingBodyError` implements `IntoResponse` for `?` ergonomics.
+Path/query/header/cookie fields remain in the typed input contract; body and
+file fields on that contract are rejected at registration. Shared guards and
+typed layers run through the normal pipeline around the one-shot stream.
 
 ### HTTP trailers
 
@@ -1201,6 +1269,51 @@ async fn echo(ctx: RawCtx<()>) -> Result<Response, WebSocketError> {
 
 app.get("/ws").handle_raw(echo)?;
 ```
+
+#### Typed WebSocket routes
+
+Enable `websocket` to declare typed handshake input and JSON message types:
+
+```rust
+use rustify::WebSocketSession;
+use serde::{Deserialize, Serialize};
+
+#[derive(rustify::Input)]
+struct Room { #[input(path)] room: String }
+#[derive(Deserialize, rustify::JsonSchema)]
+struct ClientMessage { text: String }
+#[derive(Serialize, rustify::JsonSchema)]
+struct ServerMessage { room: String, text: String }
+
+async fn chat(mut session: WebSocketSession<Room, (), ClientMessage, ServerMessage>) {
+    while let Ok(Some(message)) = session.recv().await {
+        let room = session.input.room.clone();
+        if session.send(ServerMessage { room, text: message.text }).await.is_err() {
+            break;
+        }
+    }
+}
+
+app.websocket("/chat/{room}")
+    .name("chat")
+    .tag("chat")
+    .operation_id("chat")
+    .input::<Room>()
+    .messages::<ClientMessage, ServerMessage>()
+    .guard(require_user)
+    .handle(chat)?;
+```
+
+Handshake input is decoded before upgrade; guards run before upgrade and may
+return ordinary Problem Details. App/group middleware wraps the handshake.
+JSON text is the first message codec; binary messages are rejected with close
+code 1003. `recv` handles ping/pong internally, and the session exposes
+`send`, `close`, typed input/state via `Deref`, and raw snapshots when
+`.with_raw_request()` is used. `websocket-http2` registers the implicit HTTP/2
+CONNECT route. Manifest v5 includes WebSocket contracts and generated
+TypeScript v5 clients expose typed WebSocket connection methods
+(`WebSocketConnection<ServerMessage, ClientMessage>`); typed
+`websocket-deflate` and binary codecs remain follow-ups.
 
 `accept` validates the HTTP/1.1 `Connection`/`Upgrade`, version, key, and empty
 body, writes `101 Switching Protocols`, and hands the connection to the
@@ -1534,9 +1647,11 @@ rustify client client.ts
 ```
 
 Starters include an exporter at `src/bin/export.rs` supporting `--manifest`,
-`--manifest-v3`, and `--openapi`; the CLI uses that convention when no explicit
-file is passed. Use `rustify client --manifest-v3` when the project has
-multipart file fields.
+`--manifest-v3`, `--manifest-v4`, `--manifest-v5`, and `--openapi`; the CLI
+uses that convention when no explicit file is passed. Use
+`rustify client --manifest-v3` for multipart file fields and
+`rustify client --manifest-v5` for WebSocket and typed streaming-request
+contracts.
 See the [CLI guide](cli.md) and the [cookbook](cookbook.md).
 
 Official integration crates:
@@ -1571,7 +1686,8 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   bundled store is in-process and bounded by entry count. `rustify-redis`
   provides opt-in shared session, rate-limit, idempotency, and response-cache
   stores over one `ConnectionManager` (not Cluster/Sentinel discovery). CSRF
-  uses a session token and request header only.
+  uses a session token via the configured request header or an optional
+  buffered URL-encoded form field.
 - Trusted-proxy support accepts exact peer IPs, CIDRs, RFC 7239 `Forwarded`,
   and legacy `X-Forwarded-For`/`X-Forwarded-Proto` fallback. Rate limits support
   fixed-window, sliding-window-counter, and token-bucket policies in memory
@@ -1585,10 +1701,11 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   `OpenApiInfo::security_scheme` and `TypedRouteBuilder::security`. The default
   docs viewer is self-contained; Scalar, ReDoc, and Swagger UI presets load
   configurable external assets and require matching CSP allowances.
-- Manifest v1 and v2 remain supported, and manifest v3 is consumed by
-  `rustify-client`/`rustify-client-gen`; starters export v2 by default and v3
-  through `--manifest-v3`. XML/YAML/MessagePack clients and non-JSON response
-  wrappers remain a documented boundary.
+- Manifest v1-v4 remain supported, and manifest v5 adds WebSocket and typed
+  streaming-request metadata; `rustify-client`/`rustify-client-gen` consume
+  v1-v5. Starters export v2 by default and v3/v4/v5 through their explicit
+  flags. XML/YAML/MessagePack clients and non-JSON buffered response wrappers
+  remain a documented boundary.
   Metrics are in-process route-template Prometheus metrics. Health checks are
   synchronous, and the `otel` feature requires an application-configured meter
   provider. Tracing spans can be bridged with `tracing-opentelemetry`; no
@@ -1596,20 +1713,22 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 - `batteries` is opt-in and pulls the full web dependency surface. The CLI
   `dev` command runs `cargo run` rather than watching files; export commands
   use an explicit file or the starter `src/bin/export.rs` convention. Client
-  generation requires Node.js and accepts manifest v1/v2/v3.
+  generation requires Node.js and accepts manifest v1-v5.
 - `rustify-sqlx` is a pool wrapper (drivers, migrations, and transactions are
   application-owned; the full starter includes one migration example).
   `rustify-templates` wraps Askama/MiniJinja rendering; loading/reloading and
   asset pipelines remain application concerns.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies are buffered by default. Streaming bodies require the server
-  opt-in and an explicit streaming raw route; typed bodies remain buffered.
+  opt-in and either an explicit streaming raw route or the `streaming-input`
+  NDJSON typed route. Other typed bodies remain buffered.
   Buffered request trailers are exposed through `RawRequest::trailers`; streaming
   request trailers are not exposed. WebSockets are available over HTTP/1.1/TLS
   and, with `websocket-http2`, HTTP/2 extended CONNECT; HTTP/3 WebSockets are
   not supported. Subprotocol selection and managed idle/heartbeat sessions are
-  available. Opt-in `websocket-deflate` adds `permessage-deflate` through
-  Soketto framing and `ws-pmd` codecs. Multipart storage is bounded memory/temp-
+  available; typed JSON WebSocket routes use managed sessions and manifest v5.
+  Opt-in `websocket-deflate` adds `permessage-deflate` through Soketto framing
+  and `ws-pmd` codecs for raw routes. Multipart storage is bounded memory/temp-
   file spooling with named accessors and async readers.
 - Streaming compression is opt-in and supports gzip, deflate, Brotli
   (`compression-brotli`), and Zstandard (`compression-zstd`) where enabled; SSE

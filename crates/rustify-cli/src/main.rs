@@ -12,20 +12,25 @@ Rustify developer CLI
 Usage:
   rustify new <name> [--template api|web|full]
   rustify dev [--bin <name>] [-- <app args...>]
+  rustify jobs [-- <jobs args...>]
+  rustify doctor [--json]
   rustify routes [manifest.json]
   rustify openapi [input.json] [--out openapi.json]
-  rustify client [--manifest-v3] [manifest.json] [output.ts]
+  rustify client [--manifest-v3|--manifest-v4|--manifest-v5] [manifest.json] [output.ts]
 
 Commands:
   new       Create a starter project (api, web, or full template)
   dev       Run `cargo run` in the current project
+  jobs      Run the project `src/bin/jobs.rs` job-admin binary
+  doctor    Run project doctor checks or built-in environment checks
   routes    Print routes from a contract manifest or OpenAPI document
   openapi   Export or format an OpenAPI 3.1 document
   client    Generate a TypeScript client with `rustify-client-gen`
 
 When a manifest/OpenAPI input is omitted, the CLI checks for a project
-`src/bin/export.rs` exporter (it must support `--manifest`, `--manifest-v3`, and
-`--openapi`) and then for `contract-manifest.json` / `openapi.json` in the
+`src/bin/export.rs` exporter (it must support `--manifest`, `--manifest-v3`,
+`--manifest-v4`, `--manifest-v5`, and `--openapi`) and then for `contract-manifest.json` /
+`openapi.json` in the
 current directory. `client --manifest-v3` asks the exporter for the v3 manifest
 with multipart file fields; the default remains v2.
 ";
@@ -70,18 +75,35 @@ const WEB_FILES: &[(&str, &str)] = &[
 
 const FULL_FILES: &[(&str, &str)] = &[
     ("Cargo.toml", include_str!("../templates/full/Cargo.toml")),
+    ("AGENTS.md", include_str!("../templates/full/AGENTS.md")),
     (".gitignore", include_str!("../templates/full/.gitignore")),
     (
         ".dockerignore",
         include_str!("../templates/full/.dockerignore"),
     ),
     ("README.md", include_str!("../templates/full/README.md")),
+    (
+        "config/default.toml",
+        include_str!("../templates/full/config/default.toml"),
+    ),
     ("Dockerfile", include_str!("../templates/full/Dockerfile")),
     ("src/lib.rs", include_str!("../templates/full/src/lib.rs")),
     ("src/main.rs", include_str!("../templates/full/src/main.rs")),
     (
         "src/bin/export.rs",
         include_str!("../templates/full/src/bin/export.rs"),
+    ),
+    (
+        "src/bin/worker.rs",
+        include_str!("../templates/full/src/bin/worker.rs"),
+    ),
+    (
+        "src/bin/jobs.rs",
+        include_str!("../templates/full/src/bin/jobs.rs"),
+    ),
+    (
+        "src/bin/doctor.rs",
+        include_str!("../templates/full/src/bin/doctor.rs"),
     ),
     (
         "migrations/0001_init.sql",
@@ -143,6 +165,8 @@ fn main() -> ExitCode {
     let result = match args[0].as_str() {
         "new" => cmd_new(&args[1..]),
         "dev" => cmd_dev(&args[1..]),
+        "jobs" => cmd_jobs(&args[1..]),
+        "doctor" => cmd_doctor(&args[1..]),
         "routes" => cmd_routes(&args[1..]),
         "openapi" => cmd_openapi(&args[1..]),
         "client" => cmd_client(&args[1..]),
@@ -278,6 +302,121 @@ fn cmd_dev(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_jobs(args: &[String]) -> Result<(), String> {
+    if args
+        .iter()
+        .any(|argument| argument == "-h" || argument == "--help")
+    {
+        return Err("usage: rustify jobs [-- <list|get|retry|cancel|purge> ...]".to_owned());
+    }
+    if !Path::new("src/bin/jobs.rs").exists() && !Path::new("src/bin/jobs/main.rs").exists() {
+        return Err(
+            "no project `src/bin/jobs.rs` found; add a jobs admin binary (see the full starter)"
+                .to_owned(),
+        );
+    }
+    let mut command = Command::new("cargo");
+    command.arg("run").arg("--quiet").arg("--bin").arg("jobs");
+    if !args.is_empty() {
+        command.arg("--").args(args);
+    }
+    let status = command
+        .status()
+        .map_err(|error| format!("failed to run cargo: {error}"))?;
+    if !status.success() {
+        return Err(format!("cargo run --bin jobs failed with {status}"));
+    }
+    Ok(())
+}
+
+fn cmd_doctor(args: &[String]) -> Result<(), String> {
+    let json = args.iter().any(|argument| argument == "--json");
+    if args
+        .iter()
+        .any(|argument| argument != "--json" && argument != "-h" && argument != "--help")
+    {
+        return Err("usage: rustify doctor [--json]".to_owned());
+    }
+    if args
+        .iter()
+        .any(|argument| argument == "-h" || argument == "--help")
+    {
+        return Err("usage: rustify doctor [--json]".to_owned());
+    }
+    if Path::new("src/bin/doctor.rs").exists() || Path::new("src/bin/doctor/main.rs").exists() {
+        let mut command = Command::new("cargo");
+        command.arg("run").arg("--quiet").arg("--bin").arg("doctor");
+        if json {
+            command.arg("--").arg("--json");
+        }
+        let status = command
+            .status()
+            .map_err(|error| format!("failed to run cargo: {error}"))?;
+        if !status.success() {
+            return Err(format!("project doctor failed with {status}"));
+        }
+        return Ok(());
+    }
+
+    let mut checks = Vec::new();
+    let mut failed = false;
+    let cargo_manifest = Path::new("Cargo.toml").exists();
+    checks.push(("project Cargo.toml", cargo_manifest, "Cargo.toml not found"));
+    failed |= !cargo_manifest;
+    let addr = env::var("RUSTIFY_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".to_owned());
+    let addr_ok = addr.parse::<std::net::SocketAddr>().is_ok();
+    checks.push((
+        "RUSTIFY_ADDR",
+        addr_ok,
+        "RUSTIFY_ADDR is not a socket address",
+    ));
+    failed |= !addr_ok;
+    let config = Path::new("config/default.toml").exists();
+    checks.push((
+        "config/default.toml",
+        config,
+        "optional config file is absent",
+    ));
+    let cargo_ok = Command::new("cargo")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    checks.push(("cargo toolchain", cargo_ok, "cargo is not available"));
+    failed |= !cargo_ok;
+    if json {
+        let results = checks
+            .iter()
+            .map(|(name, ok, message)| {
+                serde_json::json!({
+                    "name": name,
+                    "ok": ok,
+                    "message": if *ok { "" } else { *message }
+                })
+            })
+            .collect::<Vec<_>>();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": !failed,
+                "checks": results
+            }))
+            .map_err(|error| format!("cannot format doctor output: {error}"))?
+        );
+    } else {
+        for (name, ok, message) in checks {
+            if ok {
+                println!("ok   {name}");
+            } else {
+                println!("fail {name}: {message}");
+            }
+        }
+    }
+    if failed {
+        return Err("doctor checks failed".to_owned());
+    }
+    Ok(())
+}
+
 fn cmd_routes(args: &[String]) -> Result<(), String> {
     if args
         .iter()
@@ -357,18 +496,37 @@ fn cmd_openapi(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_client_args(args: &[String]) -> Result<(bool, Option<String>, Option<String>), String> {
+type ParsedClientArgs = (bool, bool, bool, Option<String>, Option<String>);
+
+fn parse_client_args(args: &[String]) -> Result<ParsedClientArgs, String> {
     let manifest_v3 = args.iter().any(|argument| argument == "--manifest-v3");
+    let manifest_v4 = args.iter().any(|argument| argument == "--manifest-v4");
+    let manifest_v5 = args.iter().any(|argument| argument == "--manifest-v5");
+    let selected = usize::from(manifest_v3) + usize::from(manifest_v4) + usize::from(manifest_v5);
+    if selected > 1 {
+        return Err(
+            "`--manifest-v3`, `--manifest-v4`, and `--manifest-v5` are mutually exclusive"
+                .to_owned(),
+        );
+    }
     let positional = args
         .iter()
-        .filter(|argument| argument.as_str() != "--manifest-v3")
+        .filter(|argument| {
+            !matches!(
+                argument.as_str(),
+                "--manifest-v3" | "--manifest-v4" | "--manifest-v5"
+            )
+        })
         .cloned()
         .collect::<Vec<_>>();
     if positional
         .iter()
         .any(|argument| argument == "-h" || argument == "--help")
     {
-        return Err("usage: rustify client [--manifest-v3] [manifest.json] [output.ts]".to_owned());
+        return Err(
+            "usage: rustify client [--manifest-v3|--manifest-v4|--manifest-v5] [manifest.json] [output.ts]"
+                .to_owned(),
+        );
     }
     let (manifest, output) = match positional.as_slice() {
         [] => (None, None),
@@ -377,21 +535,26 @@ fn parse_client_args(args: &[String]) -> Result<(bool, Option<String>, Option<St
         [manifest, output] => (Some(manifest.clone()), Some(output.clone())),
         _ => {
             return Err(
-                "usage: rustify client [--manifest-v3] [manifest.json] [output.ts]".to_owned(),
+                "usage: rustify client [--manifest-v3|--manifest-v4|--manifest-v5] [manifest.json] [output.ts]"
+                    .to_owned(),
             );
         }
     };
-    Ok((manifest_v3, manifest, output))
+    Ok((manifest_v3, manifest_v4, manifest_v5, manifest, output))
 }
 
 fn cmd_client(args: &[String]) -> Result<(), String> {
-    let (manifest_v3, manifest, output) = parse_client_args(args)?;
+    let (manifest_v3, manifest_v4, manifest_v5, manifest, output) = parse_client_args(args)?;
 
     let mut temporary = None;
     let manifest = match manifest {
         Some(path) => PathBuf::from(path),
         None if has_export_bin() => {
-            let flag = if manifest_v3 {
+            let flag = if manifest_v5 {
+                "--manifest-v5"
+            } else if manifest_v4 {
+                "--manifest-v4"
+            } else if manifest_v3 {
                 "--manifest-v3"
             } else {
                 "--manifest"
@@ -680,6 +843,9 @@ mod tests {
         let cargo = fs::read_to_string(target.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("rustify-sqlx"));
         assert!(cargo.contains("rustify-templates"));
+        assert!(cargo.contains("rustify-jobs"));
+        assert!(target.join("src/bin/worker.rs").exists());
+        assert!(target.join("src/bin/jobs.rs").exists());
         let lib = fs::read_to_string(target.join("src/lib.rs")).unwrap();
         assert!(lib.contains("Askama"));
         assert!(lib.contains("load_users"));
@@ -695,18 +861,29 @@ mod tests {
 
     #[test]
     fn client_flag_parses_manifest_v3_and_positional_arguments() {
-        let (v3, manifest, output) =
+        let (v3, v4, v5, manifest, output) =
             parse_client_args(&["--manifest-v3".to_owned(), "out.ts".to_owned()]).unwrap();
         assert!(v3);
+        assert!(!v4);
+        assert!(!v5);
         assert_eq!(manifest, None);
         assert_eq!(output.as_deref(), Some("out.ts"));
 
-        let (v3, manifest, output) =
+        let (v3, v4, v5, manifest, output) =
             parse_client_args(&["manifest.json".to_owned(), "client.ts".to_owned()]).unwrap();
         assert!(!v3);
+        assert!(!v4);
+        assert!(!v5);
         assert_eq!(manifest.as_deref(), Some("manifest.json"));
         assert_eq!(output.as_deref(), Some("client.ts"));
         assert!(parse_client_args(&["--help".to_owned()]).is_err());
+
+        let (v3, v4, v5, _, _) =
+            parse_client_args(&["--manifest-v5".to_owned(), "out.ts".to_owned()]).unwrap();
+        assert!(!v3 && !v4 && v5);
+        assert!(
+            parse_client_args(&["--manifest-v4".to_owned(), "--manifest-v5".to_owned()]).is_err()
+        );
     }
 
     #[test]

@@ -39,6 +39,16 @@ cargo package --list --allow-dirty -p rustify-redis
 cargo package --list --allow-dirty -p rustify-sqlx
 cargo package --list --allow-dirty -p rustify-templates
 cargo package --list --allow-dirty -p rustify-acme
+cargo package --list --allow-dirty -p rustify-jobs
+cargo package --list --allow-dirty -p rustify-mail
+cargo package --list --allow-dirty -p rustify-notify
+cargo package --list --allow-dirty -p rustify-auth-session
+cargo package --list --allow-dirty -p rustify-auth-sqlx
+cargo package --list --allow-dirty -p rustify-auth-oauth
+cargo package --list --allow-dirty -p rustify-auth-passkey
+cargo package --list --allow-dirty -p rustify-pubsub
+cargo package --list --allow-dirty -p rustify-storage
+cargo package --list --allow-dirty -p rustify-config
 ```
 
 `rustify-node` and `rustify-benchmarks` are marked `publish = false`. The

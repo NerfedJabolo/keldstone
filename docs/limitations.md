@@ -79,8 +79,9 @@ follow-up is covered by
 - Raw route handlers receive owned request snapshots rather than a borrowed
   zero-copy view.
 - Request bodies are buffered by default. Streaming request bodies require
-  `ServerConfig` opt-in and an explicit streaming raw route; typed/JSON bodies
-  remain buffered. WebSockets are available over HTTP/1.1/TLS and, with
+  `ServerConfig` opt-in and an explicit streaming raw route or the
+  `streaming-input` typed NDJSON route; other typed/JSON bodies remain buffered.
+  WebSockets are available over HTTP/1.1/TLS and, with
   `websocket-http2`, over HTTP/2 extended CONNECT; HTTP/3 WebSockets are not
   supported, and the original managed API has no extension negotiation.
   Subprotocol selection and managed idle-timeout/heartbeat sessions are
@@ -90,7 +91,9 @@ follow-up is covered by
   typed multipart inputs also support top-level file fields (`#[input(file)]`)
   with bounded spooling. File fields inside nested serde body structs are not
   supported, and file uploads can still use the raw `MultipartForm`/`Upload`
-  API. WebSocket `permessage-deflate` is available
+  API. Typed WebSocket routes use managed sessions and JSON text messages
+  (binary and typed `websocket-deflate` are not supported). WebSocket
+  `permessage-deflate` is available
   through the opt-in `websocket-deflate` feature and the
   `accept_deflate_with_options` / `DeflateWebSocket` API (Soketto framing with
   the RFC 7692 `ws-pmd` negotiation and codec layer). The original managed
@@ -119,7 +122,9 @@ follow-up is covered by
   `rustify-redis` crate and Node `Redis*Store` adapters provide Redis-backed
   shared stores. Each store uses one
   `ConnectionManager`; Redis Cluster and Sentinel discovery are not provided.
-  CSRF remains header-only and session-backed.
+  CSRF is session-backed: the configured header is always accepted, and an
+  optional buffered URL-encoded form field can be enabled. Multipart/streaming
+  forms require the header.
 - Trusted-proxy handling supports exact peer IPs, CIDR networks, RFC 7239
   `Forwarded`, and the legacy `X-Forwarded-For`/`X-Forwarded-Proto` fallback
   when `Forwarded` is absent; malformed RFC chains fail closed. Rate limiting
@@ -179,27 +184,32 @@ follow-up is covered by
   Route builders support `produces`/`consumes` constraints, 406/415 rejection,
   `Vary: Accept`, and route-scoped `Accepted`; handlers remain responsible for
   selecting among multiple response representations.
-- Manifest v1 and v2 remain supported; manifest v3 adds multipart file fields
-  and is consumed by `rustify-client` and `rustify-client-gen`. Version 2 adds
+- Manifest v1–v4 remain supported; manifest v5 adds WebSocket and typed
+  streaming-request metadata and is consumed by `rustify-client` and
+  `rustify-client-gen`. Version 2 adds
   header/cookie fields, constraints, and route summary/description/tags. File
-  fields require manifest v3; v1/v2 export rejects file-bearing routes. Starter
-  templates export v2 by default and v3 through `--manifest-v3`; generated
-  clients accept v1–v3. Group tags are inherited by later routes;
+  fields require manifest v3; v1/v2 export rejects file-bearing routes. Manifest
+  v4 adds response framing/media metadata; v5 adds `kind`, `requestStream`, and
+  WebSocket message contracts. Starter templates export v2 by default and
+  v3/v4/v5 through their flags; generated clients accept v1–v5. Group tags are
+  inherited by later routes;
   group prefixes remain flattened into route paths.
 - Metrics are route-template Prometheus metrics held in-process; they are not a
   multi-process aggregation store. Health checks are synchronous. OpenTelemetry
   metrics require the application to configure a global meter provider; no SDK
   or exporter is bundled. Tracing emits optional `rustify.request` spans and
-  completion events with request-id, status, and latency fields; OpenTelemetry
-  tracing requires a subscriber layer such as `tracing-opentelemetry`.
+  completion events with method, raw path, matched route template, request-id,
+  status, and latency fields; OpenTelemetry tracing requires a subscriber layer
+  such as `tracing-opentelemetry`. `App::serve_metrics` mounts the Prometheus
+  handler as a GET route.
 - `batteries` is an opt-in meta-feature and pulls the complete web dependency
   surface. The CLI `dev` command runs `cargo run` and is not a watcher. `new`
   supports the `api`, `web`, and `full` starters; the full starter runs its
   demo migration at startup.
 - `rustify routes`/`openapi`/`client` rely on an explicit file or the starter
   `src/bin/export.rs` convention. Client generation requires Node.js and the
-  `rustify-client` CLI; starters export manifest v2 by default and v3 through
-  `--manifest-v3`, while v1/v2 manifests remain accepted.
+  `rustify-client` CLI; starters export manifest v2 by default and v3/v4/v5
+  through their flags, while v1-v5 manifests remain accepted.
 - `rustify-sqlx` is a thin pool wrapper with an optional SQL-backed session
   store (`sessions` feature, fixed `rustify_sessions` table, and
   `purge_expired()` cleanup); drivers, migrations, and transaction policy remain
@@ -268,11 +278,16 @@ define the architecture and release gates. The items below are current
 
 ## Generated TypeScript client
 
-- The generator consumes manifest versions 1, 2, and 3. Version 2 adds
+- The generator consumes manifest versions 1 through 5. Version 2 adds
   generated header/cookie inputs, local constraint checks, and doc comments;
-  version 3 adds multipart file fields and requires Blob-capable form handling.
-  Versions 1 and 2 are retained for compatibility.
+  version 3 adds multipart file fields and requires Blob-capable form handling;
+  version 4 adds SSE/NDJSON/raw-byte response streaming; version 5 adds
+  WebSocket clients and typed NDJSON request streaming. Older versions are
+  retained for compatibility.
 - No generated operations for raw routes, HEAD, or OPTIONS.
+- Generated WebSocket clients require a platform `WebSocket` or
+  `ClientOptions.webSocket` factory, exchange JSON text messages only, and
+  require a custom factory for custom handshake headers or cookies in browsers.
 - No schema references or recursive types; schemas are inlined.
 - No runtime validation of response bodies.
 - No incremental generation or watch mode.

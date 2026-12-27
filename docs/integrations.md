@@ -306,8 +306,98 @@ rustify-authz-casbin = "1.0.0"
 
 Generic JWT/JWKS validation supports tokens issued by OIDC providers. The
 `oidc` feature validates ID tokens via provider discovery but does not
-implement interactive OAuth/OIDC login or an authorization server; use an
-established provider.
+implement interactive OAuth/OIDC login or an authorization server. Interactive
+login comes from the separate session-auth companions below, not from the JWT
+verifier.
+
+### Session accounts and email flows
+
+`rustify-auth-session` adds the account lifecycle on top of Rustify sessions,
+cookies, `Principal`, Argon2id, and the optional mail/jobs crates:
+
+```toml
+rustify-auth-session = { version = "1.0.0", features = ["mail"] }
+rustify-auth-sqlx = { version = "1.0.0", features = ["sqlite"] }
+```
+
+Implement `AuthStore` for application tables or use
+`rustify-auth-sqlx::SqlxAuthStore`. `AuthService` provides registration,
+password login, email verification, password reset, magic links, remember-me
+tokens, and per-user session revocation. `AuthRouter` mounts JSON endpoints
+under `/auth` by default; `AuthLayer` loads the session user and remember-me
+cookie into typed `CurrentUser` and `Principal` extensions.
+
+Install layers in order: `CookieManager`, `Sessions`, then `AuthLayer`, and
+mount `AuthRouter`. Session regeneration (`Session::regenerate()`) invalidates
+the old session id and issues a new cookie. Set session and cookie keys from
+secret configuration in production; the full starter uses development keys and
+an in-memory session store. Email delivery uses the `AuthMailer` trait, with
+`MailAuthMailer` available behind the `mail` feature; no HTML pages are
+provided, and no authentication token is logged.
+
+### OAuth/OIDC and passkeys
+
+`rustify-auth-oauth` provides authorization-code + PKCE login clients for OIDC
+discovery providers and explicit-endpoint OAuth2 providers (including a GitHub
+preset). `OAuthClient::begin` returns an authorization URL/state and
+`complete` returns an `OAuthIdentity`; pending state is bounded in memory and
+must be shared or routed to the same replica in multi-node deployments.
+`OAuthRouter` mounts start/callback routes and calls
+`AuthService::external_login`, which creates verified external accounts when
+enabled and does not silently link an existing unverified email. Passkey
+credential linking remains app-owned and must never silently link unverified
+email.
+
+`rustify-auth-passkey` wraps `webauthn-rs` passkey registration/authentication
+ceremonies. It stores pending ceremony state server-side with a TTL, updates
+credential counters through an app-owned `PasskeyStore`, and exposes
+`MemoryPasskeyStore` for tests. Registration/login route handlers are available
+through `PasskeyRouter`; browser JavaScript and a successful
+authenticator fixture remain app/follow-up work.
+
+## Pub/sub and presence
+
+`rustify-pubsub` provides an ephemeral local broker (`PubSub::local`),
+cross-node Redis Pub/Sub (`PubSub::redis(url).await`), and PostgreSQL
+LISTEN/NOTIFY (`PubSub::postgres(url, prefix).await`). Subscriber queues
+are bounded; slow/closed subscribers are dropped instead of growing memory.
+`Presence::local` tracks TTL metadata with join/leave diffs and drop guards.
+There is no durable message log: use `rustify-jobs` for durable work.
+Optional `bridge-sse`/`bridge-ws` features provide `PubSub::sse(topic)` and
+`websocket_bridge(pubsub, topic, request, authorize)`; the WebSocket bridge
+requires an explicit authorizer and the SSE response should sit behind normal
+application guards. With `presence-redis`, `RedisPresence` shares TTL entries
+and join/leave diffs across nodes; `presence-postgres` provides
+`PostgresPresence` over a shared table and LISTEN/NOTIFY. Redis and PostgreSQL
+subscriptions attempt reconnect with backoff and report state through
+`Subscription::status`/`status_receiver`.
+
+## Object storage
+
+`rustify-storage` provides local and memory drivers with safe key validation,
+put/get/head/delete/list, and an optional HMAC-SHA256 signed-upload token
+helper (`signed-upload` feature). With `upload-route`, `SignedUploadHandler`
+can be mounted as a raw route; it validates `x-rustify-upload-token`, expiry,
+size, and content type before storing the buffered body. Local, memory, and
+OpenDAL drivers implement `put_stream`/`get_stream`. The optional
+`opendal-cloud` feature adds S3-compatible, GCS, and Azure Blob builders plus
+`presign_read`/`presign_write`. `SignedDownloadHandler` serves tokenized
+downloads with content type and single-range support, and
+`SignedUploadHandler::with_on_upload` runs an async post-upload hook for
+enqueueing processing jobs.
+
+## Streaming clients
+
+Declare streaming responses on typed routes with `response_sse::<T>()`,
+`response_ndjson::<T>()`, or `response_bytes()`, then export the v4 manifest with
+`app.contract_manifest_v4_json()` or `rustify client --manifest-v4`.
+Generated clients return `AsyncIterable<SseEvent<T>>` for SSE (event/id/data)
+or `AsyncIterable<T>` for NDJSON; `response_bytes` routes return
+`AsyncIterable<Uint8Array>`. `AbortSignal`, headers, query/path inputs, and v2
+validations are preserved. No automatic reconnect/retry is added;
+manifest v1–v3 remain unchanged. Typed WebSocket upgrade clients and Node
+manifest v4 export are outside this response-stream slice and tracked
+separately.
 
 ## Tracing and OpenTelemetry
 
@@ -316,3 +406,89 @@ span and emits a completion event containing method, path, request id, status,
 and latency. Enable `otel` for metrics and attach a tracing subscriber (for
 example `tracing-opentelemetry`) when OpenTelemetry spans are desired. Rustify
 does not install a subscriber or bundle an OpenTelemetry SDK/exporter.
+
+## Background jobs and scheduling
+
+`rustify-jobs` is an optional companion for durable background work. It is not
+part of the default `rustify` dependency graph. The default feature provides
+the in-memory backend used by tests and single-process applications; SQLite is
+opt-in:
+
+```toml
+[dependencies]
+rustify-jobs = { version = "1.0.0", features = ["sqlite", "cron"] }
+```
+
+Define a serializable job and register a typed handler:
+
+```rust
+use rustify_jobs::{Job, JobClient, Worker};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct SendWelcome {
+    user_id: String,
+}
+
+impl Job for SendWelcome {
+    const NAME: &'static str = "send_welcome";
+}
+
+async fn run(state: (), jobs: JobClient) {
+    let worker = Worker::new(jobs.clone(), state)
+        .register::<SendWelcome, _, _>(|_context, job| async move {
+            // Application work goes here.
+            println!("{}", job.user_id);
+            Ok(())
+        });
+    let _ = worker;
+}
+```
+
+The worker loop claims jobs with leases and heartbeats, executes handlers with
+bounded concurrency, retries with exponential backoff, catches panics, and
+drains in-flight work when its shutdown future resolves. Delivery is
+at-least-once: handlers must be idempotent. `JobClient` provides get/list,
+retry, cancel, and terminal-record purge operations. The optional `cron`
+feature adds `Scheduler`, which uses UTC cron expressions and unique slot keys
+to avoid duplicate runs across workers. No missed-slot catch-up is promised.
+
+Create the SQLite schema with `setup_sqlite` or the exported DDL constants;
+PostgreSQL and MySQL use `setup_postgres` / `setup_mysql` with
+`JobClient::postgres` / `JobClient::mysql`; Redis uses
+`JobClient::redis(url).await` or `JobClient::redis_with_prefix` and atomic Lua
+scripts. The application owns the SQLx pool, Redis URL, and migrations. SQL
+backends use the existing SQLx 0.8 family so they do not introduce a second
+heavy database client.
+
+For application data plus a job in one database commit, use
+`enqueue_in_sqlite_transaction`, `enqueue_in_postgres_transaction`, or
+`enqueue_in_mysql_transaction` with the caller-owned SQLx transaction. Redis
+enqueue is not coordinated with SQL transactions.
+
+## Mail and notifications
+
+`rustify-mail` provides validated messages, bounded attachments, transports,
+and optional queued delivery through `rustify-jobs`:
+
+```toml
+rustify-mail = { version = "1.0.0", features = ["smtp", "jobs"] }
+```
+
+`Mailer::send_now` validates and delivers immediately; `send_later` enqueues a
+`SendMailJob` whose handler is installed with `register_mail_worker`. Use the
+SMTP transport with lettre/rustls, the generic JSON HTTP transport, or the
+capture transport for tests. Duplicate mail jobs should be safe for handlers;
+mail delivery is at-least-once when queued.
+
+`rustify-notify` fans a channel-neutral notification out to email, signed
+webhooks, and Slack:
+
+```toml
+rustify-notify = { version = "1.0.0", features = ["email", "webhook", "slack", "jobs"] }
+```
+
+Webhook bodies are signed with HMAC-SHA256 and `verify_webhook_signature`
+checks the `x-rustify-signature` value. Notification failures are reported per
+fan-out after all configured channels have been attempted. No SMS, inbound
+mail, bounce processing, or provider-specific SDK integration is included.

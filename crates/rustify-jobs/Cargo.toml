@@ -1,0 +1,35 @@
+[package]
+name = "rustify-jobs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+description = "Durable background jobs and scheduling for Rustify"
+
+[features]
+default = ["memory"]
+memory = []
+mysql = ["dep:sqlx", "sqlx/mysql"]
+postgres = ["dep:sqlx", "sqlx/postgres"]
+redis = ["dep:redis"]
+sqlite = ["dep:sqlx", "sqlx/sqlite"]
+cron = ["dep:chrono", "dep:cron"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { version = "0.8", optional = true, default-features = false, features = ["runtime-tokio"] }
+redis = { version = "0.32", optional = true, default-features = false, features = ["connection-manager", "tokio-comp"] }
+chrono = { version = "0.4", optional = true, default-features = false, features = ["clock", "std"] }
+cron = { version = "0.15", optional = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

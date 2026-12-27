@@ -25,7 +25,10 @@ jobs:
         run: |
           for crate in rustify-core rustify-http rustify-derive rustify rustify-cli \
             rustify-auth-password rustify-authz-casbin rustify-auth-jwt \
-            rustify-redis rustify-sqlx rustify-templates rustify-acme; do
+            rustify-redis rustify-sqlx rustify-templates rustify-acme \
+            rustify-jobs rustify-mail rustify-notify rustify-auth-session \
+            rustify-auth-sqlx rustify-auth-oauth rustify-auth-passkey \
+            rustify-pubsub rustify-storage rustify-config; do
             cargo package --list -p "$crate" >/dev/null
           done
       - name: Clippy
@@ -93,6 +96,60 @@ jobs:
           cargo test -p rustify-sqlx --features sqlite,sessions
           cargo clippy -p rustify-sqlx --all-targets --features sqlite,sessions -- -D warnings
           cargo test -p rustify-templates --all-features
+      - name: Wave A application capability matrix
+        run: |
+          cargo test -p rustify-jobs
+          cargo test -p rustify-jobs --features sqlite
+          cargo test -p rustify-jobs --features cron
+          cargo test -p rustify-jobs --features sqlite,cron
+          cargo clippy -p rustify-jobs --all-targets --features sqlite,cron -- -D warnings
+          cargo clippy -p rustify-jobs --all-targets \
+            --features sqlite,postgres,mysql,redis,cron -- -D warnings
+          cargo test -p rustify-mail --features jobs
+          cargo check -p rustify-mail --features smtp,http,templates,jobs
+          cargo clippy -p rustify-mail --all-targets --features smtp,http,templates,jobs -- -D warnings
+          cargo test -p rustify-notify --features email,webhook,slack,jobs
+          cargo clippy -p rustify-notify --all-targets --features email,webhook,slack,jobs -- -D warnings
+      - name: Wave B authentication matrix
+        run: |
+          cargo test -p rustify-auth-session
+          cargo test -p rustify-auth-session --features mail
+          cargo clippy -p rustify-auth-session --all-targets --features mail -- -D warnings
+          cargo test -p rustify-auth-sqlx --features sqlite
+          cargo clippy -p rustify-auth-sqlx --all-targets --features sqlite -- -D warnings
+          cargo test -p rustify-auth-oauth
+          cargo clippy -p rustify-auth-oauth --all-targets -- -D warnings
+          cargo test -p rustify-auth-passkey
+          cargo clippy -p rustify-auth-passkey --all-targets -- -D warnings
+      - name: Wave C/D application capability matrix
+        run: |
+          cargo test -p rustify-pubsub
+          cargo test -p rustify-pubsub --features redis
+          cargo clippy -p rustify-pubsub --all-targets --features redis -- -D warnings
+          cargo test -p rustify-pubsub --features bridge-sse
+          cargo clippy -p rustify-pubsub --all-targets --features bridge-sse,bridge-ws -- -D warnings
+          cargo test -p rustify-pubsub --features presence-redis
+          cargo test -p rustify-storage --features signed-upload
+          cargo test -p rustify-storage --features upload-route
+          cargo test -p rustify-storage --features download-route
+          cargo clippy -p rustify-storage --all-targets --features upload-route -- -D warnings
+          cargo test -p rustify-storage --features opendal-cloud
+      - name: Wave E configuration and doctor matrix
+        run: |
+          cargo test -p rustify-config
+          cargo clippy -p rustify-config --all-targets -- -D warnings
+          cargo test -p rustify-cli
+          cargo clippy -p rustify-cli --all-targets -- -D warnings
+      - name: Core expansion matrix
+        run: |
+          cargo test -p rustify --test route_catalog
+          cargo test -p rustify --features metrics --test metrics_endpoint
+          cargo test -p rustify --features streaming-input,openapi --test streaming_input
+          cargo test -p rustify --features websocket,openapi --test websocket_typed
+          cargo test -p rustify --features websocket,websocket-http2 --test websocket_typed
+          cargo test -p rustify --features csrf --test csrf_form
+          cargo clippy -p rustify --all-targets \
+            --features streaming-input,websocket,openapi,metrics,csrf -- -D warnings
       - name: Batteries follow-up matrix
         run: |
           for feature in compression-brotli compression-zstd request-decompression form response-cache authorization idempotency websocket-deflate private-cookies websocket-http2 negotiation request-limits flash; do
@@ -154,6 +211,10 @@ jobs:
         run: cargo test -p rustify-redis --all-features
       - name: Redis store clippy
         run: cargo clippy -p rustify-redis --all-targets --all-features -- -D warnings
+      - name: Redis jobs tests
+        env:
+          RUSTIFY_REDIS_URL: redis://127.0.0.1:6379
+        run: cargo test -p rustify-jobs --features redis --test drivers
 
   databases:
     name: SQLx database drivers
@@ -201,6 +262,30 @@ jobs:
         env:
           RUSTIFY_TEST_MYSQL_URL: mysql://rustify:rustify@127.0.0.1:3306/rustify
         run: cargo test -p rustify-sqlx --features sessions,mysql --test drivers
+      - name: PostgreSQL jobs tests
+        env:
+          RUSTIFY_TEST_POSTGRES_URL: postgres://rustify:rustify@127.0.0.1:5432/rustify
+        run: cargo test -p rustify-jobs --features postgres --test drivers
+      - name: MySQL jobs tests
+        env:
+          RUSTIFY_TEST_MYSQL_URL: mysql://rustify:rustify@127.0.0.1:3306/rustify
+        run: cargo test -p rustify-jobs --features mysql --test drivers
+      - name: PostgreSQL pub/sub tests
+        env:
+          RUSTIFY_TEST_POSTGRES_URL: postgres://rustify:rustify@127.0.0.1:5432/rustify
+        run: cargo test -p rustify-pubsub --features postgres
+      - name: PostgreSQL presence tests
+        env:
+          RUSTIFY_TEST_POSTGRES_URL: postgres://rustify:rustify@127.0.0.1:5432/rustify
+        run: cargo test -p rustify-pubsub --features presence-postgres
+      - name: PostgreSQL auth-store tests
+        env:
+          RUSTIFY_TEST_POSTGRES_URL: postgres://rustify:rustify@127.0.0.1:5432/rustify
+        run: cargo test -p rustify-auth-sqlx --features postgres --test drivers
+      - name: MySQL auth-store tests
+        env:
+          RUSTIFY_TEST_MYSQL_URL: mysql://rustify:rustify@127.0.0.1:3306/rustify
+        run: cargo test -p rustify-auth-sqlx --features mysql --test drivers
       - name: Driver feature clippy
         run: cargo clippy -p rustify-sqlx --all-targets --features sessions,sqlite,postgres,mysql -- -D warnings
 

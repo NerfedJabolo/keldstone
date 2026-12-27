@@ -28,6 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&database_url)
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
+    rustify_auth_sqlx::setup_sqlite(&pool).await?;
     sqlx::query("INSERT INTO users (name) SELECT 'Ada' WHERE NOT EXISTS (SELECT 1 FROM users)")
         .execute(&pool)
         .await?;

@@ -25,6 +25,7 @@ try {
 The generated client imports its runtime from `rustify-client`. The runtime
 uses the platform `fetch` API and has no Node.js dependency. The repository's
 `docs/client.md` documents the full client guide, manifest format, supported
-schema subset, and server-side contract requirements. Manifest versions 1 and
-2 are accepted; v2 adds generated header/cookie inputs and local constraint
-checks.
+schema subset, and server-side contract requirements. Manifest versions 1
+through 5 are accepted; v2 adds generated header/cookie inputs and local
+constraint checks, v4 adds streaming responses, and v5 adds typed WebSocket
+clients and streaming NDJSON request bodies.

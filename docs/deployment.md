@@ -181,6 +181,22 @@ every replica. The `full` starter runs its bundled demo migration at startup
 only to make local development zero-config; move that step to deployment
 migrations for production.
 
+## Background workers
+
+- Run the worker as its own process (the full starter uses `rustify dev --bin
+  worker` or a release build of the worker binary) with the same database/Redis
+  configuration as the HTTP server.
+- Run SQLx migrations and create the job schema with `setup_sqlite`,
+  `setup_postgres`, or `setup_mysql` before starting workers. Redis uses
+  `rustify_jobs:*` keys under the configured prefix and needs no schema.
+- Keep worker leases reasonable and handlers idempotent: a crashed worker's
+  lease expires and the job may run again. Monitor failed jobs and use
+  `rustify jobs -- list --status failed` for triage.
+- Set SMTP/webhook credentials through environment or secret management and
+  verify TLS. Use capture transports only in tests.
+- Drain workers on SIGTERM; size the deployment grace period for in-flight
+  jobs.
+
 ## Operational checklist
 
 - configure `RUSTIFY_ADDR` and any secret environment variables;

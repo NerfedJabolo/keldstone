@@ -196,7 +196,10 @@ struct SessionState {
     data: Map<String, Value>,
     dirty: bool,
     destroyed: bool,
+    retired_ids: Vec<String>,
 }
+
+type SessionSnapshot = (String, Map<String, Value>, bool, bool, Vec<String>);
 
 impl Session {
     fn new(id: String, data: Map<String, Value>) -> Self {
@@ -206,6 +209,7 @@ impl Session {
                 data,
                 dirty: false,
                 destroyed: false,
+                retired_ids: Vec::new(),
             })),
         }
     }
@@ -270,13 +274,31 @@ impl Session {
             .unwrap_or(false)
     }
 
-    fn snapshot(&self) -> Option<(String, Map<String, Value>, bool, bool)> {
+    /// Rotate the session id while preserving data.
+    ///
+    /// The old server-side record is deleted and a new signed cookie is
+    /// issued when the request completes. Call this after a successful login
+    /// or privilege change to prevent session fixation. Calling this on a
+    /// destroyed session is a no-op.
+    pub fn regenerate(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.destroyed {
+                return;
+            }
+            let previous = std::mem::replace(&mut state.id, Uuid::new_v4().to_string());
+            state.retired_ids.push(previous);
+            state.dirty = true;
+        }
+    }
+
+    fn snapshot(&self) -> Option<SessionSnapshot> {
         let state = self.state.lock().ok()?;
         Some((
             state.id.clone(),
             state.data.clone(),
             state.dirty,
             state.destroyed,
+            state.retired_ids.clone(),
         ))
     }
 }
@@ -452,15 +474,25 @@ where
             let session = Session::new(id, data);
             ctx.extensions_mut().insert(session.clone());
             let mut response = next.run(ctx).await;
-            let Some((id, data, dirty, destroyed)) = session.snapshot() else {
+            let Some((id, data, dirty, destroyed, retired_ids)) = session.snapshot() else {
                 return crate::response::internal_server_error();
             };
             if destroyed {
                 if self.store.delete(&id).await.is_err() {
                     return crate::response::internal_server_error();
                 }
+                for retired in retired_ids {
+                    if self.store.delete(&retired).await.is_err() {
+                        return crate::response::internal_server_error();
+                    }
+                }
                 self.append_clear_cookie(&mut response);
-            } else if dirty {
+            } else if dirty || !retired_ids.is_empty() {
+                for retired in &retired_ids {
+                    if self.store.delete(retired).await.is_err() {
+                        return crate::response::internal_server_error();
+                    }
+                }
                 let record = SessionRecord {
                     data,
                     expires_at: SystemTime::now() + self.ttl,

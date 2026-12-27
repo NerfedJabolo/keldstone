@@ -31,13 +31,14 @@ static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "toki
 cookies = ["cookie/signed"]
 private-cookies = ["cookies", "cookie/private"]
 sessions = ["cookies"]
-csrf = ["sessions", "dep:subtle"]
+csrf = ["sessions", "dep:subtle", "dep:form_urlencoded"]
 flash = ["sessions"]
 auth = ["dep:base64"]
 authorization = []
 security = ["dep:ipnet", "dep:forwarded-header-value"]
 rate-limit = []
 sse = ["dep:bytes"]
+streaming-input = ["dep:bytes"]
 openapi = []
 metrics = []
 otel = ["metrics", "dep:opentelemetry"]
@@ -58,6 +59,7 @@ batteries = [
     "security",
     "rate-limit",
     "sse",
+    "streaming-input",
     "openapi",
     "metrics",
     "health",

@@ -21,6 +21,6 @@ pub use input::{
 };
 pub use problem::{ProblemDetails, ValidationErrors, ValidationIssue};
 pub use router::{
-    CaptureValues, PatternError, RouteConflict, RouteMatch, RoutePattern, Router,
+    CaptureValues, PatternError, RouteConflict, RouteMatch, RoutePattern, RouteRenderError, Router,
     expand_allowed_methods,
 };

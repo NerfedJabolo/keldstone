@@ -1,0 +1,26 @@
+[package]
+name = "rustify-auth-passkey"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+description = "WebAuthn/passkey ceremonies and credential storage for Rustify"
+
+[dependencies]
+rustify = { version = "1.0.0", path = "../rustify", default-features = false, features = ["sessions"] }
+rustify-auth-session = { version = "1.0.0", path = "../rustify-auth-session" }
+schemars.workspace = true
+serde = { workspace = true }
+serde_json.workspace = true
+uuid.workspace = true
+webauthn-rs = { version = "0.6.3", default-features = false }
+
+[dev-dependencies]
+rustify = { version = "1.0.0", path = "../rustify", features = ["sessions", "cookies", "testing"] }
+rustify-auth-session = { version = "1.0.0", path = "../rustify-auth-session" }
+tokio = { workspace = true, features = ["rt"] }
+webauthn-authenticator-rs = { version = "0.6.3", features = ["softpasskey"] }
+
+[lints]
+workspace = true

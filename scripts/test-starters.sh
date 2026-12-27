@@ -34,6 +34,26 @@ text = text.replace(
     'rustify-templates = { version = "1.0.0", features = ["askama"] }',
     f'rustify-templates = {{ path = "{root / "crates/rustify-templates"}", features = ["askama"] }}',
 )
+text = text.replace(
+    'rustify-jobs = { version = "1.0.0", features = ["sqlite"] }',
+    f'rustify-jobs = {{ path = "{root / "crates/rustify-jobs"}", features = ["sqlite"] }}',
+)
+text = text.replace(
+    'rustify-mail = { version = "1.0.0", features = ["jobs"] }',
+    f'rustify-mail = {{ path = "{root / "crates/rustify-mail"}", features = ["jobs"] }}',
+)
+text = text.replace(
+    'rustify-auth-session = { version = "1.0.0" }',
+    f'rustify-auth-session = {{ path = "{root / "crates/rustify-auth-session"}" }}',
+)
+text = text.replace(
+    'rustify-auth-sqlx = { version = "1.0.0", features = ["sqlite"] }',
+    f'rustify-auth-sqlx = {{ path = "{root / "crates/rustify-auth-sqlx"}", features = ["sqlite"] }}',
+)
+text = text.replace(
+    'rustify-config = "1.0.0"',
+    f'rustify-config = {{ path = "{root / "crates/rustify-config"}" }}',
+)
 manifest.write_text(text)
 PY
     (
@@ -43,6 +63,7 @@ PY
         echo "$routes" | grep -q "METHOD"
         CARGO_TARGET_DIR="$root/target" "$cli" openapi
         grep -q '"openapi": "3.1.0"' openapi.json
+        CARGO_TARGET_DIR="$root/target" cargo run --quiet --bin export -- --manifest-v5 >/dev/null
     )
 done
 

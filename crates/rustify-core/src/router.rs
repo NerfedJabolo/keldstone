@@ -138,6 +138,135 @@ impl RoutePattern {
     pub fn params(&self) -> &[String] {
         &self.params
     }
+
+    /// Render this pattern with path parameter values.
+    pub fn render<'a, I>(&self, params: I) -> Result<String, RouteRenderError>
+    where
+        I: IntoIterator<Item = (&'a str, &'a str)>,
+    {
+        let mut values: Vec<(&str, &str)> = Vec::new();
+        for (name, value) in params {
+            if let Some((_, existing)) = values.iter().find(|(existing, _)| *existing == name) {
+                if *existing != value {
+                    return Err(RouteRenderError::InvalidValue {
+                        parameter: name.to_owned(),
+                        reason: "parameter is supplied more than once",
+                    });
+                }
+            } else {
+                values.push((name, value));
+            }
+        }
+        for (name, _) in &values {
+            if !self.params.iter().any(|parameter| parameter == name) {
+                return Err(RouteRenderError::UnknownParameter((*name).to_owned()));
+            }
+        }
+        let mut output = String::new();
+        let mut parameter_index = 0;
+        for segment in &self.segments {
+            match segment {
+                Segment::Static(value) => {
+                    output.push('/');
+                    output.push_str(value);
+                }
+                Segment::Param => {
+                    let name = &self.params[parameter_index];
+                    parameter_index += 1;
+                    let value = values
+                        .iter()
+                        .find(|(key, _)| *key == name)
+                        .map(|(_, value)| *value)
+                        .ok_or_else(|| RouteRenderError::MissingParameter(name.clone()))?;
+                    if value.is_empty() {
+                        return Err(RouteRenderError::InvalidValue {
+                            parameter: name.clone(),
+                            reason: "path parameter must not be empty",
+                        });
+                    }
+                    output.push('/');
+                    encode_segment(value, &mut output);
+                }
+                Segment::CatchAll => {
+                    let name = &self.params[parameter_index];
+                    parameter_index += 1;
+                    let value = values
+                        .iter()
+                        .find(|(key, _)| *key == name)
+                        .map(|(_, value)| *value)
+                        .ok_or_else(|| RouteRenderError::MissingParameter(name.clone()))?;
+                    if value.is_empty() {
+                        output.push('/');
+                        continue;
+                    }
+                    if value.starts_with('/')
+                        || value.ends_with('/')
+                        || value.split('/').any(str::is_empty)
+                    {
+                        return Err(RouteRenderError::InvalidValue {
+                            parameter: name.clone(),
+                            reason: "catch-all value must be a relative path without empty segments",
+                        });
+                    }
+                    for segment in value.split('/') {
+                        output.push('/');
+                        encode_segment(segment, &mut output);
+                    }
+                }
+            }
+        }
+        if output.is_empty() {
+            output.push('/');
+        }
+        Ok(output)
+    }
+}
+
+/// Failure to render a route pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteRenderError {
+    /// A required parameter was not supplied.
+    MissingParameter(String),
+    /// A supplied parameter is not part of the pattern.
+    UnknownParameter(String),
+    /// A parameter value cannot be rendered safely.
+    InvalidValue {
+        /// Parameter name.
+        parameter: String,
+        /// Reason the value is invalid.
+        reason: &'static str,
+    },
+}
+
+impl fmt::Display for RouteRenderError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingParameter(parameter) => {
+                write!(formatter, "missing path parameter `{parameter}`")
+            }
+            Self::UnknownParameter(parameter) => {
+                write!(formatter, "unknown path parameter `{parameter}`")
+            }
+            Self::InvalidValue { parameter, reason } => {
+                write!(formatter, "invalid path parameter `{parameter}`: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RouteRenderError {}
+
+fn encode_segment(value: &str, output: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            output.push(byte as char);
+        } else {
+            output.push('%');
+            output.push(HEX[(byte >> 4) as usize] as char);
+            output.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
 }
 
 fn validate_param_name(name: &str) -> Result<(), PatternError> {

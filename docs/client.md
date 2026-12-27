@@ -4,8 +4,8 @@ The client pipeline has three parts:
 
 1. Rust route contracts and schema-bearing response wrappers.
 2. A deterministic, versioned contract manifest exported without a socket.
-3. A generated TypeScript fetch client backed by the `rustify-client` runtime,
-   for manifest versions 1, 2, and 3.
+3. A generated TypeScript client backed by the `rustify-client` runtime, for
+   manifest versions 1 through 5.
 
 The server has no Node.js dependency. The generator runs in Node.js and consumes
 only the manifest.
@@ -89,13 +89,20 @@ its own contract.
 
 `App::contract_manifest()` returns manifest version 1,
 `App::contract_manifest_v2()` returns version 2, and
-`App::contract_manifest_v3()` returns version 3; JSON export is deterministic
+`App::contract_manifest_v3()` returns version 3,
+`App::contract_manifest_v4()` returns version 4, and
+`App::contract_manifest_v5()` returns version 5; JSON export is deterministic
 in all. Version 3 adds multipart file fields and is required for file-bearing
 routes; version 1 and 2 export reject those routes rather than dropping data.
-Generated clients support JSON and form request bodies only: manifest export
-rejects XML, YAML, and MessagePack route bodies and non-JSON response wrappers
-rather than emitting a contract the client cannot encode or decode. Use OpenAPI
-for those formats until client generation supports them.
+Version 4 adds explicit response framing (`json`, `sse`, `ndjson`, `bytes`) and
+media types. Version 5 adds route `kind` (`http`/`websocket`), typed WebSocket
+message contracts, and typed NDJSON `requestStream` metadata. v1–v4 omit
+WebSocket and streaming-input routes; v5 is required to generate clients for
+those routes.
+Generated buffered clients support JSON and form request bodies only: manifest
+export rejects XML, YAML, and MessagePack route bodies and non-JSON buffered
+response wrappers rather than emitting a contract the client cannot encode or
+decode. SSE, NDJSON, and raw-byte response wrappers are supported in v4/v5.
 Routes are sorted by path and method, input fields are sorted by name, and
 object properties are sorted by name. Route order does not depend on
 registration order. Version 3 adds a top-level `files` field array with
@@ -138,6 +145,22 @@ appear. The manifest's schema tags are:
 
 `string`, `integer`, `number`, `boolean`, `null`, `enum`, `array`, `object`,
 `map`, `union`, and `nullable`.
+
+Version 5 adds:
+
+- `kind`: `"http"` or `"websocket"`. WebSocket routes use logical method
+  `"GET"` and replace `response` with a `websocket` object containing
+  `clientMessage`, `serverMessage`, and `subprotocols`.
+- `requestStream`: `{ "name": "body", "format": "ndjson", "schema": ... }` for
+  typed streaming request routes; the handshake input has no body.
+- HTTP routes retain `response`, `responseKind`, and `mediaType`. WebSocket
+  routes omit those fields.
+
+Generated v5 HTTP methods use `AsyncIterable<T>` for a `requestStream` body
+field and stream it as NDJSON. Generated WebSocket methods return
+`Promise<WebSocketConnection<ServerMessage, ClientMessage>>` (`In`, `Out`) and use the
+runtime `webSocket` transport. Browser WebSocket cannot set custom headers;
+use cookies or provide `ClientOptions.webSocket` with a custom factory.
 
 Version 2 keeps the version-1 fields and adds:
 

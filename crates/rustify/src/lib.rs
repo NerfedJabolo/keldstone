@@ -64,6 +64,7 @@ pub mod authorization;
 #[cfg(feature = "response-cache")]
 pub mod cache;
 pub mod cancellation;
+pub mod catalog;
 pub mod client;
 pub mod context;
 mod contract;
@@ -113,18 +114,26 @@ pub mod sessions;
 pub mod sse;
 #[cfg(feature = "static-files")]
 pub mod static_files;
+#[cfg(feature = "streaming-input")]
+pub mod streaming;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[cfg(feature = "validation")]
 pub mod validation;
 #[cfg(feature = "websocket")]
 pub mod websocket;
+#[cfg(feature = "websocket")]
+mod websocket_route;
 
 pub use alt_svc::AltSvc;
+#[cfg(feature = "streaming-input")]
+pub use app::StreamingRouteBuilder;
 pub use app::{
-    App, DEFAULT_HANDLER_TIMEOUT, Group, RouteBuilder, RouteError, RouteMetadata,
+    App, DEFAULT_HANDLER_TIMEOUT, Group, RouteBuilder, RouteError, RouteMetadata, RouteUrlError,
     TypedRouteBuilder, serve,
 };
+#[cfg(feature = "websocket")]
+pub use app::{InputWebSocketRouteBuilder, TypedWebSocketRouteBuilder, WebSocketRouteBuilder};
 #[cfg(feature = "auth")]
 pub use auth::{ApiKey, BasicCredentials, BearerToken};
 #[cfg(feature = "authorization")]
@@ -138,6 +147,10 @@ pub use cache::{
     ResponseCacheStore,
 };
 pub use cancellation::CancellationToken;
+pub use catalog::{
+    RequestStreamContractInfo, RouteCatalog, RouteContractInfo, RouteDescriptor, RouteKind,
+    StreamingFormat, WebSocketContractInfo,
+};
 pub use client::{ClientIp, ForwardedScheme};
 pub use context::Ctx;
 #[cfg(feature = "cookies")]
@@ -167,10 +180,12 @@ pub use layer::{Layer, Middleware, Next, NextHttp, RequestContext, ResponseFutur
 #[cfg(feature = "request-limits")]
 pub use limits::{BodyLimit, ConcurrencyLimit, Timeout};
 pub use manifest::{
-    ContractManifest, ContractManifestV2, ContractManifestV3, MANIFEST_VERSION,
-    MANIFEST_VERSION_V2, MANIFEST_VERSION_V3, ManifestBody, ManifestBodyV2, ManifestConstraint,
+    ContractManifest, ContractManifestV2, ContractManifestV3, ContractManifestV4,
+    ContractManifestV5, MANIFEST_VERSION, MANIFEST_VERSION_V2, MANIFEST_VERSION_V3,
+    MANIFEST_VERSION_V4, MANIFEST_VERSION_V5, ManifestBody, ManifestBodyV2, ManifestConstraint,
     ManifestError, ManifestField, ManifestFieldV2, ManifestInput, ManifestInputV2, ManifestInputV3,
-    ManifestResponse, ManifestRoute, ManifestRouteV2, ManifestRouteV3, Schema, SchemaField,
+    ManifestResponse, ManifestRoute, ManifestRouteV2, ManifestRouteV3, ManifestRouteV4,
+    ManifestRouteV5, ResponseKind, RouteTransport, Schema, SchemaField,
 };
 #[cfg(feature = "metrics")]
 pub use metrics::Metrics;
@@ -235,13 +250,17 @@ pub use sse::{Sse, SseEvent};
 pub use sse::{SseEventLog, SseReplayError, last_event_id};
 #[cfg(feature = "static-files")]
 pub use static_files::{StaticFileError, StaticFiles};
+#[cfg(feature = "streaming-input")]
+pub use streaming::{NdjsonStream, StreamingBodyError, StreamingHandler};
+#[cfg(feature = "websocket")]
+pub use websocket::{
+    CloseCode, CloseFrame, ManagedWebSocket, Message, WebSocket, WebSocketConfig, WebSocketError,
+    WebSocketOptions, WebSocketSessionError,
+};
 #[cfg(feature = "websocket-deflate")]
 pub use websocket::{DeflateWebSocket, DeflateWebSocketOptions, accept_deflate_with_options};
 #[cfg(feature = "websocket")]
-pub use websocket::{
-    ManagedWebSocket, Message, WebSocket, WebSocketConfig, WebSocketError, WebSocketOptions,
-    WebSocketSessionError,
-};
+pub use websocket_route::{WebSocketHandler, WebSocketMessageError, WebSocketSession};
 
 /// Commonly used Rustify types for route modules and applications.
 pub mod prelude {

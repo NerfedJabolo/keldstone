@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use rustify::ResponseKind;
 use rustify::{
     App, Created, Ctx, Handler, Input, Json, JsonSchema, NoContent, RawCtx, Response, RouteError,
     Schema,
@@ -469,4 +470,44 @@ fn operation_ids_are_validated_at_registration() {
         .handle(no_content)
         .unwrap_err();
     assert!(matches!(error, RouteError::InvalidOperationId(_)));
+}
+
+#[test]
+fn manifest_v4_exports_streaming_response_metadata() {
+    #[derive(Serialize, JsonSchema)]
+    struct Event {
+        sequence: u32,
+    }
+
+    let mut app = App::new(());
+    app.get("/events")
+        .input::<()>()
+        .operation_id("events")
+        .response_sse::<Event>()
+        .handle(no_content)
+        .unwrap();
+    let v4 = app.contract_manifest_v4().unwrap();
+    assert_eq!(v4.version, 4);
+    assert_eq!(v4.routes.len(), 1);
+    assert_eq!(v4.routes[0].response_kind, ResponseKind::Sse);
+    assert_eq!(v4.routes[0].media_type, "text/event-stream");
+    assert!(v4.routes[0].response.body.is_some());
+    assert!(app.contract_manifest_v3().unwrap().routes.is_empty());
+}
+
+#[test]
+fn manifest_v4_exports_raw_byte_stream_metadata() {
+    let mut app = App::new(());
+    app.get("/raw")
+        .input::<()>()
+        .operation_id("raw")
+        .response_bytes()
+        .handle(no_content)
+        .unwrap();
+    let v4 = app.contract_manifest_v4().unwrap();
+    assert_eq!(v4.routes.len(), 1);
+    assert_eq!(v4.routes[0].response_kind, ResponseKind::Bytes);
+    assert_eq!(v4.routes[0].media_type, "application/octet-stream");
+    assert!(v4.routes[0].response.body.is_none());
+    assert!(app.contract_manifest_v3().unwrap().routes.is_empty());
 }

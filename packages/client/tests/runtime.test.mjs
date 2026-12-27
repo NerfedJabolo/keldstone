@@ -350,3 +350,178 @@ test("custom fetch, base URL normalization, and abort signals are supported", as
   assert.equal(seen.init.signal, controller.signal);
   assert.equal(seen.init.headers.get("accept"), "application/json");
 });
+
+test("transport parses SSE events and NDJSON streams", async () => {
+  const encoder = new TextEncoder();
+  const responses = [
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('event: tick\nid: 1\ndata: {"n":1}\n\n'));
+          controller.enqueue(encoder.encode('event: tick\nid: 2\ndata: {"n":2}\n\n'));
+          controller.close();
+        },
+      }),
+      { status: 200 },
+    ),
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('{"id":"a"}\n{"id":"b"}\n'));
+          controller.close();
+        },
+      }),
+      { status: 200 },
+    ),
+  ];
+  const transport = createTransport({
+    baseUrl: "http://example.test",
+    fetch: async () => responses.shift(),
+  });
+  const sse = [];
+  for await (const event of transport.sse({
+    method: "GET",
+    path: "/events",
+    expectedStatus: 200,
+    expectBody: true,
+  })) {
+    sse.push(event);
+  }
+  assert.deepEqual(sse, [
+    { event: "tick", id: "1", data: { n: 1 } },
+    { event: "tick", id: "2", data: { n: 2 } },
+  ]);
+  const ndjson = [];
+  for await (const item of transport.ndjson({
+    method: "GET",
+    path: "/items",
+    expectedStatus: 200,
+    expectBody: true,
+  })) {
+    ndjson.push(item);
+  }
+  assert.deepEqual(ndjson, [{ id: "a" }, { id: "b" }]);
+});
+
+test("transport streams raw byte chunks", async () => {
+  const encoder = new TextEncoder();
+  const transport = createTransport({
+    baseUrl: "http://example.test",
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode("abc"));
+            controller.enqueue(encoder.encode("def"));
+            controller.close();
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+  const chunks = [];
+  for await (const chunk of transport.bytes({
+    method: "GET",
+    path: "/raw",
+    expectedStatus: 200,
+    expectBody: true,
+  })) {
+    chunks.push(chunk);
+  }
+  assert.deepEqual(
+    chunks.map((chunk) => new TextDecoder().decode(chunk)).join(""),
+    "abcdef",
+  );
+});
+
+test("transport opens and iterates typed WebSocket JSON messages", async () => {
+  class FakeSocket {
+    constructor(url, protocols, options) {
+      this.url = url;
+      this.protocols = protocols;
+      this.options = options;
+      this.sent = [];
+      this.listeners = new Map();
+      this.closed = false;
+      queueMicrotask(() => this.emit("open", {}));
+    }
+    addEventListener(type, listener) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(listener);
+      this.listeners.set(type, list);
+    }
+    emit(type, event) {
+      for (const listener of this.listeners.get(type) ?? []) listener(event);
+    }
+    send(data) {
+      this.sent.push(data);
+    }
+    close(code = 1000, reason = "") {
+      this.closed = true;
+      this.emit("close", { code, reason, wasClean: true });
+    }
+  }
+  let socket;
+  const transport = createTransport({
+    baseUrl: "http://example.test/api",
+    fetch: async () => new Response("{}", { status: 200 }),
+    webSocket: (url, protocols, options) => {
+      socket = new FakeSocket(url, protocols, options);
+      return socket;
+    },
+  });
+  const connection = await transport.webSocket(
+    {
+      path: "/chat/room",
+      query: { name: "alice" },
+      protocols: ["chat"],
+    },
+    {},
+  );
+  await connection.ready;
+  assert.equal(socket.url, "ws://example.test/api/chat/room?name=alice");
+  assert.deepEqual(socket.protocols, ["chat"]);
+  connection.send({ text: "hello" });
+  assert.deepEqual(socket.sent, ['{"text":"hello"}']);
+  socket.emit("message", { data: '{"text":"echo"}' });
+  const iterator = connection[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  assert.deepEqual(first, { value: { text: "echo" }, done: false });
+  connection.close(1000, "bye");
+  const second = await iterator.next();
+  assert.equal(second.done, true);
+  const info = await connection.closed;
+  assert.deepEqual(info, { code: 1000, reason: "bye", wasClean: true });
+});
+
+test("transport streams NDJSON request bodies", async () => {
+  let seen;
+  const transport = createTransport({
+    baseUrl: "http://example.test",
+    fetch: async (_url, init) => {
+      const text = await new Response(init.body).text();
+      seen = {
+        text,
+        contentType: init.headers.get("content-type"),
+        duplex: init.duplex,
+      };
+      return new Response("{}", { status: 200 });
+    },
+  });
+  async function* events() {
+    yield { n: 1 };
+    yield { n: 2 };
+  }
+  const result = await transport.request({
+    method: "POST",
+    path: "/ingest",
+    body: events(),
+    bodyFormat: "ndjson",
+    expectedStatus: 200,
+    expectBody: true,
+  });
+  assert.deepEqual(result, {});
+  assert.equal(seen.text, '{"n":1}\n{"n":2}\n');
+  assert.equal(seen.contentType, "application/x-ndjson");
+  assert.equal(seen.duplex, "half");
+});

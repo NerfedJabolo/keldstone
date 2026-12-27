@@ -1,0 +1,34 @@
+[package]
+name = "rustify-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+description = "Object storage abstraction with local and in-memory drivers for Rustify"
+
+[features]
+default = ["memory", "local"]
+download-route = ["signed-upload", "dep:rustify"]
+local = ["dep:tokio"]
+memory = []
+opendal = ["dep:opendal", "opendal/services-memory"]
+opendal-cloud = ["opendal", "opendal/services-s3", "opendal/services-gcs", "opendal/services-azblob", "opendal/services-memory"]
+signed-upload = ["dep:hmac", "dep:sha2"]
+upload-route = ["signed-upload", "dep:rustify"]
+
+[dependencies]
+bytes.workspace = true
+futures-util = "0.3"
+hmac = { version = "0.12", optional = true }
+opendal = { version = "0.57", optional = true, default-features = false, features = ["executors-tokio", "reqwest-rustls-tls"] }
+rustify = { version = "1.0.0", path = "../rustify", optional = true, default-features = false }
+sha2 = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["fs", "io-util", "rt", "sync"] }
+
+[dev-dependencies]
+rustify = { version = "1.0.0", path = "../rustify", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

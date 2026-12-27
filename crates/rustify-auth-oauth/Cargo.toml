@@ -1,0 +1,23 @@
+[package]
+name = "rustify-auth-oauth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+description = "OAuth2/OIDC login client flows for Rustify"
+
+[dependencies]
+openidconnect = { version = "4.1", features = ["reqwest", "rustls-tls"] }
+rustify = { version = "1.0.0", path = "../rustify", default-features = false, features = ["sessions"] }
+rustify-auth-session = { version = "1.0.0", path = "../rustify-auth-session" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+rustify = { version = "1.0.0", path = "../rustify", features = ["sessions", "cookies", "testing"] }
+rustify-auth-session = { version = "1.0.0", path = "../rustify-auth-session" }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "net", "time"] }
+
+[lints]
+workspace = true

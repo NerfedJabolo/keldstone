@@ -1,0 +1,18 @@
+[package]
+name = "rustify-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+description = "Layered TOML/environment configuration loading for Rustify apps"
+
+[dependencies]
+serde = { workspace = true }
+toml = "0.8"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true

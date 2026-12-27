@@ -31,6 +31,12 @@ async fn profile(ctx: Ctx<(), ()>) -> Text<String> {
     )
 }
 
+async fn rotate(ctx: Ctx<(), ()>) -> Text<String> {
+    let session = ctx.extensions().get::<Session>().unwrap();
+    session.regenerate();
+    Text(session.id())
+}
+
 #[derive(Clone)]
 struct RecordingStore {
     inner: MemorySessionStore,
@@ -157,4 +163,55 @@ async fn previous_signing_keys_verify_and_reissue_cookies() {
     .await;
     assert_eq!(new_response.body, b"alice");
     server3.stop().await;
+}
+
+#[tokio::test]
+async fn regenerated_sessions_delete_the_old_id_and_issue_a_new_cookie() {
+    let store = MemorySessionStore::new();
+    let mut app = App::new(()).layer(
+        Sessions::new(store, Key::from(&[7_u8; 64]))
+            .secure(false)
+            .ttl(Duration::from_secs(600)),
+    );
+    app.post("/login").input::<()>().handle(login).unwrap();
+    app.get("/profile").input::<()>().handle(profile).unwrap();
+    app.get("/rotate").input::<()>().handle(rotate).unwrap();
+    let server = TestServer::start(app).await;
+
+    let response = send(server.addr, "POST", "/login", &[], b"").await;
+    let old_cookie = response.cookie_header();
+    assert!(!old_cookie.is_empty());
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/rotate",
+        &[("Cookie", &old_cookie)],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    let new_cookie = response.cookie_header();
+    assert!(!new_cookie.is_empty());
+    assert_ne!(new_cookie, old_cookie);
+
+    let old_profile = send(
+        server.addr,
+        "GET",
+        "/profile",
+        &[("Cookie", &old_cookie)],
+        b"",
+    )
+    .await;
+    assert_eq!(old_profile.body, b"none");
+    let new_profile = send(
+        server.addr,
+        "GET",
+        "/profile",
+        &[("Cookie", &new_cookie)],
+        b"",
+    )
+    .await;
+    assert_eq!(new_profile.body, b"alice");
+    server.stop().await;
 }

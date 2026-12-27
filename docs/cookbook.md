@@ -233,6 +233,35 @@ surface supports typed/raw routes, streaming request bodies, and streaming
 responses; WebTransport, extended CONNECT, 0-RTT, and trailer visibility are
 not included.
 
+## Background jobs and mail
+
+Use the optional companion crates for durable work instead of blocking a
+request handler:
+
+```toml
+rustify-jobs = { version = "1.0.0", features = ["sqlite", "cron"] }
+rustify-mail = { version = "1.0.0", features = ["smtp", "jobs"] }
+```
+
+The full starter includes `src/bin/worker.rs` and `src/bin/jobs.rs`:
+
+```sh
+rustify dev --bin worker
+rustify jobs -- list --status failed
+rustify jobs -- retry <job-id>
+```
+
+Jobs are at-least-once, so handlers must be idempotent. Configure retry,
+timeout, uniqueness, queue, and priority through `JobOptions`. For application
+data plus a job in one commit, use the `enqueue_in_*_transaction` helper for
+SQLite, PostgreSQL, or MySQL. Workers stop claiming when their shutdown future
+resolves and drain in-flight jobs. Queued mail and notifications use job
+retries; use capture transports without external network in tests and never
+log message bodies or provider credentials.
+
+See [the integrations guide](integrations.md#background-jobs-and-scheduling)
+for backend setup, Redis scripts, and mail/notification transports.
+
 ## Deploy
 
 See the [deployment guide](deployment.md) for release builds, non-root

@@ -26,7 +26,7 @@ Askama rendering, a page route, and a typed users API. All templates include:
 - `Cargo.toml` using `rustify` with the opt-in `batteries` feature;
 - `src/lib.rs` with an app builder (the full template takes a SQLx database);
 - `src/main.rs` with `ServerConfig`, graceful shutdown, and `RUSTIFY_ADDR`;
-- `src/bin/export.rs` exporting manifest v2 by default and supporting `--manifest-v3` and `--openapi`;
+- `src/bin/export.rs` exporting manifest v2 by default and supporting `--manifest-v3`, `--manifest-v4`, `--manifest-v5`, and `--openapi`;
 - `README.md`, `.gitignore`, `.dockerignore`, and a multi-stage `Dockerfile`.
 
 The full template runs its demo migration and seed row at startup and defaults
@@ -70,7 +70,8 @@ cargo run --quiet --bin export -- --manifest
 cargo run --quiet --bin export -- --openapi
 ```
 
-The generated starter exporter implements those flags (plus `--manifest-v3`).
+The generated starter exporter implements those flags (plus `--manifest-v3`,
+`--manifest-v4`, and `--manifest-v5`).
 If no exporter exists,
 the CLI falls back to `contract-manifest.json` (and `openapi.json` for routes)
 in the current directory.
@@ -80,14 +81,16 @@ in the current directory.
 ```sh
 rustify client contract-manifest.json client.ts
 rustify client --manifest-v3 client.ts
+rustify client --manifest-v5 client.ts
 rustify client client.ts
 rustify client
 ```
 
 With no manifest, the CLI exports one through the project's export bin or uses
-`contract-manifest.json`; pass `--manifest-v3` to request the v3 manifest for
-routes with multipart file fields. With no output path, the generator writes to
-stdout.
+`contract-manifest.json`; pass `--manifest-v3` for multipart file fields,
+`--manifest-v4` for response-stream metadata, or `--manifest-v5` for WebSocket
+and typed streaming-request metadata. With no output path, the generator writes
+to stdout.
 The generator is resolved in this order:
 
 1. `RUSTIFY_CLIENT_GEN` (executable path);
@@ -96,10 +99,11 @@ The generator is resolved in this order:
 4. `rustify-client-gen` on `PATH`.
 
 The CLI only wraps the existing Node generator; see the
-[client guide](client.md). The generator accepts manifest versions 1, 2, and 3;
+[client guide](client.md). The generator accepts manifest versions 1 through 5;
 starter exporters emit v2 by default, including header/cookie metadata and
-client-side constraint checks, and v3 through `--manifest-v3` for multipart file
-fields. The `--manifest`/`--manifest-v3`/`--openapi` export convention is
+client-side constraint checks, and v3/v4/v5 through the corresponding flags for
+multipart, response-stream, and WebSocket/streaming-request metadata. The
+`--manifest`/`--manifest-v3`/`--manifest-v4`/`--manifest-v5`/`--openapi` export convention is
 unchanged otherwise.
 
 ## Limitations

@@ -140,6 +140,13 @@ A follow-up closed the framework feature gaps beyond the post-M6 roadmap:
   helpers, OpenAPI SRI/nonce helpers, SQLx cleanup and driver tests, and ACME
   custom-root/Pebble coverage
   ([ADR 0034](adr/0034-release-followup-hardening.md)).
+- **Core expansion follow-ups** safe route catalog and named-route URLs,
+  metrics/tracing ergonomics, typed WebSocket routes and clients, typed NDJSON
+  streaming request bodies and clients, manifest v5, and CSRF form tokens
+  ([ADR 0043](adr/0043-route-catalog-named-urls-and-observability.md),
+  [ADR 0044](adr/0044-typed-websocket-routes.md),
+  [ADR 0045](adr/0045-typed-ndjson-streaming-request-bodies.md),
+  [ADR 0046](adr/0046-csrf-form-tokens-and-edge-scope.md)).
 - **Node adapter full parity** committed program targeting `rustify-node` 1.0:
   shared TypeScript application layer, Node-native fallback, native-engine
   transport for protocol parity and HTTP/3

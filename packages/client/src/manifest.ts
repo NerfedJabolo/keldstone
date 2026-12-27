@@ -2,14 +2,21 @@
  * Versioned Rustify contract manifest types.
  *
  * These types mirror the JSON produced by `App::contract_manifest`,
- * `App::contract_manifest_v2`, and `App::contract_manifest_v3`. The generator
- * validates version 1, 2, and 3 manifests before emitting code.
+ * `App::contract_manifest_v2`, `App::contract_manifest_v3`,
+ * `App::contract_manifest_v4`, and `App::contract_manifest_v5`. The generator
+ * validates versions 1 through 5 before emitting code.
  */
 
 export const MANIFEST_VERSION = 1;
 export const MANIFEST_VERSION_V2 = 2;
 export const MANIFEST_VERSION_V3 = 3;
-export type ManifestVersion = 1 | 2 | 3;
+export const MANIFEST_VERSION_V4 = 4;
+export const MANIFEST_VERSION_V5 = 5;
+export type ManifestVersion = 1 | 2 | 3 | 4 | 5;
+
+export type ManifestResponseKind = "json" | "sse" | "ndjson" | "bytes";
+export type ManifestRouteKind = "http" | "websocket";
+export type ManifestStreamingFormat = "ndjson";
 
 export type ManifestConstraint =
   | { kind: "minimum"; value: number }
@@ -70,6 +77,18 @@ export interface ManifestResponse {
   body: Schema | null;
 }
 
+export interface ManifestRequestStream {
+  name: string;
+  format: ManifestStreamingFormat;
+  schema: Schema;
+}
+
+export interface ManifestWebSocket {
+  clientMessage: Schema;
+  serverMessage: Schema;
+  subprotocols: string[];
+}
+
 export interface ManifestRoute {
   method: string;
   path: string;
@@ -78,7 +97,18 @@ export interface ManifestRoute {
   description?: string;
   tags?: string[];
   input: ManifestInput;
-  response: ManifestResponse;
+  /** Required for HTTP routes; omitted for WebSocket routes in v5. */
+  response?: ManifestResponse;
+  /** v5 transport kind; absent means HTTP for v1-v4. */
+  kind?: ManifestRouteKind;
+  /** v4 explicit success-response framing kind. */
+  responseKind?: ManifestResponseKind;
+  /** v4 success-response media type. */
+  mediaType?: string;
+  /** v5 typed streaming request body. */
+  requestStream?: ManifestRequestStream | null;
+  /** v5 typed WebSocket message contract. */
+  websocket?: ManifestWebSocket | null;
 }
 
 export interface ContractManifest {

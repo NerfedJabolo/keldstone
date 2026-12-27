@@ -83,7 +83,7 @@ function routeById(manifest, operationId) {
 
 test("rejects unsupported or unsafe manifests instead of approximating them", () => {
   const wrongVersion = structuredClone(complexManifest);
-  wrongVersion.version = 4;
+  wrongVersion.version = 6;
   assertGenerationError(wrongVersion, /unsupported manifest version/);
 
   const missingHeaders = structuredClone(complexManifestV2);
@@ -534,4 +534,239 @@ test("the CLI reads a manifest and writes the generated client", () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("manifest v4 generates typed SSE and NDJSON streaming methods", () => {
+  const manifest = {
+    version: 4,
+    routes: [
+      {
+        method: "GET",
+        path: "/events",
+        operationId: "events",
+        input: { path: [], query: [], headers: [], cookies: [], body: null, files: [] },
+        response: {
+          status: 200,
+          body: {
+            kind: "object",
+            fields: [{ name: "n", optional: false, schema: { kind: "integer", format: "int32" } }],
+          },
+        },
+        responseKind: "sse",
+        mediaType: "text/event-stream",
+      },
+      {
+        method: "GET",
+        path: "/items",
+        operationId: "items",
+        input: { path: [], query: [], headers: [], cookies: [], body: null, files: [] },
+        response: {
+          status: 200,
+          body: {
+            kind: "object",
+            fields: [{ name: "id", optional: false, schema: { kind: "string" } }],
+          },
+        },
+        responseKind: "ndjson",
+        mediaType: "application/x-ndjson",
+      },
+      {
+        method: "GET",
+        path: "/raw",
+        operationId: "raw",
+        input: { path: [], query: [], headers: [], cookies: [], body: null, files: [] },
+        response: { status: 200, body: null },
+        responseKind: "bytes",
+        mediaType: "application/octet-stream",
+      },
+    ],
+  };
+  const code = generateClient(manifest);
+  assert.match(
+    code,
+    /events\(options\?: RequestOptions\): AsyncIterable<SseEvent<EventsResponse>>;/,
+  );
+  assert.match(code, /transport\.sse<EventsResponse>/);
+  assert.match(code, /items\(options\?: RequestOptions\): AsyncIterable<ItemsResponse>;/);
+  assert.match(code, /transport\.ndjson<ItemsResponse>/);
+  assert.match(
+    code,
+    /raw\(options\?: RequestOptions\): AsyncIterable<Uint8Array>;/,
+  );
+  assert.match(code, /transport\.bytes\(/);
+});
+
+test("manifest v5 generates typed WebSocket clients", () => {
+  const manifest = {
+    version: 5,
+    routes: [
+      {
+        kind: "websocket",
+        method: "GET",
+        path: "/chat/{room}",
+        operationId: "chat",
+        summary: "Chat room",
+        tags: ["chat"],
+        input: {
+          path: [
+            {
+              name: "room",
+              optional: false,
+              repeated: false,
+              schema: { kind: "string" },
+              constraints: [],
+            },
+          ],
+          query: [],
+          headers: [],
+          cookies: [],
+          body: null,
+          files: [],
+        },
+        websocket: {
+          clientMessage: {
+            kind: "object",
+            fields: [{ name: "text", optional: false, schema: { kind: "string" } }],
+          },
+          serverMessage: {
+            kind: "object",
+            fields: [{ name: "echo", optional: false, schema: { kind: "string" } }],
+          },
+          subprotocols: ["chat"],
+        },
+      },
+    ],
+  };
+  const code = generateClient(manifest);
+  assert.match(code, /export interface ChatInput \{/);
+  assert.match(code, /export type ChatClientMessage = \{/);
+  assert.match(code, /export type ChatServerMessage = \{/);
+  assert.match(
+    code,
+    /chat\(input: ChatInput, options\?: WebSocketOptions\): Promise<WebSocketConnection<ChatServerMessage, ChatClientMessage>>;/,
+  );
+  assert.match(code, /transport\.webSocket<ChatServerMessage, ChatClientMessage>/);
+  assert.match(code, /protocols: \["chat"\]/);
+});
+
+test("manifest v5 generates streaming NDJSON request bodies", () => {
+  const manifest = {
+    version: 5,
+    routes: [
+      {
+        kind: "http",
+        method: "POST",
+        path: "/ingest",
+        operationId: "ingest",
+        input: {
+          path: [],
+          query: [],
+          headers: [],
+          cookies: [],
+          body: null,
+          files: [],
+        },
+        response: { status: 200, body: null },
+        responseKind: "json",
+        mediaType: "application/json",
+        requestStream: {
+          name: "body",
+          format: "ndjson",
+          schema: { kind: "string" },
+        },
+        websocket: null,
+      },
+    ],
+  };
+  const code = generateClient(manifest);
+  assert.match(code, /export interface IngestInput \{/);
+  assert.match(code, /body: AsyncIterable<string>;/);
+  assert.match(
+    code,
+    /ingest\(input: IngestInput, options\?: RequestOptions\): Promise<void>;/,
+  );
+  assert.match(code, /body: input\.body,/);
+  assert.match(code, /bodyFormat: "ndjson",/);
+});
+
+test("manifest v5 WebSocket and streaming clients typecheck", () => {
+  const manifest = {
+    version: 5,
+    routes: [
+      {
+        kind: "websocket",
+        method: "GET",
+        path: "/chat/{room}",
+        operationId: "chat",
+        input: {
+          path: [
+            {
+              name: "room",
+              optional: false,
+              repeated: false,
+              schema: { kind: "string" },
+              constraints: [],
+            },
+          ],
+          query: [],
+          headers: [],
+          cookies: [],
+          body: null,
+          files: [],
+        },
+        websocket: {
+          clientMessage: {
+            kind: "object",
+            fields: [{ name: "text", optional: false, schema: { kind: "string" } }],
+          },
+          serverMessage: {
+            kind: "object",
+            fields: [{ name: "echo", optional: false, schema: { kind: "string" } }],
+          },
+          subprotocols: [],
+        },
+      },
+      {
+        kind: "http",
+        method: "POST",
+        path: "/ingest",
+        operationId: "ingest",
+        input: {
+          path: [],
+          query: [],
+          headers: [],
+          cookies: [],
+          body: null,
+          files: [],
+        },
+        response: { status: 200, body: null },
+        responseKind: "json",
+        mediaType: "application/json",
+        requestStream: {
+          name: "body",
+          format: "ndjson",
+          schema: { kind: "string" },
+        },
+        websocket: null,
+      },
+    ],
+  };
+  const consumer = `
+import { createClient } from "./client.js";
+const client = createClient({ baseUrl: "https://example.test" });
+async function run() {
+  const connection = await client.chat({ room: "lobby" });
+  connection.send({ text: "hi" });
+  const message = await connection[Symbol.asyncIterator]().next();
+  void message;
+  await client.ingest({
+    body: (async function* () {
+      yield "one";
+    })(),
+  });
+}
+void run;
+`;
+  const { directory } = compileGenerated(generateClient(manifest), consumer);
+  rmSync(directory, { recursive: true, force: true });
 });

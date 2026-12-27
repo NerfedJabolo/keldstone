@@ -1,0 +1,33 @@
+[package]
+name = "rustify-auth-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+description = "Interactive account sessions, email flows, and remember-me for Rustify"
+
+[features]
+default = []
+mail = ["dep:rustify-mail"]
+
+[dependencies]
+cookie.workspace = true
+http.workspace = true
+rustify = { version = "1.0.0", path = "../rustify", default-features = false, features = ["authorization", "cookies", "sessions"] }
+rustify-auth-password = { version = "1.0.0", path = "../rustify-auth-password" }
+rustify-mail = { version = "1.0.0", path = "../rustify-mail", default-features = false, optional = true }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+rustify = { version = "1.0.0", path = "../rustify", features = ["authorization", "cookies", "sessions", "testing"] }
+rustify-mail = { version = "1.0.0", path = "../rustify-mail", default-features = false }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

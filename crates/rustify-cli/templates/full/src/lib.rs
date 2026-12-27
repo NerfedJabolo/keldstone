@@ -1,4 +1,10 @@
+use std::sync::Arc;
+
+use rustify::cookies::CookieManager;
+use rustify::sessions::{Key, MemorySessionStore, Sessions};
 use rustify::{App, Ctx, Json, JsonSchema};
+use rustify_auth_session::{AuthConfig, AuthRouter, AuthService};
+use rustify_auth_sqlx::SqlxAuthStore;
 use rustify_sqlx::{Database, DbError};
 use rustify_templates::Askama;
 use serde::Serialize;
@@ -47,7 +53,22 @@ async fn api_users(ctx: Ctx<(), AppState>) -> Result<Json<Vec<User>>, DbError> {
 
 /// Build the starter application.
 pub fn app(db: Database<Sqlite>) -> App<AppState> {
-    let mut app = App::new(AppState { db });
+    let auth = Arc::new(
+        AuthService::new(SqlxAuthStore::new(db.pool().clone())).with_config(AuthConfig {
+            public_url: std::env::var("RUSTIFY_PUBLIC_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:3000".to_owned()),
+            secure_cookies: false,
+            ..AuthConfig::default()
+        }),
+    );
+    let auth_router = AuthRouter::new(auth);
+    let mut app = App::new(AppState { db })
+        .layer(CookieManager::new())
+        .layer(Sessions::new(MemorySessionStore::new(), Key::from(&[7u8; 64])).secure(false))
+        .layer(auth_router.layer());
+    auth_router
+        .mount(&mut app)
+        .expect("register auth routes");
     app.get("/")
         .input::<()>()
         .handle(index)

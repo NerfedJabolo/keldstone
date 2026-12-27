@@ -42,7 +42,9 @@ use crate::{ProblemDetails, Upgrade};
 /// A WebSocket stream after a successful upgrade.
 pub type WebSocket = tokio_tungstenite::WebSocketStream<rustify_http::UpgradedStream>;
 pub use tokio_tungstenite::tungstenite::Message;
+pub use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 pub use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+pub use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 /// A session-level WebSocket failure.
 #[derive(Debug)]
@@ -147,6 +149,11 @@ impl WebSocketOptions {
     pub fn heartbeat_interval(mut self, interval: Duration) -> Self {
         self.heartbeat_interval = Some(interval.max(Duration::from_millis(1)));
         self
+    }
+
+    /// Declared subprotocols in preference order.
+    pub fn subprotocols(&self) -> &[String] {
+        &self.protocols
     }
 }
 
@@ -626,7 +633,10 @@ fn validate_handshake(
     request: &RawRequest,
     protocols: &[String],
 ) -> Result<SelectedHandshake, WebSocketError> {
-    let h2 = cfg!(feature = "websocket-http2") && request.version == Version::Http2;
+    #[cfg(feature = "websocket-http2")]
+    let h2 = request.version == Version::Http2;
+    #[cfg(not(feature = "websocket-http2"))]
+    let h2 = false;
     if h2 {
         if request.method != http::Method::CONNECT {
             return Err(WebSocketError::MethodNotAllowed);

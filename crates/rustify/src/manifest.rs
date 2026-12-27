@@ -15,6 +15,9 @@ use rustify_core::{
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::catalog::{
+    RequestStreamContractInfo, RouteContractInfo, StreamingFormat, WebSocketContractInfo,
+};
 use crate::contract::{InputContractV2, InputFieldV2};
 
 /// Current manifest format version.
@@ -23,6 +26,25 @@ pub const MANIFEST_VERSION: u32 = 1;
 pub const MANIFEST_VERSION_V2: u32 = 2;
 /// Manifest format version with multipart file fields.
 pub const MANIFEST_VERSION_V3: u32 = 3;
+/// Manifest format version with explicit streaming response metadata.
+pub const MANIFEST_VERSION_V4: u32 = 4;
+/// Manifest format version with WebSocket and streaming-request metadata.
+pub const MANIFEST_VERSION_V5: u32 = 5;
+
+/// Explicit success-response kind for manifest v4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ResponseKind {
+    /// Buffered JSON response.
+    #[default]
+    Json,
+    /// Server-sent events.
+    Sse,
+    /// Newline-delimited JSON stream.
+    Ndjson,
+    /// Opaque byte stream.
+    Bytes,
+}
 
 /// The client contract manifest for an application.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -79,6 +101,103 @@ impl ContractManifestV3 {
         json.push('\n');
         Ok(json)
     }
+}
+
+/// Manifest v4, adding explicit response kind and media type.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContractManifestV4 {
+    /// Manifest format version.
+    pub version: u32,
+    /// Contract routes sorted by path and method.
+    pub routes: Vec<ManifestRouteV4>,
+}
+
+impl ContractManifestV4 {
+    /// Serialize the manifest as deterministic, pretty-printed JSON.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        let mut json = serde_json::to_string_pretty(self)?;
+        json.push('\n');
+        Ok(json)
+    }
+}
+
+/// Transport kind for a manifest v5 route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RouteTransport {
+    /// HTTP request/response route.
+    Http,
+    /// WebSocket handshake route.
+    WebSocket,
+}
+
+/// Manifest v5, adding typed WebSocket and streaming-request metadata.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContractManifestV5 {
+    /// Manifest format version.
+    pub version: u32,
+    /// Contract routes sorted by path and method.
+    pub routes: Vec<ManifestRouteV5>,
+}
+
+impl ContractManifestV5 {
+    /// Serialize the manifest as deterministic, pretty-printed JSON.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        let mut json = serde_json::to_string_pretty(self)?;
+        json.push('\n');
+        Ok(json)
+    }
+}
+
+/// One contract route in manifest v5.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestRouteV5 {
+    /// HTTP or WebSocket transport.
+    pub kind: RouteTransport,
+    /// Uppercase HTTP method; WebSocket routes use logical `GET`.
+    pub method: String,
+    /// Route pattern.
+    pub path: String,
+    /// Stable client method name.
+    pub operation_id: String,
+    /// Optional short summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Optional longer description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Operation tags.
+    pub tags: Vec<String>,
+    /// Input/response/message metadata.
+    #[serde(flatten)]
+    pub contract: RouteContractInfo,
+}
+
+/// One schema-bearing contract route in manifest v4.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestRouteV4 {
+    /// Uppercase HTTP method.
+    pub method: String,
+    /// Route pattern.
+    pub path: String,
+    /// Stable client method name.
+    pub operation_id: String,
+    /// Optional short summary.
+    pub summary: Option<String>,
+    /// Optional longer description.
+    pub description: Option<String>,
+    /// Operation tags.
+    pub tags: Vec<String>,
+    /// Typed input metadata.
+    pub input: ManifestInputV3,
+    /// Declared success response metadata.
+    pub response: ManifestResponse,
+    /// Response framing kind.
+    pub response_kind: ResponseKind,
+    /// Success response media type.
+    pub media_type: String,
 }
 
 /// One schema-bearing contract route in manifest v3.
@@ -380,6 +499,33 @@ pub(crate) struct RouteContract {
     pub input_v2: InputContractV2,
     pub body_format: BodyFormat,
     pub response: ResponseContract,
+    pub response_kind: ResponseKind,
+    pub request_stream: Option<RequestStreamContract>,
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub tags: Vec<String>,
+    #[cfg(feature = "openapi")]
+    pub security: Vec<rustify_core::InputSecurity>,
+    #[cfg(feature = "openapi")]
+    pub explicit_security: Vec<crate::openapi::OpenApiSecurityRequirement>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RequestStreamContract {
+    pub name: String,
+    pub format: StreamingFormat,
+    pub schema: JsonSchemaDocument,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct WebSocketContract {
+    pub path: String,
+    pub operation_id: String,
+    pub input: InputContract,
+    pub input_v2: InputContractV2,
+    pub client_message: JsonSchemaDocument,
+    pub server_message: JsonSchemaDocument,
+    pub subprotocols: Vec<String>,
     pub summary: Option<String>,
     pub description: Option<String>,
     pub tags: Vec<String>,
@@ -512,7 +658,12 @@ pub(crate) fn build_manifest(
 ) -> Result<ContractManifest, ManifestError> {
     let mut ordered: Vec<&RouteContract> = contracts
         .iter()
-        .filter(|route| route.method != Method::HEAD && route.method != Method::OPTIONS)
+        .filter(|route| {
+            route.method != Method::HEAD
+                && route.method != Method::OPTIONS
+                && route.response_kind == ResponseKind::Json
+                && route.request_stream.is_none()
+        })
         .collect();
     ordered.sort_by(|left, right| {
         left.path
@@ -548,7 +699,12 @@ pub(crate) fn build_manifest_v2(
 ) -> Result<ContractManifestV2, ManifestError> {
     let mut ordered: Vec<&RouteContract> = contracts
         .iter()
-        .filter(|route| route.method != Method::HEAD && route.method != Method::OPTIONS)
+        .filter(|route| {
+            route.method != Method::HEAD
+                && route.method != Method::OPTIONS
+                && route.response_kind == ResponseKind::Json
+                && route.request_stream.is_none()
+        })
         .collect();
     ordered.sort_by(|left, right| {
         left.path
@@ -615,12 +771,16 @@ pub(crate) fn build_manifest_v2(
     })
 }
 
-pub(crate) fn build_manifest_v3(
+fn build_routes_v3(
     contracts: &[RouteContract],
-) -> Result<ContractManifestV3, ManifestError> {
+) -> Result<Vec<(ManifestRouteV3, ResponseKind, String)>, ManifestError> {
     let mut ordered: Vec<&RouteContract> = contracts
         .iter()
-        .filter(|route| route.method != Method::HEAD && route.method != Method::OPTIONS)
+        .filter(|route| {
+            route.method != Method::HEAD
+                && route.method != Method::OPTIONS
+                && route.request_stream.is_none()
+        })
         .collect();
     ordered.sort_by(|left, right| {
         left.path
@@ -717,27 +877,168 @@ pub(crate) fn build_manifest_v3(
         }
         files.sort_by(|left, right| left.name.cmp(&right.name));
 
-        routes.push(ManifestRouteV3 {
+        routes.push((
+            ManifestRouteV3 {
+                method: route.method.as_str().to_owned(),
+                path: route.path.clone(),
+                operation_id: route.operation_id.clone(),
+                summary: route.summary.clone(),
+                description: route.description.clone(),
+                tags: route.tags.clone(),
+                input: ManifestInputV3 {
+                    path,
+                    query,
+                    headers,
+                    cookies,
+                    body,
+                    files,
+                },
+                response: build_response(route)?,
+            },
+            route.response_kind,
+            route.response.media_type.to_owned(),
+        ));
+    }
+
+    Ok(routes)
+}
+
+pub(crate) fn build_manifest_v3(
+    contracts: &[RouteContract],
+) -> Result<ContractManifestV3, ManifestError> {
+    let routes = build_routes_v3(contracts)?
+        .into_iter()
+        .filter(|(_, kind, _)| *kind == ResponseKind::Json)
+        .map(|(route, _, _)| route)
+        .collect();
+    Ok(ContractManifestV3 {
+        version: MANIFEST_VERSION_V3,
+        routes,
+    })
+}
+
+pub(crate) fn build_manifest_v4(
+    contracts: &[RouteContract],
+) -> Result<ContractManifestV4, ManifestError> {
+    let routes = build_routes_v3(contracts)?
+        .into_iter()
+        .map(|(route, response_kind, media_type)| ManifestRouteV4 {
+            method: route.method,
+            path: route.path,
+            operation_id: route.operation_id,
+            summary: route.summary,
+            description: route.description,
+            tags: route.tags,
+            input: route.input,
+            response: route.response,
+            response_kind,
+            media_type,
+        })
+        .collect();
+    Ok(ContractManifestV4 {
+        version: MANIFEST_VERSION_V4,
+        routes,
+    })
+}
+
+pub(crate) fn build_websocket_route_info(
+    contract: &WebSocketContract,
+) -> Result<RouteContractInfo, ManifestError> {
+    let synthetic = RouteContract {
+        method: Method::GET,
+        path: contract.path.clone(),
+        operation_id: contract.operation_id.clone(),
+        input: contract.input.clone(),
+        input_v2: contract.input_v2.clone(),
+        body_format: BodyFormat::Json,
+        response: ResponseContract {
+            status: 200,
+            body: None,
+            media_type: "application/json",
+        },
+        response_kind: ResponseKind::Json,
+        request_stream: None,
+        summary: contract.summary.clone(),
+        description: contract.description.clone(),
+        tags: contract.tags.clone(),
+        #[cfg(feature = "openapi")]
+        security: contract.security.clone(),
+        #[cfg(feature = "openapi")]
+        explicit_security: contract.explicit_security.clone(),
+    };
+    validate_route_shape(&synthetic)?;
+    let input = build_input_v3(&synthetic)?;
+    let client_message = lower_document(&contract.client_message)
+        .map_err(|error| route_error(&synthetic, format!("client message: {error}")))?;
+    let server_message = lower_document(&contract.server_message)
+        .map_err(|error| route_error(&synthetic, format!("server message: {error}")))?;
+    Ok(RouteContractInfo {
+        input,
+        response: None,
+        response_kind: None,
+        media_type: None,
+        request_stream: None,
+        websocket: Some(WebSocketContractInfo {
+            client_message,
+            server_message,
+            subprotocols: contract.subprotocols.clone(),
+        }),
+    })
+}
+
+pub(crate) fn build_manifest_v5(
+    http_contracts: &[RouteContract],
+    websocket_contracts: &[WebSocketContract],
+) -> Result<ContractManifestV5, ManifestError> {
+    let mut operation_ids = BTreeSet::new();
+    let mut routes = Vec::new();
+    for route in http_contracts
+        .iter()
+        .filter(|route| route.method != Method::HEAD && route.method != Method::OPTIONS)
+    {
+        validate_manifest_route(route, &mut operation_ids)?;
+        routes.push(ManifestRouteV5 {
+            kind: RouteTransport::Http,
             method: route.method.as_str().to_owned(),
             path: route.path.clone(),
             operation_id: route.operation_id.clone(),
             summary: route.summary.clone(),
             description: route.description.clone(),
             tags: route.tags.clone(),
-            input: ManifestInputV3 {
-                path,
-                query,
-                headers,
-                cookies,
-                body,
-                files,
-            },
-            response: build_response(route)?,
+            contract: build_http_route_info(route)?,
         });
     }
-
-    Ok(ContractManifestV3 {
-        version: MANIFEST_VERSION_V3,
+    for contract in websocket_contracts {
+        if let Err(message) = validate_operation_id(&contract.operation_id) {
+            return Err(ManifestError::new(format!(
+                "GET {}: {message}",
+                contract.path
+            )));
+        }
+        if !operation_ids.insert(contract.operation_id.clone()) {
+            return Err(ManifestError::new(format!(
+                "GET {}: duplicate operation id `{}`",
+                contract.path, contract.operation_id
+            )));
+        }
+        routes.push(ManifestRouteV5 {
+            kind: RouteTransport::WebSocket,
+            method: "GET".to_owned(),
+            path: contract.path.clone(),
+            operation_id: contract.operation_id.clone(),
+            summary: contract.summary.clone(),
+            description: contract.description.clone(),
+            tags: contract.tags.clone(),
+            contract: build_websocket_route_info(contract)?,
+        });
+    }
+    routes.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.method.cmp(&right.method))
+    });
+    Ok(ContractManifestV5 {
+        version: MANIFEST_VERSION_V5,
         routes,
     })
 }
@@ -788,19 +1089,30 @@ fn validate_manifest_route(
     route: &RouteContract,
     operation_ids: &mut BTreeSet<String>,
 ) -> Result<(), ManifestError> {
-    if let Err(message) = validate_operation_id(&route.operation_id) {
-        return Err(route_error(route, message));
-    }
+    validate_route_shape(route)?;
     if !operation_ids.insert(route.operation_id.clone()) {
         return Err(route_error(
             route,
             format!("duplicate operation id `{}`", route.operation_id),
         ));
     }
+    Ok(())
+}
+
+fn validate_route_shape(route: &RouteContract) -> Result<(), ManifestError> {
+    if let Err(message) = validate_operation_id(&route.operation_id) {
+        return Err(route_error(route, message));
+    }
     if route.method == Method::GET && route.input.body.is_some() {
         return Err(route_error(
             route,
             "GET routes with a JSON body are not supported by the generated fetch client",
+        ));
+    }
+    if route.method == Method::GET && route.request_stream.is_some() {
+        return Err(route_error(
+            route,
+            "GET routes with a streaming request body are not supported by the generated client",
         ));
     }
     if !(200..300).contains(&route.response.status) {
@@ -813,6 +1125,131 @@ fn validate_manifest_route(
         ));
     }
     Ok(())
+}
+
+pub(crate) fn build_http_route_info(
+    route: &RouteContract,
+) -> Result<RouteContractInfo, ManifestError> {
+    validate_route_shape(route)?;
+    let input = build_input_v3(route)?;
+    let response = build_response(route)?;
+    let request_stream = route
+        .request_stream
+        .as_ref()
+        .map(|stream| {
+            let schema = lower_document(&stream.schema)
+                .map_err(|error| route_error(route, format!("request stream: {error}")))?;
+            Ok::<_, ManifestError>(RequestStreamContractInfo {
+                name: stream.name.clone(),
+                format: stream.format,
+                schema,
+            })
+        })
+        .transpose()?;
+    Ok(RouteContractInfo {
+        input,
+        response: Some(response),
+        response_kind: Some(route.response_kind),
+        media_type: Some(route.response.media_type.to_owned()),
+        request_stream,
+        websocket: None,
+    })
+}
+
+fn build_input_v3(route: &RouteContract) -> Result<ManifestInputV3, ManifestError> {
+    ensure_client_body_format(route)?;
+    if !route.input.files.is_empty() && route.body_format != BodyFormat::Multipart {
+        return Err(route_error(
+            route,
+            "multipart file fields require a multipart body",
+        ));
+    }
+    let base_input = build_input(route)?;
+    let path = base_input
+        .path
+        .into_iter()
+        .map(|field| {
+            let constraints = constraints_for(&route.input_v2.path, &field.name);
+            field_v2(route, field, constraints)
+        })
+        .collect::<Result<Vec<_>, ManifestError>>()?;
+    let query = base_input
+        .query
+        .into_iter()
+        .map(|field| {
+            let constraints = constraints_for(&route.input_v2.query, &field.name);
+            field_v2(route, field, constraints)
+        })
+        .collect::<Result<Vec<_>, ManifestError>>()?;
+    let headers = build_auxiliary_fields_v2(route, "header", &route.input_v2.headers)?;
+    let cookies = build_auxiliary_fields_v2(route, "cookie", &route.input_v2.cookies)?;
+
+    let body = base_input.body.map(|body| ManifestBodyV2 {
+        name: body.name,
+        format: route.body_format.as_str().to_owned(),
+        schema: body.schema,
+    });
+    if let Some(body) = &body {
+        validate_form_body(route, route.body_format, &body.schema)?;
+    }
+    let mut names = BTreeSet::new();
+    for field in path
+        .iter()
+        .chain(query.iter())
+        .chain(headers.iter())
+        .chain(cookies.iter())
+    {
+        if !names.insert(field.name.clone()) {
+            return Err(route_error(
+                route,
+                format!("duplicate input field name `{}`", field.name),
+            ));
+        }
+    }
+    if let Some(body) = &body
+        && !names.insert(body.name.clone())
+    {
+        return Err(route_error(
+            route,
+            format!("duplicate input field name `{}`", body.name),
+        ));
+    }
+    let mut files = Vec::with_capacity(route.input.files.len());
+    for file in &route.input.files {
+        if !names.insert(file.name.clone()) {
+            return Err(route_error(
+                route,
+                format!("duplicate input field name `{}`", file.name),
+            ));
+        }
+        if let Some(body) = &body
+            && body.format == "multipart"
+            && let Schema::Object { fields } = &body.schema
+            && fields.iter().any(|field| field.name == file.name)
+        {
+            return Err(route_error(
+                route,
+                format!("file field `{}` collides with a form body field", file.name),
+            ));
+        }
+        files.push(ManifestFieldV2 {
+            name: file.name.clone(),
+            optional: file.optional,
+            repeated: file.repeated,
+            schema: Schema::File,
+            constraints: Vec::new(),
+        });
+    }
+    files.sort_by(|left, right| left.name.cmp(&right.name));
+
+    Ok(ManifestInputV3 {
+        path,
+        query,
+        headers,
+        cookies,
+        body,
+        files,
+    })
 }
 
 fn constraints_for<'a>(fields: &'a [InputFieldV2], name: &str) -> &'a [InputConstraint] {
@@ -1006,12 +1443,18 @@ fn build_input(route: &RouteContract) -> Result<ManifestInput, ManifestError> {
 }
 
 fn build_response(route: &RouteContract) -> Result<ManifestResponse, ManifestError> {
-    if route.response.media_type != "application/json" {
+    let expected_media_type = match route.response_kind {
+        ResponseKind::Json => "application/json",
+        ResponseKind::Sse => "text/event-stream",
+        ResponseKind::Ndjson => "application/x-ndjson",
+        ResponseKind::Bytes => "application/octet-stream",
+    };
+    if route.response.media_type != expected_media_type {
         return Err(route_error(
             route,
             format!(
-                "response media type `{}` is not supported by generated clients",
-                route.response.media_type
+                "response media type `{}` does not match response kind (expected `{expected_media_type}`)",
+                route.response.media_type,
             ),
         ));
     }
