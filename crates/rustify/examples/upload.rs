@@ -1,7 +1,7 @@
 //! Streaming multipart upload with bounded spooling.
 //!
 //! ```sh
-//! cargo run -p rustify --example upload --features multipart
+//! cargo run -p rustify-framework --example upload --features multipart
 //! printf 'hello' > demo.txt
 //! curl -F note=hi -F file=@demo.txt http://127.0.0.1:8080/upload
 //! ```

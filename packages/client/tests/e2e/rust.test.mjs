@@ -20,7 +20,7 @@ test(
   async () => {
     const build = spawnSync(
       "cargo",
-      ["build", "-p", "rustify", "--example", "contract_api"],
+      ["build", "-p", "rustify-framework", "--example", "contract_api"],
       { cwd: repoRoot, encoding: "utf8" },
     );
     assert.equal(

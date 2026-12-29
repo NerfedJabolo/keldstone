@@ -6,7 +6,7 @@
 //! openssl req -x509 -newkey rsa:2048 -nodes \
 //!   -keyout key.pem -out cert.pem -days 30 -subj "/CN=localhost"
 //! RUSTIFY_TLS_CERT=cert.pem RUSTIFY_TLS_KEY=key.pem \
-//!   cargo run -p rustify --example http3 --features http3
+//!   cargo run -p rustify-framework --example http3 --features http3
 //! ```
 
 use std::error::Error;

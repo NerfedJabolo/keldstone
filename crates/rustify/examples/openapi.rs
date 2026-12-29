@@ -1,7 +1,7 @@
 //! OpenAPI export and self-contained documentation UI.
 //!
 //! ```sh
-//! cargo run -p rustify --example openapi --features openapi
+//! cargo run -p rustify-framework --example openapi --features openapi
 //! curl http://127.0.0.1:8080/openapi.json
 //! # open http://127.0.0.1:8080/docs
 //! ```

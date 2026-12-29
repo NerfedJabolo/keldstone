@@ -285,20 +285,23 @@ impl<B: OrgStore> OrgService<B> {
             ));
         }
         for guard in &self.deletion_guards {
-            if let Err(error) = guard.check_delete(organization_id).await {
-                #[cfg(feature = "audit")]
-                self.record_audit(
-                    actor_id,
-                    "orgs.organization.delete",
-                    AuditOutcome::Denied,
-                    Some(organization_id),
-                    &[
-                        ("organization_id", organization_id),
-                        ("reason", "deletion_guard"),
-                    ],
-                )
-                .await;
-                return Err(error);
+            match guard.check_delete(organization_id).await {
+                Ok(()) => {}
+                Err(error) => {
+                    #[cfg(feature = "audit")]
+                    self.record_audit(
+                        actor_id,
+                        "orgs.organization.delete",
+                        AuditOutcome::Denied,
+                        Some(organization_id),
+                        &[
+                            ("organization_id", organization_id),
+                            ("reason", "deletion_guard"),
+                        ],
+                    )
+                    .await;
+                    return Err(error);
+                }
             }
         }
         self.store

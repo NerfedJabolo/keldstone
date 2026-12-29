@@ -241,11 +241,9 @@ mod tests {
     #[cfg(feature = "fmt")]
     #[test]
     fn fmt_initialization_returns_a_guard() {
-        let mut builder = Telemetry::builder("rustify-test").service_version("1.0.0");
+        let builder = Telemetry::builder("rustify-test").service_version("1.0.0");
         #[cfg(feature = "otlp")]
-        {
-            builder = builder.otlp_endpoint("http://127.0.0.1:1");
-        }
+        let builder = builder.otlp_endpoint("http://127.0.0.1:1");
         let guard = builder.init().expect("initialize telemetry");
         drop(guard);
     }

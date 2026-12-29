@@ -1,7 +1,7 @@
 //! Route groups, middleware, and typed header/cookie inputs.
 //!
 //! ```sh
-//! cargo run -p rustify --example groups
+//! cargo run -p rustify-framework --example groups
 //! curl -H 'x-request-id: req-1' -H 'Cookie: session=abc' \
 //!   'http://127.0.0.1:8080/api/users/42?view=short'
 //! ```

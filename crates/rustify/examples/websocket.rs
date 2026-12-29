@@ -1,7 +1,7 @@
 //! WebSocket echo server over HTTP/1.1.
 //!
 //! ```sh
-//! cargo run -p rustify --example websocket --features websocket
+//! cargo run -p rustify-framework --example websocket --features websocket
 //! ```
 
 use std::error::Error;

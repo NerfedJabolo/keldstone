@@ -3,7 +3,7 @@
 //! ```sh
 //! mkdir -p public
 //! printf '<h1>hello</h1>' > public/index.html
-//! cargo run -p rustify --example static_site --features static-files
+//! cargo run -p rustify-framework --example static_site --features static-files
 //! curl http://127.0.0.1:8080/
 //! ```
 

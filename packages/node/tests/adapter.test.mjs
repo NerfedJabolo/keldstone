@@ -8503,13 +8503,22 @@ test("JWT, JWKS, OIDC, and bearer middleware verify claims and principals", { ti
   });
 });
 
-test("Argon2id password hashes use PHC strings, bounds, and rehash detection", { timeout: 15_000 }, async () => {
+test("Argon2id password hashes use PHC strings, bounds, and rehash detection", { timeout: 15_000 }, async (t) => {
   const hasher = new PasswordHasher({
     memoryKiB: 1024,
     iterations: 1,
     parallelism: 1,
   });
-  const hash = await hasher.hash("correct horse");
+  let hash;
+  try {
+    hash = await hasher.hash("correct horse");
+  } catch (error) {
+    if (error instanceof PasswordError && error.code === "unavailable") {
+      t.skip("Argon2id is unavailable in this Node.js runtime");
+      return;
+    }
+    throw error;
+  }
   assert.match(hash, /^\$argon2id\$v=19\$m=1024,t=1,p=1\$/);
   assert.equal(await hasher.verify("correct horse", hash), true);
   assert.equal(await hasher.verify("wrong horse", hash), false);

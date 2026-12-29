@@ -1,7 +1,7 @@
 //! Prior-knowledge h2c listener.
 //!
 //! ```sh
-//! cargo run -p rustify --example h2c --features http2
+//! cargo run -p rustify-framework --example h2c --features http2
 //! curl --http2-prior-knowledge http://127.0.0.1:8080/scheme
 //! ```
 
