@@ -12,6 +12,7 @@ struct Payload {
     count: u32,
 }
 
+#[cfg(feature = "messagepack")]
 fn payload() -> Payload {
     Payload {
         name: "Ada".to_owned(),
