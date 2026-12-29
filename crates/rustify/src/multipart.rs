@@ -307,11 +307,13 @@ impl IntoResponse for MultipartError {
     }
 }
 
+#[cfg(feature = "form")]
 pub(crate) struct TypedMultipart {
     pub fields: Vec<(String, String)>,
     pub uploads: Vec<Upload>,
 }
 
+#[cfg(feature = "form")]
 pub(crate) async fn parse_multipart_input(
     content_type: &str,
     body: &[u8],
