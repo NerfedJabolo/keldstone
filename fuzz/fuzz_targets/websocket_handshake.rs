@@ -35,6 +35,8 @@ fuzz_target!(|data: &[u8]| {
         path: "/ws".to_owned(),
         query: None,
         headers,
+        trailers: HeaderMap::new(),
+        protocol: None,
         body: Vec::new(),
         body_stream: None,
         peer_addr: None,
