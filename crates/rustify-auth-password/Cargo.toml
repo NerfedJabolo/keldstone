@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "Argon2id password hashing for Rustify authentication"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-auth-password"
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 argon2 = "0.6"

@@ -138,7 +138,7 @@ let limiter = RateLimit::new(100, std::time::Duration::from_secs(60))
 
 ```toml
 [dependencies]
-rustify = { version = "1.0.0", features = ["batteries"] }
+rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }
 ```
 
 ```rust
@@ -197,6 +197,29 @@ app.serve_readiness(
 
 Metrics use route templates, never raw paths. Readiness checks are synchronous;
 read an atomic or a precomputed pool state in the check closure.
+
+## Developer panel
+
+Add the opt-in `rustify-panel` companion crate and mount it after all routes
+you want to inspect:
+
+```rust
+use rustify_panel::Panel;
+
+Panel::new().mount(&mut app, "/_rustify")?;
+// Open http://127.0.0.1:3000/_rustify/ while developing.
+```
+
+The panel lists typed, raw, and WebSocket routes, shows their schemas, sends
+same-origin test requests, displays streaming responses, and exports manifest
+v5/OpenAPI snapshots. It is loopback-only by default and never proxies requests.
+Use `Panel::allow_remote().authorize(...)` for remote access, and configure
+`SecurityHeaders` with `rustify_panel::RECOMMENDED_CSP` if you use its default
+CSP. See the [developer panel guide](panel.md).
+
+For a new project, `rustify new my-api --with-panel` adds the dependency and a
+debug-only mount automatically. `rustify dev` then watches project inputs and
+restarts on changes; use `rustify dev --no-watch` for one-shot runs.
 
 ## SQLx
 
@@ -261,6 +284,65 @@ log message bodies or provider credentials.
 
 See [the integrations guide](integrations.md#background-jobs-and-scheduling)
 for backend setup, Redis scripts, and mail/notification transports.
+
+## Secrets and test fixtures
+
+Resolve secret placeholders at config load time; the error names only the
+missing secret:
+
+```rust
+use rustify_config::{ConfigLoader, FileSecrets};
+
+let settings: Settings = ConfigLoader::new()
+    .add_file("config/default.toml")
+    .env_prefix("RUSTIFY")
+    .secret_source(FileSecrets::new("/run/secrets"))
+    .secret_source(rustify_config::EnvSecrets::new())
+    .load()?;
+```
+
+Use `SecretString` for secret fields so Debug/Display stay redacted. In tests,
+`rustify-testkit` can provide an in-memory SQLite database (optionally with
+migrations) and a captured mail transport:
+
+```rust
+let kit = rustify_testkit::Testkit::new()?
+    .with_sqlite_memory()
+    .await?
+    .with_memory_mail();
+```
+
+`rustify new --template stack` wires those services into an `AppContext`;
+`rustify new --template fullstack` adds a Vite/TypeScript frontend.
+
+For a stack/fullstack SQLite project, generate an app-owned CRUD scaffold and
+optional admin page:
+
+```sh
+rustify generate resource gadget --crud --admin
+```
+
+Apply the generated migration before using the routes, and protect
+`/admin/gadget` with your own auth. The generated admin page is a simple
+app-owned HTML/JS scaffold, not a framework admin runtime.
+
+For a transactional outbox, enable `rustify-jobs/outbox` and use
+`enqueue_sqlite_transaction` (or the postgres/mysql helper) with an
+`OutboxEvent` inside the application's data transaction. Mount an
+`OutboxRegistry` on the worker; handlers are at-least-once and should
+deduplicate by `event_id`.
+
+For API keys, build an `ApiKeyService` with a store, mount
+`rustify_auth_api_key::ApiKeyRouter` for current-user management, and apply
+`ApiKeyLayer` plus `ScopeGuard` to machine-facing routes. Record safe auth/key
+events through `rustify-audit`; never add credentials or request bodies to
+audit metadata.
+
+For ordered resource initialization, use `rustify_stack::Lifecycle` hooks
+(including `with_callbacks`) and `Lifecycle::readiness()`; generated stack
+projects can enable the `lifecycle` battery for the starter wiring. Outbound
+service calls can use `rustify_http_client::HttpClient` with explicit retry and
+body-size policy.
 
 ## Deploy
 

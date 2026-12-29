@@ -1,5 +1,10 @@
 # rustify-node
 
+Experimental npm channel: version `0.3.0-experimental.0`. Node-native application
+and contract parity are implemented, but dedicated-host performance
+certification is deferred and no performance claim is made; 1.0 promotion is
+pending that certification. The optional native transport remains a preview.
+
 Node.js adapter for Rustify. TypeScript-only applications get Rustify's route
 patterns, Standard Schema validation, JSON/XML/YAML/MessagePack body support,
 response helpers, and Problem Details

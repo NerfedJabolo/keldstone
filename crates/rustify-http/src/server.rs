@@ -1,9 +1,13 @@
-//! TCP server accept loop, connection limits, and graceful shutdown.
+//! Stream listener accept loops, connection limits, and graceful shutdown.
 
+use std::future::Future;
 use std::io;
 use std::sync::Arc;
 
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
+#[cfg(all(feature = "uds", unix))]
+use tokio::net::UnixListener;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
@@ -15,6 +19,54 @@ use crate::http2::serve_http2_connection;
 use crate::request::Scheme;
 use crate::service::Service;
 use crate::transport::TransportConfig;
+
+/// A stream listener accepted by the shared HTTP/1.1/TLS/HTTP2 loop.
+///
+/// TCP listeners provide a peer address. Unix-domain stream listeners do not
+/// have an IP peer address, so they report `None`; application code that needs
+/// a client address must not assume one exists.
+trait Listener: Send + 'static {
+    type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+
+    // The explicit `Send` bound is part of the private abstraction so served
+    // connection tasks can be spawned. `async fn` in a trait would not expose
+    // that bound at this generic boundary.
+    #[allow(clippy::manual_async_fn)]
+    fn accept(
+        &self,
+    ) -> impl Future<Output = io::Result<(Self::Stream, Option<std::net::SocketAddr>)>> + Send;
+}
+
+impl Listener for TcpListener {
+    type Stream = tokio::net::TcpStream;
+
+    #[allow(clippy::manual_async_fn)]
+    fn accept(
+        &self,
+    ) -> impl Future<Output = io::Result<(Self::Stream, Option<std::net::SocketAddr>)>> + Send {
+        async move {
+            let (stream, peer_addr) = TcpListener::accept(self).await?;
+            let _ = stream.set_nodelay(true);
+            Ok((stream, Some(peer_addr)))
+        }
+    }
+}
+
+#[cfg(all(feature = "uds", unix))]
+impl Listener for UnixListener {
+    type Stream = tokio::net::UnixStream;
+
+    #[allow(clippy::manual_async_fn)]
+    fn accept(
+        &self,
+    ) -> impl Future<Output = io::Result<(Self::Stream, Option<std::net::SocketAddr>)>> + Send {
+        async move {
+            let (stream, _peer_addr) = UnixListener::accept(self).await?;
+            // Unix-domain peers do not have an IP socket address.
+            Ok((stream, None))
+        }
+    }
+}
 
 /// Serve HTTP/1.1 on `listener` until `shutdown` becomes `true`.
 ///
@@ -77,7 +129,7 @@ where
         let tcp_connections = Arc::clone(&connections);
         let tcp_transport = transport.clone();
         let tcp_shutdown = shutdown.clone();
-        let tcp = serve_tcp_transport(
+        let tcp = serve_listener_loop(
             listener,
             tcp_service,
             tcp_config,
@@ -97,11 +149,27 @@ where
         return tokio::try_join!(tcp, udp).map(|_| ());
     }
 
-    serve_tcp_transport(listener, service, config, transport, connections, shutdown).await
+    serve_listener_loop(listener, service, config, transport, connections, shutdown).await
 }
 
-async fn serve_tcp_transport<S>(
-    listener: TcpListener,
+#[cfg(all(feature = "uds", unix))]
+pub(crate) async fn serve_unix_transport<S>(
+    listener: UnixListener,
+    service: Arc<S>,
+    config: ServerConfig,
+    transport: TransportConfig,
+    shutdown: watch::Receiver<bool>,
+) -> io::Result<()>
+where
+    S: Service + Send + Sync + 'static,
+{
+    let config = Arc::new(config);
+    let connections = Arc::new(Semaphore::new(config.limits.max_connections));
+    serve_listener_loop(listener, service, config, transport, connections, shutdown).await
+}
+
+async fn serve_listener_loop<L, S>(
+    listener: L,
     service: Arc<S>,
     config: Arc<ServerConfig>,
     transport: TransportConfig,
@@ -109,6 +177,7 @@ async fn serve_tcp_transport<S>(
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()>
 where
+    L: Listener,
     S: Service + Send + Sync + 'static,
 {
     #[cfg(feature = "tls")]
@@ -165,8 +234,6 @@ where
             break;
         }
 
-        let _ = stream.set_nodelay(true);
-
         let service = Arc::clone(&service);
         let config = Arc::clone(&config);
         let connection_shutdown = shutdown.clone();
@@ -205,7 +272,7 @@ where
                             http2_config,
                             http2_in_flight,
                             connection_shutdown,
-                            Some(peer_addr),
+                            peer_addr,
                             Scheme::Https,
                             handshake_deadline,
                         )
@@ -218,7 +285,7 @@ where
                     service,
                     config,
                     connection_shutdown,
-                    Some(peer_addr),
+                    peer_addr,
                     Scheme::Https,
                 )
                 .await;
@@ -235,7 +302,7 @@ where
                     http2_config,
                     http2_in_flight,
                     connection_shutdown,
-                    Some(peer_addr),
+                    peer_addr,
                     Scheme::Http,
                     handshake_deadline,
                 )
@@ -247,7 +314,7 @@ where
                 service,
                 config,
                 connection_shutdown,
-                Some(peer_addr),
+                peer_addr,
                 Scheme::Http,
             )
             .await;

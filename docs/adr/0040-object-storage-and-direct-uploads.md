@@ -27,7 +27,8 @@
 ## Current implementation
 
 - `rustify-storage` local/memory drivers, key validation, signed-upload token
-  helper, signed direct upload raw handler, streaming put/get, and focused
+  helper (base64url v2 tokens, expiry enforced on verification), signed direct
+  upload raw handler, streaming put/get, and focused
   tests. `opendal`/`opendal-cloud` drivers add streaming and S3/GCS/Azure Blob
   presigned access; S3 presigning is tested without network.
 - `SignedDownloadHandler` serves signed downloads with content type, expiry,

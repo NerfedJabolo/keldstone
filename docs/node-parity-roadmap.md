@@ -2,7 +2,7 @@
 
 **Status:** Approved for implementation
 **Date:** 2026-12-26
-**Baseline:** `rustify-node` 0.2.0 plus the 0.3 working-tree foundation
+**Baseline:** `rustify-node` 0.3.0-experimental.0
 **Target:** `rustify-node` 1.0.0 Node-native application/contract parity; native transport deferred
 **Architecture decisions:** [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md), [ADR 0036](adr/0036-node-adapter-native-transport-exception.md)
 **Supersedes:** the prior “parity deferred” planning position in [the Node adapter guide](node-adapter.md)

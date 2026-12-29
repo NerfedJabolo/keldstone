@@ -5,7 +5,8 @@ edition = "2024"
 default-run = "__PACKAGE__"
 
 [dependencies]
-rustify = { version = "1.0.0", features = ["batteries"] }
+rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }
+__PANEL_DEPENDENCY__
 schemars = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }

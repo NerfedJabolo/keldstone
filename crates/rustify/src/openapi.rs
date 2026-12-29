@@ -559,6 +559,12 @@ pub(crate) fn build_openapi(
         if let Some(description) = &route.description {
             operation.insert("description".to_owned(), Value::String(description.clone()));
         }
+        if route.deprecated {
+            operation.insert("deprecated".to_owned(), Value::Bool(true));
+        }
+        if let Some(sunset) = &route.sunset {
+            operation.insert("x-rustify-sunset".to_owned(), Value::String(sunset.clone()));
+        }
         if !route.tags.is_empty() {
             tags.extend(route.tags.iter().cloned());
             operation.insert(
@@ -757,6 +763,21 @@ pub(crate) fn build_openapi(
         }
         let mut responses = Map::new();
         responses.insert(success_status, Value::Object(success));
+        for error in &route.errors {
+            let description = error.description.unwrap_or(error.title);
+            responses.insert(
+                error.status.to_string(),
+                json!({
+                    "description": description,
+                    "x-rustify-error-type": error.type_uri,
+                    "content": {
+                        "application/problem+json": {
+                            "schema": {"$ref": "#/components/schemas/ProblemDetails"}
+                        }
+                    }
+                }),
+            );
+        }
         responses.insert("400".to_owned(), problem_response("Validation error"));
         responses.insert("default".to_owned(), problem_response("Error response"));
         operation.insert("responses".to_owned(), Value::Object(responses));
@@ -885,14 +906,20 @@ pub(crate) fn build_openapi(
             &route.server_message,
             &format!("{}_server_message", route.operation_id),
         );
-        operation.insert(
-            "x-rustify-websocket".to_owned(),
-            json!({
-                "clientMessage": client_message,
-                "serverMessage": server_message,
-                "subprotocols": route.subprotocols,
-            }),
-        );
+        let mut websocket_extension = json!({
+            "clientMessage": client_message,
+            "serverMessage": server_message,
+            "subprotocols": route.subprotocols,
+        });
+        if let Some(codec) = &route.codec {
+            websocket_extension["codec"] = json!({
+                "name": codec.name,
+                "contentType": codec.content_type,
+                "frame": codec.frame.as_str(),
+                "maxMessageBytes": codec.max_message_bytes,
+            });
+        }
+        operation.insert("x-rustify-websocket".to_owned(), websocket_extension);
         operation.insert(
             "responses".to_owned(),
             json!({

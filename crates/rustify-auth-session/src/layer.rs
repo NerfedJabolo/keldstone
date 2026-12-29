@@ -59,6 +59,7 @@ where
                     match self.service.consume_remember(&token).await {
                         Ok(Some(user)) => {
                             session.regenerate();
+                            self.service.clear_step_up(&session);
                             if session.set(SESSION_USER_KEY, &user.id).is_err() {
                                 return AuthError::internal("session write failed").into_response();
                             }
@@ -98,6 +99,7 @@ where
                     }
                     Ok(None) => {
                         session.remove(SESSION_USER_KEY);
+                        self.service.clear_step_up(&session);
                     }
                     Err(_) => {
                         return AuthError::internal("user lookup failed").into_response();

@@ -21,13 +21,17 @@ The starter includes:
 ```sh
 rustify dev
 rustify routes
+rustify routes --catalog
 rustify openapi
 rustify client client.ts
 rustify dev --bin worker
 rustify jobs -- list
+rustify db migrate
+rustify db status
 rustify doctor
 ```
 
 Set `DATABASE_URL` to use a persistent SQLite URL; the default is an in-memory
 database. `RUSTIFY_ADDR` selects the listen address (default
 `127.0.0.1:3000`).
+__PANEL_NOTE__

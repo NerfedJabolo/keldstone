@@ -531,9 +531,9 @@ cargo doc --workspace --no-deps --all-features
 cargo test -p rustify-http --features tls
 cargo test -p rustify-http --features http2
 cargo test -p rustify-http --features tls,http2
-cargo test -p rustify --features tls
-cargo test -p rustify --features http2
-cargo test -p rustify --features tls,http2
+cargo test -p rustify-framework --features tls
+cargo test -p rustify-framework --features http2
+cargo test -p rustify-framework --features tls,http2
 cargo check -p rustify-http --features fuzz
 cargo check -p rustify-http --features fuzz,http2
 cargo check --manifest-path fuzz/Cargo.toml --bins

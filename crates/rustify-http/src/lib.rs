@@ -10,6 +10,15 @@
 //! default transport. The optional `http3` feature adds HTTP/3 over QUIC on a
 //! UDP socket alongside the TCP listener.
 //!
+//! The optional `in-process` feature adds owned, buffered synthetic requests
+//! for framework-level invocation without a socket or wire parse. The optional
+//! `uds` feature adds Unix-domain stream listeners; plain HTTP/1.1, TLS, and
+//! HTTP/2 share the stream engine, while HTTP/3 is rejected because it needs
+//! UDP. The optional `systemd` feature adds safe socket-activation access to
+//! inherited TCP and Unix-domain stream listeners through the `listenfd`
+//! crate. The `testing` feature aliases the in-process request builder while
+//! keeping the test-only helpers in this crate's test module.
+//!
 //! The engine API is stable for Rust v1 and is the seam used by the fallback
 //! policy described in ADR 0004.
 
@@ -25,17 +34,23 @@ mod headers;
 mod http2;
 #[cfg(feature = "http3")]
 mod http3;
+#[cfg(feature = "in-process")]
+pub mod in_process;
 mod parser;
 mod request;
 mod request_body;
 mod response;
 mod server;
 mod service;
+#[cfg(feature = "systemd")]
+pub mod systemd;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[cfg(feature = "tls")]
 mod tls;
 mod transport;
+#[cfg(all(feature = "uds", unix))]
+pub mod uds;
 mod upgrade;
 
 pub use bytes::Bytes;

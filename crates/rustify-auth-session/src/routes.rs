@@ -8,7 +8,7 @@ use rustify::{App, Ctx, Input, Json, NoContent, RouteError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::cookies::{SESSION_USER_KEY, clear_remember_cookie, read_remember, remember_cookie};
+use crate::cookies::{clear_remember_cookie, read_remember, remember_cookie};
 use crate::error::{AuthError, AuthResult};
 use crate::layer::AuthLayer;
 use crate::service::AuthService;
@@ -45,6 +45,11 @@ struct ResetRequest {
     new_password: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct StepUpRequest {
+    password: String,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 struct OkResponse {
     ok: bool,
@@ -78,6 +83,12 @@ struct TokenInput {
 struct ResetInput {
     #[input(body)]
     body: ResetRequest,
+}
+
+#[derive(Input)]
+struct StepUpInput {
+    #[input(body)]
+    body: StepUpRequest,
 }
 
 /// Mountable auth router.
@@ -134,6 +145,27 @@ impl<B: AuthStore> AuthRouter<B> {
             .handle(move |ctx: Ctx<LoginInput, S>| {
                 let service = Arc::clone(&service);
                 async move { login(service, ctx).await }
+            })?;
+        let service = Arc::clone(&self.service);
+        app.post(&format!("{prefix}/step-up"))
+            .input::<StepUpInput>()
+            .handle(move |ctx: Ctx<StepUpInput, S>| {
+                let service = Arc::clone(&service);
+                async move { step_up(service, ctx).await }
+            })?;
+        let service = Arc::clone(&self.service);
+        app.post(&format!("{prefix}/step-up/magic-link"))
+            .input::<()>()
+            .handle(move |ctx: Ctx<(), S>| {
+                let service = Arc::clone(&service);
+                async move { step_up_magic_link(service, ctx).await }
+            })?;
+        let service = Arc::clone(&self.service);
+        app.post(&format!("{prefix}/step-up/magic-link/consume"))
+            .input::<TokenInput>()
+            .handle(move |ctx: Ctx<TokenInput, S>| {
+                let service = Arc::clone(&service);
+                async move { consume_step_up_magic_link(service, ctx).await }
             })?;
         let service = Arc::clone(&self.service);
         app.post(&format!("{prefix}/logout"))
@@ -198,7 +230,9 @@ async fn register<S: Send + Sync + 'static, B: AuthStore>(
     let user = service
         .register(&ctx.input.body.email, &ctx.input.body.password)
         .await?;
-    let _ = service.request_email_verification(&user.email).await;
+    let _ = service
+        .request_email_verification_with_locale(&user.email, request_locale(&ctx))
+        .await;
     Ok(Json(UserResponse::from(user)))
 }
 
@@ -211,11 +245,7 @@ async fn login<S: Send + Sync + 'static, B: AuthStore>(
         .login(&ctx.input.body.email, &ctx.input.body.password)
         .await?;
     let session = require_session(&ctx)?;
-    session.regenerate();
-    session
-        .set(SESSION_USER_KEY, &user.id)
-        .map_err(|_| AuthError::internal("session write failed"))?;
-    service.record_session(&user.id, &session.id()).await?;
+    service.sign_in_session(&session, &user).await?;
     if remember {
         let jar = ctx
             .extensions()
@@ -226,6 +256,37 @@ async fn login<S: Send + Sync + 'static, B: AuthStore>(
         jar.add(remember_cookie(service.config(), &token));
     }
     Ok(Json(UserResponse::from(user)))
+}
+
+async fn step_up<S: Send + Sync + 'static, B: AuthStore>(
+    service: Arc<AuthService<B>>,
+    ctx: Ctx<StepUpInput, S>,
+) -> AuthResult<Json<OkResponse>> {
+    let session = require_session(&ctx)?;
+    service.step_up(&session, &ctx.input.body.password).await?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+async fn step_up_magic_link<S: Send + Sync + 'static, B: AuthStore>(
+    service: Arc<AuthService<B>>,
+    ctx: Ctx<(), S>,
+) -> AuthResult<Json<OkResponse>> {
+    let session = require_session(&ctx)?;
+    let _ = service
+        .request_step_up_magic_link_with_locale(&session, request_locale(&ctx))
+        .await?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+async fn consume_step_up_magic_link<S: Send + Sync + 'static, B: AuthStore>(
+    service: Arc<AuthService<B>>,
+    ctx: Ctx<TokenInput, S>,
+) -> AuthResult<Json<OkResponse>> {
+    let session = require_session(&ctx)?;
+    service
+        .consume_step_up_magic_link(&session, &ctx.input.body.token)
+        .await?;
+    Ok(Json(OkResponse { ok: true }))
 }
 
 async fn logout<S: Send + Sync + 'static, B: AuthStore>(
@@ -283,7 +344,7 @@ async fn forgot_password<S: Send + Sync + 'static, B: AuthStore>(
     ctx: Ctx<EmailInput, S>,
 ) -> AuthResult<Json<OkResponse>> {
     let _ = service
-        .request_password_reset(&ctx.input.body.email)
+        .request_password_reset_with_locale(&ctx.input.body.email, request_locale(&ctx))
         .await?;
     Ok(Json(OkResponse { ok: true }))
 }
@@ -302,7 +363,9 @@ async fn magic_link<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<EmailInput, S>,
 ) -> AuthResult<Json<OkResponse>> {
-    let _ = service.request_magic_link(&ctx.input.body.email).await?;
+    let _ = service
+        .request_magic_link_with_locale(&ctx.input.body.email, request_locale(&ctx))
+        .await?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -312,11 +375,7 @@ async fn consume_magic_link<S: Send + Sync + 'static, B: AuthStore>(
 ) -> AuthResult<Json<UserResponse>> {
     let user = service.consume_magic_link(&ctx.input.body.token).await?;
     let session = require_session(&ctx)?;
-    session.regenerate();
-    session
-        .set(SESSION_USER_KEY, &user.id)
-        .map_err(|_| AuthError::internal("session write failed"))?;
-    service.record_session(&user.id, &session.id()).await?;
+    service.sign_in_session(&session, &user).await?;
     Ok(Json(UserResponse::from(user)))
 }
 
@@ -325,4 +384,16 @@ fn require_session<C, S>(ctx: &Ctx<C, S>) -> AuthResult<Session> {
         .get::<Session>()
         .cloned()
         .ok_or_else(|| AuthError::internal("session middleware is required"))
+}
+
+#[cfg(feature = "i18n")]
+fn request_locale<C, S>(ctx: &Ctx<C, S>) -> Option<&str> {
+    ctx.extensions()
+        .get::<rustify_i18n::Locale>()
+        .map(rustify_i18n::Locale::as_str)
+}
+
+#[cfg(not(feature = "i18n"))]
+fn request_locale<C, S>(_ctx: &Ctx<C, S>) -> Option<&str> {
+    None
 }

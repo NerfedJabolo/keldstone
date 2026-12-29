@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -5,6 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::{Job, JobClient, JobFilter, JobOptions, JobStatus, JobSummary, Worker};
+use rustify_clock::{Clock, ManualClock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CountJob {
@@ -77,6 +79,243 @@ async fn memory_worker_retries_then_completes() {
     assert_eq!(finished.attempts, 2);
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert!(finished.last_error.is_none());
+}
+
+#[tokio::test]
+async fn memory_wakeup_dispatches_before_a_long_poll_interval() {
+    let client = JobClient::memory();
+    let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let worker = Worker::new(client.clone(), completed_tx.clone())
+        .register::<CountJob, _, _>(|context, _job| async move {
+            let _ = context.state().send(context.job_id().to_owned());
+            Ok(())
+        })
+        .poll_interval(Duration::from_secs(3600))
+        .wakeups(true);
+    let handle = worker.spawn_until(std::future::pending());
+    // Let the worker finish its initial empty claim and enter the idle wait.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let id = client
+        .enqueue(CountJob { value: 1 })
+        .await
+        .expect("enqueue");
+    let completed = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
+        .await
+        .expect("wakeup should dispatch without waiting for the poll interval")
+        .expect("completion signal");
+    assert_eq!(completed, id.as_str());
+
+    handle.shutdown().await.expect("shutdown");
+    assert_eq!(status(&client, &id).await.status, JobStatus::Completed);
+}
+
+#[tokio::test]
+async fn memory_worker_polls_by_default_when_wakeups_are_disabled() {
+    let client = JobClient::memory();
+    let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let worker = Worker::new(client.clone(), completed_tx.clone())
+        .register::<CountJob, _, _>(|context, _job| async move {
+            let _ = context.state().send(context.job_id().to_owned());
+            Ok(())
+        })
+        .poll_interval(Duration::from_millis(5));
+    let handle = worker.spawn_until(std::future::pending());
+
+    let id = client
+        .enqueue(CountJob { value: 1 })
+        .await
+        .expect("enqueue");
+    let completed = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
+        .await
+        .expect("polling should dispatch the job")
+        .expect("completion signal");
+    assert_eq!(completed, id.as_str());
+
+    handle.shutdown().await.expect("shutdown");
+    assert_eq!(status(&client, &id).await.status, JobStatus::Completed);
+}
+
+#[tokio::test]
+async fn memory_wakeup_respects_queue_filtering() {
+    let client = JobClient::memory();
+    let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let worker = Worker::new(client.clone(), completed_tx.clone())
+        .queues(["alpha"])
+        .register::<CountJob, _, _>(|context, _job| async move {
+            let _ = context.state().send(context.job_id().to_owned());
+            Ok(())
+        })
+        .poll_interval(Duration::from_secs(3600))
+        .wakeups(true);
+    let handle = worker.spawn_until(std::future::pending());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let beta = client
+        .enqueue_with_options(
+            CountJob { value: 1 },
+            JobOptions {
+                queue: "beta".to_owned(),
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue beta");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), completed_rx.recv())
+            .await
+            .is_err(),
+        "a wakeup must not bypass the worker queue filter"
+    );
+    assert_eq!(status(&client, &beta).await.status, JobStatus::Queued);
+
+    let alpha = client
+        .enqueue_with_options(
+            CountJob { value: 2 },
+            JobOptions {
+                queue: "alpha".to_owned(),
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue alpha");
+    let completed = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
+        .await
+        .expect("the matching queue should wake promptly")
+        .expect("completion signal");
+    assert_eq!(completed, alpha.as_str());
+    assert_eq!(status(&client, &beta).await.status, JobStatus::Queued);
+
+    handle.shutdown().await.expect("shutdown");
+    assert_eq!(status(&client, &alpha).await.status, JobStatus::Completed);
+    assert_eq!(status(&client, &beta).await.status, JobStatus::Queued);
+}
+
+#[tokio::test]
+async fn worker_shutdown_while_waiting_for_wakeups_is_prompt() {
+    let client = JobClient::memory();
+    let worker = Worker::new(client, ())
+        .poll_interval(Duration::from_secs(3600))
+        .wakeups(true);
+    let handle = worker.spawn_until(std::future::pending());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    tokio::time::timeout(Duration::from_secs(2), handle.shutdown())
+        .await
+        .expect("shutdown must not wait for the poll interval")
+        .expect("worker shutdown");
+}
+
+#[tokio::test]
+async fn memory_wakeups_do_not_duplicate_or_lose_jobs_across_workers() {
+    let client = JobClient::memory();
+    let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        let worker = Worker::new(client.clone(), completed_tx.clone())
+            .register::<CountJob, _, _>(|context, _job| async move {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let _ = context.state().send(context.job_id().to_owned());
+                Ok(())
+            })
+            .concurrency(4)
+            .poll_interval(Duration::from_secs(3600))
+            .wakeups(true);
+        handles.push(worker.spawn_until(std::future::pending()));
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let jobs = 24;
+    let mut ids = Vec::with_capacity(jobs);
+    for value in 0..jobs {
+        ids.push(
+            client
+                .enqueue(CountJob {
+                    value: value as u32,
+                })
+                .await
+                .expect("enqueue"),
+        );
+    }
+
+    let mut completed = HashSet::new();
+    for _ in 0..jobs {
+        let id = tokio::time::timeout(Duration::from_secs(5), completed_rx.recv())
+            .await
+            .expect("all jobs should dispatch promptly")
+            .expect("completion signal");
+        assert!(completed.insert(id), "a job ran more than once");
+    }
+
+    for handle in handles {
+        handle.shutdown().await.expect("shutdown");
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), completed_rx.recv())
+            .await
+            .is_err(),
+        "no job should run again after all workers drain"
+    );
+    for id in &ids {
+        assert_eq!(status(&client, id).await.status, JobStatus::Completed);
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_polls_jobs_when_wakeups_are_requested() {
+    use crate::setup_sqlite;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("sqlite pool");
+    setup_sqlite(&pool).await.expect("schema");
+    let client = JobClient::sqlite(pool);
+    let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let worker = Worker::new(client.clone(), completed_tx.clone())
+        .register::<CountJob, _, _>(|context, _job| async move {
+            let _ = context.state().send(context.job_id().to_owned());
+            Ok(())
+        })
+        .poll_interval(Duration::from_millis(5))
+        // SQLite has no wakeup capability; this must fall back to polling.
+        .wakeups(true);
+    let handle = worker.spawn_until(std::future::pending());
+
+    let jobs = 4;
+    let mut ids = Vec::with_capacity(jobs);
+    for value in 0..jobs {
+        ids.push(
+            client
+                .enqueue(CountJob {
+                    value: value as u32,
+                })
+                .await
+                .expect("enqueue"),
+        );
+    }
+
+    let mut completed = HashSet::new();
+    for _ in 0..jobs {
+        let id = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
+            .await
+            .expect("polling should dispatch every job")
+            .expect("completion signal");
+        assert!(completed.insert(id), "a job ran more than once");
+    }
+    handle.shutdown().await.expect("shutdown");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), completed_rx.recv())
+            .await
+            .is_err(),
+        "no job should run again after the worker drains"
+    );
+    for id in &ids {
+        assert_eq!(status(&client, id).await.status, JobStatus::Completed);
+    }
 }
 
 #[tokio::test]
@@ -300,4 +539,26 @@ async fn scheduler_validates_names_and_expressions() {
             .register::<CountJob>("bad", "not a cron", CountJob { value: 1 })
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn manual_clock_controls_delayed_jobs() {
+    let manual = Arc::new(ManualClock::unix_epoch());
+    let clock: Arc<dyn Clock> = manual.clone();
+    let client = JobClient::memory_with_clock(clock);
+    let worker = Worker::new(client.clone(), ())
+        .register::<CountJob, _, _>(|_ctx, _job| async move { Ok(()) });
+    client
+        .enqueue_with_options(
+            CountJob { value: 1 },
+            JobOptions {
+                delay: Some(Duration::from_secs(5)),
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue");
+    assert!(!worker.run_once().await.expect("poll"));
+    manual.advance(Duration::from_secs(6));
+    assert!(worker.run_once().await.expect("poll after advance"));
 }

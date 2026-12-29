@@ -1,10 +1,10 @@
 # Node adapter parity certification status
 
-Date: 2026-12-26
+Date: 2026-12-28
 Roadmap: [Node adapter full-parity roadmap](node-parity-roadmap.md)
 Architecture: [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md),
 [ADR 0036](adr/0036-node-adapter-native-transport-exception.md)
-Status: **certification blocked on external dedicated-host performance evidence**
+Status: **experimental release ready; 1.0 certification deferred pending external dedicated-host performance evidence**
 
 ## Scope
 
@@ -57,7 +57,9 @@ Because the protocols prohibit dedicated-host performance claims from shared
 hosts and require dedicated or exclusively isolated execution, the 1.0
 operational parity row cannot be certified here. The Node-native application
 and contract parity rows are complete; the native-engine transport rows remain
-documented exceptions under ADR 0036.
+documented exceptions under ADR 0036. The adapter is instead published as
+`0.3.0-experimental.0` with no performance claim; 1.0 promotion remains gated
+on the dedicated-host results below.
 
 ## Required next step
 

@@ -83,21 +83,25 @@ follow-up is covered by
   `streaming-input` typed NDJSON route; other typed/JSON bodies remain buffered.
   WebSockets are available over HTTP/1.1/TLS and, with
   `websocket-http2`, over HTTP/2 extended CONNECT; HTTP/3 WebSockets are not
-  supported, and the original managed API has no extension negotiation.
-  Subprotocol selection and managed idle-timeout/heartbeat sessions are
+  supported. Managed sessions support opt-in `permessage-deflate` extension
+  negotiation through `websocket-deflate`; existing defaults remain
+  uncompressed. Subprotocol selection and managed idle-timeout/heartbeat sessions are
   available. Streamed multipart files use
   bounded memory/temp-file spooling with named accessors and async reader
   access. Typed URL-encoded and multipart form bodies cover text fields;
   typed multipart inputs also support top-level file fields (`#[input(file)]`)
   with bounded spooling. File fields inside nested serde body structs are not
   supported, and file uploads can still use the raw `MultipartForm`/`Upload`
-  API. Typed WebSocket routes use managed sessions and JSON text messages
-  (binary and typed `websocket-deflate` are not supported). WebSocket
+  API. Typed WebSocket routes use managed sessions; JSON text remains the
+  default typed codec, and the opt-in `websocket-binary` feature adds
+  MessagePack/raw-binary codec routes with bounded sizes. Typed managed and
+  codec routes also support opt-in `permessage-deflate`; generated
+  TypeScript WebSocket clients still speak JSON text. WebSocket
   `permessage-deflate` is available
-  through the opt-in `websocket-deflate` feature and the
-  `accept_deflate_with_options` / `DeflateWebSocket` API (Soketto framing with
-  the RFC 7692 `ws-pmd` negotiation and codec layer). The original managed
-  Tungstenite API keeps its existing behavior without extension negotiation.
+  through the opt-in `websocket-deflate` feature on managed/typed routes and
+  the raw `accept_deflate_with_options` / `DeflateWebSocket` API (Soketto
+  framing with the RFC 7692 `ws-pmd` negotiation and codec layer). Managed
+  defaults remain uncompressed until the additive route option is enabled.
 - Request trailers are exposed after a buffered body (`Request::trailers`,
   `RawRequest::trailers`) for HTTP/1.1 chunked, HTTP/2, and HTTP/3. Streaming
   request bodies do not expose trailers because the body is not complete when
@@ -151,9 +155,10 @@ follow-up is covered by
   Interactive OAuth/OIDC login flows and an authorization server are not
   included. The Node adapter provides equivalent JWT/JWKS/OIDC verification,
   bearer middleware, Argon2id password hashing, and Casbin route guards. The
-  idempotency middleware uses buffered responses and supports
-  memory or Redis stores; streaming responses and oversized responses are
-  rejected rather than silently replayed.
+  idempotency middleware uses buffered responses and supports memory, Redis,
+  or SQLx stores; stored responses are not encrypted at rest, streaming
+  responses and oversized responses are rejected rather than silently
+  replayed, and the SQLx store uses wall-clock expiry plus manual/lazy purge.
 - `rustify-acme` is an optional experimental HTTP-01 provisioner. It uses
   `instant-acme` and a `CertificateReloader` and accepts a custom root CA PEM for
   private/Pebble directories; an env-gated Pebble integration test is provided.
@@ -203,18 +208,42 @@ follow-up is covered by
   such as `tracing-opentelemetry`. `App::serve_metrics` mounts the Prometheus
   handler as a GET route.
 - `batteries` is an opt-in meta-feature and pulls the complete web dependency
-  surface. The CLI `dev` command runs `cargo run` and is not a watcher. `new`
-  supports the `api`, `web`, and `full` starters; the full starter runs its
-  demo migration at startup.
+  surface. The CLI `dev` command watches project inputs and restarts by default
+  (`--no-watch` keeps one-shot `cargo run` behavior). `new`
+  supports the `api`, `web`, `full`, `stack`, and `fullstack` starters; the full
+  starter runs its demo migration at startup.
+- The optional `rustify-panel` crate is embedded-only and snapshots the catalog
+  and exports when mounted; mount it after application routes. Request history,
+  WebSocket testing, saved requests/environments, and optional read-only jobs
+  and mail views are available; there is no server-side log persistence, trace
+  dashboard, or standalone CLI host yet. Access is loopback-only by
+  default; local reverse proxies can make remote traffic appear local, so
+  remote exposure needs explicit `allow_remote` plus an authorizer or app
+  middleware. Browser JavaScript cannot set `Cookie` or forbidden headers, so
+  cookie fields are informational and CSRF remains an application
+  responsibility. Global `SecurityHeaders` users must allow the panel CSP with
+  `RECOMMENDED_CSP`.
 - `rustify routes`/`openapi`/`client` rely on an explicit file or the starter
   `src/bin/export.rs` convention. Client generation requires Node.js and the
   `rustify-client` CLI; starters export manifest v2 by default and v3/v4/v5
   through their flags, while v1-v5 manifests remain accepted.
-- `rustify-sqlx` is a thin pool wrapper with an optional SQL-backed session
-  store (`sessions` feature, fixed `rustify_sessions` table, and
-  `purge_expired()` cleanup); drivers, migrations, and transaction policy remain
-  application-owned (the full starter provides one migration example). Optional
-  `postgres`/`mysql` Cargo features enable env-gated driver integration tests.
+- `rustify dev` watches the documented project inputs by polling and restarts
+  the selected binary; it does not watch arbitrary sibling crates or
+  environment values. `rustify new --with-panel` mounts the panel only in
+  debug builds. `rustify client --check` still requires the Node generator.
+- `rustify-sqlx` is a pool/migration helper with an optional SQL-backed
+  session store (`sessions` feature, fixed `rustify_sessions` table, and
+  `purge_expired()` cleanup); transaction policy remains application-owned.
+  The `migrate` feature adds status/verify/rollback reporting plus a read-only
+  startup drift guard; it never auto-applies migrations, inspects only the
+  default `_sqlx_migrations` table, and cannot detect out-of-band DDL.
+  The optional `telemetry` feature configures SQLx statement and
+  slow-statement logging on connection options; it does not redact SQL text,
+  inject query spans, install a logger, or change query execution.
+  Generated starters include DB admin binaries. Drivers still require application-owned
+  database setup. Optional `postgres`/`mysql` Cargo features enable env-gated
+  driver integration tests. `rustify-seaorm` is an optional SeaORM adapter;
+  Diesel is not an official adapter.
   `rustify-templates` is a thin response layer; template loading/reloading and
   asset pipelines remain application or reverse-proxy concerns.
 - Peer-FIN cancellation of an already-running handler is not implemented;
@@ -222,6 +251,102 @@ follow-up is covered by
   response drop cancel the request `CancellationToken`.
 - The generated client surface covers schema-bearing non-HEAD/OPTIONS routes;
   see the [client guide](client.md) for the supported schema subset.
+- `ApiError` derive supports unit error variants/structs with static Problem
+  Details metadata; dynamic details implement the trait manually. Manifest v6
+  carries declared errors, and `rustify contract diff` covers a conservative
+  structural subset rather than every OpenAPI/JSON Schema change.
+- `dev-errors` runs as a final App response stage, preserves custom status
+  handlers that return `text/html`, and is loopback-first; it shows no request
+  bodies, secrets, or stack traces. Source locations cover route registration
+  (typed/raw routes), not handler body internals.
+- `rustify-stack` stores services by type without reflection; the optional
+  `scope` feature adds explicit request-scoped extensions and the `lifecycle`
+  feature adds ordered hooks/modules but no reflection-based global DI.
+  `rustify-testkit` provides temp directories, service
+  replacement, SQLite/migration fixtures, mail capture, redaction patterns, and
+  an explicit scripted `MockUpstream`; `rustify-clock` supplies deterministic
+  clocks, while transparent external HTTP interception remains a follow-up.
+- Wave-one trace propagation covers inbound requests, outbound HTTP, jobs
+  (persisted `trace_parent`/`trace_state` fields and existing-schema ALTER
+  migrations), notify, and telemetry. Clock injection currently covers API
+  keys, webhooks, auth-session, rate-limit, and jobs clients/backends; the
+  standalone SQL transaction enqueue helpers still use system time.
+  Generic `Input` derive has compile-pass/fail trybuild coverage.
+- The opt-in `rustify-http-client` SSRF policy validates resolved addresses and
+  disables redirects when enabled, but does not pin DNS results against
+  rebinding; the optional circuit breaker is per URL origin. Neither is enabled
+  by default.
+- Account lockout is per-account and SQL lockout writes are last-write-wins;
+  pair with edge/IP rate limiting. Step-up is opt-in per route, uses the
+  server-side session; passwordless accounts can use email step-up, which
+  requires the built-in service/routes (or equivalent prefix checks) and
+  reuses magic-link tokens, mail delivery, and rate-limit guidance.
+- `rustify-auth-totp` and `rustify-webhooks` ship in-memory stores plus optional
+  SQLx stores; SQLite is covered by automated tests, while PostgreSQL/MySQL are
+  compile/link checked and env-gated. TOTP secrets use a caller-managed
+  32-byte key ring with key IDs, rotation/activation, and rewrap/retire grace
+  support; retiring a key before all records are rewrapped intentionally makes
+  those records unreadable. Webhook secrets are raw by default; stores can opt
+  into AES-256-GCM encryption with a caller-held key ring, but encryption is
+  not enabled implicitly, no KMS/auto-rotation is provided, and payloads,
+  URLs, and jobs remain unencrypted. Webhook delivery is at-least-once and payloads are retained in
+  delivery records; terminal delivery retention and dead-letter redelivery are
+  explicit service APIs, not a background scheduler, and retention remains
+  subject to concurrent-writer semantics. Admin routes and authorization are
+  application-owned.
+- `rustify-tower` is buffered-only and does not bridge streaming, WebSockets,
+  gRPC, or trailers. `rustify-flags` runtime reloads are in-process with no
+  hosted control plane. `rustify-cache` singleflight is process-local, Redis
+  cache targets standalone deployments, and invalidation does not fence
+  in-flight loads. `rustify-lease` is not a workflow/queue and only protects
+  consumers that enforce fencing tokens. `rustify-i18n` has no ICU/plural/
+  date engine and does not auto-localize framework-generated errors.
+- systemd activation supports stream listeners only (no UDP/HTTP3); direct UDS
+  binding does not remove stale paths. The Lambda adapter is buffered
+  API Gateway v2/REST v1 only and provides no Lambda runtime loop. Organizations
+  omit billing and automatic RLS claims; OIDC SSO and SCIM provisioning are
+  provided by `rustify-auth-sso` and `rustify-scim`, with SAML still deferred;
+  organization rename, deletion, and ownership transfer are supported, but
+  deletion only cleans `rustify-orgs` tables, so applications must remove SSO or
+  SCIM state and register a deletion guard to fail closed while it remains; last
+  owner checks are service-level snapshots. Binary WebSocket codec routes use
+  uncompressed managed sessions, and generated TypeScript clients stay
+  JSON-only. The Rust
+  client generator covers buffered JSON operations only.
+- `rustify-auth-ui` covers email/password, verification, reset, magic-link,
+  OAuth provider links, and passkey ceremonies against the auth routers;
+  application-specific mail template wrappers remain follow-ups. The auth
+  session companion sends a small generated HTML body alongside text. Browser
+  WebAuthn and OAuth redirects are manual/operator-verified surfaces.
+- `rustify-tenancy` resolves and exposes tenant context but does not enforce
+  SQLx row scoping. `rustify-flags` supports static and runtime-reloaded
+  in-process rules but has no hosted control plane. `rustify-telemetry`
+  configures tracing, an OTel tracer provider,
+  OTLP/HTTP traces, OTLP/HTTP metrics, and OTLP/HTTP logs (trace/log batch
+  processors run off the Tokio worker threads; `reqwest-blocking-client` is
+  isolated on the batch thread); exporter shutdown is handled by the guard.
+  The panel's optional Metrics view reads route-template metrics; it is not
+  an external metrics backend.
+- The panel's request history/timeline is bounded and metadata-only;
+  browser-local saved requests/environments may contain headers/bodies.
+  WebSocket testing, a read-only jobs view, a metadata-only mail activity
+  view, and the optional Metrics view are included; a distributed trace/span
+  store and historical/multi-process dashboards are not.
+- `rustify-auth-api-key` stores only secret digests and exposes current-user
+  management routes; no admin key-issuance UI is included. `rustify-audit`
+  records safe application/auth events, not request bodies or secrets, and has
+  additive query/retention/JSONL/CSV export APIs, but no built-in admin HTTP
+  routes, tenant column, tamper-evidence, or legal-hold engine. `rustify-http-client` is buffered-first and does not
+  transparently intercept other clients. `rustify-jobs` wakeups are hints for
+  new enqueues on memory and PostgreSQL only; delayed/retry/lease-recovery work
+  remains polling-bounded, and the PostgreSQL listener uses one dedicated
+  connection per client. Outbox events use the jobs table with at-least-once
+  delivery; no exactly-once or workflow engine is
+  provided.
+- `rustify generate` auto-registers routes in starter marker files;
+  `--crud`/`--admin` require a stack/fullstack project with SQLite, and the
+  generated admin page has no auth of its own. The asyncapi export is
+  structural JSON, not a full AsyncAPI conformance validator.
 
 ## Node adapter
 
@@ -278,19 +403,28 @@ define the architecture and release gates. The items below are current
 
 ## Generated TypeScript client
 
-- The generator consumes manifest versions 1 through 5. Version 2 adds
+- The generator consumes manifest versions 1 through 6. Version 2 adds
   generated header/cookie inputs, local constraint checks, and doc comments;
   version 3 adds multipart file fields and requires Blob-capable form handling;
   version 4 adds SSE/NDJSON/raw-byte response streaming; version 5 adds
-  WebSocket clients and typed NDJSON request streaming. Older versions are
-  retained for compatibility.
+  WebSocket clients and typed NDJSON request streaming; version 6 adds declared
+  error-response metadata, deprecation/sunset docs, and per-operation error
+  status unions. Older versions are retained for compatibility.
 - No generated operations for raw routes, HEAD, or OPTIONS.
 - Generated WebSocket clients require a platform `WebSocket` or
   `ClientOptions.webSocket` factory, exchange JSON text messages only, and
   require a custom factory for custom handshake headers or cookies in browsers.
 - No schema references or recursive types; schemas are inlined.
 - No runtime validation of response bodies.
-- No incremental generation or watch mode.
+- No incremental generation; `rustify client --watch` polls a manifest or
+  project exporter inputs and regenerates on change. Per-error response schemas
+  are not generated (the shared `ProblemDetails` shape is used).
+- `rustify-client-gen` covers buffered JSON operations for Rust and, as a first
+  multi-language slice, a standalone stdlib-only Python module. It is
+  synchronous, ships no Python package/wheel, and excludes streaming,
+  WebSockets, multipart, and cookies; the built-in self-contained OpenAPI docs
+  viewer works offline, while third-party Swagger/ReDoc vendor bundles are not
+  shipped.
 - Route-group tags are inherited into manifest v2 route tags; route-group
   prefixes and middleware behavior are not part of the generated client
   contract.

@@ -7,12 +7,16 @@ use crate::backend::{
     BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob, terminal_status,
 };
 use crate::error::JobError;
-use crate::util::{now_millis, time_from_millis};
+use crate::util::{now_millis_with, time_from_millis};
+use crate::wakeup::{WakeupHub, WakeupSubscription};
 use crate::{JobFilter, JobId, JobStatus, JobSummary};
+use rustify_clock::Clock;
 
 #[derive(Clone)]
 pub(crate) struct MemoryBackend {
     state: Arc<Mutex<State>>,
+    clock: Arc<dyn Clock>,
+    wakeup: WakeupHub,
 }
 
 #[derive(Default)]
@@ -26,6 +30,8 @@ struct StoredJob {
     name: String,
     queue: String,
     payload: String,
+    trace_parent: Option<String>,
+    trace_state: Option<String>,
     priority: i32,
     status: JobStatus,
     run_at_ms: i64,
@@ -46,9 +52,19 @@ struct StoredJob {
 
 impl MemoryBackend {
     pub(crate) fn new() -> Self {
+        Self::with_clock(Arc::new(rustify_clock::SystemClock::new()))
+    }
+
+    pub(crate) fn with_clock(clock: Arc<dyn Clock>) -> Self {
         Self {
             state: Arc::new(Mutex::new(State::default())),
+            clock,
+            wakeup: WakeupHub::new(),
         }
+    }
+
+    fn now(&self) -> i64 {
+        now_millis_with(self.clock.as_ref())
     }
 }
 
@@ -59,7 +75,7 @@ impl JobBackend for MemoryBackend {
                 .state
                 .lock()
                 .map_err(|_| JobError::backend("enqueue"))?;
-            let now = now_millis();
+            let now = self.now();
             if let Some(unique_key) = &job.unique_key
                 && let Some(existing) = state.jobs.values().find(|stored| {
                     stored.unique_key.as_deref() == Some(unique_key.as_str())
@@ -77,6 +93,8 @@ impl JobBackend for MemoryBackend {
                     name: job.name,
                     queue: job.queue,
                     payload: job.payload,
+                    trace_parent: job.trace_parent,
+                    trace_state: job.trace_state,
                     priority: job.priority,
                     status: JobStatus::Queued,
                     run_at_ms: job.run_at_ms,
@@ -95,14 +113,20 @@ impl JobBackend for MemoryBackend {
                     retain_until_ms: None,
                 },
             );
+            drop(state);
+            self.wakeup.notify();
             Ok(JobId::from(id))
         })
+    }
+
+    fn wakeup(&self) -> Option<WakeupSubscription> {
+        Some(self.wakeup.subscribe())
     }
 
     fn claim<'a>(&'a self, request: ClaimRequest) -> BackendFuture<'a, Option<ClaimedJob>> {
         Box::pin(async move {
             let mut state = self.state.lock().map_err(|_| JobError::backend("claim"))?;
-            let now = now_millis();
+            let now = self.now();
             let expired: Vec<String> = state
                 .jobs
                 .values()
@@ -160,6 +184,8 @@ impl JobBackend for MemoryBackend {
                 name: job.name.clone(),
                 queue: job.queue.clone(),
                 payload: job.payload.clone(),
+                trace_parent: job.trace_parent.clone(),
+                trace_state: job.trace_state.clone(),
                 attempts: job.attempts,
                 max_attempts: job.max_attempts,
                 retry_backoff_ms: job.retry_backoff_ms,
@@ -174,7 +200,7 @@ impl JobBackend for MemoryBackend {
                 .state
                 .lock()
                 .map_err(|_| JobError::backend("complete"))?;
-            let now = now_millis();
+            let now = self.now();
             let Some(job) = state.jobs.get_mut(id) else {
                 return Err(JobError::new("job not found"));
             };
@@ -193,7 +219,7 @@ impl JobBackend for MemoryBackend {
     fn fail<'a>(&'a self, id: &'a str, failure: FailRequest) -> BackendFuture<'a, ()> {
         Box::pin(async move {
             let mut state = self.state.lock().map_err(|_| JobError::backend("fail"))?;
-            let now = now_millis();
+            let now = self.now();
             let Some(job) = state.jobs.get_mut(id) else {
                 return Err(JobError::new("job not found"));
             };
@@ -232,7 +258,7 @@ impl JobBackend for MemoryBackend {
                 && job.status == JobStatus::Running
                 && job.worker_id.as_deref() == Some(worker_id)
             {
-                job.lease_until_ms = Some(now_millis() + lease_ms.max(1));
+                job.lease_until_ms = Some(self.now() + lease_ms.max(1));
             }
             Ok(())
         })
@@ -272,7 +298,7 @@ impl JobBackend for MemoryBackend {
     fn retry<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
             let mut state = self.state.lock().map_err(|_| JobError::backend("retry"))?;
-            let now = now_millis();
+            let now = self.now();
             let Some(job) = state.jobs.get_mut(id) else {
                 return Err(JobError::new("job not found"));
             };
@@ -294,7 +320,7 @@ impl JobBackend for MemoryBackend {
     fn cancel<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
             let mut state = self.state.lock().map_err(|_| JobError::backend("cancel"))?;
-            let now = now_millis();
+            let now = self.now();
             let Some(job) = state.jobs.get_mut(id) else {
                 return Err(JobError::new("job not found"));
             };

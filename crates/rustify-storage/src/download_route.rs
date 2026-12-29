@@ -2,7 +2,6 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustify::http::{HeaderValue, StatusCode, header};
 use rustify::{IntoResponse, ProblemDetails, RawCtx, RawHandler, Response, ResponseBody};
@@ -43,17 +42,10 @@ impl<S: Send + Sync + 'static> RawHandler<S> for SignedDownloadHandler {
                 Some(token) => token,
                 None => return problem("missing download token"),
             };
-            let (key, expires, content_type) = match verify_download(&secret, token) {
+            let (key, _expires, content_type) = match verify_download(&secret, token) {
                 Ok(value) => value,
-                Err(_) => return problem("invalid download token"),
+                Err(error) => return problem(&error.to_string()),
             };
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            if now > expires {
-                return problem("download token expired");
-            }
             let bytes = match storage.get(&key).await {
                 Ok(bytes) => bytes,
                 Err(_) => return problem("object not found"),
@@ -144,6 +136,8 @@ fn problem(detail: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use rustify::App;
     use rustify::testing::TestClient;
 
@@ -202,5 +196,19 @@ mod tests {
             .await
             .expect("range error");
         assert_eq!(invalid.status(), 416);
+        let expired = crate::signed_upload::sign_download(b"secret", "a.txt", 0, "text/plain");
+        let response = client
+            .get("/download")
+            .header("x-rustify-download-token", &expired)
+            .send()
+            .await
+            .expect("download");
+        assert_eq!(response.status(), 400);
+        assert!(
+            response
+                .text()
+                .expect("problem body")
+                .contains("download token expired")
+        );
     }
 }

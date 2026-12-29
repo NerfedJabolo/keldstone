@@ -1,10 +1,25 @@
 {
   "name": "rustify-node",
-  "version": "0.2.0",
+  "version": "0.3.0-experimental.0",
   "description": "Node.js adapter for Rustify",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/NerfedJabolo/rustify",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NerfedJabolo/rustify.git",
+    "directory": "packages/node"
+  },
+  "keywords": [
+    "rustify",
+    "http",
+    "server",
+    "typescript"
+  ],
   "type": "module",
   "files": [
-    "dist"
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "types": "./dist/index.d.ts",
   "exports": {
@@ -15,6 +30,9 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "publishConfig": {
+    "tag": "experimental"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

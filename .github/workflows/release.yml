@@ -1,0 +1,261 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to verify and publish (for example v1.0.0)"
+        required: true
+        type: string
+      confirm_publish:
+        description: "Publish the verified Rust crates to crates.io after environment approval"
+        required: true
+        type: boolean
+        default: false
+      publish_npm:
+        description: "Also publish rustify-client and rustify-node to npm"
+        required: true
+        type: boolean
+        default: false
+      publish_node_native:
+        description: "Also publish the rustify-node-native preview (requires publish_npm)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# The typed `inputs` context is unavailable on tag pushes, and this workflow
+# handles both tag pushes and workflow_dispatch. Read dispatch inputs through
+# `github.event.inputs` (whose values are strings) so tag pushes still parse.
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify release tree
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      tag: ${{ steps.meta.outputs.tag }}
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Validate dispatch inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DISPATCH_TAG: ${{ github.event.inputs.tag }}
+          NPM_PUBLISH: ${{ github.event.inputs.publish_npm }}
+          NODE_NATIVE: ${{ github.event.inputs.publish_node_native }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DISPATCH_TAG:-}" ]]; then
+            echo "workflow_dispatch requires a non-empty tag input" >&2
+            exit 1
+          fi
+          if [[ "${NODE_NATIVE:-false}" == "true" && "${NPM_PUBLISH:-false}" != "true" ]]; then
+            echo "publish_node_native requires publish_npm=true" >&2
+            exit 1
+          fi
+
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+
+      - name: Install MSRV toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal --no-self-update
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install release-gate tools
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-deny >/dev/null 2>&1; then
+            cargo install cargo-deny --locked
+          fi
+          if ! command -v cargo-semver-checks >/dev/null 2>&1; then
+            cargo install cargo-semver-checks --locked
+          fi
+
+      - name: Verify release tag and crate versions
+        id: meta
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_release_tag.py --tag "$RELEASE_TAG"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Run pre-release checks
+        run: bash scripts/release-check.sh
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Node release checks
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'
+        env:
+          PUBLISH_NODE_NATIVE: ${{ github.event.inputs.publish_node_native }}
+        run: |
+          set -euo pipefail
+          pnpm --filter rustify-client test
+          pnpm --filter rustify-node test
+          node scripts/check-node-parity.mjs
+          if [[ "${PUBLISH_NODE_NATIVE:-false}" == "true" ]]; then
+            pnpm --filter rustify-node-native test
+          fi
+
+      - name: Generate release artifact bundle
+        env:
+          INCLUDE_NATIVE: ${{ github.event.inputs.publish_node_native }}
+        run: |
+          set -euo pipefail
+          args=(--output-dir target/release-artifacts --tag "$RELEASE_TAG")
+          if [[ "${INCLUDE_NATIVE:-false}" == "true" ]]; then
+            args+=(--include-native)
+          fi
+          python3 scripts/release_artifacts.py "${args[@]}"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: target/release-artifacts/
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: verify
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.confirm_publish == 'true')
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+    steps:
+      - name: Checkout verified release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: target/release-artifacts
+
+      - name: Verify artifact checksums
+        run: |
+          set -euo pipefail
+          cd target/release-artifacts
+          sha256sum -c SHA256SUMS
+
+      - name: Require crates.io token
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "The release environment must provide CARGO_REGISTRY_TOKEN." >&2
+            exit 1
+          fi
+
+      - name: Publish Rust crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/publish_crates.py --execute
+
+      - name: Setup Node.js for npm publication
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Require npm token
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NPM_TOKEN:-}" ]]; then
+            echo "The release environment must provide NPM_TOKEN when publish_npm is enabled." >&2
+            exit 1
+          fi
+
+      - name: Publish rustify-client (latest)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tarballs=(target/release-artifacts/rustify-client-*.tgz)
+          if [[ ${#tarballs[@]} -ne 1 ]]; then
+            echo "expected exactly one rustify-client tarball, found ${#tarballs[@]}" >&2
+            exit 1
+          fi
+          npm publish "${tarballs[0]}" --tag latest --access public
+
+      - name: Publish rustify-node (experimental)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tarballs=(target/release-artifacts/rustify-node-*.tgz)
+          if [[ ${#tarballs[@]} -ne 1 ]]; then
+            echo "expected exactly one rustify-node tarball, found ${#tarballs[@]}" >&2
+            exit 1
+          fi
+          npm publish "${tarballs[0]}" --tag experimental --access public
+
+      - name: Publish rustify-node-native preview (explicit opt-in)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true' && github.event.inputs.publish_node_native == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tarballs=(target/release-artifacts/rustify-node-native-*.tgz)
+          if [[ ${#tarballs[@]} -ne 1 ]]; then
+            echo "expected exactly one rustify-node-native tarball, found ${#tarballs[@]}" >&2
+            exit 1
+          fi
+          npm publish "${tarballs[0]}" --tag preview --access public

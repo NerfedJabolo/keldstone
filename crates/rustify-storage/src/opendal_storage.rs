@@ -24,8 +24,7 @@ impl OpenDalStorage {
 
     fn from_builder<B: opendal::Builder>(builder: B) -> StorageResult<Self> {
         let operator = Operator::new(builder)
-            .map_err(|_| StorageError::new("could not build OpenDAL operator"))?
-            .finish();
+            .map_err(|_| StorageError::new("could not build OpenDAL operator"))?;
         Ok(Self::new(operator))
     }
 

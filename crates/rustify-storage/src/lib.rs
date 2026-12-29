@@ -534,7 +534,10 @@ fn validate_key(key: &str) -> StorageResult<()> {
     if key.is_empty() || key.len() > 1024 || key.starts_with('/') || key.ends_with('/') {
         return Err(StorageError::new("storage key is invalid"));
     }
-    if key.bytes().any(|byte| byte == 0 || byte == b'\\') {
+    if key
+        .bytes()
+        .any(|byte| byte == 0 || byte == b'\\' || byte == b'|' || byte.is_ascii_control())
+    {
         return Err(StorageError::new("storage key is invalid"));
     }
     if Path::new(key)
@@ -566,8 +569,13 @@ fn validate_prefix(prefix: &str) -> StorageResult<()> {
 /// Signed local-upload token helper.
 #[cfg(feature = "signed-upload")]
 pub mod signed_upload {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
+    use subtle::ConstantTimeEq;
 
     use crate::{StorageError, StorageResult};
 
@@ -581,45 +589,33 @@ pub mod signed_upload {
         max_bytes: u64,
         content_type: &str,
     ) -> String {
-        let message = format!("{key}\n{expires_unix}\n{max_bytes}\n{content_type}");
-        let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key");
-        mac.update(message.as_bytes());
-        let bytes = mac.finalize().into_bytes();
-        let mut hex = String::with_capacity(bytes.len() * 2);
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        for byte in bytes {
-            hex.push(HEX[(byte >> 4) as usize] as char);
-            hex.push(HEX[(byte & 0x0f) as usize] as char);
-        }
-        format!("{key}|{expires_unix}|{max_bytes}|{content_type}|{hex}")
+        let key = URL_SAFE_NO_PAD.encode(key.as_bytes());
+        let content_type = URL_SAFE_NO_PAD.encode(content_type.as_bytes());
+        let signature = upload_signature(secret, &key, expires_unix, max_bytes, &content_type);
+        format!("v2.{key}.{expires_unix}.{max_bytes}.{content_type}.{signature}")
     }
 
     /// Verify an upload token and return `(key, expires_unix, max_bytes, content_type)`.
     pub fn verify_upload(secret: &[u8], token: &str) -> StorageResult<(String, u64, u64, String)> {
-        let mut parts = token.rsplitn(5, '|');
-        let signature = parts
-            .next()
-            .ok_or_else(|| StorageError::new("upload token is malformed"))?;
-        let content_type = parts
-            .next()
-            .ok_or_else(|| StorageError::new("upload token is malformed"))?;
-        let max_bytes = parts
-            .next()
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| StorageError::new("upload token is malformed"))?;
-        let expires = parts
-            .next()
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| StorageError::new("upload token is malformed"))?;
-        let key = parts
-            .next()
-            .ok_or_else(|| StorageError::new("upload token is malformed"))?;
-        let expected = sign_upload(secret, key, expires, max_bytes, content_type);
-        let expected_signature = expected.rsplit('|').next().unwrap_or_default();
-        if !constant_time_eq(signature.as_bytes(), expected_signature.as_bytes()) {
+        let parts = token.split('.').collect::<Vec<_>>();
+        let [version, key, expires, max_bytes, content_type, signature] = parts.as_slice() else {
+            return Err(malformed("upload"));
+        };
+        if *version != "v2" {
+            return Err(malformed("upload"));
+        }
+        let expires = expires.parse().map_err(|_| malformed("upload"))?;
+        let max_bytes = max_bytes.parse().map_err(|_| malformed("upload"))?;
+        let expected = upload_signature(secret, key, expires, max_bytes, content_type);
+        if !constant_time_eq(signature.as_bytes(), expected.as_bytes()) {
             return Err(StorageError::new("upload token signature is invalid"));
         }
-        Ok((key.to_owned(), expires, max_bytes, content_type.to_owned()))
+        let key = decode(key, "upload")?;
+        let content_type = decode(content_type, "upload")?;
+        if now_unix() > expires {
+            return Err(StorageError::new("upload token expired"));
+        }
+        Ok((key, expires, max_bytes, content_type))
     }
 
     /// Sign a download token bound to key, expiry, and content type.
@@ -629,7 +625,55 @@ pub mod signed_upload {
         expires_unix: u64,
         content_type: &str,
     ) -> String {
-        let message = format!("download\n{key}\n{expires_unix}\n{content_type}");
+        let key = URL_SAFE_NO_PAD.encode(key.as_bytes());
+        let content_type = URL_SAFE_NO_PAD.encode(content_type.as_bytes());
+        let signature = download_signature(secret, &key, expires_unix, &content_type);
+        format!("v2.{key}.{expires_unix}.{content_type}.{signature}")
+    }
+
+    /// Verify a download token and return `(key, expires_unix, content_type)`.
+    pub fn verify_download(secret: &[u8], token: &str) -> StorageResult<(String, u64, String)> {
+        let parts = token.split('.').collect::<Vec<_>>();
+        let [version, key, expires, content_type, signature] = parts.as_slice() else {
+            return Err(malformed("download"));
+        };
+        if *version != "v2" {
+            return Err(malformed("download"));
+        }
+        let expires = expires.parse().map_err(|_| malformed("download"))?;
+        let expected = download_signature(secret, key, expires, content_type);
+        if !constant_time_eq(signature.as_bytes(), expected.as_bytes()) {
+            return Err(StorageError::new("download token signature is invalid"));
+        }
+        let key = decode(key, "download")?;
+        let content_type = decode(content_type, "download")?;
+        if now_unix() > expires {
+            return Err(StorageError::new("download token expired"));
+        }
+        Ok((key, expires, content_type))
+    }
+
+    fn upload_signature(
+        secret: &[u8],
+        key: &str,
+        expires: u64,
+        max_bytes: u64,
+        content_type: &str,
+    ) -> String {
+        sign_hex(
+            secret,
+            &format!("upload\nv2\n{key}\n{expires}\n{max_bytes}\n{content_type}"),
+        )
+    }
+
+    fn download_signature(secret: &[u8], key: &str, expires: u64, content_type: &str) -> String {
+        sign_hex(
+            secret,
+            &format!("download\nv2\n{key}\n{expires}\n{content_type}"),
+        )
+    }
+
+    fn sign_hex(secret: &[u8], message: &str) -> String {
         let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key");
         mac.update(message.as_bytes());
         let bytes = mac.finalize().into_bytes();
@@ -639,55 +683,40 @@ pub mod signed_upload {
             hex.push(HEX[(byte >> 4) as usize] as char);
             hex.push(HEX[(byte & 0x0f) as usize] as char);
         }
-        format!("{key}|{expires_unix}|{content_type}|{hex}")
+        hex
     }
 
-    /// Verify a download token and return `(key, expires_unix, content_type)`.
-    pub fn verify_download(secret: &[u8], token: &str) -> StorageResult<(String, u64, String)> {
-        let mut parts = token.rsplitn(4, '|');
-        let signature = parts
-            .next()
-            .ok_or_else(|| StorageError::new("download token is malformed"))?;
-        let content_type = parts
-            .next()
-            .ok_or_else(|| StorageError::new("download token is malformed"))?;
-        let expires = parts
-            .next()
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| StorageError::new("download token is malformed"))?;
-        let key = parts
-            .next()
-            .ok_or_else(|| StorageError::new("download token is malformed"))?;
-        let expected = sign_download(secret, key, expires, content_type);
-        let expected_signature = expected.rsplit('|').next().unwrap_or_default();
-        if !constant_time_eq(signature.as_bytes(), expected_signature.as_bytes()) {
-            return Err(StorageError::new("download token signature is invalid"));
-        }
-        Ok((key.to_owned(), expires, content_type.to_owned()))
+    fn decode(value: &str, kind: &str) -> StorageResult<String> {
+        URL_SAFE_NO_PAD
+            .decode(value)
+            .map_err(|_| malformed(kind))
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|_| malformed(kind)))
+    }
+
+    fn malformed(kind: &str) -> StorageError {
+        StorageError::new(format!("{kind} token is malformed"))
+    }
+
+    fn now_unix() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
     }
 
     fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-        if left.len() != right.len() {
-            return false;
-        }
-        let mut diff = 0_u8;
-        for (left, right) in left.iter().zip(right) {
-            diff |= left ^ right;
-        }
-        diff == 0
+        bool::from(left.ct_eq(right))
     }
 }
 
 /// Raw HTTP handler for signed direct uploads.
 #[cfg(feature = "upload-route")]
 pub mod upload_route {
+    use rustify::http::StatusCode;
+    use rustify::{NoContent, ProblemDetails, RawCtx, RawHandler};
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::Arc;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    use rustify::http::StatusCode;
-    use rustify::{NoContent, ProblemDetails, RawCtx, RawHandler};
 
     use crate::Storage;
     use crate::signed_upload::verify_upload;
@@ -740,15 +769,8 @@ pub mod upload_route {
                     .get("x-rustify-upload-token")
                     .and_then(|value| value.to_str().ok())
                     .ok_or_else(|| problem("missing upload token"))?;
-                let (key, expires, max_bytes, content_type) =
-                    verify_upload(&secret, token).map_err(|_| problem("invalid upload token"))?;
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-                if now > expires {
-                    return Err(problem("upload token expired"));
-                }
+                let (key, _expires, max_bytes, content_type) =
+                    verify_upload(&secret, token).map_err(|error| problem(&error.to_string()))?;
                 if ctx.request.body.len() as u64 > max_bytes {
                     return Err(problem("upload body exceeds the signed limit"));
                 }
@@ -859,15 +881,46 @@ mod tests {
     #[cfg(feature = "signed-upload")]
     #[test]
     fn signed_upload_round_trip_and_tamper_rejection() {
-        use signed_upload::{sign_upload, verify_upload};
+        use signed_upload::{sign_download, sign_upload, verify_download, verify_upload};
 
-        let token = sign_upload(b"secret", "uploads/a.txt", 123, 999, "text/plain");
+        let expected_expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            + 60;
+        let token = sign_upload(
+            b"secret",
+            "uploads/a.txt",
+            expected_expires,
+            999,
+            "text/plain",
+        );
         let (key, expires, max, content_type) = verify_upload(b"secret", &token).expect("verify");
         assert_eq!(key, "uploads/a.txt");
-        assert_eq!(expires, 123);
+        assert_eq!(expires, expected_expires);
         assert_eq!(max, 999);
         assert_eq!(content_type, "text/plain");
         assert!(verify_upload(b"wrong", &token).is_err());
+        assert!(
+            verify_upload(
+                b"secret",
+                &sign_upload(b"secret", "uploads/a.txt", 0, 999, "text/plain")
+            )
+            .is_err()
+        );
+        let download = sign_download(b"secret", "uploads/a.txt", expected_expires, "text/plain");
+        let (download_key, download_expires, download_type) =
+            verify_download(b"secret", &download).expect("download verify");
+        assert_eq!(download_key, "uploads/a.txt");
+        assert_eq!(download_expires, expected_expires);
+        assert_eq!(download_type, "text/plain");
+        assert!(
+            verify_download(
+                b"secret",
+                &sign_download(b"secret", "uploads/a.txt", 0, "text/plain")
+            )
+            .is_err()
+        );
     }
 
     #[cfg(feature = "upload-route")]
@@ -921,5 +974,21 @@ mod tests {
         assert_eq!(response.status(), 204);
         assert_eq!(storage.get("uploads/a.txt").await.expect("stored"), "hello");
         assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        let expired = sign_upload(b"secret", "uploads/a.txt", 0, 1024, "text/plain");
+        let response = client
+            .post("/uploads")
+            .header("x-rustify-upload-token", &expired)
+            .header("content-type", "text/plain")
+            .body("hello")
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(response.status(), 400);
+        assert!(
+            response
+                .text()
+                .expect("problem body")
+                .contains("upload token expired")
+        );
     }
 }

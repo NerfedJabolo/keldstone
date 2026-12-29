@@ -1,11 +1,15 @@
 [package]
-name = "rustify-cli"
+name = "rustify-framework-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "Project scaffolding and developer commands for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-framework-cli"
+keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 name = "rustify"

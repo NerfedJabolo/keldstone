@@ -1,11 +1,24 @@
 # Typed TypeScript client
 
+## Rust and Python client generators
+
+`rustify-client-gen` is a separate opt-in crate and CLI for teams that want a
+typed Rust or Python client. It reads manifest v6 or OpenAPI 3.1 JSON and
+generates typed request/response structs and Rust async methods targeting
+`rustify-http-client`, or a standalone stdlib-only Python module with
+dataclass models and synchronous `urllib` methods. The supported subset is
+path/query/header parameters, buffered JSON, declared errors, base URL
+configuration, and bearer/API-key helpers. Use `--language rust|python`, plus
+`--output-path` and `--check`, to keep generated code in sync in CI.
+Multipart, streaming, WebSocket, cookies, and server generation are deferred;
+the TypeScript/OpenAPI workflow below remains fully supported.
+
 The client pipeline has three parts:
 
 1. Rust route contracts and schema-bearing response wrappers.
 2. A deterministic, versioned contract manifest exported without a socket.
 3. A generated TypeScript client backed by the `rustify-client` runtime, for
-   manifest versions 1 through 5.
+   manifest versions 1 through 6.
 
 The server has no Node.js dependency. The generator runs in Node.js and consumes
 only the manifest.
@@ -23,8 +36,8 @@ The repository's [contract API example](../crates/rustify/examples/contract_api.
 implements this as a command:
 
 ```sh
-cargo run -p rustify --example contract_api -- manifest-v2 > contract-manifest.json
-cargo run -p rustify --example contract_api -- manifest > contract-manifest-v1.json
+cargo run -p rustify-framework --example contract_api -- manifest-v2 > contract-manifest.json
+cargo run -p rustify-framework --example contract_api -- manifest > contract-manifest-v1.json
 ```
 
 Generate and use the client:
@@ -38,6 +51,19 @@ The `rustify` CLI wraps this generator and the starter export convention:
 ```sh
 rustify client src/api-client.ts
 ```
+
+To fail CI when the checked-in client no longer matches the manifest:
+
+```sh
+rustify client --manifest-v6 --check src/api-client.ts
+rustify client --manifest-v6 --watch src/api-client.ts
+```
+
+`--check` regenerates into a temporary file, compares it byte-for-byte without
+modifying the checked-in file, and exits nonzero when the file is missing or
+stale. `--watch` polls the manifest (or project exporter inputs) and
+regenerates the output path when the source changes; it cannot be combined with
+`--check`.
 
 See the [CLI guide](cli.md) for generator resolution and fallbacks.
 
@@ -91,14 +117,19 @@ its own contract.
 `App::contract_manifest_v2()` returns version 2, and
 `App::contract_manifest_v3()` returns version 3,
 `App::contract_manifest_v4()` returns version 4, and
-`App::contract_manifest_v5()` returns version 5; JSON export is deterministic
+`App::contract_manifest_v5()` returns version 5, and
+`App::contract_manifest_v6()` returns version 6; JSON export is deterministic
 in all. Version 3 adds multipart file fields and is required for file-bearing
 routes; version 1 and 2 export reject those routes rather than dropping data.
 Version 4 adds explicit response framing (`json`, `sse`, `ndjson`, `bytes`) and
 media types. Version 5 adds route `kind` (`http`/`websocket`), typed WebSocket
 message contracts, and typed NDJSON `requestStream` metadata. v1–v4 omit
 WebSocket and streaming-input routes; v5 is required to generate clients for
-those routes.
+those routes. Version 6 adds declared error responses plus route
+`deprecated`/`sunset` metadata; generated client docs include those annotations
+and each operation with declared errors gets a generated
+`<Operation>ErrorStatus` union of the status codes. Error bodies remain the
+shared `ProblemDetails` shape; per-error response schemas are not generated.
 Generated buffered clients support JSON and form request bodies only: manifest
 export rejects XML, YAML, and MessagePack route bodies and non-JSON buffered
 response wrappers rather than emitting a contract the client cannot encode or
@@ -172,11 +203,13 @@ Version 2 keeps the version-1 fields and adds:
   `minimum`, `maximum`, `min_length`, `max_length`, `pattern`, `format`, and
   `in`.
 
-The generator accepts versions 1, 2, and 3. Starter exporters and
-`rustify client` use version 2 by default; pass `--manifest-v3` to request the
-v3 multipart file metadata. Versions 1 and 2 remain supported for existing
-manifests. Generated input types include header/cookie properties, and v2
-constraints are checked client-side before the request is sent.
+The generator accepts manifest versions 1 through 6. Starter exporters and
+`rustify client` use version 2 by default; pass `--manifest-v3`,
+`--manifest-v4`, `--manifest-v5`, or `--manifest-v6` to opt into multipart
+file metadata, response-stream metadata, WebSocket/streaming-request metadata,
+or declared errors/deprecation metadata. Older versions remain supported for
+existing manifests. Generated input types include header/cookie properties,
+and v2 constraints are checked client-side before the request is sent.
 
 ### Operation ids
 

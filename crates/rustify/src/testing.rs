@@ -1,40 +1,43 @@
 //! In-process and real-listener test helpers.
 //!
-//! Enable the `testing` feature to use this module.
+//! Enable the `testing` feature to use this module. The in-process request
+//! builder and response collection are shared with the production `in-process`
+//! feature; test-only error and assertion types stay in this module.
 
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 
-use futures_util::StreamExt;
 use http::{HeaderValue, Method, StatusCode};
-use rustify_http::testing::TestRequest as SyntheticRequest;
-use rustify_http::{ResponseBody, ResponseHeaders, Service};
+use rustify_http::ResponseHeaders;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::task::JoinHandle;
 
+use crate::in_process::{
+    InProcessClient, InProcessError, InProcessRequestBuilder, InProcessResponse,
+};
 use crate::{App, ServerConfig, ServerHandle};
 
 /// A client that runs requests through the full app pipeline in-process.
 pub struct TestClient<S> {
-    app: App<S>,
+    client: InProcessClient<S>,
 }
 
 impl<S> TestClient<S> {
     /// Wrap an app for in-process testing.
     pub fn new(app: App<S>) -> Self {
-        Self { app }
+        Self {
+            // Test helpers historically collect streaming responses without a
+            // byte budget. The production client keeps its bounded default.
+            client: InProcessClient::new(app).with_max_response_body_bytes(usize::MAX),
+        }
     }
 
     /// Start a request for an arbitrary method.
     pub fn request(&self, method: Method, target: &str) -> TestRequestBuilder<'_, S> {
         TestRequestBuilder {
-            client: self,
-            method,
-            target: target.to_owned(),
-            headers: Vec::new(),
-            body: Vec::new(),
+            inner: self.client.request(method, target),
         }
     }
 
@@ -83,11 +86,7 @@ impl<S> App<S> {
 
 /// An in-process request builder.
 pub struct TestRequestBuilder<'a, S> {
-    client: &'a TestClient<S>,
-    method: Method,
-    target: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    inner: InProcessRequestBuilder<'a, S>,
 }
 
 impl<S> TestRequestBuilder<'_, S>
@@ -96,43 +95,52 @@ where
 {
     /// Add a request header.
     pub fn header(mut self, name: &str, value: &str) -> Self {
-        self.headers.push((name.to_owned(), value.to_owned()));
+        self.inner = self.inner.header(name, value);
+        self
+    }
+
+    /// Add a bearer token Authorization header.
+    pub fn bearer(mut self, token: &str) -> Self {
+        self.inner = self.inner.bearer(token);
+        self
+    }
+
+    /// Add one Cookie header value.
+    pub fn cookie(mut self, name: &str, value: &str) -> Self {
+        self.inner = self.inner.cookie(name, value);
+        self
+    }
+
+    /// Ask for a JSON response.
+    pub fn accept_json(mut self) -> Self {
+        self.inner = self.inner.accept_json();
         self
     }
 
     /// Set the request body.
     pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
-        self.body = body.into();
+        self.inner = self.inner.body(body);
         self
     }
 
     /// Serialize a JSON request body and set the content type when absent.
     pub fn json<T: Serialize>(mut self, value: &T) -> Result<Self, serde_json::Error> {
-        self.body = serde_json::to_vec(value)?;
-        if !self
-            .headers
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        {
-            self.headers
-                .push(("content-type".to_owned(), "application/json".to_owned()));
-        }
+        self.inner = self.inner.json(value)?;
         Ok(self)
     }
 
     /// Run the request through the app and collect the response.
     pub async fn send(self) -> Result<TestResponse, TestClientError> {
-        let mut request =
-            SyntheticRequest::new(self.method, self.target).map_err(TestClientError::Request)?;
-        for (name, value) in &self.headers {
-            request = request
-                .header(name, value)
-                .map_err(TestClientError::Request)?;
+        match self.inner.send().await {
+            Ok(response) => Ok(TestResponse::from_in_process(response)),
+            Err(InProcessError::Request(error)) => Err(TestClientError::Request(error)),
+            Err(InProcessError::Body(error)) => Err(TestClientError::Body(error)),
+            Err(InProcessError::BodyTooLarge { limit }) => {
+                Err(TestClientError::Body(io::Error::other(format!(
+                    "in-process response body exceeded the {limit}-byte limit"
+                ))))
+            }
         }
-        let owner = request.body(self.body);
-        let request = owner.request();
-        let response = self.client.app.call(request).await;
-        TestResponse::from_response(response).await
     }
 }
 
@@ -145,25 +153,15 @@ pub struct TestResponse {
 }
 
 impl TestResponse {
-    async fn from_response(response: rustify_http::Response) -> Result<Self, TestClientError> {
+    fn from_in_process(response: InProcessResponse) -> Self {
         let status = response.status();
         let headers = response.headers().clone();
-        let body = match response.into_body() {
-            ResponseBody::Empty => Vec::new(),
-            ResponseBody::Full(bytes) => bytes.to_vec(),
-            ResponseBody::Stream(mut stream) => {
-                let mut body = Vec::new();
-                while let Some(chunk) = stream.next().await {
-                    body.extend_from_slice(&chunk.map_err(TestClientError::Body)?);
-                }
-                body
-            }
-        };
-        Ok(Self {
+        let body = response.into_body();
+        Self {
             status,
             headers,
             body,
-        })
+        }
     }
 
     /// The final response status.
@@ -202,6 +200,45 @@ impl TestResponse {
     /// Consume the response and return its body.
     pub fn into_body(self) -> Vec<u8> {
         self.body
+    }
+
+    /// Assert the response status, including the body in the panic message.
+    pub fn assert_status(&self, expected: StatusCode) -> &Self {
+        assert_eq!(
+            self.status,
+            expected,
+            "expected status {expected}, got {} with body: {}",
+            self.status,
+            String::from_utf8_lossy(&self.body)
+        );
+        self
+    }
+
+    /// Assert one response header value.
+    pub fn assert_header(&self, name: &str, expected: &str) -> &Self {
+        let actual = self
+            .header(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        assert_eq!(actual, expected, "unexpected `{name}` header");
+        self
+    }
+
+    /// Assert the UTF-8 response body.
+    pub fn assert_text(&self, expected: &str) -> &Self {
+        let actual = self.text().unwrap_or("<invalid utf-8>");
+        assert_eq!(actual, expected);
+        self
+    }
+
+    /// Assert a Problem Details response and return the parsed problem.
+    pub fn assert_problem(&self, expected: StatusCode) -> crate::ProblemDetails {
+        self.assert_status(expected);
+        let problem: crate::ProblemDetails = self
+            .json()
+            .unwrap_or_else(|error| panic!("response is not a Problem Details body: {error}"));
+        assert_eq!(problem.status(), expected);
+        problem
     }
 }
 
@@ -246,7 +283,15 @@ impl TestServer {
     where
         S: Send + Sync + 'static,
     {
-        let (server, handle) = app.bind("127.0.0.1:0", ServerConfig::default()).await?;
+        Self::start_with_config(app, ServerConfig::default()).await
+    }
+
+    /// Bind and start an app with an explicit server configuration.
+    pub async fn start_with_config<S>(app: App<S>, config: ServerConfig) -> io::Result<Self>
+    where
+        S: Send + Sync + 'static,
+    {
+        let (server, handle) = app.bind("127.0.0.1:0", config).await?;
         let address = handle.local_addr();
         let task = tokio::spawn(server.serve());
         let host = match address.ip() {

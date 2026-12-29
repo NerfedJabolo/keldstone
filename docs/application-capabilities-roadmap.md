@@ -17,7 +17,7 @@ MCP/agent gateway work is deferred and is not part of this roadmap.
 | B | Interactive auth: sessions, email flows, OAuth/OIDC, passkeys | Complete | `rustify-auth-session`, `rustify-auth-oauth`, `rustify-auth-passkey`, `rustify-auth-sqlx` |
 | C | Cross-node pub/sub and presence | Complete | `rustify-pubsub` |
 | D | Object storage and direct uploads | Complete | `rustify-storage` |
-| E | Typed config, diagnostics, docs, streaming clients | Complete | `rustify-config`, `rustify-cli`, `rustify` contract metadata, generated clients |
+| E | Typed config, diagnostics, docs, streaming clients | Complete | `rustify-config`, `rustify-framework-cli`, `rustify` contract metadata, generated clients |
 
 ## Wave A — complete
 
@@ -117,3 +117,76 @@ export remains an explicit follow-up on the separate Node parity track.
   and generated streaming-request clients (ADR 0045).
 - CSRF buffered URL-encoded form tokens; nested multipart file fields remain
   explicitly deferred (ADR 0046).
+
+## Developer panel — phase 1 complete
+
+- Optional `rustify-panel` companion crate with an embedded, loopback-only
+  dashboard for the safe route catalog, schema metadata, same-origin HTTP
+  request testing, streaming response inspection, and manifest v5/OpenAPI
+  downloads (ADR 0047).
+- Typed and raw requests include JSON, URL-encoded, and multipart bodies,
+  schema-derived input controls, file inputs, and best-effort NDJSON request
+  streaming; SSE, NDJSON, and byte responses stream incrementally with bounded
+  display and cancellation.
+- No new dependencies or default features in core `rustify`.
+- Follow-through added WebSocket request testing, bounded in-memory request
+  history, and browser-saved requests (ADR 0050). Request-log and
+  metrics/trace views, background-job/storage/pubsub views, and standalone
+  `rustify panel` CLI hosting remain follow-ups.
+
+## Developer workflow — complete
+
+- Catalog-aware `rustify routes --catalog` and starter exporter `--catalog`
+  output with route kind, request streaming, and contract errors (ADR 0048).
+- `rustify new --with-panel` generates an opt-in debug-only panel mount in the
+  starter `main`, keeping exporter/test catalogs free of panel routes.
+- `rustify dev` watches project inputs and rebuilds/restarts by default;
+  `--no-watch` retains one-shot behavior.
+- `rustify client --check` detects missing or stale generated clients without
+  modifying checked-in files.
+
+## Developer workflow expansion — first slices complete
+
+- Typed `ApiError` contracts and manifest v6; loopback-first `dev-errors`
+  diagnostics; `rustify explain`, `rustify doctor --production`, and
+  `rustify check`; conservative `rustify contract diff` and AsyncAPI export.
+- App-owned generators, SQLx migration/db binary workflow, optional
+  `rustify-stack`/`rustify-testkit`, embedded `rustify-auth-ui`, Vite asset
+  helpers in `rustify-templates`, inbound `rustify-webhook`, and optional
+  `rustify-tenancy`/`rustify-flags`/`rustify-telemetry` crates.
+- Follow-through (ADR 0050) added loopback/custom-handler-aware dev pages,
+  source locations, deprecation/sunset metadata and headers, `stack` and
+  `fullstack` starters, SQLx/testkit fixtures, panel WebSocket testing and
+  browser-saved requests, client watch and error-status aliases, config secret
+  sources, auth email HTML, SQLx pagination, OTLP trace export, and upgrade
+  backups.
+- Remaining follow-ups: trace panel views, multi-language clients, a full
+  workflow engine, runtime Vite plugin/HMR integration, transparent external
+  HTTP interception, and broad upgrade codemods.
+
+## Platform layer — first tranche complete
+
+- `rustify-sqlx` migration status/verify/rollback reporting and generated DB
+  admin binaries; `rustify-seaorm` SeaORM adapter (SQLx remains the canonical
+  migration layer).
+- `rustify-stack` lifecycle hooks/modules, readiness integration, the
+  `lifecycle` starter battery, and `rustify-jobs` worker shutdown handles.
+- API keys/PATs in `rustify-auth-api-key` (memory + SQLx storage, middleware,
+  scope guard, current-user management routes) and safe append-only audit
+  events in `rustify-audit` with auth-session/key hooks.
+- `rustify-http-client` buffered outbound client with bounded responses,
+  opt-in idempotent retries, tracing feature, and safe errors.
+- `rustify-jobs` `outbox` feature: typed `OutboxEvent`/`OutboxRegistry` and
+  transaction enqueue helpers over the existing durable jobs table (no separate
+  relay or workflow engine).
+
+## Battery composition and full-stack expansion — first tranche complete
+
+- `rustify new --with <battery>` composition with explicit template support,
+  fullstack Vite dev sidecar, and generated-route/CRUD registration.
+- Panel metadata request log/aggregates, saved header environments, and
+  optional read-only jobs view.
+- Auth UI OAuth provider links and passkey browser ceremonies.
+- OTLP metrics/logs, safe job/mail spans, request-scoped stack services,
+  reloadable config, SQLx CRUD/admin scaffolding, and existing jobs
+  transaction helpers documented as the outbox pattern (ADR 0051).

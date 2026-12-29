@@ -147,6 +147,24 @@ A follow-up closed the framework feature gaps beyond the post-M6 roadmap:
   [ADR 0044](adr/0044-typed-websocket-routes.md),
   [ADR 0045](adr/0045-typed-ndjson-streaming-request-bodies.md),
   [ADR 0046](adr/0046-csrf-form-tokens-and-edge-scope.md)).
+- **Developer panel** optional `rustify-panel` companion crate with embedded
+  route explorer, same-origin request tester, streaming viewer, and exports
+  ([ADR 0047](adr/0047-developer-panel.md)).
+- **Developer workflow** catalog-aware CLI/exporters, opt-in starter panel,
+  restarting `rustify dev`, and generated-client drift checks
+  ([ADR 0048](adr/0048-developer-workflow-cli.md)).
+- **Developer workflow expansion** typed errors/manifest v6, explain/contract
+  diff/check, generators, stack/testkit, auth UI, asset helpers, webhook and
+  telemetry/tenancy/flags companions, and bounded panel history
+  ([ADR 0049](adr/0049-developer-workflow-expansion.md)).
+- **Developer workflow follow-through** source/deprecation metadata, stack and
+  fullstack starters, testkit fixtures, panel WebSocket/saved requests, client
+  watch/error aliases, secret providers, and OTLP trace export
+  ([ADR 0050](adr/0050-developer-workflow-follow-through.md)).
+- **Battery composition and full-stack expansion** `--with` batteries, Vite
+  dev sidecar, panel runtime/request log/jobs, OAuth/passkey UI, OTLP
+  metrics/logs, request scopes, reloadable config, and CRUD/admin scaffolding
+  ([ADR 0051](adr/0051-battery-composition-and-full-stack.md)).
 - **Node adapter full parity** committed program targeting `rustify-node` 1.0:
   shared TypeScript application layer, Node-native fallback, native-engine
   transport for protocol parity and HTTP/3

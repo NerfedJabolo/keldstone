@@ -2,7 +2,12 @@
 //!
 //! Applications may use these fixed tables directly or implement
 //! `AuthStore` against their own user schema. The store is generic over
-//! SQLite, PostgreSQL, and MySQL using the workspace SQLx 0.8 family.
+//! SQLite, PostgreSQL, and MySQL using the workspace SQLx 0.9 family.
+//!
+//! The optional `lockout` feature adds a fixed `rustify_auth_lockouts` table,
+//! setup helpers, and [`SqlxLoginLockoutStore`] for per-account login
+//! throttling. Account keys are opaque SHA-256 hashes; the table stores only
+//! failure counters and timestamps.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,6 +15,27 @@ use rustify_auth_session::{
     AuthError, AuthResult, AuthStore, AuthStoreFuture, AuthToken, AuthUser, TokenPurpose,
 };
 use sqlx::{Database as SqlxDatabase, Pool, Row};
+
+#[cfg(feature = "api-keys")]
+mod api_keys;
+#[cfg(feature = "lockout")]
+mod lockout;
+#[cfg(all(feature = "api-keys", feature = "mysql"))]
+pub use api_keys::setup_api_keys_mysql;
+#[cfg(all(feature = "api-keys", feature = "postgres"))]
+pub use api_keys::setup_api_keys_postgres;
+#[cfg(all(feature = "api-keys", feature = "sqlite"))]
+pub use api_keys::setup_api_keys_sqlite;
+#[cfg(feature = "api-keys")]
+pub use api_keys::{SqlxApiKeyStore, setup_api_keys};
+#[cfg(all(feature = "lockout", feature = "mysql"))]
+pub use lockout::setup_lockout_mysql;
+#[cfg(all(feature = "lockout", feature = "postgres"))]
+pub use lockout::setup_lockout_postgres;
+#[cfg(all(feature = "lockout", feature = "sqlite"))]
+pub use lockout::setup_lockout_sqlite;
+#[cfg(feature = "lockout")]
+pub use lockout::{SqlxLoginLockoutStore, setup_lockout};
 
 const USERS_DDL: &str = "CREATE TABLE IF NOT EXISTS rustify_auth_users (\
 id VARCHAR(64) PRIMARY KEY NOT NULL, \
@@ -45,7 +71,7 @@ pub async fn setup<DB>(pool: &Pool<DB>) -> AuthResult<()>
 where
     DB: SqlxDatabase + Send,
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
-    for<'q> <DB as SqlxDatabase>::Arguments<'q>: sqlx::IntoArguments<'q, DB>,
+    <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
     for ddl in [
         USERS_DDL,
@@ -59,6 +85,8 @@ where
             .await
             .map_err(|_| AuthError::internal("auth schema setup failed"))?;
     }
+    #[cfg(feature = "lockout")]
+    lockout::setup_lockout(pool).await?;
     Ok(())
 }
 
@@ -123,7 +151,7 @@ impl<DB> AuthStore for SqlxAuthStore<DB>
 where
     DB: SqlxDatabase + Send + Sync + 'static,
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
-    for<'q> <DB as SqlxDatabase>::Arguments<'q>: sqlx::IntoArguments<'q, DB>,
+    <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
     for<'q> String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     for<'q> i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     for<'q> Option<String>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
@@ -138,7 +166,7 @@ where
                 "SELECT id, email, email_verified, password_hash, roles \
                  FROM rustify_auth_users WHERE email = ?",
             );
-            let row = sqlx::query::<DB>(&sql)
+            let row = sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(email.to_owned())
                 .fetch_optional(&self.pool)
                 .await
@@ -153,7 +181,7 @@ where
                 "SELECT id, email, email_verified, password_hash, roles \
                  FROM rustify_auth_users WHERE id = ?",
             );
-            let row = sqlx::query::<DB>(&sql)
+            let row = sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(user_id.to_owned())
                 .fetch_optional(&self.pool)
                 .await
@@ -173,7 +201,7 @@ where
                 "INSERT INTO rustify_auth_users \
                  (id, email, email_verified, password_hash, roles) VALUES (?, ?, 0, ?, '')",
             );
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id.clone())
                 .bind(email.to_owned())
                 .bind(password_hash.map(str::to_owned))
@@ -197,7 +225,7 @@ where
     ) -> AuthStoreFuture<'a, ()> {
         Box::pin(async move {
             let sql = query::<DB>("UPDATE rustify_auth_users SET password_hash = ? WHERE id = ?");
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(password_hash.to_owned())
                 .bind(user_id.to_owned())
                 .execute(&self.pool)
@@ -210,7 +238,7 @@ where
     fn mark_email_verified<'a>(&'a self, user_id: &'a str) -> AuthStoreFuture<'a, ()> {
         Box::pin(async move {
             let sql = query::<DB>("UPDATE rustify_auth_users SET email_verified = 1 WHERE id = ?");
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(user_id.to_owned())
                 .execute(&self.pool)
                 .await
@@ -229,7 +257,7 @@ where
                 "SELECT user_id FROM rustify_auth_identities \
                  WHERE provider = ? AND subject = ?",
             );
-            sqlx::query_scalar::<DB, String>(&sql)
+            sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(provider.to_owned())
                 .bind(subject.to_owned())
                 .fetch_optional(&self.pool)
@@ -249,7 +277,7 @@ where
                 "INSERT INTO rustify_auth_identities (provider, subject, user_id) \
                  VALUES (?, ?, ?)",
             );
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(provider.to_owned())
                 .bind(subject.to_owned())
                 .bind(user_id.to_owned())
@@ -266,7 +294,7 @@ where
                 "INSERT INTO rustify_auth_tokens \
                  (token_hash, user_id, purpose, expires_at) VALUES (?, ?, ?, ?)",
             );
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(token.token_hash)
                 .bind(token.user_id)
                 .bind(token.purpose.as_str().to_owned())
@@ -289,7 +317,7 @@ where
                 "SELECT user_id FROM rustify_auth_tokens \
                  WHERE token_hash = ? AND purpose = ? AND expires_at > ?",
             );
-            let user_id = sqlx::query_scalar::<DB, String>(&sql)
+            let user_id = sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(token_hash.to_owned())
                 .bind(purpose.as_str().to_owned())
                 .bind(to_millis(now))
@@ -298,7 +326,7 @@ where
                 .map_err(store_error)?;
             if user_id.is_some() {
                 let delete = query::<DB>("DELETE FROM rustify_auth_tokens WHERE token_hash = ?");
-                let _ = sqlx::query::<DB>(&delete)
+                let _ = sqlx::query::<DB>(sqlx::AssertSqlSafe(delete.as_str()))
                     .bind(token_hash.to_owned())
                     .execute(&self.pool)
                     .await;
@@ -318,7 +346,7 @@ where
                 "INSERT INTO rustify_auth_remember (token_hash, user_id, expires_at) \
                  VALUES (?, ?, ?)",
             );
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(token_hash.to_owned())
                 .bind(user_id.to_owned())
                 .bind(to_millis(expires_at))
@@ -338,7 +366,7 @@ where
             let sql = query::<DB>(
                 "SELECT user_id FROM rustify_auth_remember WHERE token_hash = ? AND expires_at > ?",
             );
-            let user_id = sqlx::query_scalar::<DB, String>(&sql)
+            let user_id = sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(token_hash.to_owned())
                 .bind(to_millis(now))
                 .fetch_optional(&self.pool)
@@ -346,7 +374,7 @@ where
                 .map_err(store_error)?;
             if user_id.is_some() {
                 let delete = query::<DB>("DELETE FROM rustify_auth_remember WHERE token_hash = ?");
-                let _ = sqlx::query::<DB>(&delete)
+                let _ = sqlx::query::<DB>(sqlx::AssertSqlSafe(delete.as_str()))
                     .bind(token_hash.to_owned())
                     .execute(&self.pool)
                     .await;
@@ -358,7 +386,7 @@ where
     fn revoke_remember<'a>(&'a self, token_hash: &'a str) -> AuthStoreFuture<'a, ()> {
         Box::pin(async move {
             let sql = query::<DB>("DELETE FROM rustify_auth_remember WHERE token_hash = ?");
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(token_hash.to_owned())
                 .execute(&self.pool)
                 .await
@@ -370,7 +398,7 @@ where
     fn revoke_remember_for_user<'a>(&'a self, user_id: &'a str) -> AuthStoreFuture<'a, ()> {
         Box::pin(async move {
             let sql = query::<DB>("DELETE FROM rustify_auth_remember WHERE user_id = ?");
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(user_id.to_owned())
                 .execute(&self.pool)
                 .await
@@ -387,7 +415,7 @@ where
     ) -> AuthStoreFuture<'a, ()> {
         Box::pin(async move {
             let delete = query::<DB>("DELETE FROM rustify_auth_sessions WHERE session_id = ?");
-            sqlx::query::<DB>(&delete)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(delete.as_str()))
                 .bind(session_id.to_owned())
                 .execute(&self.pool)
                 .await
@@ -396,7 +424,7 @@ where
                 "INSERT INTO rustify_auth_sessions (session_id, user_id, expires_at) \
                  VALUES (?, ?, ?)",
             );
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(session_id.to_owned())
                 .bind(user_id.to_owned())
                 .bind(to_millis(expires_at))
@@ -410,7 +438,7 @@ where
     fn remove_session<'a>(&'a self, session_id: &'a str) -> AuthStoreFuture<'a, ()> {
         Box::pin(async move {
             let sql = query::<DB>("DELETE FROM rustify_auth_sessions WHERE session_id = ?");
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(session_id.to_owned())
                 .execute(&self.pool)
                 .await
@@ -428,7 +456,7 @@ where
             let sql = query::<DB>(
                 "SELECT session_id FROM rustify_auth_sessions WHERE user_id = ? AND expires_at > ?",
             );
-            sqlx::query_scalar::<DB, String>(&sql)
+            sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(user_id.to_owned())
                 .bind(to_millis(now))
                 .fetch_all(&self.pool)

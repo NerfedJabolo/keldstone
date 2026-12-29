@@ -4,7 +4,11 @@
 *.tsbuildinfo
 **/.test-tmp-*/
 .DS_Store
+.idea/
 /benchmarks/results/raw/
 /benchmarks/node/.bridge/
 /benchmarks/node/.native/
 /packages/node-native/rustify_node_native.node
+
+__pycache__/
+*.pyc

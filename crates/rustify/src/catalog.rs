@@ -4,6 +4,7 @@ use http::Method;
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
+use crate::error_contract::ErrorResponse;
 use crate::manifest::{ManifestInputV3, ManifestResponse, ResponseKind, Schema};
 
 /// Public classification for one registered route.
@@ -48,6 +49,51 @@ pub struct WebSocketContractInfo {
     pub server_message: Schema,
     /// Declared subprotocols.
     pub subprotocols: Vec<String>,
+    /// Optional message codec metadata for routes registered through the
+    /// codec-aware WebSocket builder. The default JSON typed route leaves this
+    /// unset so manifest output remains unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codec: Option<WebSocketCodecInfo>,
+}
+
+/// Wire framing used by a typed WebSocket message codec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebSocketFrameKind {
+    /// UTF-8 text frames.
+    Text,
+    /// Binary frames.
+    Binary,
+}
+
+impl WebSocketFrameKind {
+    /// Lowercase wire name used in manifests and AsyncAPI documents.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Binary => "binary",
+        }
+    }
+}
+
+impl std::fmt::Display for WebSocketFrameKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Message codec metadata exported for typed WebSocket routes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSocketCodecInfo {
+    /// Stable codec identifier, such as `json` or `messagepack`.
+    pub name: String,
+    /// Media type describing the encoded message payload.
+    pub content_type: String,
+    /// WebSocket frame kind carrying encoded messages.
+    pub frame: WebSocketFrameKind,
+    /// Maximum accepted encoded or decoded message size in bytes.
+    pub max_message_bytes: usize,
 }
 
 /// Schema metadata for one route, independent of manifest version.
@@ -98,6 +144,18 @@ pub struct RouteDescriptor {
     pub contract: Option<RouteContractInfo>,
     /// Per-route schema lowering or validation error, if any.
     pub contract_error: Option<String>,
+    /// Declared error responses, when an error contract was attached.
+    pub errors: Vec<ErrorResponse>,
+    /// Guard labels attached to this route.
+    pub guards: Vec<String>,
+    /// Layer labels attached to this route.
+    pub layers: Vec<String>,
+    /// Registration source location, when available.
+    pub source: Option<String>,
+    /// Whether the route is deprecated.
+    pub deprecated: bool,
+    /// Optional Sunset metadata.
+    pub sunset: Option<String>,
 }
 
 impl Serialize for RouteDescriptor {
@@ -105,13 +163,19 @@ impl Serialize for RouteDescriptor {
     where
         S: Serializer,
     {
-        let field_count = 5
+        let field_count = 6
             + usize::from(self.name.is_some())
             + usize::from(self.operation_id.is_some())
             + usize::from(self.summary.is_some())
             + usize::from(self.description.is_some())
             + usize::from(self.contract.is_some())
-            + usize::from(self.contract_error.is_some());
+            + usize::from(self.contract_error.is_some())
+            + usize::from(!self.errors.is_empty())
+            + usize::from(!self.guards.is_empty())
+            + usize::from(!self.layers.is_empty())
+            + usize::from(self.source.is_some())
+            + usize::from(self.deprecated)
+            + usize::from(self.sunset.is_some());
         let mut state = serializer.serialize_struct("RouteDescriptor", field_count)?;
         state.serialize_field("method", self.method.as_str())?;
         state.serialize_field("path", &self.path)?;
@@ -135,6 +199,24 @@ impl Serialize for RouteDescriptor {
         }
         if let Some(error) = &self.contract_error {
             state.serialize_field("contractError", error)?;
+        }
+        if !self.errors.is_empty() {
+            state.serialize_field("errors", &self.errors)?;
+        }
+        if !self.guards.is_empty() {
+            state.serialize_field("guards", &self.guards)?;
+        }
+        if !self.layers.is_empty() {
+            state.serialize_field("layers", &self.layers)?;
+        }
+        if let Some(source) = &self.source {
+            state.serialize_field("source", source)?;
+        }
+        if self.deprecated {
+            state.serialize_field("deprecated", &true)?;
+        }
+        if let Some(sunset) = &self.sunset {
+            state.serialize_field("sunset", sunset)?;
         }
         state.end()
     }

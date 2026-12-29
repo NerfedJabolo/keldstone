@@ -27,8 +27,8 @@
 
 ## Consequences
 
-- A future developer panel can consume the catalog without depending on private
-  contract internals.
+- The developer panel ([ADR 0047](0047-developer-panel.md)) consumes the
+  catalog without depending on private contract internals.
 - Existing `route_metadata()` order and fields remain available; callers can
   use `kind()`, `operation_id()`, and `request_streaming()` for new metadata.
 - Route names are not required to be globally unique for registration

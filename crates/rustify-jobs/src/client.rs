@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use rustify_clock::{Clock, SystemClock};
+
 use crate::backend::{JobBackend, NewJob};
 use crate::job::{Job, JobFilter, JobId, JobOptions, JobSummary};
 use crate::util::{duration_millis, until_millis};
@@ -15,6 +17,7 @@ pub(crate) const DEFAULT_MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 pub struct JobClient {
     pub(crate) backend: Arc<dyn JobBackend>,
     max_payload_bytes: usize,
+    clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for JobClient {
@@ -31,12 +34,24 @@ impl JobClient {
         Self {
             backend,
             max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            clock: Arc::new(SystemClock::new()),
         }
     }
 
     /// Create a single-process in-memory client.
     pub fn memory() -> Self {
         Self::new(Arc::new(crate::backend::MemoryBackend::new()))
+    }
+
+    /// Create an in-memory client with an explicit clock.
+    pub fn memory_with_clock(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            backend: Arc::new(crate::backend::MemoryBackend::with_clock(Arc::clone(
+                &clock,
+            ))),
+            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            clock,
+        }
     }
 
     /// Create a SQLite client. The caller must apply [`setup_sqlite`] first.
@@ -47,20 +62,65 @@ impl JobClient {
         Self::new(Arc::new(crate::backend::SqliteBackend::new(pool)))
     }
 
-    /// Create a PostgreSQL client using the existing SQLx 0.8 family.
-    #[cfg(feature = "postgres")]
-    pub fn postgres(pool: sqlx::PgPool) -> Self {
-        Self::new(Arc::new(
-            crate::backend::SqlxBackend::<sqlx::Postgres>::new(pool),
-        ))
+    /// Create a SQLite client with an explicit clock.
+    #[cfg(feature = "sqlite")]
+    pub fn sqlite_with_clock(pool: sqlx::SqlitePool, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            backend: Arc::new(crate::backend::SqliteBackend::with_clock(
+                pool,
+                Arc::clone(&clock),
+            )),
+            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            clock,
+        }
     }
 
-    /// Create a MySQL client using the existing SQLx 0.8 family.
+    /// Create a PostgreSQL client using the existing SQLx 0.9 family.
+    ///
+    /// PostgreSQL enqueues issue payload-free wakeup notifications; workers
+    /// can opt in with [`Worker::wakeups`](crate::Worker::wakeups).
+    #[cfg(feature = "postgres")]
+    pub fn postgres(pool: sqlx::PgPool) -> Self {
+        let backend =
+            crate::backend::SqlxBackend::<sqlx::Postgres>::new(pool).with_postgres_wakeups();
+        Self::new(Arc::new(backend))
+    }
+
+    /// Create a PostgreSQL client with an explicit clock.
+    ///
+    /// PostgreSQL enqueues issue payload-free wakeup notifications; workers
+    /// can opt in with [`Worker::wakeups`](crate::Worker::wakeups).
+    #[cfg(feature = "postgres")]
+    pub fn postgres_with_clock(pool: sqlx::PgPool, clock: Arc<dyn Clock>) -> Self {
+        let backend =
+            crate::backend::SqlxBackend::<sqlx::Postgres>::with_clock(pool, Arc::clone(&clock))
+                .with_postgres_wakeups();
+        Self {
+            backend: Arc::new(backend),
+            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            clock,
+        }
+    }
+
+    /// Create a MySQL client using the existing SQLx 0.9 family.
     #[cfg(feature = "mysql")]
     pub fn mysql(pool: sqlx::MySqlPool) -> Self {
         Self::new(Arc::new(crate::backend::SqlxBackend::<sqlx::MySql>::new(
             pool,
         )))
+    }
+
+    /// Create a MySQL client with an explicit clock.
+    #[cfg(feature = "mysql")]
+    pub fn mysql_with_clock(pool: sqlx::MySqlPool, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            backend: Arc::new(crate::backend::SqlxBackend::<sqlx::MySql>::with_clock(
+                pool,
+                Arc::clone(&clock),
+            )),
+            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            clock,
+        }
     }
 
     /// Connect a Redis client from a Redis URL.
@@ -72,18 +132,39 @@ impl JobClient {
         Self::redis_with_prefix(url, "rustify_jobs").await
     }
 
+    /// Connect a Redis client with an explicit clock.
+    #[cfg(feature = "redis")]
+    pub async fn redis_with_clock(url: &str, clock: Arc<dyn Clock>) -> JobResult<Self> {
+        Self::redis_with_prefix_and_clock(url, "rustify_jobs", clock).await
+    }
+
     /// Connect a Redis client with a custom key prefix.
     #[cfg(feature = "redis")]
     pub async fn redis_with_prefix(url: &str, prefix: impl Into<String>) -> JobResult<Self> {
+        Self::redis_with_prefix_and_clock(url, prefix, Arc::new(SystemClock::new())).await
+    }
+
+    /// Connect a Redis client with a custom prefix and explicit clock.
+    #[cfg(feature = "redis")]
+    pub async fn redis_with_prefix_and_clock(
+        url: &str,
+        prefix: impl Into<String>,
+        clock: Arc<dyn Clock>,
+    ) -> JobResult<Self> {
         let client =
             redis::Client::open(url).map_err(|_| JobError::new("invalid Redis jobs URL"))?;
         let connection = redis::aio::ConnectionManager::new(client)
             .await
             .map_err(|_| JobError::new("could not connect Redis jobs backend"))?;
-        Ok(Self::new(Arc::new(crate::backend::RedisBackend::new(
-            connection,
-            prefix.into(),
-        )?)))
+        Ok(Self {
+            backend: Arc::new(crate::backend::RedisBackend::with_clock(
+                connection,
+                prefix.into(),
+                Arc::clone(&clock),
+            )?),
+            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            clock,
+        })
     }
 
     /// Override the maximum serialized job payload size.
@@ -103,7 +184,8 @@ impl JobClient {
         job: J,
         options: JobOptions,
     ) -> JobResult<JobId> {
-        let job = prepare_new_job(job, options, self.max_payload_bytes)?;
+        let job =
+            prepare_new_job_with_clock(job, options, self.max_payload_bytes, self.clock.as_ref())?;
         self.backend.enqueue(job).await
     }
 
@@ -138,10 +220,23 @@ impl JobClient {
     }
 }
 
+#[cfg_attr(
+    not(any(feature = "sqlite", feature = "postgres", feature = "mysql")),
+    allow(dead_code)
+)]
 pub(crate) fn prepare_new_job<J: Job>(
     job: J,
     options: JobOptions,
     max_payload_bytes: usize,
+) -> JobResult<NewJob> {
+    prepare_new_job_with_clock(job, options, max_payload_bytes, &SystemClock::new())
+}
+
+pub(crate) fn prepare_new_job_with_clock<J: Job>(
+    job: J,
+    options: JobOptions,
+    max_payload_bytes: usize,
+    clock: &dyn Clock,
 ) -> JobResult<NewJob> {
     if J::NAME.trim().is_empty() {
         return Err(JobError::new("job name must not be empty"));
@@ -159,7 +254,7 @@ pub(crate) fn prepare_new_job<J: Job>(
             "job payload exceeds the configured size limit",
         ));
     }
-    let now = crate::util::now_millis();
+    let now = crate::util::now_millis_with(clock);
     let run_at_ms = now.saturating_add(options.delay.map(duration_millis).unwrap_or(0));
     let unique_key = options.unique_key.filter(|key| !key.trim().is_empty());
     let unique_until_ms = unique_key.as_ref().and_then(|_| {
@@ -168,6 +263,19 @@ pub(crate) fn prepare_new_job<J: Job>(
             .map(|duration| now.saturating_add(duration_millis(duration)))
     });
     let retention_ms = options.retention.map(duration_millis);
+    #[cfg(feature = "otel")]
+    let trace = rustify_trace::TraceContext::current();
+    #[cfg(feature = "otel")]
+    let (trace_parent, trace_state) = trace
+        .map(|context| {
+            (
+                Some(context.traceparent().to_owned()),
+                context.tracestate().map(str::to_owned),
+            )
+        })
+        .unwrap_or((None, None));
+    #[cfg(not(feature = "otel"))]
+    let (trace_parent, trace_state) = (None, None);
     Ok(NewJob {
         id: JobId::generate().to_string(),
         name: J::NAME.to_owned(),
@@ -182,5 +290,7 @@ pub(crate) fn prepare_new_job<J: Job>(
         unique_until_ms,
         created_at_ms: now,
         retention_ms,
+        trace_parent,
+        trace_state,
     })
 }

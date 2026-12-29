@@ -1,0 +1,31 @@
+[package]
+name = "rustify-audit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Append-only, safe audit events for Rustify applications"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-audit"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+sqlx = ["dep:sqlx"]
+sqlite = ["sqlx/sqlite"]
+postgres = ["sqlx/postgres"]
+mysql = ["sqlx/mysql", "sqlx/mysql-rsa"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

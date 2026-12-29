@@ -1,0 +1,23 @@
+[package]
+name = "rustify-auth-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Embedded account UI for Rustify's JSON authentication routes"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-auth-ui"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", default-features = false }
+serde_json.workspace = true
+
+[dev-dependencies]
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

@@ -50,8 +50,11 @@ Routes use Rustify's pattern syntax: `{name}` captures one path segment and
 recognized. Register routes before `listen()`; registration after the server
 starts throws because the route table is frozen.
 
-The package is `rustify-node` (version 0.2.0), an ESM package requiring
-Node.js 22 or later. It is pure TypeScript and has no prebuilt native binary.
+The package is `rustify-node` (version `0.3.0-experimental.0`), an ESM package
+requiring Node.js 22 or later. It is pure TypeScript and has no prebuilt native
+binary. This release targets the experimental npm channel: Node-native
+application/contract parity is implemented, while dedicated-host performance
+certification is deferred and no performance claim is made.
 Build and test it with:
 
 ```sh
@@ -1819,7 +1822,7 @@ no HTTPS/HTTP2 parity claim is made.
 
 ## Packaging
 
-`rustify-node` 0.2.0 is an ESM package for Node.js 22 or later. Its npm payload is
+`rustify-node` 0.3.0-experimental.0 is an ESM package for Node.js 22 or later. Its npm payload is
 the compiled `dist` directory. It has no native binary, no N-API dependency, and
 no platform-package matrix to publish; see ADR 0010. The separate optional
 `rustify-node-native` package carries the preview native-engine addon loader
@@ -1829,8 +1832,11 @@ during release; the loader resolves explicit paths,
 
 ## Current limitations
 
-These describe `rustify-node` 0.2.0. The
-[parity roadmap](node-parity-roadmap.md) targets closing them for 1.0.
+These describe `rustify-node` 0.3.0-experimental.0. Node-native
+application/contract parity is implemented; dedicated-host performance
+certification remains deferred for the experimental channel and no performance
+claim is made. The [parity roadmap](node-parity-roadmap.md) tracks the path to
+1.0.
 
 - Request bodies are buffered by default; raw routes and uncompressed multipart
   forms can stream, and encoded raw/multipart streams decode incrementally.

@@ -1,11 +1,18 @@
 [package]
-name = "rustify"
+name = "rustify-framework"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "Rust-first backend HTTP framework"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-framework"
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+name = "rustify"
 
 [lints]
 workspace = true
@@ -14,7 +21,10 @@ workspace = true
 tls = ["rustify-http/tls"]
 http2 = ["rustify-http/http2"]
 http3 = ["tls", "http2", "rustify-http/http3"]
-testing = ["rustify-http/testing"]
+in-process = ["rustify-http/in-process"]
+testing = ["in-process", "rustify-http/testing"]
+uds = ["rustify-http/uds"]
+systemd = ["uds", "rustify-http/systemd"]
 validation = ["dep:garde", "dep:regex"]
 compression-brotli = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/brotli"]
 compression-zstd = ["dep:async-compression", "dep:tokio-util", "tokio/io-util", "async-compression/tokio", "async-compression/zstd"]
@@ -27,6 +37,7 @@ messagepack = ["dep:rmp-serde"]
 negotiation = ["dep:mime", "dep:negotiator"]
 response-cache = ["dep:sha2"]
 idempotency = ["dep:sha2"]
+dev-errors = []
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
 cookies = ["cookie/signed"]
 private-cookies = ["cookies", "cookie/private"]
@@ -36,17 +47,18 @@ flash = ["sessions"]
 auth = ["dep:base64"]
 authorization = []
 security = ["dep:ipnet", "dep:forwarded-header-value"]
-rate-limit = []
+rate-limit = ["dep:rustify-clock"]
 sse = ["dep:bytes"]
 streaming-input = ["dep:bytes"]
 openapi = []
 metrics = []
-otel = ["metrics", "dep:opentelemetry"]
+otel = ["metrics", "dep:opentelemetry", "dep:rustify-trace"]
 health = []
 multipart = ["dep:multer", "dep:bytes", "tokio/fs", "tokio/io-util"]
 websocket = ["dep:tokio-tungstenite", "dep:base64"]
 websocket-deflate = ["websocket", "dep:soketto", "dep:tokio-util", "dep:ws-pmd", "tokio-util/compat"]
 websocket-http2 = ["websocket", "http2"]
+websocket-binary = ["websocket", "messagepack"]
 batteries = [
     "static-files",
     "cookies",
@@ -68,6 +80,7 @@ batteries = [
     "websocket",
     "websocket-deflate",
     "websocket-http2",
+    "websocket-binary",
     "tls",
     "http2",
     "http3",
@@ -80,6 +93,7 @@ batteries = [
     "negotiation",
     "response-cache",
     "idempotency",
+    "dev-errors",
     "testing",
 ]
 
@@ -104,9 +118,11 @@ yaml_serde = { workspace = true, optional = true }
 negotiator = { workspace = true, optional = true }
 multer = { version = "3", optional = true }
 opentelemetry = { version = "0.31", optional = true }
+rustify-trace = { version = "1.0.0", path = "../rustify-trace", optional = true, features = ["otel"] }
 regex = { workspace = true, optional = true }
+rustify-clock = { version = "1.0.0", path = "../rustify-clock", optional = true }
 rustify-core = { version = "1.0.0", path = "../rustify-core" }
-rustify-derive = { version = "1.0.0", path = "../rustify-derive" }
+rustify-derive = { package = "rustify-framework-derive", version = "1.0.0", path = "../rustify-derive" }
 rustify-http = { version = "1.0.0", path = "../rustify-http" }
 schemars.workspace = true
 serde.workspace = true
@@ -134,6 +150,10 @@ rustls.workspace = true
 tokio-rustls.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 zstd = { version = "0.14", default-features = false }
+trybuild = "1"
+# Safe socket construction for socket-activation test fixtures. `all` exposes
+# the non-test fixture operations used to emulate systemd-passed descriptors.
+socket2 = { version = "0.6", features = ["all"] }
 
 [[example]]
 name = "tls_http2"

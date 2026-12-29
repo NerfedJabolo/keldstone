@@ -4,24 +4,33 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "Notification fan-out for email, signed webhooks, and Slack for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-notify"
+keywords.workspace = true
+categories.workspace = true
 
 [features]
 default = []
 email = ["dep:rustify-mail"]
 jobs = ["dep:rustify-jobs"]
 slack = ["webhook"]
-webhook = ["dep:hmac", "dep:reqwest", "dep:sha2"]
+webhook = ["dep:hmac", "dep:http", "dep:sha2", "dep:subtle", "dep:rustify-http-client", "dep:rustify-webhook"]
+otel = ["dep:rustify-trace"]
 
 [dependencies]
 hmac = { version = "0.12", optional = true }
-reqwest = { version = "0.12", optional = true, default-features = false, features = ["json", "rustls-tls"] }
+http = { workspace = true, optional = true }
+rustify-http-client = { version = "1.0.0", path = "../rustify-http-client", optional = true, features = ["ssrf", "resilience"] }
+rustify-webhook = { version = "1.0.0", path = "../rustify-webhook", optional = true }
 rustify-jobs = { version = "1.0.0", path = "../rustify-jobs", optional = true, default-features = false }
 rustify-mail = { version = "1.0.0", path = "../rustify-mail", optional = true, default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
+rustify-trace = { version = "1.0.0", path = "../rustify-trace", optional = true, features = ["otel"] }
 
 [dev-dependencies]
 rustify-jobs = { version = "1.0.0", path = "../rustify-jobs", default-features = false }

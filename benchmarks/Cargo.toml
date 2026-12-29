@@ -57,7 +57,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rustify-http = { path = "../crates/rustify-http" }
-rustify = { path = "../crates/rustify" }
+rustify = { package = "rustify-framework", path = "../crates/rustify" }
 rustls = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
 tokio-rustls = { workspace = true, optional = true }

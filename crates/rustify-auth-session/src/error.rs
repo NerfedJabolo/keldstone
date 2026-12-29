@@ -1,8 +1,9 @@
 //! Authentication errors with safe HTTP mappings.
 
 use std::fmt;
+use std::time::Duration;
 
-use http::StatusCode;
+use http::{HeaderValue, StatusCode, header};
 use rustify::{IntoResponse, ProblemDetails, Response};
 
 /// An authentication operation failure.
@@ -11,6 +12,7 @@ pub struct AuthError {
     status: StatusCode,
     title: &'static str,
     detail: String,
+    retry_after: Option<u64>,
 }
 
 impl AuthError {
@@ -30,6 +32,26 @@ impl AuthError {
             "Unauthorized",
             "authentication required",
         )
+    }
+
+    /// The caller must perform a recent step-up authentication before the
+    /// requested operation is allowed.
+    pub fn step_up_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            "recent step-up authentication is required",
+        )
+    }
+
+    /// Too many failed authentication attempts; retry after the given delay.
+    ///
+    /// The delay is rounded up to whole seconds in the `Retry-After` response
+    /// header. The detail stays generic so locked and unknown accounts cannot
+    /// be distinguished by the response body.
+    pub fn too_many_requests(detail: impl Into<String>, retry_after: Duration) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests", detail)
+            .with_retry_after(retry_after)
     }
 
     /// A conflict such as an existing email address.
@@ -56,6 +78,12 @@ impl AuthError {
         )
     }
 
+    /// Replace the `Retry-After` delay, rounded up to whole seconds.
+    pub fn with_retry_after(mut self, retry_after: Duration) -> Self {
+        self.retry_after = Some(retry_after_seconds(retry_after));
+        self
+    }
+
     fn new(status: StatusCode, title: &'static str, detail: impl Into<String>) -> Self {
         let mut detail = detail.into();
         if detail.len() > 1024 {
@@ -65,6 +93,7 @@ impl AuthError {
             status,
             title,
             detail,
+            retry_after: None,
         }
     }
 
@@ -76,6 +105,20 @@ impl AuthError {
     /// The generic error detail.
     pub fn detail(&self) -> &str {
         &self.detail
+    }
+
+    /// The `Retry-After` delay in whole seconds, when one is set.
+    pub fn retry_after(&self) -> Option<u64> {
+        self.retry_after
+    }
+
+    /// Build the RFC 9457 problem response body for this error.
+    ///
+    /// This is useful for guards that can only return [`ProblemDetails`].
+    /// Header information such as `Retry-After` is applied by
+    /// [`IntoResponse`] when the error is used as a handler error.
+    pub fn problem_details(&self) -> ProblemDetails {
+        ProblemDetails::new(self.status, self.title).with_detail(self.detail.clone())
     }
 }
 
@@ -89,11 +132,53 @@ impl std::error::Error for AuthError {}
 
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
-        ProblemDetails::new(self.status, self.title)
-            .with_detail(self.detail)
-            .into_response()
+        let retry_after = self.retry_after;
+        let mut response = self.problem_details().into_response();
+        if let Some(seconds) = retry_after
+            && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
+        {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        response
     }
+}
+
+fn retry_after_seconds(duration: Duration) -> u64 {
+    let mut seconds = duration.as_secs();
+    if duration.subsec_nanos() > 0 {
+        seconds = seconds.saturating_add(1);
+    }
+    seconds.max(1)
 }
 
 /// Authentication result alias.
 pub type AuthResult<T> = Result<T, AuthError>;
+
+#[cfg(test)]
+mod tests {
+    use rustify::IntoResponse;
+
+    use super::*;
+
+    #[test]
+    fn too_many_requests_rounds_up_and_sets_retry_after_header() {
+        let error = AuthError::too_many_requests("slow down", Duration::from_millis(1_500));
+        assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(error.retry_after(), Some(2));
+        let response = error.into_response();
+        assert_eq!(
+            response
+                .headers()
+                .get(&http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("2")
+        );
+    }
+
+    #[test]
+    fn step_up_required_is_forbidden() {
+        let error = AuthError::step_up_required();
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+        assert_eq!(error.problem_details().status(), StatusCode::FORBIDDEN);
+    }
+}

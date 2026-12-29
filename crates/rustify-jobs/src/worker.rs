@@ -4,10 +4,13 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, spawn};
+use tracing::Instrument;
 
 use crate::backend::{ClaimRequest, ClaimedJob, FailRequest, JobBackend};
 use crate::cancellation::JobCancellationToken;
@@ -49,6 +52,32 @@ pub struct Worker<S> {
     poll_interval: Duration,
     lease_duration: Duration,
     worker_id: String,
+    wakeups: bool,
+}
+
+/// Handle to a spawned worker task. Dropping the handle does not stop the
+/// worker; call [`WorkerHandle::shutdown`] during application shutdown.
+pub struct WorkerHandle {
+    shutdown: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    task: Mutex<Option<JoinHandle<JobResult<()>>>>,
+}
+
+impl WorkerHandle {
+    /// Signal the worker to drain in-flight jobs and await its task.
+    pub async fn shutdown(&self) -> JobResult<()> {
+        if let Ok(mut sender) = self.shutdown.lock()
+            && let Some(sender) = sender.take()
+        {
+            let _ = sender.send(());
+        }
+        let task = self.task.lock().ok().and_then(|mut task| task.take());
+        match task {
+            Some(task) => task
+                .await
+                .map_err(|_| crate::JobError::new("job worker task failed"))?,
+            None => Ok(()),
+        }
+    }
 }
 
 impl<S> Worker<S> {
@@ -63,6 +92,7 @@ impl<S> Worker<S> {
             poll_interval: Duration::from_millis(100),
             lease_duration: Duration::from_secs(30),
             worker_id: format!("worker-{}", uuid::Uuid::new_v4()),
+            wakeups: false,
         }
     }
 
@@ -111,8 +141,29 @@ impl<S> Worker<S> {
     }
 
     /// Set the idle polling interval.
+    ///
+    /// This remains the correctness fallback for every backend, including
+    /// when [`Worker::wakeups`] is enabled.
     pub fn poll_interval(mut self, interval: Duration) -> Self {
         self.poll_interval = interval.max(Duration::from_millis(1));
+        self
+    }
+
+    /// Enable best-effort backend wakeups for an idle worker.
+    ///
+    /// Disabled by default. When enabled, the in-memory backend wakes a
+    /// waiting worker in-process after a new enqueue, and the PostgreSQL
+    /// backend (with the `postgres` feature) listens for payload-free
+    /// `NOTIFY` hints on a client-shared listener that reconnects with bounded
+    /// backoff. Wakeups only trigger an extra claim attempt: the worker still
+    /// claims from the backend and still polls every `poll_interval`, so
+    /// unsupported backends, missed notifications, delayed jobs, retries, and
+    /// lease recovery remain correct.
+    ///
+    /// Enabling wakeups on a backend without wakeup support is harmless; the
+    /// worker simply continues polling.
+    pub fn wakeups(mut self, enabled: bool) -> Self {
+        self.wakeups = enabled;
         self
     }
 
@@ -181,6 +232,7 @@ impl<S> Worker<S> {
         let lease_duration = self.lease_duration;
         let worker_id = self.worker_id;
         let lease_ms = duration_millis(lease_duration);
+        let mut wakeup = if self.wakeups { backend.wakeup() } else { None };
 
         let mut in_flight = JoinSet::new();
         tokio::pin!(shutdown);
@@ -227,9 +279,21 @@ impl<S> Worker<S> {
                     });
                 }
                 None => {
-                    tokio::select! {
-                        _ = &mut shutdown => break,
-                        _ = tokio::time::sleep(poll_interval) => {}
+                    let poll = tokio::time::sleep(poll_interval);
+                    match wakeup.as_mut() {
+                        Some(wakeup) => {
+                            tokio::select! {
+                                _ = &mut shutdown => break,
+                                _ = wakeup.wait() => {}
+                                _ = poll => {}
+                            }
+                        }
+                        None => {
+                            tokio::select! {
+                                _ = &mut shutdown => break,
+                                _ = poll => {}
+                            }
+                        }
                     }
                 }
             }
@@ -240,6 +304,28 @@ impl<S> Worker<S> {
             }
         }
         Ok(())
+    }
+
+    /// Spawn the worker onto the current Tokio runtime.
+    pub fn spawn_until<F>(self, shutdown: F) -> WorkerHandle
+    where
+        F: Future<Output = ()> + Send + 'static,
+        S: Send + Sync + 'static,
+    {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+        let task = spawn(async move {
+            self.run_until(async move {
+                tokio::select! {
+                    _ = receiver => {}
+                    _ = shutdown => {}
+                }
+            })
+            .await
+        });
+        WorkerHandle {
+            shutdown: Mutex::new(Some(sender)),
+            task: Mutex::new(Some(task)),
+        }
     }
 }
 
@@ -317,7 +403,23 @@ async fn process_job<S: Send + Sync + 'static>(
         }
     });
 
-    let future = handler(context, payload);
+    let span = tracing::info_span!(
+        "job.run",
+        job.id = %claimed.id,
+        job.name = %claimed.name,
+        job.queue = %claimed.queue,
+        job.attempt = claimed.attempts
+    );
+    #[cfg(feature = "otel")]
+    if let Some(trace_parent) = claimed.trace_parent.as_deref()
+        && let Some(context) = rustify_trace::TraceContext::from_header_values(
+            Some(trace_parent),
+            claimed.trace_state.as_deref(),
+        )
+    {
+        let _ = context.set_parent(&span);
+    }
+    let future = handler(context, payload).instrument(span);
     let result = match claimed.timeout_ms {
         Some(timeout_ms) => match tokio::time::timeout(
             Duration::from_millis(u64::try_from(timeout_ms.max(1)).unwrap_or(u64::MAX)),

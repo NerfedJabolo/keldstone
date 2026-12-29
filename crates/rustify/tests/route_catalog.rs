@@ -36,6 +36,8 @@ fn catalog_lists_typed_and_raw_routes_without_failing_on_schema_errors() {
         .name("thing")
         .summary("Get a thing")
         .tag("things")
+        .deprecated()
+        .sunset("Wed, 31 Dec 2026 23:59:59 GMT")
         .input::<ThingInput>()
         .handle(get_thing)
         .unwrap();
@@ -65,6 +67,9 @@ fn catalog_lists_typed_and_raw_routes_without_failing_on_schema_errors() {
     assert_eq!(typed.kind(), RouteKind::Typed);
     assert!(typed.operation_id().is_some());
     assert!(!typed.request_streaming());
+    assert!(typed.deprecated());
+    assert_eq!(typed.sunset(), Some("Wed, 31 Dec 2026 23:59:59 GMT"));
+    assert!(typed.source().is_some());
 
     let catalog = app.route_catalog();
     assert_eq!(catalog.routes().len(), 3);
@@ -99,6 +104,12 @@ fn catalog_lists_typed_and_raw_routes_without_failing_on_schema_errors() {
         .find(|route| route.path == "/things/{id}")
         .expect("typed route");
     assert_eq!(typed.kind, RouteKind::Typed);
+    assert!(typed.deprecated);
+    assert_eq!(
+        typed.sunset.as_deref(),
+        Some("Wed, 31 Dec 2026 23:59:59 GMT")
+    );
+    assert!(typed.source.is_some());
     let contract = typed.contract.as_ref().expect("typed contract");
     assert_eq!(contract.response_kind, Some(rustify::ResponseKind::Json));
     assert_eq!(contract.input.path.len(), 1);

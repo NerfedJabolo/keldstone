@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use rustify_jobs::{Job, JobClient, JobFilter, JobOptions, JobStatus, Worker};
 
+#[cfg(feature = "postgres")]
+static POSTGRES_JOBS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Debug, Serialize, Deserialize)]
 struct DriverJob {
     value: u32,
@@ -159,6 +162,7 @@ async fn postgres_backend_round_trips_when_url_is_available() {
     let Ok(url) = std::env::var("RUSTIFY_TEST_POSTGRES_URL") else {
         return;
     };
+    let _guard = POSTGRES_JOBS_TEST_LOCK.lock().await;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .connect(&url)
@@ -185,6 +189,119 @@ async fn postgres_backend_round_trips_when_url_is_available() {
     transaction.commit().await.expect("commit");
     assert!(client.get(&id).await.expect("get").is_some());
     client.purge(None).await.expect("purge transaction job");
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_wakeup_dispatches_without_polling_when_url_is_available() {
+    let Ok(url) = std::env::var("RUSTIFY_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let _guard = POSTGRES_JOBS_TEST_LOCK.lock().await;
+    let application_name = format!("rustify_jobs_wakeup_test_{}", std::process::id());
+    let options: sqlx::postgres::PgConnectOptions = url.parse().expect("postgres url");
+    let options = options.application_name(&application_name);
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .expect("postgres pool");
+    sqlx::query("DROP TABLE IF EXISTS rustify_jobs")
+        .execute(&pool)
+        .await
+        .expect("drop table");
+    rustify_jobs::setup_postgres(&pool).await.expect("setup");
+    let client = JobClient::postgres(pool.clone());
+    let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let worker = Worker::new(client.clone(), completed_tx)
+        .register::<DriverJob, _, _>(|context, _job| async move {
+            let _ = context.state().send(context.job_id().to_owned());
+            Ok(())
+        })
+        .poll_interval(Duration::from_secs(3600))
+        .wakeups(true);
+    let handle = worker.spawn_until(std::future::pending());
+
+    // Wait until the worker's dedicated LISTEN connection subscribes so this
+    // test cannot pass merely because the enqueue raced listener startup.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let listener_pid = loop {
+        let pid: Option<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE application_name = $1 AND query LIKE 'LISTEN%' \
+             ORDER BY backend_start DESC LIMIT 1",
+        )
+        .bind(&application_name)
+        .fetch_optional(&pool)
+        .await
+        .expect("listener query");
+        if let Some(pid) = pid {
+            break pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "PostgreSQL jobs wakeup listener did not subscribe"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    let id = client
+        .enqueue(DriverJob { value: 1 })
+        .await
+        .expect("enqueue");
+    let completed = tokio::time::timeout(Duration::from_secs(5), completed_rx.recv())
+        .await
+        .expect("wakeup should dispatch without waiting for the poll interval")
+        .expect("completion signal");
+    assert_eq!(completed, id.as_str());
+
+    let mut transaction = pool.begin().await.expect("postgres transaction");
+    let transaction_id = rustify_jobs::enqueue_in_postgres_transaction(
+        &mut transaction,
+        DriverJob { value: 2 },
+        JobOptions::default(),
+    )
+    .await
+    .expect("transactional enqueue");
+    transaction.commit().await.expect("commit");
+    let completed = tokio::time::timeout(Duration::from_secs(5), completed_rx.recv())
+        .await
+        .expect("transactional enqueue should also wake the worker")
+        .expect("completion signal");
+    assert_eq!(completed, transaction_id.as_str());
+
+    // Kill the dedicated LISTEN connection and enqueue while it is down. The
+    // listener must reconnect with backoff and publish a catch-up hint; the
+    // one-hour poll interval means polling cannot satisfy this assertion.
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(listener_pid)
+        .fetch_one(&pool)
+        .await
+        .expect("terminate wakeup listener");
+    assert!(terminated, "wakeup listener should have been terminated");
+    let reconnect_id = client
+        .enqueue(DriverJob { value: 3 })
+        .await
+        .expect("enqueue while listener reconnects");
+    let completed = tokio::time::timeout(Duration::from_secs(5), completed_rx.recv())
+        .await
+        .expect("reconnected listener should publish a catch-up hint")
+        .expect("completion signal");
+    assert_eq!(completed, reconnect_id.as_str());
+
+    handle.shutdown().await.expect("shutdown");
+    for id in [&id, &transaction_id, &reconnect_id] {
+        assert_eq!(
+            client
+                .get(id)
+                .await
+                .expect("get")
+                .expect("job should exist")
+                .status,
+            JobStatus::Completed
+        );
+    }
+    client.purge(None).await.expect("purge");
 }
 
 #[cfg(feature = "mysql")]

@@ -2,8 +2,19 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rustify_clock::Clock;
+
+#[cfg_attr(
+    not(any(feature = "sqlite", feature = "postgres", feature = "mysql")),
+    allow(dead_code)
+)]
 pub(crate) fn now_millis() -> i64 {
-    SystemTime::now()
+    now_millis_with(&rustify_clock::SystemClock::new())
+}
+
+pub(crate) fn now_millis_with(clock: &dyn Clock) -> i64 {
+    clock
+        .now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)

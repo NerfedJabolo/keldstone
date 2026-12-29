@@ -2,3 +2,5 @@
 /openapi.json
 /contract-manifest.json
 /client.ts
+.env
+.env.*

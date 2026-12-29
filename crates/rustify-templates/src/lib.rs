@@ -4,11 +4,19 @@
 //!   `IntoResponse` value.
 //! - `minijinja`: `Templates` wraps a MiniJinja environment and renders typed
 //!   contexts into HTML responses.
+//! - `i18n` (feature): `i18n` exposes catalog lookup and `{name}`
+//!   interpolation helpers for template handlers without coupling them to an
+//!   engine.
 
 use std::fmt;
 
 use http::StatusCode;
 use rustify::{IntoResponse, ProblemDetails, Response};
+
+#[cfg(feature = "assets")]
+pub mod assets;
+#[cfg(feature = "i18n")]
+pub mod i18n;
 
 /// A template rendering failure.
 #[derive(Debug, Clone, PartialEq, Eq)]

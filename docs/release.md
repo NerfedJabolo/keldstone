@@ -1,65 +1,363 @@
 # Release checklist
 
-This document tracks the packaging and publishing checks for the Rust crates.
-The workspace currently has no public repository or homepage URL, so those
-Cargo fields are intentionally left unset until one is chosen.
+This document tracks packaging, publishing, and release automation for the
+Rust crates and the experimental Node adapter. The public project home is
+<https://github.com/NerfedJabolo/rustify>. The current release target is
+Rustify 1.0.0. This is the first public crate set, so no published SemVer
+baseline exists before publication; once 1.0.0 is published it becomes the
+baseline for later releases.
 
 ## Metadata
 
+- Crate naming: core package `rustify-framework` (library target `rustify`),
+  derive package `rustify-framework-derive`, CLI package
+  `rustify-framework-cli` (binary `rustify`); companion packages keep their
+  `rustify-*` names. This avoids the existing crates.io `rustify`,
+  `rustify-derive`, and `rustify-cli` packages.
+
 - Workspace license: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`).
-- MSRV: Rust 1.89 (edition 2024 plus the strongest direct dependency MSRV).
-- Internal path dependencies carry the version `1.0.0` so Cargo can package
-  workspace crates in dependency order.
-- The root MIT/Apache license texts are copied into each crate directory and
-  the root README is inherited through `readme.workspace = true`, so published
-  packages include both.
+- MSRV: Rust 1.95 (edition 2024 plus the strongest direct dependency MSRV;
+  OpenDAL 0.60 requires 1.95).
+- Database stack: SQLx 0.9.1 and SeaORM 2.0.4 (both require Rust 1.94, below
+  the workspace MSRV). Bundled SQLite resolves through `libsqlite3-sys` 0.40.0
+  (SQLite 3.54.1), which clears RUSTSEC-2026-0459; remaining accepted
+  advisories are listed in the
+  [security guide](security.md#known-advisory-exceptions). `rustify-seaorm`
+  now requires SeaORM 2.0; downstream SeaORM 1.x users must upgrade when
+  adopting 1.0.0.
+- Internal path dependencies carry the shared workspace version so Cargo can
+  package workspace crates in dependency order.
+- Publishable crates set `repository`, per-crate `documentation`
+  (`docs.rs/<crate>`), shared keywords/categories, and crate-local READMEs.
+- The root MIT/Apache license texts are copied into each crate directory, so
+  published packages include both.
 
-## Checks
+### Lockfile refresh for the release
 
-Run these from the repository root:
+Rustify 1.0.0 upgrades SQLx to 0.9.1 and `rustify-seaorm` to SeaORM 2.0.4. The
+refreshed dependency resolution must be committed in `Cargo.lock` before
+cutting the release; the SQLx work owns that lockfile update. Release checks
+and publishing use `--locked`, so a stale lockfile fails before anything is
+published. Downstream applications upgrading from SQLx 0.8 should refresh an
+existing lockfile for SQLx 0.9 as described in the
+[security guide](security.md#known-advisory-exceptions) (`cargo update -p
+libsqlite3-sys`, keeping 0.39.0 or newer). Do not publish from a stale
+lockfile.
+
+## Release automation
+
+The release workflow is intentionally split between checks and publication:
+
+- `scripts/release_order.py` derives the Rust publish order from Cargo
+  metadata.
+- `scripts/release-check.sh` runs every pre-release gate. It never publishes.
+- `scripts/semver_baseline.py` guards the SemVer job before a crates.io
+  baseline exists.
+- `scripts/release_artifacts.py` builds package tarballs, the SBOM, and
+  checksums without publishing.
+- `scripts/publish_crates.py` plans (default) or publishes (`--execute`) Rust
+  crates in order.
+- `.github/workflows/semver.yml` is the PR SemVer gate.
+- `.github/workflows/release.yml` is the opt-in tag/manual release workflow.
+
+### Release order
+
+Run the generator from the repository root:
 
 ```sh
-cargo fmt --all --check
-cargo test --workspace --all-features
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo package --list --allow-dirty -p rustify-core
-cargo package --list --allow-dirty -p rustify-http
-cargo package --list --allow-dirty -p rustify-derive
-cargo package --list --allow-dirty -p rustify
-cargo package --list --allow-dirty -p rustify-cli
+python3 scripts/release_order.py
 ```
 
-For the companion crates, package and publish in dependency order:
+It uses `cargo metadata --no-deps --locked` and prints publishable workspace
+crates in topological dependency order, one package name per line. Dependencies
+include normal, build, optional, and versioned dev dependencies (Cargo resolves
+versioned workspace dev dependencies at publish time; path-only dev
+dependencies are stripped from packaged manifests). Crates marked
+`publish = false` are excluded, including `rustify-node`,
+`rustify-node-native`, `rustify-benchmarks`, and `rustify-docs-examples`.
+Ties are broken alphabetically so the output is deterministic. The generator
+fails clearly on a dependency cycle or when a publishable crate depends on a
+non-publishable workspace crate.
+
+The current generated order is:
+
+<!-- release-order:start -->
+```text
+rustify-audit
+rustify-auth-password
+rustify-client-gen
+rustify-clock
+rustify-auth-totp
+rustify-cache
+rustify-config
+rustify-core
+rustify-flags
+rustify-framework-cli
+rustify-framework-derive
+rustify-http
+rustify-lease
+rustify-telemetry
+rustify-trace
+rustify-framework
+rustify-acme
+rustify-auth-jwt
+rustify-auth-ui
+rustify-authz-casbin
+rustify-http-client
+rustify-i18n
+rustify-jobs
+rustify-lambda
+rustify-pubsub
+rustify-redis
+rustify-seaorm
+rustify-storage
+rustify-templates
+rustify-mail
+rustify-auth-session
+rustify-auth-api-key
+rustify-auth-oauth
+rustify-auth-passkey
+rustify-auth-sqlx
+rustify-panel
+rustify-tenancy
+rustify-orgs
+rustify-auth-sso
+rustify-scim
+rustify-sqlx
+rustify-stack
+rustify-testkit
+rustify-tower
+rustify-webhook
+rustify-notify
+rustify-webhooks
+```
+<!-- release-order:end -->
+
+`scripts/release-check.sh` and the release workflow verify this snapshot with
+`python3 scripts/release_order.py --check-doc docs/release.md`. Regenerate the
+block after adding, removing, or renaming a crate.
+
+### Pre-release checks
+
+Run all required checks with:
 
 ```sh
-cargo package --list --allow-dirty -p rustify-auth-password
-cargo package --list --allow-dirty -p rustify-authz-casbin
-cargo package --list --allow-dirty -p rustify-auth-jwt
-cargo package --list --allow-dirty -p rustify-redis
-cargo package --list --allow-dirty -p rustify-sqlx
-cargo package --list --allow-dirty -p rustify-templates
-cargo package --list --allow-dirty -p rustify-acme
-cargo package --list --allow-dirty -p rustify-jobs
-cargo package --list --allow-dirty -p rustify-mail
-cargo package --list --allow-dirty -p rustify-notify
-cargo package --list --allow-dirty -p rustify-auth-session
-cargo package --list --allow-dirty -p rustify-auth-sqlx
-cargo package --list --allow-dirty -p rustify-auth-oauth
-cargo package --list --allow-dirty -p rustify-auth-passkey
-cargo package --list --allow-dirty -p rustify-pubsub
-cargo package --list --allow-dirty -p rustify-storage
-cargo package --list --allow-dirty -p rustify-config
+bash scripts/release-check.sh
 ```
 
-`rustify-node` and `rustify-benchmarks` are marked `publish = false`. The
-TypeScript packages under `packages/` are published separately through npm and
-are outside the Rust release command.
+The script runs these gates in order and stops at the first failure:
 
-## Before publishing
+1. `cargo fmt --all --check`
+2. `cargo test --workspace --all-features --locked`
+3. `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+4. `cargo +1.95.0 check --workspace --all-features --locked`
+5. `cargo deny check`
+6. `cargo package --list --locked --allow-dirty -p <crate>` for every crate in
+   the generated order, plus the docs-order check
+7. `cargo semver-checks check-release --package <crate>` for every crate that
+   has a published stable crates.io baseline (skipped with a notice when none
+   exists yet)
 
-1. Choose the public repository URL and add `repository`/`homepage` metadata to
-   `Cargo.toml` and the showcase/docs links.
-2. Run `cargo publish --dry-run -p rustify-core` and then the dependent crates
-   in dependency order on a clean working tree.
-3. Tag the release and publish the npm packages after the Rust crates.
-4. Verify `cargo doc --workspace --all-features --no-deps` and the showcase site.
+The script never publishes. `--skip-deny` and `--skip-semver` exist for
+explicit local shortcuts; the release workflow does not use them. The
+`--allow-dirty` flag on package listing allows local inspection; it is not
+used by the release workflow.
+
+Install the local prerequisites once:
+
+```sh
+rustup toolchain install 1.95.0 --profile minimal
+cargo install cargo-deny --locked
+cargo install cargo-semver-checks --locked
+```
+
+`cargo-semver-checks` is only required once at least one crate has a published
+baseline. The release workflow installs `cargo-deny` and
+`cargo-semver-checks` from source before running the checks. The release
+scripts use Python 3.11 or newer (the SBOM reader uses `tomllib`).
+
+### SemVer gate
+
+`.github/workflows/semver.yml` runs on pull requests and on pushes to `main`
+and `master`. It first runs `python3 scripts/semver_baseline.py
+--github-output` to determine which publishable crates have a stable,
+non-yanked crates.io release. It passes that list to the current documented
+usage of:
+
+```yaml
+- uses: obi1kenobi/cargo-semver-checks-action@v2
+```
+
+The action compares each selected crate with its latest published crates.io
+baseline. Before 1.0.0 exists, the baseline list is empty and the job logs a
+pre-publication notice and succeeds without failing. New companion crates
+without a baseline are skipped individually. After crates are published, a
+SemVer failure fails the job; make this check a required PR status once the
+baseline is live.
+
+The action installs the latest `cargo-semver-checks` and stable Rust by
+default. Pin the tool with the action's `version` input and the toolchain with
+`rust-toolchain` if a release needs reproducibility beyond the action's
+documented defaults. For local checks use `cargo semver-checks check-release
+--package <crate>` after the `cargo install cargo-semver-checks --locked`
+setup above; the workflow intentionally passes only crates that have a
+baseline so the pre-publication state is handled explicitly rather than by the
+action's error path.
+
+### SBOM, package artifacts, and checksums
+
+Build the release bundle from a clean tag checkout:
+
+```sh
+pnpm install --frozen-lockfile
+python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.0.0
+pnpm --filter rustify-client pack --dry-run
+```
+
+The optional final command is a quick npm manifest check. The artifact script:
+
+- writes `release-order.txt` with the generated Rust publish order;
+- builds one `.crate` per publishable crate with `cargo package --locked
+  --no-verify` (the actual `cargo publish` still performs Cargo's normal
+  verification);
+- builds the `rustify-client` and `rustify-node` npm tarballs with
+  `pnpm pack`; `rustify-node-native` is included only when
+  `--include-native` is passed, and it is never published by default;
+- writes `rustify-sbom.json`, a CycloneDX 1.5 document assembled from
+  `cargo metadata` and `Cargo.lock`: every resolved package's name, version,
+  license expression, crates.io/local source, SHA-256 lockfile checksum, and
+  the dependency graph, with release tag/commit and GitHub run metadata as
+  properties. No extra SBOM tool install is required (avoiding a
+  `cargo-cyclonedx` installation for this simple inventory);
+- writes `SHA256SUMS` covering every other file in the bundle.
+
+It refuses to write into a non-empty output directory so stale files cannot
+be hashed accidentally. Verify the checksums with:
+
+```sh
+(cd target/release-artifacts && sha256sum -c SHA256SUMS)
+```
+
+The release workflow uploads the whole `target/release-artifacts` directory as
+the `release-artifacts` workflow artifact. It is produced by the verification
+job and is not a publication step.
+
+## Release workflow and required setup
+
+`.github/workflows/release.yml` is deliberately opt-in:
+
+- a push of a tag matching `v*` runs verification and, after the protected
+  environment is approved, publishes the Rust crates;
+- `workflow_dispatch` requires an explicit `tag` input and an explicit
+  `confirm_publish` input (default `false`) before the publish job can run. A
+  dispatch with confirmation false verifies and builds artifacts only;
+- npm publication is never automatic on a tag push. It requires a manual
+  dispatch with `publish_npm` set to true, and `rustify-node-native` requires
+  the additional `publish_node_native` opt-in.
+
+The verification job checks out the tag, validates it and all publishable
+crate versions with `scripts/verify_release_tag.py`, runs
+`scripts/release-check.sh`, sets up Node/pnpm, packs the npm tarballs, builds
+the SBOM and checksums, and uploads `release-artifacts`. The publish job checks
+out the exact verified commit, verifies the artifact checksums, requires the
+registry token, publishes Rust crates in generated dependency order with
+`scripts/publish_crates.py --execute`, and then publishes npm tarballs only
+when explicitly requested. The Rust publisher:
+
+- skips a crate version that is already in the crates.io index, making reruns
+  resumable;
+- waits for each uploaded version to appear in the sparse index before
+  publishing its dependants;
+- retries a failed upload up to three times (with a delay) in case the failure
+  was index propagation, but never retries a version already visible;
+- refuses to run without the explicit `--execute` flag (the default is a
+  read-only plan).
+
+A workspace-wide `cargo publish --dry-run` is not a useful preflight for an
+initial release: Cargo resolves versioned workspace dependencies against
+crates.io, so a dependant cannot be verified until its dependencies are
+already published. After a dependency is live, use
+`cargo publish --dry-run --locked -p <crate>` for an individual preflight.
+The ordered publisher above handles that sequencing by publishing and waiting
+for each crate before moving to its dependants.
+
+### Required GitHub configuration
+
+Create a protected GitHub environment named `release` (Settings →
+Environments) and configure:
+
+- required reviewers (and, ideally, prevent self-review) so a publish job
+  cannot run without approval;
+- deployment branch/tag rules as appropriate. To support both tag pushes and
+  manual dispatch from the default branch, allow the default branch and `v*`
+  tags; if you restrict to tags only, dispatch from the tag itself. The
+  workflow still requires the dispatch tag to be an actual git tag and match
+  every publishable crate version;
+- secrets scoped to the `release` environment:
+
+| Secret | Used for |
+| --- | --- |
+| `CARGO_REGISTRY_TOKEN` | `cargo publish` for the Rust crates; a crates.io API token with publish permission (including `publish-new` for first-time crates) for the `rustify-*` packages |
+| `NPM_TOKEN` | npm publication of `rustify-client`, `rustify-node`, and optionally `rustify-node-native`; use an automation or granular token allowed to publish those packages without interactive 2FA |
+| `GITHUB_TOKEN` | automatic; checkout and the SemVer action's precompiled-binary download. The workflow only grants `contents: read`. |
+
+The workflow can also use repository secrets for the same names, but environment
+secrets are preferred so approval and secret access are coupled. It fails with
+an explicit message if `CARGO_REGISTRY_TOKEN` (or `NPM_TOKEN` when npm
+publication is requested) is missing. Protect `v*` tags with a repository
+ruleset so only authorized releases can create the tag that triggers a tag
+publish.
+
+### Release procedure for 1.0.0
+
+1. Refresh `Cargo.lock` for the SQLx/SeaORM upgrade on a branch and commit it,
+   as described above.
+2. Set the shared workspace and publishable crate versions to the release
+   version, keeping the Node packages on their own versioning rules below.
+3. Run `bash scripts/release-check.sh` on the final tree.
+4. Tag the release (for this cycle, `v1.0.0`) and push the tag. Approve the
+   `release` environment when the publish job requests it.
+5. Inspect the `release-artifacts` workflow artifact: `SHA256SUMS`,
+   `rustify-sbom.json`, `release-order.txt`, the `.crate` snapshots, and the
+   npm tarballs. The checksums must validate before treating the release as
+   complete.
+6. For npm, dispatch the Release workflow on the tag with `confirm_publish` and
+   `publish_npm` enabled; enable `publish_node_native` only when the preview
+   package is intentionally being published. The client is published first,
+   then `rustify-node` with dist-tag `experimental`.
+7. Verify `cargo doc --workspace --all-features --no-deps` and the published
+   API reference, then create/update the GitHub release notes from the tag and
+   artifact evidence as needed.
+
+Dedicated-host performance certification is intentionally not part of this
+release. No throughput/p99 parity claim is published; the benchmarks retain
+the pre-registered protocol for a later certification pass.
+
+## Node adapter experimental release
+
+The Node adapter is versioned for an explicit experimental channel, not as 1.0:
+
+- package: `rustify-node` `0.3.0-experimental.0` (npm dist-tag `experimental`);
+- client package: `rustify-client` `1.0.0` (published separately, then
+  `rustify-node` with `npm publish --tag experimental`);
+- optional native transport: `rustify-node-native` remains `0.5.0-preview.0`
+  and is opt-in; publish it only through the workflow's explicit
+  `publish_node_native` input (or manually) and never as part of a normal tag
+  push;
+- certification status: Node-native application/contract parity is
+  implemented, while dedicated-host performance certification is intentionally
+  deferred and no performance claim is made;
+- verify before packing:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter rustify-node test
+pnpm --filter rustify-node-native test
+node scripts/check-node-parity.mjs
+pnpm --filter rustify-node pack --dry-run
+```
+
+The release workflow's npm path runs the client and node tests and the Node
+parity audit before publication; the native test runs only when the native
+preview is explicitly selected. Both npm packages carry the MIT/Apache license
+texts and repository metadata.

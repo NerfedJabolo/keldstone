@@ -34,10 +34,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     let db = Database::new(pool);
 
-    let (server, handle) = __CRATE__::app(db)
+    __APP_SETUP__
+    __AUTH_UI__
+    let (server, handle) = app
         .bind(addr, ServerConfig::default())
         .await?;
     println!("listening on http://{}", handle.local_addr());
+    __PANEL_URL__
     tokio::spawn(async move {
         shutdown_signal().await;
         handle.shutdown();

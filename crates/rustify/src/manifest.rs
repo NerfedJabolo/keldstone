@@ -16,9 +16,11 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::catalog::{
-    RequestStreamContractInfo, RouteContractInfo, StreamingFormat, WebSocketContractInfo,
+    RequestStreamContractInfo, RouteContractInfo, StreamingFormat, WebSocketCodecInfo,
+    WebSocketContractInfo,
 };
 use crate::contract::{InputContractV2, InputFieldV2};
+use crate::error_contract::ErrorResponse;
 
 /// Current manifest format version.
 pub const MANIFEST_VERSION: u32 = 1;
@@ -30,6 +32,8 @@ pub const MANIFEST_VERSION_V3: u32 = 3;
 pub const MANIFEST_VERSION_V4: u32 = 4;
 /// Manifest format version with WebSocket and streaming-request metadata.
 pub const MANIFEST_VERSION_V5: u32 = 5;
+/// Manifest format version with declared error responses.
+pub const MANIFEST_VERSION_V6: u32 = 6;
 
 /// Explicit success-response kind for manifest v4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
@@ -172,6 +176,41 @@ pub struct ManifestRouteV5 {
     /// Input/response/message metadata.
     #[serde(flatten)]
     pub contract: RouteContractInfo,
+}
+
+/// Manifest v6, adding typed error-response metadata.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContractManifestV6 {
+    /// Manifest format version.
+    pub version: u32,
+    /// Contract routes sorted by path and method.
+    pub routes: Vec<ManifestRouteV6>,
+}
+
+impl ContractManifestV6 {
+    /// Serialize the manifest as deterministic, pretty-printed JSON.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        let mut json = serde_json::to_string_pretty(self)?;
+        json.push('\n');
+        Ok(json)
+    }
+}
+
+/// One contract route in manifest v6.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ManifestRouteV6 {
+    /// Route fields from manifest v5.
+    #[serde(flatten)]
+    pub route: ManifestRouteV5,
+    /// Declared error responses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ErrorResponse>,
+    /// Whether the operation is deprecated.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deprecated: bool,
+    /// Optional Sunset metadata for the operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sunset: Option<String>,
 }
 
 /// One schema-bearing contract route in manifest v4.
@@ -508,6 +547,13 @@ pub(crate) struct RouteContract {
     pub security: Vec<rustify_core::InputSecurity>,
     #[cfg(feature = "openapi")]
     pub explicit_security: Vec<crate::openapi::OpenApiSecurityRequirement>,
+    pub errors: Vec<ErrorResponse>,
+    pub deprecated: bool,
+    pub sunset: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone)]
@@ -526,6 +572,7 @@ pub(crate) struct WebSocketContract {
     pub client_message: JsonSchemaDocument,
     pub server_message: JsonSchemaDocument,
     pub subprotocols: Vec<String>,
+    pub codec: Option<WebSocketCodecInfo>,
     pub summary: Option<String>,
     pub description: Option<String>,
     pub tags: Vec<String>,
@@ -965,6 +1012,9 @@ pub(crate) fn build_websocket_route_info(
         security: contract.security.clone(),
         #[cfg(feature = "openapi")]
         explicit_security: contract.explicit_security.clone(),
+        errors: Vec::new(),
+        deprecated: false,
+        sunset: None,
     };
     validate_route_shape(&synthetic)?;
     let input = build_input_v3(&synthetic)?;
@@ -982,6 +1032,7 @@ pub(crate) fn build_websocket_route_info(
             client_message,
             server_message,
             subprotocols: contract.subprotocols.clone(),
+            codec: contract.codec.clone(),
         }),
     })
 }
@@ -1039,6 +1090,74 @@ pub(crate) fn build_manifest_v5(
     });
     Ok(ContractManifestV5 {
         version: MANIFEST_VERSION_V5,
+        routes,
+    })
+}
+
+pub(crate) fn build_manifest_v6(
+    http_contracts: &[RouteContract],
+    websocket_contracts: &[WebSocketContract],
+) -> Result<ContractManifestV6, ManifestError> {
+    let mut operation_ids = BTreeSet::new();
+    let mut routes = Vec::new();
+    for route in http_contracts
+        .iter()
+        .filter(|route| route.method != Method::HEAD && route.method != Method::OPTIONS)
+    {
+        validate_manifest_route(route, &mut operation_ids)?;
+        routes.push(ManifestRouteV6 {
+            route: ManifestRouteV5 {
+                kind: RouteTransport::Http,
+                method: route.method.as_str().to_owned(),
+                path: route.path.clone(),
+                operation_id: route.operation_id.clone(),
+                summary: route.summary.clone(),
+                description: route.description.clone(),
+                tags: route.tags.clone(),
+                contract: build_http_route_info(route)?,
+            },
+            errors: route.errors.clone(),
+            deprecated: route.deprecated,
+            sunset: route.sunset.clone(),
+        });
+    }
+    for contract in websocket_contracts {
+        if let Err(message) = validate_operation_id(&contract.operation_id) {
+            return Err(ManifestError::new(format!(
+                "GET {}: {message}",
+                contract.path
+            )));
+        }
+        if !operation_ids.insert(contract.operation_id.clone()) {
+            return Err(ManifestError::new(format!(
+                "GET {}: duplicate operation id `{}`",
+                contract.path, contract.operation_id
+            )));
+        }
+        routes.push(ManifestRouteV6 {
+            route: ManifestRouteV5 {
+                kind: RouteTransport::WebSocket,
+                method: "GET".to_owned(),
+                path: contract.path.clone(),
+                operation_id: contract.operation_id.clone(),
+                summary: contract.summary.clone(),
+                description: contract.description.clone(),
+                tags: contract.tags.clone(),
+                contract: build_websocket_route_info(contract)?,
+            },
+            errors: Vec::new(),
+            deprecated: false,
+            sunset: None,
+        });
+    }
+    routes.sort_by(|left, right| {
+        left.route
+            .path
+            .cmp(&right.route.path)
+            .then_with(|| left.route.method.cmp(&right.route.method))
+    });
+    Ok(ContractManifestV6 {
+        version: MANIFEST_VERSION_V6,
         routes,
     })
 }

@@ -2,9 +2,24 @@
   "name": "rustify-client",
   "version": "1.0.0",
   "description": "Fetch runtime and TypeScript client generator for Rustify contract manifests",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/NerfedJabolo/rustify",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NerfedJabolo/rustify.git",
+    "directory": "packages/client"
+  },
+  "keywords": [
+    "rustify",
+    "client",
+    "openapi",
+    "typescript"
+  ],
   "type": "module",
   "files": [
-    "dist"
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "types": "./dist/index.d.ts",
   "exports": {

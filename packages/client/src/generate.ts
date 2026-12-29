@@ -4,8 +4,10 @@ import {
   MANIFEST_VERSION_V3,
   MANIFEST_VERSION_V4,
   MANIFEST_VERSION_V5,
+  MANIFEST_VERSION_V6,
   type ContractManifest,
   type ManifestConstraint,
+  type ManifestErrorResponse,
   type ManifestField,
   type ManifestInput,
   type ManifestRoute,
@@ -39,7 +41,7 @@ export class ClientGenerationError extends Error {
 }
 
 /**
- * Generate a typed fetch client from a version 1, 2, 3, 4, or 5 contract manifest.
+ * Generate a typed fetch client from a version 1, 2, 3, 4, 5, or 6 contract manifest.
  *
  * The input is validated before code is emitted. Unsupported schema kinds,
  * malformed manifests, and name collisions throw ClientGenerationError.
@@ -186,8 +188,12 @@ function generateValidated(manifest: ContractManifest): string {
     const inputTypeName = fields.length > 0 ? `${typeBase}Input` : null;
     const responseTypeName =
       response.body !== null ? `${typeBase}Response` : null;
+    const errorStatusTypeName =
+      route.errors !== undefined && route.errors.length > 0
+        ? `${typeBase}ErrorStatus`
+        : null;
 
-    for (const typeName of [inputTypeName, responseTypeName]) {
+    for (const typeName of [inputTypeName, responseTypeName, errorStatusTypeName]) {
       if (typeName === null) {
         continue;
       }
@@ -197,6 +203,14 @@ function generateValidated(manifest: ContractManifest): string {
         );
       }
       typeNames.add(typeName);
+    }
+    if (errorStatusTypeName !== null && route.errors !== undefined) {
+      const statuses = [...new Set(route.errors.map((error) => error.status))].sort(
+        (left, right) => left - right,
+      );
+      typeDeclarations.push(
+        `export type ${errorStatusTypeName} = ${statuses.join(" | ")};`,
+      );
     }
 
     const pathExpression = compilePath(route, location);
@@ -436,6 +450,17 @@ function routeDocumentation(route: ManifestRoute): string {
   if (route.tags !== undefined && route.tags.length > 0) {
     lines.push(`Tags: ${route.tags.join(", ")}`);
   }
+  if (route.deprecated === true) {
+    lines.push("Deprecated.");
+  }
+  if (route.sunset !== undefined && route.sunset.length > 0) {
+    lines.push(`Sunset: ${route.sunset}`);
+  }
+  for (const error of route.errors ?? []) {
+    lines.push(
+      `Error ${error.status}: ${error.title}${error.description ? ` — ${error.description}` : ""}`,
+    );
+  }
   if (lines.length === 0) {
     return "";
   }
@@ -642,10 +667,11 @@ function validateManifest(value: unknown): ContractManifest {
     value.version !== MANIFEST_VERSION_V2 &&
     value.version !== MANIFEST_VERSION_V3 &&
     value.version !== MANIFEST_VERSION_V4 &&
-    value.version !== MANIFEST_VERSION_V5
+    value.version !== MANIFEST_VERSION_V5 &&
+    value.version !== MANIFEST_VERSION_V6
   ) {
     throw new ClientGenerationError(
-      `unsupported manifest version ${String(value.version)}; expected ${MANIFEST_VERSION}, ${MANIFEST_VERSION_V2}, ${MANIFEST_VERSION_V3}, ${MANIFEST_VERSION_V4}, or ${MANIFEST_VERSION_V5}`,
+      `unsupported manifest version ${String(value.version)}; expected ${MANIFEST_VERSION}, ${MANIFEST_VERSION_V2}, ${MANIFEST_VERSION_V3}, ${MANIFEST_VERSION_V4}, ${MANIFEST_VERSION_V5}, or ${MANIFEST_VERSION_V6}`,
     );
   }
   const version: ManifestVersion = value.version;
@@ -732,8 +758,20 @@ function validateRoute(
   );
   const tags = optionalStringArray(value.tags, `${location}.tags`);
   const requestStream =
-    version === MANIFEST_VERSION_V5
+    version >= MANIFEST_VERSION_V5
       ? validateRequestStream(value.requestStream, `${location}.requestStream`, input)
+      : undefined;
+    const errors =
+    version >= MANIFEST_VERSION_V6
+      ? validateErrorResponses(value.errors, `${location}.errors`, version)
+      : undefined;
+  const deprecated =
+    version >= MANIFEST_VERSION_V6
+      ? optionalBoolean(value.deprecated, `${location}.deprecated`)
+      : undefined;
+  const sunset =
+    version >= MANIFEST_VERSION_V6
+      ? optionalString(value.sunset, `${location}.sunset`)
       : undefined;
 
   if (method === "HEAD" || method === "OPTIONS") {
@@ -769,6 +807,9 @@ function validateRoute(
     ...(responseKind === undefined ? {} : { responseKind }),
     ...(mediaType === undefined ? {} : { mediaType }),
     ...(requestStream === undefined ? {} : { requestStream }),
+    ...(errors === undefined ? {} : { errors }),
+    ...(deprecated === undefined ? {} : { deprecated }),
+    ...(sunset === undefined ? {} : { sunset }),
   };
 }
 
@@ -777,10 +818,10 @@ function validateRouteKind(
   location: string,
   version: ManifestVersion,
 ): ManifestRouteKind | undefined {
-  if (version !== MANIFEST_VERSION_V5) {
+  if (version < MANIFEST_VERSION_V5) {
     if (value !== undefined) {
       throw new ClientGenerationError(
-        `${location} requires manifest version ${MANIFEST_VERSION_V5}`,
+        `${location} requires manifest version ${MANIFEST_VERSION_V5} or newer`,
       );
     }
     return undefined;
@@ -789,6 +830,42 @@ function validateRouteKind(
     return value;
   }
   throw new ClientGenerationError(`${location} must be "http" or "websocket"`);
+}
+
+function validateErrorResponses(
+  value: unknown,
+  location: string,
+  version: ManifestVersion,
+): ManifestErrorResponse[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (version < MANIFEST_VERSION_V6) {
+    throw new ClientGenerationError(
+      `${location} requires manifest version ${MANIFEST_VERSION_V6} or newer`,
+    );
+  }
+  if (!Array.isArray(value)) {
+    throw new ClientGenerationError(`${location} must be an array`);
+  }
+  return value.map((item, index) => {
+    const itemLocation = `${location}[${index}]`;
+    if (!isRecord(item)) {
+      throw new ClientGenerationError(`${itemLocation} must be an object`);
+    }
+    const status = requireInteger(item.status, `${itemLocation}.status`);
+    if (status < 400 || status > 599) {
+      throw new ClientGenerationError(`${itemLocation}.status must be a 4xx or 5xx status`);
+    }
+    return {
+      status,
+      type: requireString(item.type, `${itemLocation}.type`),
+      title: requireString(item.title, `${itemLocation}.title`),
+      ...(item.description === undefined
+        ? {}
+        : { description: requireString(item.description, `${itemLocation}.description`) }),
+    };
+  });
 }
 
 function validateRequestStream(
@@ -838,10 +915,10 @@ function validateResponseKind(
   location: string,
   version: ManifestVersion,
 ): ManifestResponseKind | undefined {
-  if (version !== MANIFEST_VERSION_V4 && version !== MANIFEST_VERSION_V5) {
+  if (version < MANIFEST_VERSION_V4) {
     if (value !== undefined) {
       throw new ClientGenerationError(
-        `${location} requires manifest version ${MANIFEST_VERSION_V4} or ${MANIFEST_VERSION_V5}`,
+        `${location} requires manifest version ${MANIFEST_VERSION_V4} or newer`,
       );
     }
     return undefined;
@@ -860,16 +937,16 @@ function validateMediaType(
   version: ManifestVersion,
 ): string | undefined {
   if (value === undefined) {
-    if (version === MANIFEST_VERSION_V4 || version === MANIFEST_VERSION_V5) {
+    if (version >= MANIFEST_VERSION_V4) {
       throw new ClientGenerationError(
-        `${location} is required in manifest v4/v5`,
+        `${location} is required in manifest v4 and newer`,
       );
     }
     return undefined;
   }
-  if (version !== MANIFEST_VERSION_V4 && version !== MANIFEST_VERSION_V5) {
+  if (version < MANIFEST_VERSION_V4) {
     throw new ClientGenerationError(
-      `${location} requires manifest version ${MANIFEST_VERSION_V4} or ${MANIFEST_VERSION_V5}`,
+      `${location} requires manifest version ${MANIFEST_VERSION_V4} or newer`,
     );
   }
   return requireString(value, location);
@@ -1089,6 +1166,19 @@ function optionalStringArray(
   return value.map((item, index) =>
     requireString(item, `${location}[${index}]`),
   );
+}
+
+function optionalBoolean(
+  value: unknown,
+  location: string,
+): boolean | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "boolean") {
+    throw new ClientGenerationError(`${location} must be a boolean`);
+  }
+  return value;
 }
 
 function validateResponse(

@@ -1,6 +1,10 @@
 //! Generic SQLx-backed job storage for PostgreSQL and MySQL.
 
 use std::sync::Arc;
+#[cfg(feature = "postgres")]
+use std::sync::Mutex as StdMutex;
+#[cfg(feature = "postgres")]
+use std::time::Duration;
 
 use sqlx::{Database as SqlxDatabase, Pool, Row, Transaction};
 use tokio::sync::Mutex;
@@ -8,8 +12,32 @@ use tokio::sync::Mutex;
 use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob};
 use crate::client::{DEFAULT_MAX_PAYLOAD_BYTES, prepare_new_job};
 use crate::error::JobError;
-use crate::util::{now_millis, time_from_millis};
+use crate::util::{now_millis, now_millis_with, time_from_millis};
+#[cfg(feature = "postgres")]
+use crate::wakeup::WakeupHub;
+use crate::wakeup::WakeupSubscription;
 use crate::{Job, JobFilter, JobId, JobOptions, JobStatus, JobSummary};
+use rustify_clock::Clock;
+
+/// PostgreSQL channel used for payload-free job wakeup notifications.
+///
+/// Each PostgreSQL enqueue, including the transactional enqueue helpers,
+/// issues a transaction-scoped notify on this channel with an empty payload.
+/// Workers that opt in to wakeups listen on this channel for the active
+/// database. Notifications from other databases are not delivered by
+/// PostgreSQL, and listeners ignore channels other than this one.
+#[cfg(feature = "postgres")]
+pub const POSTGRES_JOBS_WAKEUP_CHANNEL: &str = "rustify_jobs_wakeup";
+
+#[cfg(feature = "postgres")]
+const POSTGRES_JOBS_WAKEUP_NOTIFY_SQL: &str = "SELECT pg_notify('rustify_jobs_wakeup', '')";
+
+#[cfg(feature = "postgres")]
+const POSTGRES_JOBS_WAKEUP_INITIAL_BACKOFF: Duration = Duration::from_millis(200);
+#[cfg(feature = "postgres")]
+const POSTGRES_JOBS_WAKEUP_MAX_BACKOFF: Duration = Duration::from_secs(5);
+#[cfg(feature = "postgres")]
+const POSTGRES_JOBS_WAKEUP_STABLE_CONNECTION: Duration = Duration::from_secs(30);
 
 /// PostgreSQL jobs DDL.
 #[cfg(feature = "postgres")]
@@ -19,6 +47,8 @@ CREATE TABLE IF NOT EXISTS rustify_jobs (
     name VARCHAR(255) NOT NULL,
     queue VARCHAR(255) NOT NULL,
     payload TEXT NOT NULL,
+    trace_parent TEXT,
+    trace_state TEXT,
     priority BIGINT NOT NULL,
     status VARCHAR(16) NOT NULL,
     run_at BIGINT NOT NULL,
@@ -53,6 +83,8 @@ CREATE TABLE IF NOT EXISTS rustify_jobs (
     name VARCHAR(255) NOT NULL,
     queue VARCHAR(255) NOT NULL,
     payload LONGTEXT NOT NULL,
+    trace_parent TEXT,
+    trace_state TEXT,
     priority BIGINT NOT NULL,
     status VARCHAR(16) NOT NULL,
     run_at BIGINT NOT NULL,
@@ -80,6 +112,9 @@ where
 {
     pool: Pool<DB>,
     transaction: Arc<Mutex<()>>,
+    clock: Arc<dyn Clock>,
+    #[cfg(feature = "postgres")]
+    postgres_wakeup: Option<Arc<PostgresWakeup>>,
 }
 
 pub(crate) trait RowsAffected {
@@ -105,10 +140,154 @@ where
     DB: SqlxDatabase,
 {
     pub(crate) fn new(pool: Pool<DB>) -> Self {
+        Self::with_clock(pool, Arc::new(rustify_clock::SystemClock::new()))
+    }
+
+    pub(crate) fn with_clock(pool: Pool<DB>, clock: Arc<dyn Clock>) -> Self {
         Self {
             pool,
             transaction: Arc::new(Mutex::new(())),
+            clock,
+            #[cfg(feature = "postgres")]
+            postgres_wakeup: None,
         }
+    }
+
+    fn now(&self) -> i64 {
+        now_millis_with(self.clock.as_ref())
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl SqlxBackend<sqlx::Postgres> {
+    pub(crate) fn with_postgres_wakeups(mut self) -> Self {
+        let postgres_wakeup = PostgresWakeup::new(self.pool.connect_options());
+        self.postgres_wakeup = Some(Arc::new(postgres_wakeup));
+        self
+    }
+}
+
+#[cfg(feature = "postgres")]
+struct PostgresWakeup {
+    hub: WakeupHub,
+    connect_options: Arc<sqlx::postgres::PgConnectOptions>,
+    task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+#[cfg(feature = "postgres")]
+impl PostgresWakeup {
+    fn new(connect_options: Arc<sqlx::postgres::PgConnectOptions>) -> Self {
+        Self {
+            hub: WakeupHub::new(),
+            connect_options,
+            task: StdMutex::new(None),
+        }
+    }
+
+    fn subscribe(&self) -> Option<WakeupSubscription> {
+        let mut task = self
+            .task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if task.as_ref().is_none_or(|task| task.is_finished()) {
+            let handle = tokio::runtime::Handle::try_current().ok()?;
+            let hub = self.hub.clone();
+            let connect_options = Arc::clone(&self.connect_options);
+            *task = Some(handle.spawn(listen_for_job_wakeups(hub, connect_options)));
+        }
+        Some(self.hub.subscribe())
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl Drop for PostgresWakeup {
+    fn drop(&mut self) {
+        let mut task = self
+            .task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(task) = task.take() {
+            task.abort();
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+async fn listen_for_job_wakeups(
+    hub: WakeupHub,
+    connect_options: Arc<sqlx::postgres::PgConnectOptions>,
+) {
+    use sqlx::postgres::PgListener;
+
+    // The listener owns a dedicated connection derived from the application
+    // pool's options so it cannot starve claim queries that share the pool.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect_lazy_with((*connect_options).clone());
+    let mut backoff = POSTGRES_JOBS_WAKEUP_INITIAL_BACKOFF;
+
+    loop {
+        let connected_at = tokio::time::Instant::now();
+        let mut healthy = false;
+        match PgListener::connect_with(&pool).await {
+            Ok(mut listener) => {
+                // Reconnection and its backoff are owned by this supervisor,
+                // not by sqlx's internal eager-reconnect loop.
+                listener.eager_reconnect(false);
+                match listener.listen(POSTGRES_JOBS_WAKEUP_CHANNEL).await {
+                    Ok(()) => {
+                        // A connection can be established after work was
+                        // enqueued during the outage. Treat LISTEN readiness
+                        // as a catch-up hint; real claims still decide work.
+                        hub.notify();
+                        loop {
+                            match listener.try_recv().await {
+                                Ok(Some(notification)) => {
+                                    healthy = true;
+                                    if notification.channel() == POSTGRES_JOBS_WAKEUP_CHANNEL {
+                                        hub.notify();
+                                    }
+                                }
+                                Ok(None) => {
+                                    tracing::warn!(
+                                        "background jobs PostgreSQL wakeup listener lost its \
+                                         connection; reconnecting"
+                                    );
+                                    break;
+                                }
+                                Err(_) => {
+                                    tracing::warn!(
+                                        "background jobs PostgreSQL wakeup listener failed; \
+                                         reconnecting"
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "background jobs PostgreSQL wakeup listener could not subscribe; \
+                             reconnecting"
+                        );
+                    }
+                }
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "background jobs PostgreSQL wakeup listener could not connect; reconnecting"
+                );
+            }
+        }
+
+        if healthy || connected_at.elapsed() >= POSTGRES_JOBS_WAKEUP_STABLE_CONNECTION {
+            backoff = POSTGRES_JOBS_WAKEUP_INITIAL_BACKOFF;
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(POSTGRES_JOBS_WAKEUP_MAX_BACKOFF);
     }
 }
 
@@ -123,6 +302,12 @@ pub async fn setup_postgres(pool: &sqlx::PgPool) -> Result<(), JobError> {
         .execute(pool)
         .await
         .map_err(|error| sql_error("postgres setup index", error))?;
+    for statement in [
+        "ALTER TABLE rustify_jobs ADD COLUMN trace_parent TEXT",
+        "ALTER TABLE rustify_jobs ADD COLUMN trace_state TEXT",
+    ] {
+        let _ = sqlx::query(statement).execute(pool).await;
+    }
     Ok(())
 }
 
@@ -133,6 +318,12 @@ pub async fn setup_mysql(pool: &sqlx::MySqlPool) -> Result<(), JobError> {
         .execute(pool)
         .await
         .map_err(|error| sql_error("mysql setup", error))?;
+    for statement in [
+        "ALTER TABLE rustify_jobs ADD COLUMN trace_parent TEXT",
+        "ALTER TABLE rustify_jobs ADD COLUMN trace_state TEXT",
+    ] {
+        let _ = sqlx::query(statement).execute(pool).await;
+    }
     Ok(())
 }
 
@@ -140,7 +331,7 @@ impl<DB> JobBackend for SqlxBackend<DB>
 where
     DB: SqlxDatabase + Send + Sync + 'static,
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
-    for<'q> <DB as SqlxDatabase>::Arguments<'q>: sqlx::IntoArguments<'q, DB>,
+    <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
     for<'q> String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     for<'q> i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     for<'q> Option<i64>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
@@ -160,7 +351,7 @@ where
                 .begin()
                 .await
                 .map_err(|error| sql_error("enqueue", error))?;
-            let id = insert_in_transaction::<DB>(&mut transaction, &job).await?;
+            let id = insert_in_transaction::<DB>(&mut transaction, &job, self.now()).await?;
             transaction
                 .commit()
                 .await
@@ -175,7 +366,7 @@ where
                 return Ok(None);
             }
             let _guard = self.transaction.lock().await;
-            let now = now_millis();
+            let now = self.now();
             let mut transaction = self
                 .pool
                 .begin()
@@ -188,7 +379,7 @@ where
                  WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ? \
                  AND attempts >= max_attempts",
             );
-            sqlx::query::<DB>(&terminal)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(terminal.as_str()))
                 .bind(now)
                 .bind(now)
                 .bind(now)
@@ -201,7 +392,7 @@ where
                  WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ? \
                  AND attempts < max_attempts",
             );
-            sqlx::query::<DB>(&retry)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(retry.as_str()))
                 .bind(now)
                 .bind(now)
                 .execute(&mut *transaction)
@@ -218,7 +409,8 @@ where
             }
             select.push_str(") ORDER BY priority DESC, run_at ASC, id ASC LIMIT 1");
             let select = convert_placeholders::<DB>(&select);
-            let mut select_query = sqlx::query_scalar::<DB, String>(&select).bind(now);
+            let mut select_query =
+                sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(select.as_str())).bind(now);
             for queue in &request.queues {
                 select_query = select_query.bind(queue.clone());
             }
@@ -237,7 +429,7 @@ where
                 "UPDATE rustify_jobs SET status = 'running', attempts = attempts + 1, \
                  worker_id = ?, lease_until = ? WHERE id = ? AND status = 'queued'",
             );
-            let changed = sqlx::query::<DB>(&mark)
+            let changed = sqlx::query::<DB>(sqlx::AssertSqlSafe(mark.as_str()))
                 .bind(request.worker_id.clone())
                 .bind(now + request.lease_ms.max(1))
                 .bind(id.clone())
@@ -252,10 +444,10 @@ where
                 return Ok(None);
             }
             let fetch = query::<DB>(
-                "SELECT id, name, queue, payload, attempts, max_attempts, retry_backoff_ms, timeout_ms \
+                "SELECT id, name, queue, payload, trace_parent, trace_state, attempts, max_attempts, retry_backoff_ms, timeout_ms \
                  FROM rustify_jobs WHERE id = ?",
             );
-            let row = sqlx::query::<DB>(&fetch)
+            let row = sqlx::query::<DB>(sqlx::AssertSqlSafe(fetch.as_str()))
                 .bind(id)
                 .fetch_one(&mut *transaction)
                 .await
@@ -273,21 +465,27 @@ where
                 payload: row
                     .try_get(3)
                     .map_err(|error| sql_error("claim payload", error))?,
+                trace_parent: row
+                    .try_get(4)
+                    .map_err(|error| sql_error("claim trace_parent", error))?,
+                trace_state: row
+                    .try_get(5)
+                    .map_err(|error| sql_error("claim trace_state", error))?,
                 attempts: u32::try_from(
-                    row.try_get::<i64, _>(4)
+                    row.try_get::<i64, _>(6)
                         .map_err(|error| sql_error("claim attempts", error))?,
                 )
                 .unwrap_or(u32::MAX),
                 max_attempts: u32::try_from(
-                    row.try_get::<i64, _>(5)
+                    row.try_get::<i64, _>(7)
                         .map_err(|error| sql_error("claim max attempts", error))?,
                 )
                 .unwrap_or(u32::MAX),
                 retry_backoff_ms: row
-                    .try_get(6)
+                    .try_get(8)
                     .map_err(|error| sql_error("claim backoff", error))?,
                 timeout_ms: row
-                    .try_get(7)
+                    .try_get(9)
                     .map_err(|error| sql_error("claim timeout", error))?,
             };
             transaction
@@ -300,14 +498,14 @@ where
 
     fn complete<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
-            let now = now_millis();
+            let now = self.now();
             let sql = query::<DB>(
                 "UPDATE rustify_jobs SET status = 'completed', finished_at = ?, worker_id = NULL, \
                  lease_until = NULL, last_error = NULL, \
                  retain_until = CASE WHEN retention_ms IS NULL THEN NULL ELSE ? + retention_ms END \
                  WHERE id = ? AND status = 'running'",
             );
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(now)
                 .bind(now)
                 .bind(id.to_owned())
@@ -320,7 +518,7 @@ where
 
     fn fail<'a>(&'a self, id: &'a str, failure: FailRequest) -> BackendFuture<'a, ()> {
         Box::pin(async move {
-            let now = now_millis();
+            let now = self.now();
             let retry = i64::from(failure.retry);
             let next_run = now + failure.delay_ms.max(0);
             let sql = query::<DB>(
@@ -336,7 +534,7 @@ where
                      ELSE ? + retention_ms END \
                  WHERE id = ? AND status = 'running'",
             );
-            sqlx::query::<DB>(&sql)
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(truncate_error(failure.error))
                 .bind(retry)
                 .bind(retry)
@@ -364,8 +562,8 @@ where
                 "UPDATE rustify_jobs SET lease_until = ? \
                  WHERE id = ? AND worker_id = ? AND status = 'running'",
             );
-            sqlx::query::<DB>(&sql)
-                .bind(now_millis() + lease_ms.max(1))
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(self.now() + lease_ms.max(1))
                 .bind(id.to_owned())
                 .bind(worker_id.to_owned())
                 .execute(&self.pool)
@@ -381,7 +579,7 @@ where
                 "SELECT id, name, queue, status, priority, attempts, max_attempts, \
                  created_at, run_at, finished_at, last_error FROM rustify_jobs WHERE id = ?",
             );
-            let row = sqlx::query::<DB>(&sql)
+            let row = sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id.to_owned())
                 .fetch_optional(&self.pool)
                 .await
@@ -405,7 +603,7 @@ where
             }
             sql.push_str(" ORDER BY created_at ASC, id ASC LIMIT ?");
             let sql = convert_placeholders::<DB>(&sql);
-            let mut list_query = sqlx::query::<DB>(&sql);
+            let mut list_query = sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(queue) = filter.queue {
                 list_query = list_query.bind(queue);
             }
@@ -423,14 +621,14 @@ where
 
     fn retry<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
-            let now = now_millis();
+            let now = self.now();
             let sql = query::<DB>(
                 "UPDATE rustify_jobs SET status = 'queued', attempts = 0, run_at = ?, \
                  worker_id = NULL, lease_until = NULL, last_error = NULL, \
                  finished_at = NULL, retain_until = NULL \
                  WHERE id = ? AND status IN ('completed', 'failed', 'cancelled')",
             );
-            let result = sqlx::query::<DB>(&sql)
+            let result = sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(now)
                 .bind(id.to_owned())
                 .execute(&self.pool)
@@ -438,7 +636,7 @@ where
                 .map_err(|error| sql_error("retry", error))?;
             if result.affected() == 0 {
                 let sql = query::<DB>("SELECT status FROM rustify_jobs WHERE id = ?");
-                let exists = sqlx::query_scalar::<DB, String>(&sql)
+                let exists = sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(id.to_owned())
                     .fetch_optional(&self.pool)
                     .await
@@ -454,14 +652,14 @@ where
 
     fn cancel<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
-            let now = now_millis();
+            let now = self.now();
             let sql = query::<DB>(
                 "UPDATE rustify_jobs SET status = 'cancelled', finished_at = ?, \
                  worker_id = NULL, lease_until = NULL, \
                  retain_until = CASE WHEN retention_ms IS NULL THEN NULL ELSE ? + retention_ms END \
                  WHERE id = ? AND status IN ('queued', 'running')",
             );
-            let result = sqlx::query::<DB>(&sql)
+            let result = sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(now)
                 .bind(now)
                 .bind(id.to_owned())
@@ -470,7 +668,7 @@ where
                 .map_err(|error| sql_error("cancel", error))?;
             if result.affected() == 0 {
                 let sql = query::<DB>("SELECT status FROM rustify_jobs WHERE id = ?");
-                let exists = sqlx::query_scalar::<DB, String>(&sql)
+                let exists = sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(id.to_owned())
                     .fetch_optional(&self.pool)
                     .await
@@ -496,12 +694,12 @@ where
                 )
             };
             let result = match before_ms {
-                Some(before) => sqlx::query::<DB>(&sql)
+                Some(before) => sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(before)
                     .execute(&self.pool)
                     .await
                     .map_err(|error| sql_error("purge", error))?,
-                None => sqlx::query::<DB>(&sql)
+                None => sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
                     .execute(&self.pool)
                     .await
                     .map_err(|error| sql_error("purge", error))?,
@@ -509,16 +707,30 @@ where
             Ok(result.affected())
         })
     }
+
+    fn wakeup(&self) -> Option<WakeupSubscription> {
+        #[cfg(feature = "postgres")]
+        {
+            self.postgres_wakeup
+                .as_ref()
+                .and_then(|wakeup| wakeup.subscribe())
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            None
+        }
+    }
 }
 
 async fn insert_in_transaction<DB>(
     transaction: &mut Transaction<'_, DB>,
     job: &NewJob,
+    now: i64,
 ) -> Result<JobId, JobError>
 where
     DB: SqlxDatabase + Send + Sync + 'static,
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
-    for<'q> <DB as SqlxDatabase>::Arguments<'q>: sqlx::IntoArguments<'q, DB>,
+    <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
     for<'q> String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     for<'q> i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     for<'q> Option<i64>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
@@ -526,14 +738,13 @@ where
     for<'r> String: sqlx::Decode<'r, DB> + sqlx::Type<DB>,
     usize: sqlx::ColumnIndex<<DB as SqlxDatabase>::Row>,
 {
-    let now = now_millis();
     if let Some(unique_key) = job.unique_key.clone() {
         let sql = query::<DB>(
             "SELECT id FROM rustify_jobs WHERE unique_key = ? \
              AND (status IN ('queued', 'running') OR (unique_until IS NOT NULL AND unique_until > ?)) \
              ORDER BY created_at ASC LIMIT 1",
         );
-        let existing = sqlx::query_scalar::<DB, String>(&sql)
+        let existing = sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(unique_key)
             .bind(now)
             .fetch_optional(&mut **transaction)
@@ -545,16 +756,18 @@ where
     }
     let sql = query::<DB>(
         "INSERT INTO rustify_jobs \
-         (id, name, queue, payload, priority, status, run_at, attempts, max_attempts, \
+         (id, name, queue, payload, trace_parent, trace_state, priority, status, run_at, attempts, max_attempts, \
           retry_backoff_ms, timeout_ms, unique_key, unique_until, worker_id, lease_until, \
           last_error, created_at, finished_at, retention_ms, retain_until) \
-         VALUES (?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, NULL)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, NULL)",
     );
-    sqlx::query::<DB>(&sql)
+    sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(job.id.clone())
         .bind(job.name.clone())
         .bind(job.queue.clone())
         .bind(job.payload.clone())
+        .bind(job.trace_parent.clone())
+        .bind(job.trace_state.clone())
         .bind(i64::from(job.priority))
         .bind(job.run_at_ms)
         .bind(i64::from(job.max_attempts))
@@ -567,6 +780,16 @@ where
         .execute(&mut **transaction)
         .await
         .map_err(|error| sql_error("enqueue insert", error))?;
+    #[cfg(feature = "postgres")]
+    if DB::NAME == "PostgreSQL" {
+        // NOTIFY is transactional: it is delivered only if the caller commits
+        // the enqueue, and it carries only a fixed channel name with an empty
+        // payload. Workers treat it as a hint and still claim from the table.
+        sqlx::query::<DB>(sqlx::AssertSqlSafe(POSTGRES_JOBS_WAKEUP_NOTIFY_SQL))
+            .execute(&mut **transaction)
+            .await
+            .map_err(|error| sql_error("enqueue notify", error))?;
+    }
     Ok(JobId::from(job.id.clone()))
 }
 
@@ -581,7 +804,7 @@ pub async fn enqueue_in_postgres_transaction<J: Job>(
     options: JobOptions,
 ) -> Result<JobId, JobError> {
     let job = prepare_new_job(job, options, DEFAULT_MAX_PAYLOAD_BYTES)?;
-    insert_in_transaction::<sqlx::Postgres>(transaction, &job).await
+    insert_in_transaction::<sqlx::Postgres>(transaction, &job, now_millis()).await
 }
 
 #[cfg(feature = "mysql")]
@@ -595,7 +818,7 @@ pub async fn enqueue_in_mysql_transaction<J: Job>(
     options: JobOptions,
 ) -> Result<JobId, JobError> {
     let job = prepare_new_job(job, options, DEFAULT_MAX_PAYLOAD_BYTES)?;
-    insert_in_transaction::<sqlx::MySql>(transaction, &job).await
+    insert_in_transaction::<sqlx::MySql>(transaction, &job, now_millis()).await
 }
 
 fn summary_from_row<DB: SqlxDatabase>(

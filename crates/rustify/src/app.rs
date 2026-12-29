@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, Location};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,15 +24,19 @@ use crate::cancellation::{CancellationToken, cancel_streaming_response_on_drop};
 use crate::catalog::{RouteCatalog, RouteDescriptor, RouteKind};
 #[cfg(feature = "request-decompression")]
 use crate::decompression::RequestDecompressionConfig;
+#[cfg(feature = "dev-errors")]
+use crate::dev_errors::DevErrorPage;
 use crate::error::{ErrorContext, ErrorHook};
+use crate::error_contract::ErrorResponse;
 use crate::fallback::{AllowedMethods, FallbackEndpoint, StatusContext, StatusHandler, StatusMeta};
 use crate::fields::RequestFieldSource;
 use crate::layer::{Middleware, NextHttp, RequestContext, RouteInfo};
 use crate::manifest::{
     ContractManifest, ContractManifestV2, ContractManifestV3, ContractManifestV4,
-    ContractManifestV5, ManifestError, ResponseKind, RouteContract, WebSocketContract,
-    auto_operation_id, build_manifest, build_manifest_v2, build_manifest_v3, build_manifest_v4,
-    build_manifest_v5, build_websocket_route_info, validate_operation_id,
+    ContractManifestV5, ContractManifestV6, ManifestError, ResponseKind, RouteContract,
+    WebSocketContract, auto_operation_id, build_manifest, build_manifest_v2, build_manifest_v3,
+    build_manifest_v4, build_manifest_v5, build_manifest_v6, build_websocket_route_info,
+    validate_operation_id,
 };
 #[cfg(feature = "metrics")]
 use crate::metrics::Metrics;
@@ -52,6 +56,8 @@ use crate::response::{
 use crate::schema::JsonSchema;
 #[cfg(feature = "static-files")]
 use crate::static_files::StaticFiles;
+#[cfg(feature = "websocket-binary")]
+use crate::websocket_codec::WebSocketCodec;
 use crate::{Ctx, Extensions, Guard, Handler, Layer, Next};
 
 /// Default budget for the user pipeline: app/group middleware, route matching,
@@ -74,6 +80,26 @@ struct TraceContext {
     span: tracing::Span,
 }
 
+#[cfg(feature = "otel")]
+fn incoming_trace_context(
+    request: &rustify_http::Request<'_>,
+) -> Option<rustify_trace::TraceContext> {
+    let traceparent = request
+        .headers()
+        .get(rustify_trace::TRACEPARENT_HEADER)
+        .and_then(|value| std::str::from_utf8(value).ok());
+    let tracestate = request
+        .headers()
+        .get(rustify_trace::TRACESTATE_HEADER)
+        .and_then(|value| std::str::from_utf8(value).ok());
+    rustify_trace::TraceContext::from_header_values(traceparent, tracestate)
+}
+
+fn short_type_name<T: ?Sized>() -> String {
+    let name = std::any::type_name::<T>();
+    name.rsplit("::").next().unwrap_or(name).to_owned()
+}
+
 /// Public metadata for one registered route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteMetadata {
@@ -86,6 +112,12 @@ pub struct RouteMetadata {
     kind: RouteKind,
     operation_id: Option<String>,
     request_streaming: bool,
+    errors: Vec<ErrorResponse>,
+    guards: Vec<String>,
+    layers: Vec<String>,
+    source: Option<String>,
+    deprecated: bool,
+    sunset: Option<String>,
 }
 
 impl RouteMetadata {
@@ -132,6 +164,36 @@ impl RouteMetadata {
     /// Whether this route reads a streaming request body.
     pub fn request_streaming(&self) -> bool {
         self.request_streaming
+    }
+
+    /// Declared error responses for this route.
+    pub fn errors(&self) -> &[ErrorResponse] {
+        &self.errors
+    }
+
+    /// Guard labels attached to this route.
+    pub fn guards(&self) -> &[String] {
+        &self.guards
+    }
+
+    /// Layer labels attached to this route.
+    pub fn layers(&self) -> &[String] {
+        &self.layers
+    }
+
+    /// Source location of route registration, when available.
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
+    /// Whether this route is marked deprecated.
+    pub fn deprecated(&self) -> bool {
+        self.deprecated
+    }
+
+    /// Optional Sunset header value for this route.
+    pub fn sunset(&self) -> Option<&str> {
+        self.sunset.as_deref()
     }
 }
 
@@ -607,6 +669,8 @@ pub struct App<S> {
     fallback: Option<Arc<dyn FallbackEndpoint<S>>>,
     method_not_allowed: Option<Arc<dyn FallbackEndpoint<S>>>,
     status_handlers: BTreeMap<StatusCode, Arc<dyn StatusHandler<S>>>,
+    #[cfg(feature = "dev-errors")]
+    dev_error_page: Option<DevErrorPage>,
 }
 
 impl<S> App<S> {
@@ -638,6 +702,8 @@ impl<S> App<S> {
             fallback: None,
             method_not_allowed: None,
             status_handlers: BTreeMap::new(),
+            #[cfg(feature = "dev-errors")]
+            dev_error_page: None,
         }
     }
 
@@ -712,6 +778,17 @@ impl<S> App<S> {
         self
     }
 
+    /// Add middleware without consuming the app.
+    ///
+    /// This is useful for optional tooling mounted after route registration,
+    /// such as the developer panel's metadata-only request log.
+    pub fn push_middleware<M>(&mut self, middleware: M)
+    where
+        M: Middleware<S>,
+    {
+        self.middlewares.push(Arc::new(middleware));
+    }
+
     /// Report responses with 4xx and 5xx statuses after response shaping.
     ///
     /// This includes validation failures, application problem responses,
@@ -722,6 +799,21 @@ impl<S> App<S> {
         F: Fn(&ErrorContext) + Send + Sync + 'static,
     {
         self.error_hook = Some(Arc::new(hook));
+        self
+    }
+
+    /// Install loopback-first HTML error pages after routes are registered.
+    ///
+    /// This runs after routing, handlers, fallback handlers, and custom status
+    /// handlers, so custom status handlers are preserved. Call it after route
+    /// registration. JSON requests and non-loopback peers keep the original
+    /// Problem Details response.
+    #[cfg(feature = "dev-errors")]
+    pub fn with_dev_error_page(mut self, page: DevErrorPage) -> Self
+    where
+        S: Send + Sync + 'static,
+    {
+        self.dev_error_page = Some(page.with_catalog(self.route_catalog()));
         self
     }
 
@@ -841,6 +933,12 @@ impl<S> App<S> {
                 request_streaming: metadata.request_streaming,
                 contract,
                 contract_error,
+                errors: metadata.errors.clone(),
+                guards: metadata.guards.clone(),
+                layers: metadata.layers.clone(),
+                source: metadata.source.clone(),
+                deprecated: metadata.deprecated,
+                sunset: metadata.sunset.clone(),
             });
         }
         descriptors.sort_by(|left, right| {
@@ -1007,6 +1105,18 @@ impl<S> App<S> {
             .map_err(|error| ManifestError::new(format!("failed to serialize manifest: {error}")))
     }
 
+    /// Export the version-6 manifest, including declared error responses.
+    pub fn contract_manifest_v6(&self) -> Result<ContractManifestV6, ManifestError> {
+        build_manifest_v6(&self.contracts, &self.websocket_contracts)
+    }
+
+    /// Export the version-6 manifest as deterministic pretty JSON.
+    pub fn contract_manifest_v6_json(&self) -> Result<String, ManifestError> {
+        self.contract_manifest_v6()?
+            .to_json_pretty()
+            .map_err(|error| ManifestError::new(format!("failed to serialize manifest: {error}")))
+    }
+
     /// Build an OpenAPI 3.1 document from schema-bearing routes.
     #[cfg(feature = "openapi")]
     pub fn openapi(&self) -> Result<OpenApi, OpenApiError> {
@@ -1064,6 +1174,7 @@ impl<S> App<S> {
     }
 
     /// Begin a GET route.
+    #[track_caller]
     pub fn get(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::GET, path)
     }
@@ -1087,41 +1198,49 @@ impl<S> App<S> {
     }
 
     /// Begin a POST route.
+    #[track_caller]
     pub fn post(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::POST, path)
     }
 
     /// Begin a PUT route.
+    #[track_caller]
     pub fn put(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::PUT, path)
     }
 
     /// Begin a PATCH route.
+    #[track_caller]
     pub fn patch(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::PATCH, path)
     }
 
     /// Begin a DELETE route.
+    #[track_caller]
     pub fn delete(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::DELETE, path)
     }
 
     /// Begin an explicit HEAD route.
+    #[track_caller]
     pub fn head(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::HEAD, path)
     }
 
     /// Begin an explicit OPTIONS route.
+    #[track_caller]
     pub fn options(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::OPTIONS, path)
     }
 
     /// Begin a CONNECT route.
+    #[track_caller]
     pub fn connect(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::CONNECT, path)
     }
 
     /// Begin a route for an arbitrary method.
+    #[track_caller]
     pub fn route(&mut self, method: Method, path: &str) -> RouteBuilder<'_, S> {
         RouteBuilder {
             app: self,
@@ -1132,6 +1251,13 @@ impl<S> App<S> {
             summary: None,
             description: None,
             tags: Vec::new(),
+            source: format!(
+                "{}:{}",
+                Location::caller().file(),
+                Location::caller().line()
+            ),
+            deprecated: false,
+            sunset: None,
             stream_request_body: false,
             #[cfg(feature = "negotiation")]
             produces: Vec::new(),
@@ -1260,6 +1386,13 @@ impl<S> App<S> {
             .map(|config| config.resolve(&request));
         let status_meta = (!self.status_handlers.is_empty())
             .then(|| StatusMeta::capture(&request, request_id.as_deref()));
+        #[cfg(feature = "dev-errors")]
+        let dev_meta = self
+            .dev_error_page
+            .is_some()
+            .then(|| StatusMeta::capture(&request, request_id.as_deref()));
+        #[cfg(feature = "otel")]
+        let incoming_trace = incoming_trace_context(&request);
         let trace = self.tracing.as_ref().map(|_| {
             let started = Instant::now();
             let method = request.method().clone();
@@ -1277,6 +1410,10 @@ impl<S> App<S> {
             if let Some(request_id) = &request_id {
                 span.record("request_id", request_id.as_str());
             }
+            #[cfg(feature = "otel")]
+            if let Some(context) = &incoming_trace {
+                let _ = context.set_parent(&span);
+            }
             TraceContext {
                 started,
                 method,
@@ -1293,6 +1430,10 @@ impl<S> App<S> {
         }
         if let Some(request_id) = &request_id {
             extensions.insert(RequestId::new(request_id.clone()));
+        }
+        #[cfg(feature = "otel")]
+        if let Some(context) = incoming_trace {
+            extensions.insert(context);
         }
         if let Some(encoding) = decoded_encoding {
             extensions.insert(DecodedContentEncoding(encoding));
@@ -1382,6 +1523,11 @@ impl<S> App<S> {
                 Ok(response) => response,
                 Err(_panic) => internal_server_error(),
             };
+        }
+        #[cfg(feature = "dev-errors")]
+        if let (Some(page), Some(meta)) = (self.dev_error_page.as_ref(), dev_meta) {
+            let context = StatusContext::from_meta(meta, Arc::clone(&self.state), response);
+            response = page.render(context);
         }
         if let Some(plan) = cors_plan {
             plan.apply(&mut response);
@@ -1541,6 +1687,15 @@ impl<S> App<S> {
 
         match self.router.match_route(method, path) {
             RouteMatch::Found { endpoint, captures } => {
+                let deprecation = self
+                    .route_metadata
+                    .iter()
+                    .find(|metadata| {
+                        metadata.method == *method && metadata.template == endpoint.template()
+                    })
+                    .map_or((false, None), |metadata| {
+                        (metadata.deprecated, metadata.sunset.as_deref())
+                    });
                 let call = EndpointCall {
                     request,
                     path,
@@ -1548,7 +1703,21 @@ impl<S> App<S> {
                     path_values: captures.as_slice(),
                     extensions,
                 };
-                endpoint.call(call).await
+                let mut response = endpoint.call(call).await;
+                if deprecation.0 {
+                    response.headers_mut().insert(
+                        http::HeaderName::from_static("deprecation"),
+                        HeaderValue::from_static("true"),
+                    );
+                }
+                if let Some(sunset) = deprecation.1
+                    && let Ok(value) = HeaderValue::from_str(sunset)
+                {
+                    response
+                        .headers_mut()
+                        .insert(http::HeaderName::from_static("sunset"), value);
+                }
+                response
             }
             RouteMatch::OptionsAutomatic { allowed } => no_content_with_allow(&allowed),
             RouteMatch::MethodNotAllowed { allowed } => {
@@ -1622,6 +1791,66 @@ where
     }
 }
 
+#[cfg(all(feature = "uds", unix))]
+impl<S> App<S>
+where
+    S: Send + Sync + 'static,
+{
+    /// Bind a Unix-domain listener and prepare a
+    /// [`UnixServer`](crate::UnixServer).
+    ///
+    /// The default socket mode is `0660`, cleanup is enabled, and the default
+    /// transport is plain HTTP/1.1. The path must not already exist.
+    pub async fn bind_uds(
+        self,
+        path: impl AsRef<std::path::Path>,
+        config: ServerConfig,
+    ) -> std::io::Result<(crate::UnixServer<S>, crate::UnixServerHandle)> {
+        crate::UnixServer::bind_uds(path, self, config).await
+    }
+
+    /// Bind a Unix-domain listener with explicit permissions, cleanup, and
+    /// transport options.
+    pub async fn bind_uds_with(
+        self,
+        path: impl AsRef<std::path::Path>,
+        config: ServerConfig,
+        options: crate::UnixBindOptions,
+    ) -> std::io::Result<(crate::UnixServer<S>, crate::UnixServerHandle)> {
+        crate::UnixServer::bind_uds_with(path, self, config, options).await
+    }
+}
+
+#[cfg(feature = "systemd")]
+impl<S> App<S>
+where
+    S: Send + Sync + 'static,
+{
+    /// Take the listeners supplied by systemd socket activation and prepare a
+    /// [`SystemdServer`].
+    ///
+    /// Returns `None` when no descriptors are available. The app is consumed in
+    /// either case, so check [`crate::systemd::ListenFd::is_empty`] first when
+    /// fallback binding is needed.
+    pub async fn bind_systemd(
+        self,
+        inherited: &mut crate::systemd::ListenFd,
+        config: ServerConfig,
+    ) -> std::io::Result<Option<(crate::SystemdServer<S>, crate::SystemdServerHandle)>> {
+        crate::SystemdServer::bind(self, inherited, config).await
+    }
+
+    /// Like [`App::bind_systemd`] with an explicit transport.
+    pub async fn bind_systemd_transport(
+        self,
+        inherited: &mut crate::systemd::ListenFd,
+        config: ServerConfig,
+        transport: TransportConfig,
+    ) -> std::io::Result<Option<(crate::SystemdServer<S>, crate::SystemdServerHandle)>> {
+        crate::SystemdServer::bind_transport(self, inherited, config, transport).await
+    }
+}
+
 /// A route being built before its input contract is chosen.
 #[must_use = "call .input::<C>() or .handle_raw(...) to complete the route"]
 pub struct RouteBuilder<'a, S> {
@@ -1633,6 +1862,9 @@ pub struct RouteBuilder<'a, S> {
     summary: Option<String>,
     description: Option<String>,
     tags: Vec<String>,
+    source: String,
+    deprecated: bool,
+    sunset: Option<String>,
     stream_request_body: bool,
     #[cfg(feature = "negotiation")]
     produces: Vec<String>,
@@ -1656,6 +1888,18 @@ impl<'a, S> RouteBuilder<'a, S> {
     /// Set the longer OpenAPI operation description.
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Mark this route deprecated in metadata and add a Deprecation header.
+    pub fn deprecated(mut self) -> Self {
+        self.deprecated = true;
+        self
+    }
+
+    /// Set a Sunset value (for example an HTTP-date) for this route.
+    pub fn sunset(mut self, value: impl Into<String>) -> Self {
+        self.sunset = Some(value.into());
         self
     }
 
@@ -1720,12 +1964,18 @@ impl<'a, S> RouteBuilder<'a, S> {
             summary: self.summary,
             description: self.description,
             tags: self.tags,
+            source: self.source,
+            deprecated: self.deprecated,
+            sunset: self.sunset,
             guards: Vec::new(),
             layers: Vec::new(),
+            guard_names: Vec::new(),
+            layer_names: Vec::new(),
             include_raw: false,
             operation_id: None,
             response_kind: ResponseKind::Json,
             response_override: None,
+            errors: Vec::new(),
             #[cfg(feature = "openapi")]
             explicit_security: Vec::new(),
             #[cfg(feature = "negotiation")]
@@ -1780,6 +2030,12 @@ impl<'a, S> RouteBuilder<'a, S> {
             kind: RouteKind::Raw,
             operation_id: None,
             request_streaming: self.stream_request_body,
+            errors: Vec::new(),
+            guards: Vec::new(),
+            layers: Vec::new(),
+            source: Some(self.source),
+            deprecated: self.deprecated,
+            sunset: self.sunset,
         });
         Ok(())
     }
@@ -1796,8 +2052,13 @@ pub struct TypedRouteBuilder<'a, S, C> {
     summary: Option<String>,
     description: Option<String>,
     tags: Vec<String>,
+    source: String,
+    deprecated: bool,
+    sunset: Option<String>,
     guards: Vec<Arc<dyn Guard<C, S>>>,
     layers: Vec<Arc<dyn Layer<C, S>>>,
+    guard_names: Vec<String>,
+    layer_names: Vec<String>,
     include_raw: bool,
     operation_id: Option<String>,
     #[cfg(feature = "openapi")]
@@ -1808,6 +2069,7 @@ pub struct TypedRouteBuilder<'a, S, C> {
     consumes: Vec<String>,
     response_kind: ResponseKind,
     response_override: Option<rustify_core::ResponseContract>,
+    errors: Vec<ErrorResponse>,
 }
 
 impl<'a, S, C> TypedRouteBuilder<'a, S, C>
@@ -1908,6 +2170,18 @@ where
         }
     }
 
+    /// Mark this route deprecated in metadata and add a Deprecation header.
+    pub fn deprecated(mut self) -> Self {
+        self.deprecated = true;
+        self
+    }
+
+    /// Set a Sunset value (for example an HTTP-date) for this route.
+    pub fn sunset(mut self, value: impl Into<String>) -> Self {
+        self.sunset = Some(value.into());
+        self
+    }
+
     /// Add OpenAPI operation tags.
     pub fn tags<I, T>(mut self, tags: I) -> Self
     where
@@ -1928,6 +2202,17 @@ where
     {
         let guard: Arc<dyn Guard<C, S>> = Arc::new(guard);
         self.guards.push(guard);
+        self.guard_names.push(short_type_name::<G>());
+        self
+    }
+
+    /// Add a guard with a stable diagnostic label.
+    pub fn guard_named<G>(mut self, name: impl Into<String>, guard: G) -> Self
+    where
+        G: Guard<C, S>,
+    {
+        self.guards.push(Arc::new(guard));
+        self.guard_names.push(name.into());
         self
     }
 
@@ -1941,6 +2226,17 @@ where
     {
         let layer: Arc<dyn Layer<C, S>> = Arc::new(layer);
         self.layers.push(layer);
+        self.layer_names.push(short_type_name::<L>());
+        self
+    }
+
+    /// Add a layer with a stable diagnostic label.
+    pub fn layer_named<L>(mut self, name: impl Into<String>, layer: L) -> Self
+    where
+        L: Layer<C, S>,
+    {
+        self.layers.push(Arc::new(layer));
+        self.layer_names.push(name.into());
         self
     }
 
@@ -1987,6 +2283,16 @@ where
         self
     }
 
+    /// Declare the error responses emitted by this route.
+    ///
+    /// The error type must implement [`crate::ApiError`], usually through
+    /// `#[derive(rustify::ApiError)]`. Declared errors are added to the route
+    /// catalog, OpenAPI, and manifest v6. They do not change runtime handling.
+    pub fn errors<E: crate::ApiError>(mut self) -> Self {
+        self.errors = E::RESPONSES.to_vec();
+        self
+    }
+
     /// Add an explicit OpenAPI security requirement alternative.
     ///
     /// When any explicit requirement is present it replaces security inferred
@@ -2016,8 +2322,13 @@ where
             summary,
             description,
             tags,
+            source,
+            deprecated,
+            sunset,
             guards,
             layers,
+            guard_names,
+            layer_names,
             include_raw,
             operation_id,
             #[cfg(feature = "openapi")]
@@ -2028,6 +2339,7 @@ where
             consumes,
             response_kind,
             response_override,
+            errors,
         } = self;
 
         let pattern = RoutePattern::parse(&path).map_err(RouteError::Pattern)?;
@@ -2060,6 +2372,9 @@ where
                             security: C::security_metadata(),
                             #[cfg(feature = "openapi")]
                             explicit_security,
+                            errors: errors.clone(),
+                            deprecated,
+                            sunset: sunset.clone(),
                         }),
                         _ => None,
                     }
@@ -2106,6 +2421,12 @@ where
             kind: RouteKind::Typed,
             operation_id: Some(operation_id),
             request_streaming: false,
+            errors,
+            guards: guard_names,
+            layers: layer_names,
+            source: Some(source),
+            deprecated,
+            sunset,
         });
         Ok(())
     }
@@ -2176,6 +2497,29 @@ impl<'a, S> WebSocketRouteBuilder<'a, S> {
         self
     }
 
+    /// Enable or disable RFC 7692 `permessage-deflate` negotiation.
+    ///
+    /// Compression is off by default. When enabled, clients that offer a
+    /// supported `permessage-deflate` alternative get compressed messages and
+    /// clients that do not get the ordinary uncompressed session.
+    #[cfg(feature = "websocket-deflate")]
+    pub fn permessage_deflate(mut self, enabled: bool) -> Self {
+        self.options = self.options.permessage_deflate(enabled);
+        self
+    }
+
+    /// Set the maximum decompressed message size for this route.
+    pub fn max_message_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_message_size(bytes);
+        self
+    }
+
+    /// Set the maximum incoming wire frame payload size for this route.
+    pub fn max_frame_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_frame_size(bytes);
+        self
+    }
+
     /// Add an explicit OpenAPI security requirement.
     #[cfg(feature = "openapi")]
     pub fn security(mut self, requirement: OpenApiSecurityRequirement) -> Self {
@@ -2219,6 +2563,29 @@ impl<'a, S> WebSocketRouteBuilder<'a, S> {
         };
         builder.messages::<In, Out>()
     }
+
+    /// Select a message codec with the default empty handshake input.
+    #[cfg(feature = "websocket-binary")]
+    pub fn codec<K>(self, codec: K) -> CodecWebSocketRouteBuilder<'a, S, (), K>
+    where
+        K: WebSocketCodec,
+    {
+        CodecWebSocketRouteBuilder {
+            app: self.app,
+            path: self.path,
+            group_layers: self.group_layers,
+            name: self.name,
+            summary: self.summary,
+            description: self.description,
+            tags: self.tags,
+            operation_id: self.operation_id,
+            options: self.options,
+            #[cfg(feature = "openapi")]
+            explicit_security: self.explicit_security,
+            codec,
+            _marker: std::marker::PhantomData,
+        }
+    }
 }
 
 /// A WebSocket route with typed handshake input.
@@ -2241,6 +2608,29 @@ pub struct InputWebSocketRouteBuilder<'a, S, C> {
 
 #[cfg(feature = "websocket")]
 impl<'a, S, C> InputWebSocketRouteBuilder<'a, S, C> {
+    /// Enable or disable RFC 7692 `permessage-deflate` negotiation.
+    ///
+    /// Compression is off by default. When enabled, clients that offer a
+    /// supported `permessage-deflate` alternative get compressed messages and
+    /// clients that do not get the ordinary uncompressed session.
+    #[cfg(feature = "websocket-deflate")]
+    pub fn permessage_deflate(mut self, enabled: bool) -> Self {
+        self.options = self.options.permessage_deflate(enabled);
+        self
+    }
+
+    /// Set the maximum decompressed message size for this route.
+    pub fn max_message_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_message_size(bytes);
+        self
+    }
+
+    /// Set the maximum incoming wire frame payload size for this route.
+    pub fn max_frame_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_frame_size(bytes);
+        self
+    }
+
     /// Select JSON message types.
     pub fn messages<In, Out>(self) -> TypedWebSocketRouteBuilder<'a, S, C, In, Out> {
         TypedWebSocketRouteBuilder {
@@ -2255,6 +2645,99 @@ impl<'a, S, C> InputWebSocketRouteBuilder<'a, S, C> {
             options: self.options,
             guards: Vec::new(),
             include_raw: false,
+            #[cfg(feature = "openapi")]
+            explicit_security: self.explicit_security,
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    /// Select a message codec for the typed WebSocket route.
+    #[cfg(feature = "websocket-binary")]
+    pub fn codec<K>(self, codec: K) -> CodecWebSocketRouteBuilder<'a, S, C, K>
+    where
+        K: WebSocketCodec,
+    {
+        CodecWebSocketRouteBuilder {
+            app: self.app,
+            path: self.path,
+            group_layers: self.group_layers,
+            name: self.name,
+            summary: self.summary,
+            description: self.description,
+            tags: self.tags,
+            operation_id: self.operation_id,
+            options: self.options,
+            #[cfg(feature = "openapi")]
+            explicit_security: self.explicit_security,
+            codec,
+            _marker: std::marker::PhantomData,
+        }
+    }
+}
+
+/// A WebSocket route with a message codec selected before choosing message
+/// types.
+#[cfg(feature = "websocket-binary")]
+#[must_use = "call .messages::<In, Out>() and .handle(...) to complete the route"]
+pub struct CodecWebSocketRouteBuilder<'a, S, C, K> {
+    app: &'a mut App<S>,
+    path: String,
+    group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    name: Option<String>,
+    summary: Option<String>,
+    description: Option<String>,
+    tags: Vec<String>,
+    operation_id: Option<String>,
+    options: crate::websocket::WebSocketOptions,
+    #[cfg(feature = "openapi")]
+    explicit_security: Vec<OpenApiSecurityRequirement>,
+    codec: K,
+    _marker: std::marker::PhantomData<fn() -> C>,
+}
+
+#[cfg(feature = "websocket-binary")]
+impl<'a, S, C, K> CodecWebSocketRouteBuilder<'a, S, C, K>
+where
+    K: WebSocketCodec,
+{
+    /// Enable or disable RFC 7692 `permessage-deflate` negotiation.
+    ///
+    /// Compression is off by default. When enabled, clients that offer a
+    /// supported `permessage-deflate` alternative get compressed messages and
+    /// clients that do not get the ordinary uncompressed session.
+    #[cfg(feature = "websocket-deflate")]
+    pub fn permessage_deflate(mut self, enabled: bool) -> Self {
+        self.options = self.options.permessage_deflate(enabled);
+        self
+    }
+
+    /// Set the maximum decompressed message size for this route.
+    pub fn max_message_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_message_size(bytes);
+        self
+    }
+
+    /// Set the maximum incoming wire frame payload size for this route.
+    pub fn max_frame_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_frame_size(bytes);
+        self
+    }
+
+    /// Select the typed client and server message types.
+    pub fn messages<In, Out>(self) -> TypedCodecWebSocketRouteBuilder<'a, S, C, In, Out, K> {
+        TypedCodecWebSocketRouteBuilder {
+            app: self.app,
+            path: self.path,
+            group_layers: self.group_layers,
+            name: self.name,
+            summary: self.summary,
+            description: self.description,
+            tags: self.tags,
+            operation_id: self.operation_id,
+            options: self.options,
+            guards: Vec::new(),
+            include_raw: false,
+            codec: self.codec,
             #[cfg(feature = "openapi")]
             explicit_security: self.explicit_security,
             _marker: std::marker::PhantomData,
@@ -2336,6 +2819,29 @@ where
         self
     }
 
+    /// Enable or disable RFC 7692 `permessage-deflate` negotiation.
+    ///
+    /// Compression is off by default. When enabled, clients that offer a
+    /// supported `permessage-deflate` alternative get compressed messages and
+    /// clients that do not get the ordinary uncompressed session.
+    #[cfg(feature = "websocket-deflate")]
+    pub fn permessage_deflate(mut self, enabled: bool) -> Self {
+        self.options = self.options.permessage_deflate(enabled);
+        self
+    }
+
+    /// Set the maximum decompressed message size for this route.
+    pub fn max_message_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_message_size(bytes);
+        self
+    }
+
+    /// Set the maximum incoming wire frame payload size for this route.
+    pub fn max_frame_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_frame_size(bytes);
+        self
+    }
+
     /// Add an explicit OpenAPI security requirement.
     #[cfg(feature = "openapi")]
     pub fn security(mut self, requirement: OpenApiSecurityRequirement) -> Self {
@@ -2385,6 +2891,7 @@ where
                 client_message: crate::schema::document_for::<In>(),
                 server_message: crate::schema::document_for::<Out>(),
                 subprotocols: self.options.subprotocols().to_vec(),
+                codec: None,
                 summary: self.summary.clone(),
                 description: self.description.clone(),
                 tags: self.tags.clone(),
@@ -2432,6 +2939,222 @@ where
             kind: RouteKind::WebSocket,
             operation_id: Some(operation_id),
             request_streaming: false,
+            errors: Vec::new(),
+            guards: Vec::new(),
+            layers: Vec::new(),
+            source: None,
+            deprecated: false,
+            sunset: None,
+        });
+        Ok(())
+    }
+}
+
+/// A fully typed WebSocket route backed by a message codec ready for a handler.
+#[cfg(feature = "websocket-binary")]
+#[must_use = "call .handle(...) to complete the route"]
+pub struct TypedCodecWebSocketRouteBuilder<'a, S, C, In, Out, K> {
+    app: &'a mut App<S>,
+    path: String,
+    group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    name: Option<String>,
+    summary: Option<String>,
+    description: Option<String>,
+    tags: Vec<String>,
+    operation_id: Option<String>,
+    options: crate::websocket::WebSocketOptions,
+    guards: Vec<Arc<dyn Guard<C, S>>>,
+    include_raw: bool,
+    codec: K,
+    #[cfg(feature = "openapi")]
+    explicit_security: Vec<OpenApiSecurityRequirement>,
+    _marker: std::marker::PhantomData<fn() -> (In, Out)>,
+}
+
+#[cfg(feature = "websocket-binary")]
+impl<'a, S, C, In, Out, K> TypedCodecWebSocketRouteBuilder<'a, S, C, In, Out, K>
+where
+    C: Input + 'static,
+    S: Send + Sync + 'static,
+    In: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
+    Out: serde::Serialize + JsonSchema + Send + 'static,
+    K: WebSocketCodec,
+{
+    /// Set the route name.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Set the short OpenAPI summary.
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    /// Set the longer OpenAPI description.
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Add one OpenAPI tag.
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    /// Add OpenAPI tags.
+    pub fn tags<I, T>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<String>,
+    {
+        self.tags.extend(tags.into_iter().map(Into::into));
+        self
+    }
+
+    /// Set the generated client operation id.
+    pub fn operation_id(mut self, operation_id: impl Into<String>) -> Self {
+        self.operation_id = Some(operation_id.into());
+        self
+    }
+
+    /// Configure the managed WebSocket session.
+    pub fn options(mut self, options: crate::websocket::WebSocketOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Enable or disable RFC 7692 `permessage-deflate` negotiation.
+    ///
+    /// Compression is off by default. When enabled, clients that offer a
+    /// supported `permessage-deflate` alternative get compressed messages and
+    /// clients that do not get the ordinary uncompressed session.
+    #[cfg(feature = "websocket-deflate")]
+    pub fn permessage_deflate(mut self, enabled: bool) -> Self {
+        self.options = self.options.permessage_deflate(enabled);
+        self
+    }
+
+    /// Set the maximum decompressed message size for this route.
+    pub fn max_message_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_message_size(bytes);
+        self
+    }
+
+    /// Set the maximum incoming wire frame payload size for this route.
+    pub fn max_frame_size(mut self, bytes: usize) -> Self {
+        self.options = self.options.max_frame_size(bytes);
+        self
+    }
+
+    /// Add an explicit OpenAPI security requirement.
+    #[cfg(feature = "openapi")]
+    pub fn security(mut self, requirement: OpenApiSecurityRequirement) -> Self {
+        self.explicit_security.push(requirement);
+        self
+    }
+
+    /// Capture an owned raw request snapshot in the handshake context.
+    pub fn with_raw_request(mut self) -> Self {
+        self.include_raw = true;
+        self
+    }
+
+    /// Add a guard checked before the WebSocket upgrade.
+    pub fn guard<G>(mut self, guard: G) -> Self
+    where
+        G: Guard<C, S>,
+    {
+        self.guards.push(Arc::new(guard));
+        self
+    }
+
+    /// Register the codec-backed typed WebSocket route.
+    pub fn handle<H>(self, handler: H) -> Result<(), RouteError>
+    where
+        H: crate::websocket_route::WebSocketCodecHandler<C, S, In, Out, K>,
+    {
+        if C::HAS_BODY || !C::FILE_FIELDS.is_empty() {
+            return Err(RouteError::InvalidWebSocketInput(
+                "WebSocket handshake input cannot contain a body or file fields".to_owned(),
+            ));
+        }
+        let pattern = RoutePattern::parse(&self.path).map_err(RouteError::Pattern)?;
+        validate_path_contract::<C>(&pattern)?;
+        let path_names = pattern.params().to_vec();
+        let operation_id = self
+            .operation_id
+            .unwrap_or_else(|| auto_operation_id(&http::Method::GET, &self.path));
+        validate_operation_id(&operation_id).map_err(RouteError::InvalidOperationId)?;
+        let codec_info = self.codec.metadata();
+
+        let contract = match (C::contract(), crate::contract::input_contract_v2::<C>()) {
+            (Some(input), Some(input_v2)) => Some(WebSocketContract {
+                path: self.path.clone(),
+                operation_id: operation_id.clone(),
+                input,
+                input_v2,
+                client_message: crate::schema::document_for::<In>(),
+                server_message: crate::schema::document_for::<Out>(),
+                subprotocols: self.options.subprotocols().to_vec(),
+                codec: Some(codec_info),
+                summary: self.summary.clone(),
+                description: self.description.clone(),
+                tags: self.tags.clone(),
+                #[cfg(feature = "openapi")]
+                security: C::security_metadata(),
+                #[cfg(feature = "openapi")]
+                explicit_security: self.explicit_security,
+            }),
+            _ => None,
+        };
+        let codec = Arc::new(self.codec);
+        let endpoint: Arc<dyn Endpoint> = Arc::new(CodecWebSocketEndpoint::<C, S, In, Out, K, H> {
+            handler: Arc::new(handler),
+            state: Arc::clone(&self.app.state),
+            path_names,
+            guards: self.guards,
+            group_layers: self.group_layers,
+            template: self.path.clone(),
+            name: self.name.clone(),
+            include_raw: self.include_raw,
+            options: self.options,
+            codec,
+            _marker: std::marker::PhantomData,
+        });
+        self.app
+            .router
+            .insert(http::Method::GET, &pattern, Arc::clone(&endpoint))
+            .map_err(RouteError::Conflict)?;
+        #[cfg(feature = "websocket-http2")]
+        self.app
+            .router
+            .insert(http::Method::CONNECT, &pattern, endpoint)
+            .map_err(RouteError::Conflict)?;
+        if let Some(contract) = contract {
+            self.app.websocket_contracts.push(contract);
+        }
+        self.app.record_method(&http::Method::GET);
+        #[cfg(feature = "websocket-http2")]
+        self.app.record_method(&http::Method::CONNECT);
+        self.app.route_metadata.push(RouteMetadata {
+            method: http::Method::GET,
+            template: self.path,
+            name: self.name,
+            summary: self.summary,
+            description: self.description,
+            tags: self.tags,
+            kind: RouteKind::WebSocket,
+            operation_id: Some(operation_id),
+            request_streaming: false,
+            errors: Vec::new(),
+            guards: Vec::new(),
+            layers: Vec::new(),
+            source: None,
+            deprecated: false,
+            sunset: None,
         });
         Ok(())
     }
@@ -2566,6 +3289,149 @@ where
         let options = self.options.clone();
         match crate::websocket::accept_with_options(&raw_request, options, move |socket| {
             let session = crate::websocket_route::WebSocketSession::new(ctx, socket);
+            async move {
+                handler.call(session).await;
+            }
+        }) {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        }
+    }
+}
+
+#[cfg(feature = "websocket-binary")]
+type CodecWebSocketMarker<C, In, Out, K> = fn() -> (C, In, Out, K);
+
+#[cfg(feature = "websocket-binary")]
+struct CodecWebSocketEndpoint<C, S, In, Out, K, H> {
+    handler: Arc<H>,
+    state: Arc<S>,
+    path_names: Vec<String>,
+    guards: Vec<Arc<dyn Guard<C, S>>>,
+    group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    template: String,
+    name: Option<String>,
+    include_raw: bool,
+    options: crate::websocket::WebSocketOptions,
+    codec: Arc<K>,
+    _marker: std::marker::PhantomData<CodecWebSocketMarker<C, In, Out, K>>,
+}
+
+#[cfg(feature = "websocket-binary")]
+impl<C, S, In, Out, K, H> Endpoint for CodecWebSocketEndpoint<C, S, In, Out, K, H>
+where
+    C: Input + 'static,
+    S: Send + Sync + 'static,
+    In: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
+    Out: serde::Serialize + JsonSchema + Send + 'static,
+    K: WebSocketCodec,
+    H: crate::websocket_route::WebSocketCodecHandler<C, S, In, Out, K>,
+{
+    fn template(&self) -> &str {
+        &self.template
+    }
+
+    fn call<'a>(
+        &'a self,
+        call: EndpointCall<'a>,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
+        if self.group_layers.is_none() {
+            return Box::pin(self.call_inner(call));
+        }
+        let EndpointCall {
+            request,
+            path,
+            query,
+            path_values,
+            extensions,
+        } = call;
+        let route = RouteInfo::new(&self.template, self.name.as_deref());
+        let ctx = RequestContext::new(request, self.state.as_ref(), extensions, Some(route));
+        let mut next = NextHttp::new(move |ctx| {
+            let (request, extensions) = ctx.into_parts();
+            Box::pin(self.call_inner(EndpointCall {
+                request,
+                path,
+                query,
+                path_values,
+                extensions,
+            }))
+        });
+        for layer in self
+            .group_layers
+            .as_ref()
+            .expect("group layers are present")
+            .iter()
+            .rev()
+        {
+            let layer = layer.as_ref();
+            let inner = next;
+            next = NextHttp::new(move |ctx| layer.call(ctx, inner));
+        }
+        next.run(ctx)
+    }
+}
+
+#[cfg(feature = "websocket-binary")]
+impl<C, S, In, Out, K, H> CodecWebSocketEndpoint<C, S, In, Out, K, H>
+where
+    C: Input + 'static,
+    S: Send + Sync + 'static,
+    In: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
+    Out: serde::Serialize + JsonSchema + Send + 'static,
+    K: WebSocketCodec,
+    H: crate::websocket_route::WebSocketCodecHandler<C, S, In, Out, K>,
+{
+    async fn call_inner<'a>(&'a self, call: EndpointCall<'a>) -> Response {
+        let request = call.request;
+        let path_params = if self.path_names.is_empty() {
+            PathParams::new()
+        } else {
+            match decode_path_params(&self.path_names, call.path_values) {
+                Ok(params) => params,
+                Err(issue) => return validation_response(ValidationErrors::from(issue)),
+            }
+        };
+        let query = if C::QUERY_FIELDS.is_empty() {
+            QueryParams::new()
+        } else {
+            match parse_query(call.query) {
+                Ok(query) => query,
+                Err(issue) => return validation_response(ValidationErrors::from(issue)),
+            }
+        };
+        let raw = RawInput::new(&path_params, &query, &[]);
+        let input = match if C::HEADER_FIELDS.is_empty() && C::COOKIE_FIELDS.is_empty() {
+            C::decode(raw)
+        } else {
+            let fields = RequestFieldSource::new(request.headers());
+            C::decode(raw.with_fields(&fields))
+        } {
+            Ok(input) => input,
+            Err(errors) => return validation_response(errors),
+        };
+        let raw_for_ctx = self
+            .include_raw
+            .then(|| RawRequest::snapshot(request, call.path, call.query, &path_params));
+        let ctx = Ctx::new(
+            input,
+            Arc::clone(&self.state),
+            request.method().clone(),
+            request.version(),
+            request.peer_addr(),
+            call.extensions,
+            raw_for_ctx,
+        );
+        let ctx = match run_guards(&self.guards, ctx).await {
+            Ok(ctx) => ctx,
+            Err(problem) => return problem_response(&problem),
+        };
+        let raw_request = RawRequest::snapshot(request, call.path, call.query, &path_params);
+        let handler = Arc::clone(&self.handler);
+        let options = self.options.clone();
+        let codec = Arc::clone(&self.codec);
+        match crate::websocket::accept_with_options(&raw_request, options, move |socket| {
+            let session = crate::websocket_route::WebSocketCodecSession::new(ctx, socket, codec);
             async move {
                 handler.call(session).await;
             }
@@ -2797,6 +3663,9 @@ where
                             security: C::security_metadata(),
                             #[cfg(feature = "openapi")]
                             explicit_security: self.explicit_security,
+                            errors: Vec::new(),
+                            deprecated: false,
+                            sunset: None,
                         }),
                         _ => None,
                     }
@@ -2843,6 +3712,12 @@ where
             kind: RouteKind::Typed,
             operation_id: Some(operation_id),
             request_streaming: true,
+            errors: Vec::new(),
+            guards: Vec::new(),
+            layers: Vec::new(),
+            source: None,
+            deprecated: false,
+            sunset: None,
         });
         Ok(())
     }
@@ -3109,6 +3984,7 @@ impl<S> Group<'_, S> {
     }
 
     /// Begin a GET route in this group.
+    #[track_caller]
     pub fn get(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::GET, path)
     }
@@ -3137,41 +4013,49 @@ impl<S> Group<'_, S> {
     }
 
     /// Begin a POST route in this group.
+    #[track_caller]
     pub fn post(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::POST, path)
     }
 
     /// Begin a PUT route in this group.
+    #[track_caller]
     pub fn put(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::PUT, path)
     }
 
     /// Begin a PATCH route in this group.
+    #[track_caller]
     pub fn patch(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::PATCH, path)
     }
 
     /// Begin a DELETE route in this group.
+    #[track_caller]
     pub fn delete(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::DELETE, path)
     }
 
     /// Begin an explicit HEAD route in this group.
+    #[track_caller]
     pub fn head(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::HEAD, path)
     }
 
     /// Begin an explicit OPTIONS route in this group.
+    #[track_caller]
     pub fn options(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::OPTIONS, path)
     }
 
     /// Begin a CONNECT route in this group.
+    #[track_caller]
     pub fn connect(&mut self, path: &str) -> RouteBuilder<'_, S> {
         self.route(Method::CONNECT, path)
     }
 
     /// Begin a route for an arbitrary method in this group.
+    #[track_caller]
     pub fn route(&mut self, method: Method, path: &str) -> RouteBuilder<'_, S> {
         let path = if path.starts_with('/') {
             join_route_path(&self.prefix, path)
@@ -3190,6 +4074,13 @@ impl<S> Group<'_, S> {
             summary: None,
             description: None,
             tags: self.tags.clone(),
+            source: format!(
+                "{}:{}",
+                Location::caller().file(),
+                Location::caller().line()
+            ),
+            deprecated: false,
+            sunset: None,
             stream_request_body: false,
             #[cfg(feature = "negotiation")]
             produces: Vec::new(),

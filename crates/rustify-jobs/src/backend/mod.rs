@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::error::JobError;
+use crate::wakeup::WakeupSubscription;
 use crate::{JobFilter, JobId, JobStatus, JobSummary};
 
 mod memory;
@@ -41,6 +42,8 @@ pub(crate) struct NewJob {
     pub(crate) unique_until_ms: Option<i64>,
     pub(crate) created_at_ms: i64,
     pub(crate) retention_ms: Option<i64>,
+    pub(crate) trace_parent: Option<String>,
+    pub(crate) trace_state: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +63,10 @@ pub(crate) struct ClaimedJob {
     pub(crate) max_attempts: u32,
     pub(crate) retry_backoff_ms: i64,
     pub(crate) timeout_ms: Option<i64>,
+    #[allow(dead_code)]
+    pub(crate) trace_parent: Option<String>,
+    #[allow(dead_code)]
+    pub(crate) trace_state: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +94,15 @@ pub(crate) trait JobBackend: Send + Sync + 'static {
     fn retry<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()>;
     fn cancel<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()>;
     fn purge<'a>(&'a self, before_ms: Option<i64>) -> BackendFuture<'a, u64>;
+
+    /// Return a best-effort hint subscription when this backend can wake an
+    /// idle worker after new work is enqueued.
+    ///
+    /// Hints are optional optimizations. Backends that do not implement this
+    /// method, and callers that do not enable wakeups, continue to poll.
+    fn wakeup(&self) -> Option<WakeupSubscription> {
+        None
+    }
 }
 
 #[allow(dead_code)]

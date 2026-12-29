@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_core::Stream;
-use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use http::StatusCode;
+use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use napi::bindgen_prelude::{AsyncTask, Buffer, Either, Function, Promise};
 use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Env, Result, Status, Task};
@@ -164,8 +164,7 @@ impl Service for NodeService {
             headers.push(latin1(header.name).to_ascii_lowercase());
             headers.push(latin1(header.value));
         }
-        let wants_request_stream =
-            self.request_streaming && request.body_stream().is_some();
+        let wants_request_stream = self.request_streaming && request.body_stream().is_some();
         let needs_id = self.streaming || wants_request_stream;
         let (stream_id, receiver) = if needs_id {
             let id = next_request_id();
@@ -182,9 +181,7 @@ impl Service for NodeService {
         } else {
             (0, None)
         };
-        if wants_request_stream
-            && let Some(body_stream) = request.body_stream()
-        {
+        if wants_request_stream && let Some(body_stream) = request.body_stream() {
             REQUEST_BODIES
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -302,8 +299,10 @@ pub fn listen(
 
     let mut transport = TransportConfig::new();
     let mut reloader: Option<CertificateReloader> = None;
-    match (options.as_ref().and_then(|options| options.cert.as_ref()),
-           options.as_ref().and_then(|options| options.key.as_ref())) {
+    match (
+        options.as_ref().and_then(|options| options.cert.as_ref()),
+        options.as_ref().and_then(|options| options.key.as_ref()),
+    ) {
         (Some(cert), Some(key)) => {
             let mut certificates = CertificateReloader::new()
                 .with_default_pem(cert, key)
@@ -327,17 +326,16 @@ pub fn listen(
                         })?;
                 }
             }
-            let tls = if let Some(client_ca) =
-                options.as_ref().and_then(|options| options.client_ca.as_ref())
+            let tls = if let Some(client_ca) = options
+                .as_ref()
+                .and_then(|options| options.client_ca.as_ref())
             {
-                TlsConfig::from_reloader_with_client_ca(certificates.clone(), client_ca)
-                    .map_err(|error| {
-                        napi::Error::from_reason(format!("configure TLS client CA: {error}"))
-                    })?
+                TlsConfig::from_reloader_with_client_ca(certificates.clone(), client_ca).map_err(
+                    |error| napi::Error::from_reason(format!("configure TLS client CA: {error}")),
+                )?
             } else {
-                TlsConfig::from_reloader(certificates.clone()).map_err(|error| {
-                    napi::Error::from_reason(format!("configure TLS: {error}"))
-                })?
+                TlsConfig::from_reloader(certificates.clone())
+                    .map_err(|error| napi::Error::from_reason(format!("configure TLS: {error}")))?
             };
             transport = transport.tls(tls);
             reloader = Some(certificates);
@@ -353,14 +351,11 @@ pub fn listen(
             ));
         }
         (None, None) => {
-            if options
-                .as_ref()
-                .is_some_and(|options| {
-                    options.sni.as_ref().is_some_and(|sni| !sni.is_empty())
-                        || options.client_ca.is_some()
-                        || options.ocsp.is_some()
-                })
-            {
+            if options.as_ref().is_some_and(|options| {
+                options.sni.as_ref().is_some_and(|sni| !sni.is_empty())
+                    || options.client_ca.is_some()
+                    || options.ocsp.is_some()
+            }) {
                 return Err(napi::Error::from_reason(
                     "native TLS options require cert and key PEM strings",
                 ));
@@ -505,8 +500,7 @@ pub fn reload_certificate(
         Some(ocsp) => reloader.reload_default_pem_with_ocsp(&cert, &key, ocsp.to_vec()),
         None => reloader.reload_default_pem(&cert, &key),
     };
-    result
-        .map_err(|error| napi::Error::from_reason(format!("reload TLS certificate: {error}")))?;
+    result.map_err(|error| napi::Error::from_reason(format!("reload TLS certificate: {error}")))?;
     Ok(true)
 }
 
@@ -521,9 +515,9 @@ pub fn reload_sni_certificate(
     let Some(reloader) = server_reloader(server) else {
         return Ok(false);
     };
-    reloader
-        .reload_sni_pem(name, cert, key)
-        .map_err(|error| napi::Error::from_reason(format!("reload TLS SNI certificate: {error}")))?;
+    reloader.reload_sni_pem(name, cert, key).map_err(|error| {
+        napi::Error::from_reason(format!("reload TLS SNI certificate: {error}"))
+    })?;
     Ok(true)
 }
 
@@ -533,9 +527,9 @@ pub fn remove_sni_certificate(server: u32, name: String) -> Result<bool> {
     let Some(reloader) = server_reloader(server) else {
         return Ok(false);
     };
-    reloader
-        .remove_sni(&name)
-        .map_err(|error| napi::Error::from_reason(format!("remove TLS SNI certificate: {error}")))?;
+    reloader.remove_sni(&name).map_err(|error| {
+        napi::Error::from_reason(format!("remove TLS SNI certificate: {error}"))
+    })?;
     Ok(true)
 }
 
@@ -731,8 +725,10 @@ impl Drop for ReceiverStream {
     }
 }
 
-fn parse_headers(headers: Vec<String>) -> std::result::Result<Vec<(HeaderName, HeaderValue)>, &'static str> {
-    if headers.len() % 2 != 0 {
+fn parse_headers(
+    headers: Vec<String>,
+) -> std::result::Result<Vec<(HeaderName, HeaderValue)>, &'static str> {
+    if !headers.len().is_multiple_of(2) {
         return Err("the Node handler returned malformed headers");
     }
     let mut output = Vec::with_capacity(headers.len() / 2);
@@ -766,14 +762,22 @@ fn engine_stream_response(
         Ok(headers) => headers,
         Err(message) => {
             remove_stream(id);
-            return problem_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error", message);
+            return problem_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                message,
+            );
         }
     };
     let trailers = match parse_headers(response.trailers.unwrap_or_default()) {
         Ok(trailers) => trailers,
         Err(message) => {
             remove_stream(id);
-            return problem_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error", message);
+            return problem_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                message,
+            );
         }
     };
     let mut result = Response::new(
@@ -814,9 +818,10 @@ fn problem_response(status: StatusCode, title: &str, detail: &str) -> Response {
     )
     .into_bytes();
     let mut response = Response::new(status, body);
-    response
-        .headers_mut()
-        .append(CONTENT_TYPE, HeaderValue::from_static("application/problem+json"));
+    response.headers_mut().append(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/problem+json"),
+    );
     response
 }
 
@@ -831,7 +836,11 @@ fn engine_response(response: DispatchResponse) -> Response {
     let headers = match parse_headers(response.headers) {
         Ok(headers) => headers,
         Err(message) => {
-            return problem_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error", message);
+            return problem_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                message,
+            );
         }
     };
     let trailers = match parse_headers(response.trailers.unwrap_or_default()) {

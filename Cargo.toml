@@ -11,14 +11,40 @@ members = [
     "crates/rustify-pubsub",
     "crates/rustify-storage",
     "crates/rustify-config",
+    "crates/rustify-stack",
+    "crates/rustify-auth-ui",
+    "crates/rustify-tenancy",
+    "crates/rustify-flags",
+    "crates/rustify-webhook",
+    "crates/rustify-webhooks",
+    "crates/rustify-tower",
+    "crates/rustify-cache",
+    "crates/rustify-lease",
+    "crates/rustify-i18n",
+    "crates/rustify-lambda",
+    "crates/rustify-orgs",
+    "crates/rustify-client-gen",
+    "crates/rustify-docs-examples",
+    "crates/rustify-scim",
+    "crates/rustify-testkit",
+    "crates/rustify-telemetry",
+    "crates/rustify-panel",
     "crates/rustify-auth-jwt",
     "crates/rustify-authz-casbin",
     "crates/rustify-auth-password",
+    "crates/rustify-auth-api-key",
+    "crates/rustify-auth-totp",
+    "crates/rustify-auth-sso",
+    "crates/rustify-audit",
     "crates/rustify-core",
     "crates/rustify-cli",
     "crates/rustify-derive",
     "crates/rustify-http",
     "crates/rustify-jobs",
+    "crates/rustify-http-client",
+    "crates/rustify-trace",
+    "crates/rustify-clock",
+    "crates/rustify-seaorm",
     "crates/rustify-mail",
     "crates/rustify-notify",
     "crates/rustify-node",
@@ -33,8 +59,11 @@ exclude = ["fuzz"]
 version = "1.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.89"
+rust-version = "1.95"
 readme = "README.md"
+repository = "https://github.com/NerfedJabolo/rustify"
+keywords = ["rust", "web", "http", "framework"]
+categories = ["web-programming::http-server"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"

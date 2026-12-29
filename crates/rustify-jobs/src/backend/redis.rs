@@ -1,13 +1,15 @@
 //! Redis-backed jobs using sorted sets, hashes, and atomic Lua scripts.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use redis::aio::ConnectionManager;
 
 use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob};
 use crate::error::JobError;
-use crate::util::{now_millis, time_from_millis};
+use crate::util::{now_millis_with, time_from_millis};
 use crate::{JobFilter, JobId, JobStatus, JobSummary};
+use rustify_clock::Clock;
 
 const ENQUEUE: &str = r#"
 local prefix = ARGV[1]
@@ -36,6 +38,7 @@ if unique_key ~= '' then
 end
 redis.call('HSET', job_key,
   'id', id, 'name', ARGV[3], 'queue', queue, 'payload', ARGV[5],
+  'trace_parent', ARGV[16], 'trace_state', ARGV[17],
   'priority', priority, 'status', 'queued', 'run_at', ARGV[7],
   'attempts', '0', 'max_attempts', max_attempts,
   'retry_backoff_ms', retry_backoff_ms, 'timeout_ms', timeout_ms,
@@ -296,14 +299,27 @@ return removed
 pub(crate) struct RedisBackend {
     connection: ConnectionManager,
     prefix: String,
+    clock: Arc<dyn Clock>,
 }
 
 impl RedisBackend {
-    pub(crate) fn new(connection: ConnectionManager, prefix: String) -> Result<Self, JobError> {
+    pub(crate) fn with_clock(
+        connection: ConnectionManager,
+        prefix: String,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, JobError> {
         if prefix.is_empty() || prefix.len() > 128 {
             return Err(JobError::new("Redis jobs key prefix is invalid"));
         }
-        Ok(Self { connection, prefix })
+        Ok(Self {
+            connection,
+            prefix,
+            clock,
+        })
+    }
+
+    fn now(&self) -> i64 {
+        now_millis_with(self.clock.as_ref())
     }
 }
 
@@ -311,7 +327,7 @@ impl JobBackend for RedisBackend {
     fn enqueue<'a>(&'a self, job: NewJob) -> BackendFuture<'a, JobId> {
         Box::pin(async move {
             let mut connection = self.connection.clone();
-            let now = now_millis();
+            let now = self.now();
             let reply: String = redis::cmd("EVAL")
                 .arg(ENQUEUE)
                 .arg(0)
@@ -342,6 +358,8 @@ impl JobBackend for RedisBackend {
                         .unwrap_or_default(),
                 )
                 .arg(now.to_string())
+                .arg(job.trace_parent.as_deref().unwrap_or(""))
+                .arg(job.trace_state.as_deref().unwrap_or(""))
                 .query_async(&mut connection)
                 .await
                 .map_err(|error| redis_error("enqueue", error))?;
@@ -361,7 +379,7 @@ impl JobBackend for RedisBackend {
                 return Ok(None);
             }
             let mut connection = self.connection.clone();
-            let now = now_millis();
+            let now = self.now();
             let mut command = redis::cmd("EVAL");
             command
                 .arg(CLAIM)
@@ -402,6 +420,14 @@ impl JobBackend for RedisBackend {
                 name: field(&fields, "name")?,
                 queue: field(&fields, "queue")?,
                 payload: field(&fields, "payload")?,
+                trace_parent: fields
+                    .get("trace_parent")
+                    .filter(|value| !value.is_empty())
+                    .cloned(),
+                trace_state: fields
+                    .get("trace_state")
+                    .filter(|value| !value.is_empty())
+                    .cloned(),
                 attempts,
                 max_attempts,
                 retry_backoff_ms,
@@ -418,7 +444,7 @@ impl JobBackend for RedisBackend {
                 .arg(0)
                 .arg(&self.prefix)
                 .arg(id)
-                .arg(now_millis().to_string())
+                .arg(self.now().to_string())
                 .query_async(&mut connection)
                 .await
                 .map_err(|error| redis_error("complete", error))?;
@@ -437,7 +463,7 @@ impl JobBackend for RedisBackend {
                 .arg(truncate_error(failure.error))
                 .arg(if failure.retry { "1" } else { "0" })
                 .arg(failure.delay_ms.max(0).to_string())
-                .arg(now_millis().to_string())
+                .arg(self.now().to_string())
                 .query_async(&mut connection)
                 .await
                 .map_err(|error| redis_error("fail", error))?;
@@ -459,7 +485,7 @@ impl JobBackend for RedisBackend {
                 .arg(&self.prefix)
                 .arg(id)
                 .arg(worker_id)
-                .arg((now_millis() + lease_ms.max(1)).to_string())
+                .arg((self.now() + lease_ms.max(1)).to_string())
                 .query_async(&mut connection)
                 .await
                 .map_err(|error| redis_error("heartbeat", error))?;
@@ -529,7 +555,7 @@ impl JobBackend for RedisBackend {
                 .arg(0)
                 .arg(&self.prefix)
                 .arg(id)
-                .arg(now_millis().to_string())
+                .arg(self.now().to_string())
                 .query_async(&mut connection)
                 .await
                 .map_err(|error| redis_error("retry", error))?;
@@ -549,7 +575,7 @@ impl JobBackend for RedisBackend {
                 .arg(0)
                 .arg(&self.prefix)
                 .arg(id)
-                .arg(now_millis().to_string())
+                .arg(self.now().to_string())
                 .query_async(&mut connection)
                 .await
                 .map_err(|error| redis_error("cancel", error))?;

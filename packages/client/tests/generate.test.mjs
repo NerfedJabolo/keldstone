@@ -83,7 +83,7 @@ function routeById(manifest, operationId) {
 
 test("rejects unsupported or unsafe manifests instead of approximating them", () => {
   const wrongVersion = structuredClone(complexManifest);
-  wrongVersion.version = 6;
+  wrongVersion.version = 7;
   assertGenerationError(wrongVersion, /unsupported manifest version/);
 
   const missingHeaders = structuredClone(complexManifestV2);

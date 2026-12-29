@@ -4,19 +4,28 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "Interactive account sessions, email flows, and remember-me for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-auth-session"
+keywords.workspace = true
+categories.workspace = true
 
 [features]
 default = []
 mail = ["dep:rustify-mail"]
+audit = ["dep:rustify-audit"]
+i18n = ["dep:rustify-i18n"]
 
 [dependencies]
 cookie.workspace = true
 http.workspace = true
-rustify = { version = "1.0.0", path = "../rustify", default-features = false, features = ["authorization", "cookies", "sessions"] }
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", default-features = false, features = ["authorization", "cookies", "sessions"] }
 rustify-auth-password = { version = "1.0.0", path = "../rustify-auth-password" }
+rustify-clock = { version = "1.0.0", path = "../rustify-clock" }
 rustify-mail = { version = "1.0.0", path = "../rustify-mail", default-features = false, optional = true }
+rustify-audit = { version = "1.0.0", path = "../rustify-audit", optional = true }
+rustify-i18n = { version = "1.0.0", path = "../rustify-i18n", default-features = false, optional = true }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,7 +34,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-rustify = { version = "1.0.0", path = "../rustify", features = ["authorization", "cookies", "sessions", "testing"] }
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", features = ["authorization", "cookies", "sessions", "testing"] }
 rustify-mail = { version = "1.0.0", path = "../rustify-mail", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

@@ -1,0 +1,38 @@
+name: SemVer
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  semver:
+    name: SemVer against crates.io baseline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Find published crates.io baselines
+        id: baseline
+        run: |
+          set -euo pipefail
+          python3 scripts/semver_baseline.py --github-output >> "$GITHUB_OUTPUT"
+
+      - name: Check semver against published baseline
+        if: steps.baseline.outputs.packages != ''
+        uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          package: ${{ steps.baseline.outputs.packages }}
+          manifest-path: Cargo.toml
+
+      - name: Pre-publication notice
+        if: steps.baseline.outputs.packages == ''
+        run: |
+          set -euo pipefail
+          echo "No publishable crate has a published stable crates.io baseline yet."
+          echo "SemVer gating activates automatically once the 1.0.0 crates are available from crates.io."

@@ -3,8 +3,9 @@
  *
  * These types mirror the JSON produced by `App::contract_manifest`,
  * `App::contract_manifest_v2`, `App::contract_manifest_v3`,
- * `App::contract_manifest_v4`, and `App::contract_manifest_v5`. The generator
- * validates versions 1 through 5 before emitting code.
+ * `App::contract_manifest_v4`, `App::contract_manifest_v5`, and
+ * `App::contract_manifest_v6`. The generator validates versions 1 through 6
+ * before emitting code.
  */
 
 export const MANIFEST_VERSION = 1;
@@ -12,7 +13,8 @@ export const MANIFEST_VERSION_V2 = 2;
 export const MANIFEST_VERSION_V3 = 3;
 export const MANIFEST_VERSION_V4 = 4;
 export const MANIFEST_VERSION_V5 = 5;
-export type ManifestVersion = 1 | 2 | 3 | 4 | 5;
+export const MANIFEST_VERSION_V6 = 6;
+export type ManifestVersion = 1 | 2 | 3 | 4 | 5 | 6;
 
 export type ManifestResponseKind = "json" | "sse" | "ndjson" | "bytes";
 export type ManifestRouteKind = "http" | "websocket";
@@ -89,6 +91,14 @@ export interface ManifestWebSocket {
   subprotocols: string[];
 }
 
+/** Declared Problem Details error response (manifest v6). */
+export interface ManifestErrorResponse {
+  status: number;
+  type: string;
+  title: string;
+  description?: string;
+}
+
 export interface ManifestRoute {
   method: string;
   path: string;
@@ -109,6 +119,12 @@ export interface ManifestRoute {
   requestStream?: ManifestRequestStream | null;
   /** v5 typed WebSocket message contract. */
   websocket?: ManifestWebSocket | null;
+  /** v6 declared error responses. */
+  errors?: ManifestErrorResponse[];
+  /** v6 deprecation marker. */
+  deprecated?: boolean;
+  /** v6 Sunset metadata. */
+  sunset?: string;
 }
 
 export interface ContractManifest {

@@ -24,6 +24,8 @@ pub struct Mailer {
     transport: Arc<dyn MailTransport>,
     default_from: Option<Address>,
     max_attachment_bytes: usize,
+    #[cfg(feature = "activity")]
+    activity: Option<crate::MailActivity>,
 }
 
 impl Mailer {
@@ -33,6 +35,8 @@ impl Mailer {
             transport: Arc::new(transport),
             default_from: None,
             max_attachment_bytes: DEFAULT_MAX_ATTACHMENT_BYTES,
+            #[cfg(feature = "activity")]
+            activity: None,
         }
     }
 
@@ -48,6 +52,19 @@ impl Mailer {
         self
     }
 
+    /// Attach a bounded activity recorder; bodies and recipients are excluded.
+    #[cfg(feature = "activity")]
+    pub fn with_activity(mut self, activity: crate::MailActivity) -> Self {
+        self.activity = Some(activity);
+        self
+    }
+
+    /// Borrow the configured activity recorder.
+    #[cfg(feature = "activity")]
+    pub fn activity(&self) -> Option<crate::MailActivity> {
+        self.activity.clone()
+    }
+
     /// Validate and normalize a message without delivering it.
     pub fn prepare(&self, message: &Message) -> MailResult<Message> {
         let mut prepared = message.clone();
@@ -61,7 +78,21 @@ impl Mailer {
     /// Validate and deliver a message immediately.
     pub async fn send_now(&self, message: &Message) -> MailResult<()> {
         let prepared = self.prepare(message)?;
-        self.transport.send(&prepared).await
+        #[cfg(feature = "tracing")]
+        let result = {
+            use tracing::Instrument;
+            self.transport
+                .send(&prepared)
+                .instrument(tracing::info_span!("mail.send"))
+                .await
+        };
+        #[cfg(not(feature = "tracing"))]
+        let result = self.transport.send(&prepared).await;
+        #[cfg(feature = "activity")]
+        if let Some(activity) = &self.activity {
+            activity.record(&prepared, result.is_ok());
+        }
+        result
     }
 
     /// Alias for [`Mailer::send_now`].

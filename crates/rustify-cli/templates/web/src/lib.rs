@@ -1,6 +1,8 @@
 use rustify::{App, Ctx, Health, Json, JsonSchema, StaticFiles};
 use serde::Serialize;
 
+mod routes;
+
 #[derive(Serialize, JsonSchema)]
 struct Status {
     status: String,
@@ -31,5 +33,6 @@ pub fn app() -> App<()> {
     app.get("/health/ready")
         .handle_raw(Health::new())
         .expect("register readiness");
+    routes::register(&mut app).expect("register generated routes");
     app
 }

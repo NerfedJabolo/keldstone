@@ -4,17 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "Optional HTTP-01 ACME certificate provisioning for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-acme"
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 http.workspace = true
 instant-acme = { version = "0.8", features = ["rcgen"] }
-rustify = { version = "1.0.0", path = "../rustify", default-features = false, features = ["tls"] }
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", default-features = false, features = ["tls"] }
 serde_json.workspace = true
 
 [dev-dependencies]
-rustify = { version = "1.0.0", path = "../rustify", default-features = false, features = ["tls", "testing"] }
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", default-features = false, features = ["tls", "testing"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [lints]

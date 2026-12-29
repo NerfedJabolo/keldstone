@@ -10,6 +10,8 @@ use rustify_templates::Askama;
 use serde::Serialize;
 use sqlx::Sqlite;
 
+mod routes;
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Database<Sqlite>,
@@ -80,5 +82,6 @@ pub fn app(db: Database<Sqlite>) -> App<AppState> {
         .tag("users")
         .handle(api_users)
         .expect("register users route");
+    routes::register(&mut app).expect("register generated routes");
     app
 }

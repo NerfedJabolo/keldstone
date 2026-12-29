@@ -1,0 +1,59 @@
+[package]
+name = "rustify-docs-examples"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+readme = "README.md"
+description = "Compile-tested examples backing the Rustify documentation"
+
+[dependencies]
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = "0.1"
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", features = [
+    "cookies",
+    "csrf",
+    "health",
+    "in-process",
+    "metrics",
+    "sessions",
+    "static-files",
+    "testing",
+    "uds",
+    "websocket-binary",
+    "authorization",
+] }
+rustify-auth-session = { version = "1.0.0", path = "../rustify-auth-session", features = ["i18n", "mail"] }
+rustify-cache = { version = "1.0.0", path = "../rustify-cache" }
+rustify-client-gen = { version = "1.0.0", path = "../rustify-client-gen" }
+rustify-clock = { version = "1.0.0", path = "../rustify-clock" }
+rustify-flags = { version = "1.0.0", path = "../rustify-flags" }
+rustify-http-client = { version = "1.0.0", path = "../rustify-http-client" }
+rustify-i18n = { version = "1.0.0", path = "../rustify-i18n" }
+rustify-jobs = { version = "1.0.0", path = "../rustify-jobs", features = ["outbox", "sqlite"] }
+rustify-lambda = { version = "1.0.0", path = "../rustify-lambda" }
+rustify-lease = { version = "1.0.0", path = "../rustify-lease" }
+rustify-mail = { version = "1.0.0", path = "../rustify-mail", features = ["activity", "jobs"] }
+rustify-notify = { version = "1.0.0", path = "../rustify-notify", features = ["email", "jobs"] }
+rustify-orgs = { version = "1.0.0", path = "../rustify-orgs" }
+rustify-sqlx = { version = "1.0.0", path = "../rustify-sqlx", features = ["migrate", "sqlite"] }
+rustify-stack = { version = "1.0.0", path = "../rustify-stack", features = ["jobs", "lifecycle", "runtime"] }
+rustify-telemetry = { version = "1.0.0", path = "../rustify-telemetry" }
+rustify-testkit = { version = "1.0.0", path = "../rustify-testkit", features = ["http"] }
+rustify-tower = { version = "1.0.0", path = "../rustify-tower" }
+rustify-webhook = { version = "1.0.0", path = "../rustify-webhook" }
+rustify-webhooks = { version = "1.0.0", path = "../rustify-webhooks" }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[build-dependencies]
+rustify-client-gen = { version = "1.0.0", path = "../rustify-client-gen" }
+
+[lints]
+workspace = true

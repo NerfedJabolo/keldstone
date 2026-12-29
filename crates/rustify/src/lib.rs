@@ -22,8 +22,22 @@
 //! Post-M6 Wave 4 adds opt-in streaming request bodies and gzip streaming
 //! compression, optional multipart uploads with bounded spooling, optional
 //! HTTP/1.1/TLS WebSocket upgrades, and cooperative cancellation tokens.
+//! The optional `websocket-binary` feature adds typed WebSocket message codecs
+//! (including MessagePack over binary frames), bounded codec sessions with raw
+//! byte access, and codec metadata in route catalogs, manifests, OpenAPI, and
+//! AsyncAPI exports; the default typed WebSocket route API remains JSON text.
+//! With `websocket-deflate`, typed JSON and codec WebSocket routes can opt into
+//! RFC 7692 `permessage-deflate` negotiation through their builder or
+//! `WebSocketOptions`; compression is off by default and clients without a
+//! supported offer stay on the ordinary uncompressed session.
 //! Post-M6 Wave 5 adds the opt-in `batteries` meta-feature and companion CLI,
 //! SQLx, and template integration crates.
+//! The optional `in-process` feature adds production buffered invocation
+//! through `InProcessClient` and `App::invoke` without the `testing` gate. The
+//! optional `uds` feature adds plain HTTP/1.1 (plus TLS and HTTP/2 through the
+//! shared stream engine) Unix-domain listeners with explicit path permissions,
+//! filesystem address reporting, and cleanup. The optional `systemd` feature
+//! adds socket activation for TCP and Unix-domain stream listeners.
 //!
 //! # Example
 //!
@@ -74,7 +88,10 @@ pub mod cookies;
 pub mod csrf;
 #[cfg(feature = "request-decompression")]
 mod decompression;
+#[cfg(feature = "dev-errors")]
+pub mod dev_errors;
 pub mod error;
+pub mod error_contract;
 pub mod extensions;
 pub mod fallback;
 mod fields;
@@ -87,6 +104,8 @@ pub mod handler;
 pub mod health;
 #[cfg(feature = "idempotency")]
 pub mod idempotency;
+#[cfg(feature = "in-process")]
+pub mod in_process;
 pub mod layer;
 #[cfg(feature = "request-limits")]
 pub mod limits;
@@ -116,12 +135,16 @@ pub mod sse;
 pub mod static_files;
 #[cfg(feature = "streaming-input")]
 pub mod streaming;
+#[cfg(feature = "systemd")]
+pub mod systemd;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[cfg(feature = "validation")]
 pub mod validation;
 #[cfg(feature = "websocket")]
 pub mod websocket;
+#[cfg(feature = "websocket-binary")]
+pub mod websocket_codec;
 #[cfg(feature = "websocket")]
 mod websocket_route;
 
@@ -132,6 +155,8 @@ pub use app::{
     App, DEFAULT_HANDLER_TIMEOUT, Group, RouteBuilder, RouteError, RouteMetadata, RouteUrlError,
     TypedRouteBuilder, serve,
 };
+#[cfg(feature = "websocket-binary")]
+pub use app::{CodecWebSocketRouteBuilder, TypedCodecWebSocketRouteBuilder};
 #[cfg(feature = "websocket")]
 pub use app::{InputWebSocketRouteBuilder, TypedWebSocketRouteBuilder, WebSocketRouteBuilder};
 #[cfg(feature = "auth")]
@@ -149,7 +174,7 @@ pub use cache::{
 pub use cancellation::CancellationToken;
 pub use catalog::{
     RequestStreamContractInfo, RouteCatalog, RouteContractInfo, RouteDescriptor, RouteKind,
-    StreamingFormat, WebSocketContractInfo,
+    StreamingFormat, WebSocketCodecInfo, WebSocketContractInfo, WebSocketFrameKind,
 };
 pub use client::{ClientIp, ForwardedScheme};
 pub use context::Ctx;
@@ -159,13 +184,19 @@ pub use cookies::{CookieJar, CookieJarError, CookieManager};
 pub use csrf::{Csrf, CsrfToken};
 #[cfg(feature = "request-decompression")]
 pub use decompression::RequestDecompressionConfig;
+#[cfg(feature = "dev-errors")]
+pub use dev_errors::DevErrorPage;
 pub use error::{ErrorContext, ErrorHook};
+pub use error_contract::{ApiError, ErrorResponse};
 pub use extensions::Extensions;
 pub use fallback::{AllowedMethods, StatusContext};
 #[cfg(feature = "flash")]
 pub use flash::{FLASH_SESSION_KEY, Flash, FlashError, FlashLimits, FlashMessages};
 #[cfg(feature = "form")]
 pub use form::FromFileInput;
+#[cfg(feature = "validation")]
+#[doc(hidden)]
+pub use garde as __rustify_garde;
 pub use guard::{Guard, GuardFuture, GuardResult};
 pub use handler::Handler;
 #[cfg(feature = "health")]
@@ -176,16 +207,21 @@ pub use idempotency::{
     Idempotency, IdempotencyClaim, IdempotencyConfig, IdempotencyResponse, IdempotencyScope,
     IdempotencyStore, IdempotencyStoreError, MemoryIdempotencyStore,
 };
+#[cfg(feature = "in-process")]
+pub use in_process::{
+    InProcessClient, InProcessError, InProcessRequest, InProcessRequestError, InProcessResponse,
+};
 pub use layer::{Layer, Middleware, Next, NextHttp, RequestContext, ResponseFuture, RouteInfo};
 #[cfg(feature = "request-limits")]
 pub use limits::{BodyLimit, ConcurrencyLimit, Timeout};
 pub use manifest::{
     ContractManifest, ContractManifestV2, ContractManifestV3, ContractManifestV4,
-    ContractManifestV5, MANIFEST_VERSION, MANIFEST_VERSION_V2, MANIFEST_VERSION_V3,
-    MANIFEST_VERSION_V4, MANIFEST_VERSION_V5, ManifestBody, ManifestBodyV2, ManifestConstraint,
-    ManifestError, ManifestField, ManifestFieldV2, ManifestInput, ManifestInputV2, ManifestInputV3,
-    ManifestResponse, ManifestRoute, ManifestRouteV2, ManifestRouteV3, ManifestRouteV4,
-    ManifestRouteV5, ResponseKind, RouteTransport, Schema, SchemaField,
+    ContractManifestV5, ContractManifestV6, MANIFEST_VERSION, MANIFEST_VERSION_V2,
+    MANIFEST_VERSION_V3, MANIFEST_VERSION_V4, MANIFEST_VERSION_V5, MANIFEST_VERSION_V6,
+    ManifestBody, ManifestBodyV2, ManifestConstraint, ManifestError, ManifestField,
+    ManifestFieldV2, ManifestInput, ManifestInputV2, ManifestInputV3, ManifestResponse,
+    ManifestRoute, ManifestRouteV2, ManifestRouteV3, ManifestRouteV4, ManifestRouteV5,
+    ManifestRouteV6, ResponseKind, RouteTransport, Schema, SchemaField,
 };
 #[cfg(feature = "metrics")]
 pub use metrics::Metrics;
@@ -224,7 +260,7 @@ pub use rustify_core::{
     PatternError, ProblemDetails, QueryParams, RawInput, RequestFields, ResponseContract,
     RouteConflict, Scalar, ValidationErrors, ValidationIssue, ValueInConstraint,
 };
-pub use rustify_derive::Input;
+pub use rustify_derive::{ApiError, Input};
 #[cfg(feature = "http2")]
 pub use rustify_http::Http2Config;
 #[cfg(feature = "http3")]
@@ -236,10 +272,18 @@ pub use rustify_http::{
     ResponseHeaders, ResponseStream, Scheme, ServerConfig, Timeouts, TransportConfig, Upgrade,
     UpgradedIo, UpgradedStream, Version,
 };
+#[cfg(feature = "otel")]
+pub use rustify_trace::TraceContext;
 pub use schema::{JsonSchema, document_for};
 #[cfg(feature = "security")]
 pub use security::{SecurityHeaders, TrustedProxies};
+#[doc(hidden)]
+pub use serde as __rustify_serde;
 pub use server::{Server, ServerHandle};
+#[cfg(feature = "systemd")]
+pub use server::{SystemdAddress, SystemdServer, SystemdServerHandle};
+#[cfg(all(feature = "uds", unix))]
+pub use server::{UnixBindOptions, UnixServer, UnixServerHandle};
 #[cfg(feature = "sessions")]
 pub use sessions::{
     MemorySessionStore, Session, SessionRecord, SessionStore, SessionStoreError, Sessions,
@@ -252,6 +296,8 @@ pub use sse::{SseEventLog, SseReplayError, last_event_id};
 pub use static_files::{StaticFileError, StaticFiles};
 #[cfg(feature = "streaming-input")]
 pub use streaming::{NdjsonStream, StreamingBodyError, StreamingHandler};
+#[cfg(feature = "systemd")]
+pub use systemd::{ActivatedListener, ListenFd};
 #[cfg(feature = "websocket")]
 pub use websocket::{
     CloseCode, CloseFrame, ManagedWebSocket, Message, WebSocket, WebSocketConfig, WebSocketError,
@@ -259,6 +305,13 @@ pub use websocket::{
 };
 #[cfg(feature = "websocket-deflate")]
 pub use websocket::{DeflateWebSocket, DeflateWebSocketOptions, accept_deflate_with_options};
+#[cfg(feature = "websocket-binary")]
+pub use websocket_codec::{
+    DEFAULT_MAX_MESSAGE_BYTES, JsonWebSocketCodec, MessagePackCodec, WebSocketCodec,
+    WebSocketCodecError,
+};
+#[cfg(feature = "websocket-binary")]
+pub use websocket_route::{WebSocketCodecHandler, WebSocketCodecSession};
 #[cfg(feature = "websocket")]
 pub use websocket_route::{WebSocketHandler, WebSocketMessageError, WebSocketSession};
 

@@ -121,7 +121,7 @@ impl PostgresPresence {
         )
         .bind(&self.prefix)
         .bind(topic)
-        .bind(unix_now() as i64)
+        .bind(unix_now())
         .fetch_all(&self.pool)
         .await
         .map_err(|_| PubSubError::new("could not list Postgres presence entries"))?;
@@ -188,7 +188,7 @@ impl PostgresPresence {
         )
         .bind(&self.prefix)
         .bind(topic)
-        .bind(unix_now() as i64)
+        .bind(unix_now())
         .execute(&self.pool)
         .await
         .map_err(|_| PubSubError::new("could not purge Postgres presence entries"))?;

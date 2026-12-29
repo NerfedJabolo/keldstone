@@ -2,12 +2,27 @@
   "name": "rustify-node-native",
   "version": "0.5.0-preview.0",
   "description": "Optional prebuilt native transport for rustify-node",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/NerfedJabolo/rustify",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NerfedJabolo/rustify.git",
+    "directory": "packages/node-native"
+  },
+  "keywords": [
+    "rustify",
+    "native",
+    "node",
+    "transport"
+  ],
   "type": "module",
   "files": [
     "index.js",
     "index.d.ts",
     "rustify_node_native.node",
-    "README.md"
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "exports": {
     ".": {
@@ -17,6 +32,9 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "publishConfig": {
+    "tag": "preview"
   },
   "scripts": {
     "build:addon": "node scripts/build-addon.mjs",

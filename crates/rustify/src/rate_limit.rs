@@ -7,11 +7,12 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use http::StatusCode;
 use http::header::HeaderName;
 use http::header::HeaderValue;
+use rustify_clock::{Clock, SystemClock};
 
 use crate::{ClientIp, Middleware, NextHttp, ProblemDetails, RequestContext, ResponseFuture};
 
@@ -27,6 +28,7 @@ pub struct RateLimit {
     algorithm: RateLimitAlgorithm,
     key_header: Option<HeaderName>,
     backend: RateLimitBackend,
+    clock: Arc<dyn Clock>,
 }
 
 #[derive(Clone)]
@@ -43,23 +45,23 @@ struct RateLimitState {
 }
 
 struct Bucket {
-    last_seen: Instant,
+    last_seen: Duration,
     state: BucketState,
 }
 
 enum BucketState {
     Fixed {
-        window_start: Instant,
+        window_start: Duration,
         count: u32,
     },
     Sliding {
-        window_start: Instant,
+        window_start: Duration,
         current: u32,
         previous: u32,
     },
     Token {
         tokens: f64,
-        last_refill: Instant,
+        last_refill: Duration,
     },
 }
 
@@ -200,7 +202,14 @@ impl RateLimit {
                 })),
                 max_entries: 4096,
             },
+            clock: Arc::new(SystemClock::new()),
         }
+    }
+
+    /// Replace the clock used for rate-limit window calculations.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Select the rate-limit algorithm.
@@ -266,7 +275,7 @@ where
                         self.limit,
                         self.window,
                         *max_entries,
-                        Instant::now(),
+                        self.clock.monotonic(),
                         self.algorithm,
                     )
                 }
@@ -322,7 +331,7 @@ impl RateLimitState {
         limit: u32,
         window: Duration,
         max_entries: usize,
-        now: Instant,
+        now: Duration,
         algorithm: RateLimitAlgorithm,
     ) -> RateLimitDecision {
         if let Some(bucket) = self.buckets.get(&key)
@@ -332,7 +341,7 @@ impl RateLimitState {
         }
         if !self.buckets.contains_key(&key) && self.buckets.len() >= max_entries {
             self.buckets
-                .retain(|_, bucket| now.duration_since(bucket.last_seen) < window);
+                .retain(|_, bucket| now.saturating_sub(bucket.last_seen) < window);
             if self.buckets.len() >= max_entries
                 && let Some(oldest) = self
                     .buckets
@@ -356,14 +365,14 @@ impl RateLimitState {
                     count,
                 },
             ) => {
-                if now.duration_since(*window_start) >= window {
+                if now.saturating_sub(*window_start) >= window {
                     *window_start = now;
                     *count = 0;
                 }
                 *count = count.saturating_add(1);
                 let allowed = *count <= limit;
                 let remaining = limit.saturating_sub(*count);
-                let elapsed = now.duration_since(*window_start);
+                let elapsed = now.saturating_sub(*window_start);
                 RateLimitDecision {
                     allowed,
                     remaining,
@@ -378,7 +387,7 @@ impl RateLimitState {
                     previous,
                 },
             ) => {
-                let mut elapsed = now.duration_since(*window_start);
+                let mut elapsed = now.saturating_sub(*window_start);
                 if elapsed >= window {
                     let windows = elapsed.as_nanos() / window.as_nanos().max(1);
                     *previous = if windows == 1 { *current } else { 0 };
@@ -388,7 +397,7 @@ impl RateLimitState {
                         .and_then(|windows| window.checked_mul(windows))
                         .and_then(|shift| window_start.checked_add(shift));
                     *window_start = shifted.unwrap_or(now);
-                    elapsed = now.duration_since(*window_start);
+                    elapsed = now.saturating_sub(*window_start);
                 }
                 let weight = 1.0 - elapsed.as_secs_f64() / window.as_secs_f64();
                 let estimated_before = f64::from(*previous) * weight + f64::from(*current);
@@ -420,7 +429,7 @@ impl RateLimitState {
                 } else {
                     capacity / window.as_secs_f64()
                 };
-                let elapsed = now.duration_since(*last_refill).as_secs_f64();
+                let elapsed = now.saturating_sub(*last_refill).as_secs_f64();
                 *tokens = (*tokens + elapsed * rate).min(capacity);
                 *last_refill = now;
                 let allowed = *tokens >= 1.0;
@@ -448,7 +457,7 @@ impl RateLimitState {
     }
 }
 
-fn new_bucket_state(algorithm: RateLimitAlgorithm, now: Instant, limit: u32) -> BucketState {
+fn new_bucket_state(algorithm: RateLimitAlgorithm, now: Duration, limit: u32) -> BucketState {
     match algorithm {
         RateLimitAlgorithm::FixedWindow => BucketState::Fixed {
             window_start: now,
@@ -518,7 +527,7 @@ mod tests {
 
     #[test]
     fn fixed_window_resets_after_the_window() {
-        let now = Instant::now();
+        let now = Duration::ZERO;
         let mut state = RateLimitState {
             buckets: HashMap::new(),
         };
@@ -561,7 +570,7 @@ mod tests {
 
     #[test]
     fn sliding_window_counter_accounts_for_the_previous_window() {
-        let now = Instant::now();
+        let now = Duration::ZERO;
         let mut state = RateLimitState {
             buckets: HashMap::new(),
         };
@@ -609,7 +618,7 @@ mod tests {
 
     #[test]
     fn token_bucket_refills_at_the_configured_rate() {
-        let now = Instant::now();
+        let now = Duration::ZERO;
         let mut state = RateLimitState {
             buckets: HashMap::new(),
         };

@@ -1,0 +1,24 @@
+[package]
+name = "rustify-trace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Small W3C Trace Context propagation helpers for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-trace"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+otel = ["dep:opentelemetry", "dep:tracing", "dep:tracing-opentelemetry"]
+
+[dependencies]
+opentelemetry = { version = "0.31", optional = true, default-features = false, features = ["trace"] }
+tracing = { workspace = true, optional = true }
+tracing-opentelemetry = { version = "0.32", optional = true, default-features = false }
+
+[lints]
+workspace = true

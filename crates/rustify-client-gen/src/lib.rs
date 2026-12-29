@@ -1,0 +1,317 @@
+//! Client generation for Rustify contract manifests and OpenAPI 3.1.
+//!
+//! The default target is a self-contained Rust module backed by
+//! [`rustify-http-client`](https://docs.rs/rustify-http-client). The optional
+//! Python target emits a self-contained Python 3 module that uses only the
+//! standard library. Both targets support buffered JSON HTTP operations,
+//! path/query/header inputs, declared error statuses, base URL configuration,
+//! and generic bearer/API-key header helpers.
+//!
+//! Multipart uploads, form bodies, streaming responses and request bodies,
+//! WebSockets, cookie inputs, and server generation are intentionally outside
+//! this crate's supported subset.
+//!
+//! # Library example
+//!
+//! ```no_run
+//! let manifest = std::fs::read_to_string("contract-manifest.json")?;
+//! let generated = rustify_client_gen::generate_client(&manifest)?;
+//! std::fs::write("src/api_client.rs", generated.source())?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! Select the Python target explicitly:
+//!
+//! ```no_run
+//! use rustify_client_gen::{Language, generate_client_with_language};
+//! let manifest = std::fs::read_to_string("contract-manifest.json")?;
+//! let generated = generate_client_with_language(&manifest, Language::Python)?;
+//! std::fs::write("api_client.py", generated.source())?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! The command-line binary accepts `--input`, `--output-path`, `--language`,
+//! and `--check`. The default language is Rust.
+
+mod codegen;
+mod ir;
+mod manifest;
+mod naming;
+mod openapi;
+mod python;
+mod python_naming;
+
+use serde_json::Value;
+
+/// The only supported Rustify contract manifest version.
+pub const SUPPORTED_MANIFEST_VERSION_V6: u32 = 6;
+
+/// The only supported OpenAPI major/minor version.
+pub const SUPPORTED_OPENAPI_VERSION: &str = "3.1";
+
+/// Which supported input format produced a generated client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    /// Rustify contract manifest version 6.
+    ManifestV6,
+    /// OpenAPI 3.1 JSON document.
+    OpenApi31,
+}
+
+impl InputKind {
+    /// A stable human-readable label for the input format.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ManifestV6 => "Rustify contract manifest v6",
+            Self::OpenApi31 => "OpenAPI 3.1",
+        }
+    }
+}
+
+/// The output language for a generated client module.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Language {
+    /// A Rust module backed by `rustify-http-client`.
+    #[default]
+    Rust,
+    /// A self-contained Python 3 module using only the standard library.
+    Python,
+}
+
+impl Language {
+    /// Every supported output language, in documentation order.
+    pub const ALL: [Self; 2] = [Self::Rust, Self::Python];
+
+    /// A stable human-readable label for the output language.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Python => "Python 3",
+        }
+    }
+
+    /// Parse a CLI-style language name.
+    ///
+    /// Names are matched case-insensitively. Unsupported names return `None`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "rust" => Some(Self::Rust),
+            "python" => Some(Self::Python),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Language {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.label())
+    }
+}
+
+/// Generated source plus deterministic metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedClient {
+    source: String,
+    kind: InputKind,
+    language: Language,
+    operation_count: usize,
+}
+
+impl GeneratedClient {
+    /// The generated module source.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Consume the result and return the generated module source.
+    pub fn into_source(self) -> String {
+        self.source
+    }
+
+    /// The input format the client was generated from.
+    pub fn kind(&self) -> InputKind {
+        self.kind
+    }
+
+    /// The language of the generated module.
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    /// The number of generated operations.
+    pub fn operation_count(&self) -> usize {
+        self.operation_count
+    }
+}
+
+/// A client contract could not be parsed or generated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientGenError {
+    message: String,
+}
+
+impl ClientGenError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    /// The diagnostic message.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for ClientGenError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ClientGenError {}
+
+/// Generate a Rust client from a Rustify manifest v6 or OpenAPI 3.1 JSON input.
+///
+/// The input format is detected from the top-level document: an `openapi`
+/// string selects OpenAPI 3.1, and a `version` number selects a Rustify
+/// manifest. Only manifest version 6 is accepted.
+///
+/// This function is equivalent to
+/// [`generate_client_with_language`] with [`Language::Rust`].
+pub fn generate_client(input_json: &str) -> Result<GeneratedClient, ClientGenError> {
+    generate_client_with_language(input_json, Language::Rust)
+}
+
+/// Generate a client in `language` from a manifest v6 or OpenAPI 3.1 input.
+///
+/// The input format is detected exactly as for [`generate_client`]. The Rust
+/// target is the default API; pass [`Language::Python`] for a self-contained
+/// standard-library Python 3 module.
+pub fn generate_client_with_language(
+    input_json: &str,
+    language: Language,
+) -> Result<GeneratedClient, ClientGenError> {
+    let value = parse_json(input_json)?;
+    let kind = detect_kind(&value)?;
+    generate_value(&value, kind, language)
+}
+
+/// Generate a Rust client from a Rustify contract manifest version 6.
+///
+/// This function is equivalent to [`generate_manifest_v6_with_language`] with
+/// [`Language::Rust`].
+pub fn generate_manifest_v6(input_json: &str) -> Result<GeneratedClient, ClientGenError> {
+    generate_manifest_v6_with_language(input_json, Language::Rust)
+}
+
+/// Generate a client in `language` from a Rustify contract manifest version 6.
+pub fn generate_manifest_v6_with_language(
+    input_json: &str,
+    language: Language,
+) -> Result<GeneratedClient, ClientGenError> {
+    let value = parse_json(input_json)?;
+    if let Some(object) = value.as_object()
+        && let Some(version) = object.get("openapi")
+    {
+        return Err(ClientGenError::new(format!(
+            "expected a Rustify contract manifest v6 document, found OpenAPI version {}",
+            version
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| version.to_string())
+        )));
+    }
+    generate_value(&value, InputKind::ManifestV6, language)
+}
+
+/// Generate a Rust client from an OpenAPI 3.1 JSON document.
+///
+/// This function is equivalent to [`generate_openapi_31_with_language`] with
+/// [`Language::Rust`].
+pub fn generate_openapi_31(input_json: &str) -> Result<GeneratedClient, ClientGenError> {
+    generate_openapi_31_with_language(input_json, Language::Rust)
+}
+
+/// Generate a client in `language` from an OpenAPI 3.1 JSON document.
+pub fn generate_openapi_31_with_language(
+    input_json: &str,
+    language: Language,
+) -> Result<GeneratedClient, ClientGenError> {
+    let value = parse_json(input_json)?;
+    let openapi = value
+        .as_object()
+        .and_then(|object| object.get("openapi"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ClientGenError::new("expected an OpenAPI 3.1 document with a string `openapi` field")
+        })?;
+    if !is_openapi_31(openapi) {
+        return Err(ClientGenError::new(format!(
+            "unsupported OpenAPI version `{openapi}`; expected {SUPPORTED_OPENAPI_VERSION}.x"
+        )));
+    }
+    generate_value(&value, InputKind::OpenApi31, language)
+}
+
+fn parse_json(input_json: &str) -> Result<Value, ClientGenError> {
+    serde_json::from_str(input_json)
+        .map_err(|error| ClientGenError::new(format!("invalid JSON input: {error}")))
+}
+
+fn detect_kind(value: &Value) -> Result<InputKind, ClientGenError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ClientGenError::new("client input must be a JSON object"))?;
+    if let Some(openapi) = object.get("openapi") {
+        let version = openapi.as_str().ok_or_else(|| {
+            ClientGenError::new("OpenAPI input must have a string `openapi` field")
+        })?;
+        if !is_openapi_31(version) {
+            return Err(ClientGenError::new(format!(
+                "unsupported OpenAPI version `{version}`; expected {SUPPORTED_OPENAPI_VERSION}.x"
+            )));
+        }
+        return Ok(InputKind::OpenApi31);
+    }
+    if let Some(version) = object.get("version") {
+        let version = version
+            .as_u64()
+            .ok_or_else(|| ClientGenError::new("manifest `version` must be an unsigned integer"))?;
+        if version != u64::from(SUPPORTED_MANIFEST_VERSION_V6) {
+            return Err(ClientGenError::new(format!(
+                "unsupported manifest version {version}; expected {SUPPORTED_MANIFEST_VERSION_V6}"
+            )));
+        }
+        return Ok(InputKind::ManifestV6);
+    }
+    Err(ClientGenError::new(
+        "input is neither a Rustify contract manifest v6 document nor an OpenAPI 3.1 document",
+    ))
+}
+
+fn generate_value(
+    value: &Value,
+    kind: InputKind,
+    language: Language,
+) -> Result<GeneratedClient, ClientGenError> {
+    let spec = match kind {
+        InputKind::ManifestV6 => manifest::parse(value)?,
+        InputKind::OpenApi31 => openapi::parse(value)?,
+    };
+    ir::validate_spec(&spec)?;
+    let source = match language {
+        Language::Rust => codegen::generate(&spec)?,
+        Language::Python => python::generate(&spec)?,
+    };
+    Ok(GeneratedClient {
+        source,
+        kind,
+        language,
+        operation_count: spec.operations.len(),
+    })
+}
+
+pub(crate) fn is_openapi_31(version: &str) -> bool {
+    version.split('.').take(2).eq(["3", "1"])
+}

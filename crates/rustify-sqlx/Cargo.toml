@@ -4,26 +4,41 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "Official SQLx integration helpers for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-sqlx"
+keywords.workspace = true
+categories.workspace = true
 
 [features]
 default = []
 sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres"]
-mysql = ["sqlx/mysql"]
-sessions = ["rustify/sessions", "dep:serde_json"]
+mysql = ["sqlx/mysql", "sqlx/mysql-rsa"]
+sessions = ["rustify/sessions"]
+idempotency = ["rustify/idempotency", "dep:sha2", "dep:uuid"]
+migrate = ["sqlx/migrate"]
+tenancy = ["postgres", "dep:rustify-tenancy"]
+telemetry = ["dep:log"]
 
 [dependencies]
 http.workspace = true
-serde_json = { workspace = true, optional = true }
-rustify = { version = "1.0.0", path = "../rustify", default-features = false }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"] }
+base64.workspace = true
+log = { version = "0.4", optional = true }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", default-features = false }
+rustify-tenancy = { version = "1.0.0", path = "../rustify-tenancy", optional = true }
+sha2 = { workspace = true, optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"] }
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 schemars.workspace = true
 serde.workspace = true
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 
 [lints]

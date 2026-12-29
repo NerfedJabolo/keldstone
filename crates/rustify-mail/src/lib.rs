@@ -8,6 +8,9 @@ mod error;
 mod message;
 mod transport;
 
+#[cfg(feature = "activity")]
+mod activity;
+
 #[cfg(feature = "http")]
 mod http;
 #[cfg(feature = "jobs")]
@@ -17,6 +20,8 @@ mod smtp;
 #[cfg(feature = "templates")]
 mod templates;
 
+#[cfg(feature = "activity")]
+pub use activity::{MailActivity, MailSummary};
 pub use error::{MailError, MailResult};
 pub use message::{Address, Attachment, Message};
 pub use transport::{MailTransport, Mailer, MemoryTransport};

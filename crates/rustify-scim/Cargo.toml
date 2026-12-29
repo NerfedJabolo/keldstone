@@ -1,0 +1,41 @@
+[package]
+name = "rustify-scim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "SCIM 2.0 provisioning for Rustify organizations"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-scim"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+audit = ["dep:rustify-audit", "rustify-orgs/audit"]
+sqlx = ["dep:sqlx"]
+sqlite = ["sqlx", "sqlx/sqlite"]
+postgres = ["sqlx", "sqlx/postgres"]
+mysql = ["sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
+
+[dependencies]
+form_urlencoded.workspace = true
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", default-features = false }
+rustify-audit = { version = "1.0.0", path = "../rustify-audit", optional = true }
+rustify-auth-session = { version = "1.0.0", path = "../rustify-auth-session" }
+rustify-clock = { version = "1.0.0", path = "../rustify-clock" }
+rustify-orgs = { version = "1.0.0", path = "../rustify-orgs" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio"] }
+subtle.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", features = ["authorization", "cookies", "sessions", "testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

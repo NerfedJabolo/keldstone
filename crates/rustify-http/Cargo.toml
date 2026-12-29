@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "HTTP/1.1 engine for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-http"
+keywords.workspace = true
+categories.workspace = true
 
 [lints]
 workspace = true
@@ -13,7 +17,15 @@ workspace = true
 [features]
 # Internal entry points used by the coverage-guided fuzz targets.
 fuzz = []
-testing = []
+# Owned, buffered request construction without the test-only helpers.
+in-process = []
+# Test helpers. The synthetic request builder is shared with `in-process`.
+testing = ["in-process"]
+# Unix-domain stream listeners (HTTP/1.1 first).
+uds = []
+# systemd/socketfd inherited stream listeners. The safe `listenfd` crate
+# validates and takes inherited descriptors; Unix activation also needs `uds`.
+systemd = ["dep:listenfd", "uds"]
 tls = ["dep:rustls", "dep:tokio-rustls"]
 http2 = ["dep:h2"]
 http3 = ["tls", "http2", "dep:h3", "dep:h3-quinn", "dep:quinn"]
@@ -26,6 +38,7 @@ h3 = { workspace = true, optional = true }
 h3-quinn = { workspace = true, optional = true }
 http.workspace = true
 memchr = "2"
+listenfd = { version = "1.0.2", optional = true }
 rustls = { workspace = true, optional = true }
 quinn = { workspace = true, optional = true }
 smallvec = "1"

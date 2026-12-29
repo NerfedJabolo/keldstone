@@ -9,7 +9,18 @@ The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
 the M3 generated TypeScript client, the M4 Rust v1 hardening, and the M5 Node
 adapter are implemented, followed by the M6 native TLS/HTTP2 work and the
 Node adapter TLS/HTTP2 follow-up. The Rust crates and `rustify-client` package
-are at **1.0.0**; `rustify-node` is **0.2.0**.
+are at **1.0.0**; `rustify-node` is **0.3.0-experimental.0** on the
+experimental npm channel.
+
+The public core package is **`rustify-framework`** on crates.io; its library
+crate remains `rustify`, so imports stay `use rustify::...`. Depend on it as:
+
+```toml
+rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }
+```
+
+The proc-macro package is `rustify-framework-derive` and the CLI package is
+`rustify-framework-cli`; the installed command remains `rustify`.
 The in-house engine was retained after the bounded optimization pass: pinned
 CPU-cost probes did not establish a reliable performance miss, but the
 dedicated-host throughput/p99 parity gate could not be certified on this shared
@@ -138,13 +149,44 @@ plus an extended CLI `doctor` command and manifest v4/v5 streaming clients.
 Core additions include a safe route catalog, named-route URL generation,
 metrics/tracing conveniences, typed WebSocket routes, typed NDJSON streaming
 request bodies, and CSRF form tokens (ADRs 0043–0046).
-See the [application capability roadmap](docs/application-capabilities-roadmap.md)
-and ADRs 0037–0046. Node adapter manifest v4/v5 export remains on a separate
-track; typed WebSocket binary codecs and nested multipart file fields are
-deferred.
+The optional `rustify-panel` companion crate adds an embedded route catalog,
+same-origin HTTP request tester, streaming response viewer, and manifest
+v5/OpenAPI downloads (ADR 0047).
+Developer workflow updates add catalog-aware CLI/exporters, opt-in starter
+panel generation, automatic `rustify dev` rebuilding, and generated-client
+drift checks (ADR 0048).
+The next developer workflow expansion adds typed error contracts/manifest v6,
+dev diagnostics and `rustify explain`, contract diff/check commands, app-owned
+route/job/mailer/resource/deployment generators, optional `rustify-stack` and
+`rustify-testkit`, an embedded auth account UI, Vite asset helpers, webhook
+verification, tenancy/flags/telemetry companions, a bounded panel request
+history, and `rustify upgrade` diagnostics (ADR 0049). Some follow-ups remain
+explicitly deferred; see the [limitations](docs/limitations.md).
+Follow-through adds route source/deprecation metadata, `stack` and `fullstack`
+starters, SQLx/testkit fixtures, panel WebSocket testing and browser-saved
+requests, client watch and error-status aliases, config secret sources, auth
+email HTML, SQLx pagination, OTLP trace export, and upgrade backups (ADR 0050).
+Battery/full-stack routing adds `--with <battery>` composition, Vite dev
+sidecar, panel request logging/saved environments/read-only jobs view,
+OAuth/passkey auth flows, OTLP metrics/logs, job/mail spans, reloadable config,
+request-scoped stack services, and CRUD/admin scaffolding (ADR 0051).
+Platform-layer foundations add SQLx migration status/verify/rollback and DB
+admin binaries, `rustify-seaorm`, ordered stack lifecycle hooks, API keys/PATs,
+append-only audit events, an optional outbound HTTP client, and typed
+transactional outbox events over jobs (ADR 0052).
+See the [application capability roadmap](docs/application-capabilities-roadmap.md),
+the [batteries and feature reference](docs/batteries.md), the
+[recipes and playbooks](docs/recipes.md), the
+[1.0.0 release roadmap](docs/roadmap-1.0.md),
+[compatibility matrix](docs/compatibility.md), the
+[security checklist](docs/security.md), the
+[provider setup guide](docs/providers.md), and ADRs 0037–0046.
+Node adapter manifest v4/v5 export remains on a separate track; nested
+multipart file fields are deferred.
 
 Node adapter full parity is now a committed program targeting `rustify-node`
-1.0. The architecture was approved in
+1.0, with the current `0.3.0-experimental.0` package versioned for the
+explicit experimental npm channel. The architecture was approved in
 [ADR 0035](docs/adr/0035-node-adapter-full-parity-architecture.md). The 0.5
 native-engine spike missed its performance gate; [ADR 0036](docs/adr/0036-node-adapter-native-transport-exception.md)
 keeps the native transport as an optional preview and scopes 1.0 certification
@@ -210,6 +252,17 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 - [ADR 0034: Post-1.0 release follow-up and protocol hardening](docs/adr/0034-release-followup-hardening.md)
 - [ADR 0035: Node adapter full-parity architecture](docs/adr/0035-node-adapter-full-parity-architecture.md)
 - [ADR 0036: Node adapter native transport gate exception](docs/adr/0036-node-adapter-native-transport-exception.md)
+- [ADR 0047: Embedded developer panel](docs/adr/0047-developer-panel.md)
+- [ADR 0048: Developer workflow CLI, starter panel, and drift checks](docs/adr/0048-developer-workflow-cli.md)
+- [ADR 0049: Developer workflow expansion](docs/adr/0049-developer-workflow-expansion.md)
+- [ADR 0050: Developer workflow follow-through](docs/adr/0050-developer-workflow-follow-through.md)
+- [ADR 0051: Battery composition and full-stack expansion](docs/adr/0051-battery-composition-and-full-stack.md)
+- [ADR 0052: Platform-layer foundations](docs/adr/0052-platform-layer-foundations.md)
+- [ADR 0053: Wave-one observability, derive, tenancy, clock, and runtime foundations](docs/adr/0053-wave-one-observability-tenancy-runtime.md)
+- [ADR 0054: Opt-in outbound SSRF policy and circuit breaker](docs/adr/0054-ssrf-policy-and-circuit-breaker.md)
+- [ADR 0055: B2B authentication hardening and reliable outbound webhooks](docs/adr/0055-b2b-auth-and-reliable-webhooks.md)
+- [ADR 0056: Wave-three ecosystem and application services](docs/adr/0056-wave-three-ecosystem-services.md)
+- [ADR 0057: Wave-four operations adapters and gated bets](docs/adr/0057-wave-four-operations-adapters.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)
@@ -221,6 +274,7 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 - [M6 TLS/HTTP2 plan](docs/m6-tls-http2-plan.md)
 - [Limitations and non-goals](docs/limitations.md)
 - [Rust framework guide](docs/framework.md)
+- [Developer panel guide](docs/panel.md)
 - [Typed TypeScript client guide](docs/client.md)
 - [Node.js adapter guide](docs/node-adapter.md)
 - [Node adapter full-parity roadmap](docs/node-parity-roadmap.md)
@@ -239,16 +293,56 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 
 | Path | Purpose |
 |---|---|
-| `crates/rustify-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS/HTTP2/HTTP3 transports |
+| `crates/rustify` | Public facade (`rustify-framework` package, `rustify` library): context, guards/layers, handlers, and server lifecycle |
 | `crates/rustify-core` | Router, typed input contracts, validation, and Problem Details |
-| `crates/rustify` | Public facade: context, guards/layers, handlers, and server lifecycle |
-| `crates/rustify-derive` | Input contract decode and schema metadata derive |
-| `crates/rustify-node` | Experimental N-API bridge from the M5 Node adapter spike |
-| `crates/rustify-redis` | Official opt-in Redis stores for sessions, rate limits, idempotency, and response caching |
-| `crates/rustify-acme` | Optional experimental HTTP-01 ACME provisioning for the native TLS reloader |
+| `crates/rustify-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS/HTTP2/HTTP3 transports |
+| `crates/rustify-derive` | Input contract decode and schema metadata derive (`rustify-framework-derive` package) |
+| `crates/rustify-cli` | `rustify-framework-cli` package / `rustify` command: project creation, dev loop, route/contract export, generators, DB/worker admin delegation, and upgrade diagnostics |
+| `crates/rustify-jobs` | Durable background jobs, retries, scheduling, SQL/Redis backends, worker handles, and outbox events |
+| `crates/rustify-mail` | Validated messages, SMTP/HTTP transports, queued delivery, and bounded activity summaries |
+| `crates/rustify-notify` | Channel-neutral notification fan-out to email, signed webhooks, and Slack |
+| `crates/rustify-auth-session` | Account sessions, verification/reset/magic-link flows, remember-me, and optional audit hooks |
+| `crates/rustify-auth-sqlx` | Fixed-schema SQLx stores for auth sessions, API keys, and supporting tables |
+| `crates/rustify-auth-oauth` | Authorization-code + PKCE OAuth/OIDC clients |
+| `crates/rustify-auth-passkey` | Passkey registration/authentication ceremonies over webauthn-rs |
 | `crates/rustify-auth-jwt` | JWT/JWKS verification and authentication middleware |
 | `crates/rustify-auth-password` | Argon2id password hashing |
 | `crates/rustify-authz-casbin` | Optional Apache Casbin authorization adapter |
+| `crates/rustify-auth-api-key` | API keys/PATs, scope guards, middleware, and current-user management routes |
+| `crates/rustify-auth-totp` | TOTP enrollment/verification, encrypted secrets, and recovery codes |
+| `crates/rustify-auth-sso` | Enterprise per-organization OIDC SSO connections, domain discovery, JIT provisioning, and admin routes |
+| `crates/rustify-scim` | SCIM 2.0 user/group provisioning with per-organization bearer tokens |
+| `crates/rustify-auth-ui` | Embedded login/account UI for the JSON auth routes |
+| `crates/rustify-audit` | Append-only audit events with bounded memory and optional SQLx storage |
+| `crates/rustify-pubsub` | Local/Redis/Postgres pub/sub, presence, and SSE/WebSocket bridges |
+| `crates/rustify-storage` | Local/memory/OpenDAL object storage, signed upload/download helpers, and streaming |
+| `crates/rustify-config` | Layered typed configuration, environment overrides, redacted secrets, and reload support |
+| `crates/rustify-sqlx` | SQLx pool wrapper, migrations/reporting, pagination, and session store |
+| `crates/rustify-seaorm` | Optional SeaORM adapter over the application's SQLx database |
+| `crates/rustify-stack` | Typed `AppContext`, service registry, lifecycle hooks, scopes, and companion wiring |
+| `crates/rustify-testkit` | Temporary directories, service overrides, fixtures, redaction, and mock HTTP upstreams |
+| `crates/rustify-webhook` | Inbound signed webhook verification middleware |
+| `crates/rustify-webhooks` | Reliable outbound customer webhook subscriptions, rotation, retries, and dead-lettering |
+| `crates/rustify-telemetry` | Optional tracing/OpenTelemetry setup, OTLP exporters, and shutdown guards |
+| `crates/rustify-tenancy` | Optional tenant resolution middleware |
+| `crates/rustify-flags` | Static and runtime-reloadable feature flags with allow/deny and percentage rollouts |
+| `crates/rustify-tower` | Optional buffered Tower service bridge for Rustify raw routes |
+| `crates/rustify-cache` | Typed TTL cache with tags, stale-while-revalidate, singleflight, and optional Redis |
+| `crates/rustify-lease` | Fenced coordination leases with memory, PostgreSQL, and Redis backends |
+| `crates/rustify-i18n` | Locale negotiation, JSON/TOML catalogs, and localized Problem Details/auth/template hooks |
+| `crates/rustify-lambda` | Buffered AWS Lambda/API Gateway adapter over in-process app invocation |
+| `crates/rustify-orgs` | Organizations, memberships, invitations, role guards, lifecycle operations, and SQLx/memory stores |
+| `crates/rustify-client-gen` | Rust and Python generated clients from manifest v6/OpenAPI 3.1 |
+| `crates/rustify-docs-examples` | Compile-tested/runnable examples backing the documentation |
+| `crates/rustify-templates` | Askama/MiniJinja response helpers and Vite asset integration |
+| `crates/rustify-panel` | Optional embedded developer panel for route exploration and request testing |
+| `crates/rustify-acme` | Optional experimental HTTP-01 ACME provisioning for the native TLS reloader |
+| `crates/rustify-redis` | Official opt-in Redis stores for sessions, rate limits, idempotency, and response caching |
+| `crates/rustify-http-client` | Optional outbound HTTP client with bounded responses, retries, and safe errors |
+| `crates/rustify-trace` | Small W3C Trace Context helpers shared across Rustify crates |
+| `crates/rustify-clock` | Injectable system/manual clock for deterministic expiry and throttle tests |
+| `crates/rustify-node` | Experimental N-API bridge from the M5 Node adapter spike |
+| `crates/rustify-node-native` | Experimental native Node transport addon for the Node adapter |
 | `packages/client` | `rustify-client` fetch runtime and `rustify-client-gen` TypeScript generator |
 | `packages/node` | `rustify-node` Node-native TypeScript adapter (HTTP/HTTPS/HTTP2) and Standard Schema validation |
 | `benchmarks` | Baseline servers and benchmark tooling |
@@ -279,8 +373,8 @@ cargo check -p rustify-http --features fuzz
 cargo check -p rustify-http --features fuzz,http2
 cargo check --manifest-path fuzz/Cargo.toml --bins
 cargo test -p rustify-http --features tls,http2
-cargo test -p rustify --features tls,http2
-cargo test -p rustify --test http3 --features http3
+cargo test -p rustify-framework --features tls,http2
+cargo test -p rustify-framework --test http3 --features http3
 cargo test -p rustify-redis --all-features
 bash scripts/test-starters.sh
 bash scripts/h2spec.sh

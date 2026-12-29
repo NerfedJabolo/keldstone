@@ -1,6 +1,8 @@
 use rustify::{App, Ctx, Input, Json, JsonSchema};
 use serde::{Deserialize, Serialize};
 
+mod routes;
+
 #[derive(Input)]
 struct HelloInput {
     #[input(path, min_len = 1, max_len = 64)]
@@ -28,5 +30,6 @@ pub fn app() -> App<()> {
         .tag("starter")
         .handle(hello)
         .expect("register hello route");
+    routes::register(&mut app).expect("register generated routes");
     app
 }

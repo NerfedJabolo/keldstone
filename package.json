@@ -1,12 +1,18 @@
 {
   "name": "rustify-workspace",
   "private": true,
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NerfedJabolo/rustify.git"
+  },
   "packageManager": "pnpm@11.28.5",
   "scripts": {
     "bench:fastify": "pnpm --filter rustify-fastify-baseline start",
     "test:client": "pnpm --filter rustify-client test",
     "test:client:e2e": "pnpm --filter rustify-client test:e2e",
     "test:node-adapter": "pnpm --filter rustify-node test",
-    "test:node-native-package": "pnpm --filter rustify-node-native test"
+    "test:node-native-package": "pnpm --filter rustify-node-native test",
+    "test:panel": "node --test crates/rustify-panel/tests/js/*.test.mjs"
   }
 }

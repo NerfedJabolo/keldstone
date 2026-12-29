@@ -69,7 +69,7 @@ async fn postgres_auth_store_round_trips_when_url_is_available() {
         "rustify_auth_sessions",
         "rustify_auth_identities",
     ] {
-        sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
             .execute(&pool)
             .await
             .expect("drop");
@@ -110,7 +110,7 @@ async fn mysql_auth_store_round_trips_when_url_is_available() {
         "rustify_auth_sessions",
         "rustify_auth_identities",
     ] {
-        sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
             .execute(&pool)
             .await
             .expect("drop");

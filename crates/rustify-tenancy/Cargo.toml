@@ -1,0 +1,18 @@
+[package]
+name = "rustify-tenancy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Optional tenant resolution middleware for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-tenancy"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", default-features = false, features = ["authorization"] }
+
+[lints]
+workspace = true

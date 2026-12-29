@@ -2,12 +2,12 @@
 
 use proc_macro::TokenStream;
 use proc_macro2::{Literal, TokenStream as TokenStream2};
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{
-    Data, DeriveInput, Expr, ExprLit, Fields, Ident, Lit, LitInt, LitStr, Meta, Token, Type, UnOp,
-    bracketed, parse_macro_input,
+    Attribute, Data, DeriveInput, Expr, ExprLit, Fields, Ident, Lit, LitInt, LitStr, Meta, Token,
+    Type, UnOp, bracketed, parse_macro_input,
 };
 
 const SUPPORTED_FORMATS: &[&str] = &["email", "ip", "ipv4", "ipv6", "uuid"];
@@ -351,15 +351,51 @@ struct FieldSpec<'a> {
     validate_body: bool,
 }
 
-fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
-    if !input.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
-            "Input derive does not support generics",
-        ));
+fn input_crate_override(attrs: &[Attribute]) -> syn::Result<Option<syn::Path>> {
+    let mut path = None;
+    for attr in attrs {
+        if !attr.path().is_ident("input") {
+            continue;
+        }
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("crate") {
+                if path.is_some() {
+                    return Err(meta.error("duplicate `crate` override"));
+                }
+                let value: LitStr = meta.value()?.parse()?;
+                path = Some(syn::parse_str::<syn::Path>(&value.value())?);
+                Ok(())
+            } else {
+                Err(meta
+                    .error("unsupported container input attribute; expected `crate = \"path\"`"))
+            }
+        })?;
     }
+    Ok(path)
+}
 
+fn type_mentions_generic(ty: &Type, generics: &syn::Generics) -> bool {
+    let params = generics
+        .params
+        .iter()
+        .filter_map(|param| match param {
+            syn::GenericParam::Type(param) => Some(param.ident.to_string()),
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
+    fn walk(tokens: TokenStream2, params: &std::collections::HashSet<String>) -> bool {
+        tokens.into_iter().any(|token| match token {
+            proc_macro2::TokenTree::Group(group) => walk(group.stream(), params),
+            proc_macro2::TokenTree::Ident(ident) => params.contains(&ident.to_string()),
+            _ => false,
+        })
+    }
+    !params.is_empty() && walk(ty.to_token_stream(), &params)
+}
+
+fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     let name = &input.ident;
+    let crate_override = input_crate_override(&input.attrs)?;
     let data = match &input.data {
         Data::Struct(data) => data,
         Data::Enum(_) => {
@@ -707,8 +743,41 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         }
     };
 
-    Ok(quote! {
-        impl ::rustify::Input for #name {
+    let mut generics = input.generics.clone();
+    {
+        let where_clause = generics.make_where_clause();
+        for param in input.generics.params.iter() {
+            if let syn::GenericParam::Type(param) = param {
+                let ident = &param.ident;
+                where_clause
+                    .predicates
+                    .push(syn::parse_quote!(#ident: ::core::marker::Send + 'static));
+            }
+        }
+        for spec in &specs {
+            if !type_mentions_generic(spec.ty, &input.generics) {
+                continue;
+            }
+            let ty = spec.ty;
+            let predicate: syn::WherePredicate = match spec.source {
+                Source::Path | Source::Query | Source::Header | Source::Cookie => {
+                    syn::parse_quote!(#ty: ::rustify::FromInput + ::rustify::JsonSchema)
+                }
+                Source::Body => {
+                    syn::parse_quote!(
+                        #ty: ::rustify::__rustify_serde::de::DeserializeOwned
+                            + ::rustify::JsonSchema
+                    )
+                }
+                Source::File => syn::parse_quote!(#ty: ::rustify::FromFileInput),
+            };
+            where_clause.predicates.push(predicate);
+        }
+    }
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+
+    let tokens = quote! {
+        impl #impl_generics ::rustify::Input for #name #ty_generics #where_clause {
             const PATH_FIELDS: &'static [&'static str] = &[#(#path_names),*];
             const QUERY_FIELDS: &'static [&'static str] = &[#(#query_names),*];
             const HEADER_FIELDS: &'static [&'static str] = &[#(#header_names),*];
@@ -755,7 +824,16 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 #decode_body
             }
         }
-    })
+    };
+    if let Some(path) = crate_override {
+        let path = path.to_token_stream().to_string();
+        let text = tokens.to_string().replace(":: rustify", &path);
+        text.parse::<TokenStream2>().map_err(|error| {
+            syn::Error::new_spanned(name, format!("cannot render Input derive: {error}"))
+        })
+    } else {
+        Ok(tokens)
+    }
 }
 
 fn auth_field_kind(ty: &Type) -> Option<(&'static str, bool)> {
@@ -1120,5 +1198,210 @@ fn length_bound(value: &LitInt) -> syn::Result<usize> {
             value,
             "length constraint must be a non-negative integer that fits usize",
         )
+    })
+}
+
+#[derive(Default)]
+struct ApiErrorAttrs {
+    status: Option<u16>,
+    title: Option<String>,
+    type_uri: Option<String>,
+    description: Option<String>,
+    detail: Option<String>,
+}
+
+impl ApiErrorAttrs {
+    fn parse(attributes: &[Attribute]) -> syn::Result<Self> {
+        let mut parsed = Self::default();
+        for attribute in attributes {
+            if !attribute.path().is_ident("api_error") {
+                continue;
+            }
+            attribute.parse_nested_meta(|meta| {
+                let Some(name) = meta.path.get_ident() else {
+                    return Err(meta.error("expected an `api_error` option name"));
+                };
+                match name.to_string().as_str() {
+                    "status" => {
+                        let value: LitInt = meta.value()?.parse()?;
+                        parsed.status = Some(value.base10_parse::<u16>()?);
+                    }
+                    "title" => {
+                        let value: LitStr = meta.value()?.parse()?;
+                        parsed.title = Some(value.value());
+                    }
+                    "type_uri" => {
+                        let value: LitStr = meta.value()?.parse()?;
+                        parsed.type_uri = Some(value.value());
+                    }
+                    "description" => {
+                        let value: LitStr = meta.value()?.parse()?;
+                        parsed.description = Some(value.value());
+                    }
+                    "detail" => {
+                        let value: LitStr = meta.value()?.parse()?;
+                        parsed.detail = Some(value.value());
+                    }
+                    other => {
+                        return Err(meta.error(format!(
+                            "unsupported `api_error` option `{other}`; expected status, title, type_uri, description, or detail"
+                        )));
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(parsed)
+    }
+
+    fn require_status_title(&self) -> syn::Result<(u16, LitStr, LitStr)> {
+        let status = self.status.ok_or_else(|| {
+            syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "api_error requires `status = <u16>`",
+            )
+        })?;
+        let title = self.title.as_ref().ok_or_else(|| {
+            syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "api_error requires `title = \"...\"`",
+            )
+        })?;
+        Ok((
+            status,
+            LitStr::new(title, proc_macro2::Span::call_site()),
+            LitStr::new(
+                self.type_uri.as_deref().unwrap_or("about:blank"),
+                proc_macro2::Span::call_site(),
+            ),
+        ))
+    }
+
+    fn response_tokens(&self, status: u16, title: &LitStr, type_uri: &LitStr) -> TokenStream2 {
+        let description = match &self.description {
+            Some(description) => {
+                let description = LitStr::new(description, proc_macro2::Span::call_site());
+                quote! { Some(#description) }
+            }
+            None => quote! { None },
+        };
+        quote! {
+            ::rustify::ErrorResponse {
+                status: #status,
+                type_uri: #type_uri,
+                title: #title,
+                description: #description,
+            }
+        }
+    }
+
+    fn response_impl_tokens(&self, status: u16, title: &LitStr, type_uri: &LitStr) -> TokenStream2 {
+        let detail = match &self.detail {
+            Some(detail) => {
+                let detail = LitStr::new(detail, proc_macro2::Span::call_site());
+                quote! { .with_detail(#detail) }
+            }
+            None => quote! {},
+        };
+        quote! {
+            {
+                let problem = ::rustify::ProblemDetails::new(
+                    ::rustify::http::StatusCode::from_u16(#status)
+                        .unwrap_or(::rustify::http::StatusCode::INTERNAL_SERVER_ERROR),
+                    #title,
+                )
+                .with_type(#type_uri)
+                #detail;
+                ::rustify::IntoResponse::into_response(problem)
+            }
+        }
+    }
+}
+
+/// Derive a static error-response contract and `IntoResponse`.
+///
+/// Error types must be unit structs or enums with unit variants. Decorate each
+/// value with `#[api_error(status = 404, title = "...", type_uri = "...")]`;
+/// `description` and `detail` are optional.
+///
+/// Dynamic error details and responses can implement `ApiError` and
+/// `IntoResponse` manually instead.
+#[proc_macro_derive(ApiError, attributes(api_error))]
+pub fn derive_api_error(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    expand_api_error(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+fn expand_api_error(input: DeriveInput) -> syn::Result<TokenStream2> {
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.generics,
+            "ApiError cannot be derived for generic types; implement ApiError manually",
+        ));
+    }
+    let name = &input.ident;
+    let (responses, body) = match &input.data {
+        Data::Enum(data) => {
+            let mut responses = Vec::new();
+            let mut arms = Vec::new();
+            for variant in &data.variants {
+                if !matches!(variant.fields, Fields::Unit) {
+                    return Err(syn::Error::new_spanned(
+                        &variant.fields,
+                        "ApiError derive supports unit variants only; implement ApiError and IntoResponse manually for data-carrying errors",
+                    ));
+                }
+                let attrs = ApiErrorAttrs::parse(&variant.attrs)?;
+                let (status, title, type_uri) = attrs
+                    .require_status_title()
+                    .map_err(|error| syn::Error::new_spanned(variant, error.to_string()))?;
+                responses.push(attrs.response_tokens(status, &title, &type_uri));
+                let arm = attrs.response_impl_tokens(status, &title, &type_uri);
+                let variant_name = &variant.ident;
+                arms.push(quote! { Self::#variant_name => #arm });
+            }
+            if arms.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    input,
+                    "ApiError derive requires at least one error variant",
+                ));
+            }
+            (responses, quote! { match self { #(#arms,)* } })
+        }
+        Data::Struct(data) => {
+            if !matches!(data.fields, Fields::Unit) {
+                return Err(syn::Error::new_spanned(
+                    &data.fields,
+                    "ApiError derive supports unit structs only; implement ApiError and IntoResponse manually for data-carrying errors",
+                ));
+            }
+            let attrs = ApiErrorAttrs::parse(&input.attrs)?;
+            let (status, title, type_uri) = attrs.require_status_title()?;
+            let response = attrs.response_tokens(status, &title, &type_uri);
+            let body = attrs.response_impl_tokens(status, &title, &type_uri);
+            (vec![response], body)
+        }
+        Data::Union(_) => {
+            return Err(syn::Error::new_spanned(
+                input,
+                "ApiError cannot be derived for unions",
+            ));
+        }
+    };
+
+    Ok(quote! {
+        impl ::rustify::ApiError for #name {
+            const RESPONSES: &'static [::rustify::ErrorResponse] = &[
+                #(#responses,)*
+            ];
+        }
+
+        impl ::rustify::IntoResponse for #name {
+            fn into_response(self) -> ::rustify::Response {
+                #body
+            }
+        }
     })
 }

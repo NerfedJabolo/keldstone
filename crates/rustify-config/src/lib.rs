@@ -5,7 +5,14 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::sync::{Arc, Mutex, RwLock};
 use toml::Value;
+
+mod secrets;
+
+pub use secrets::{EnvSecrets, FileSecrets, SecretChain, SecretSource, StaticSecrets};
+
+use secrets::placeholder_name;
 
 /// Configuration load failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +90,87 @@ impl<'de> Deserialize<'de> for SecretString {
 pub struct ConfigLoader {
     files: Vec<PathBuf>,
     env_prefix: String,
+    secret_sources: Vec<std::sync::Arc<dyn SecretSource>>,
+}
+
+/// A reloadable configuration value that keeps the last good value on failure.
+pub struct ConfigHandle<T> {
+    loader: ConfigLoader,
+    current: Arc<RwLock<Arc<T>>>,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+impl<T: DeserializeOwned> ConfigHandle<T> {
+    /// Load the initial value and create a reloadable handle.
+    pub fn new(loader: ConfigLoader) -> ConfigResult<Self> {
+        let value = loader.load()?;
+        Ok(Self {
+            loader,
+            current: Arc::new(RwLock::new(Arc::new(value))),
+            last_error: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    /// Borrow the current value without reloading.
+    pub fn current(&self) -> Arc<T> {
+        Arc::clone(
+            &self
+                .current
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner()),
+        )
+    }
+
+    /// Reload and replace the value only when loading succeeds.
+    pub fn reload(&self) -> ConfigResult<()> {
+        match self.loader.load::<T>() {
+            Ok(value) => {
+                *self
+                    .current
+                    .write()
+                    .unwrap_or_else(|poison| poison.into_inner()) = Arc::new(value);
+                *self
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()) = None;
+                Ok(())
+            }
+            Err(error) => {
+                *self
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()) = Some(error.to_string());
+                Err(error)
+            }
+        }
+    }
+
+    /// The most recent reload error, if the last reload failed.
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Poll and reload on a background task.
+    #[cfg(feature = "reload")]
+    pub fn spawn_polling(
+        self: &Arc<Self>,
+        interval: std::time::Duration,
+    ) -> tokio::task::JoinHandle<()>
+    where
+        T: Send + Sync + 'static,
+    {
+        let handle = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            loop {
+                ticker.tick().await;
+                let _ = handle.reload();
+            }
+        })
+    }
 }
 
 impl ConfigLoader {
@@ -113,6 +201,49 @@ impl ConfigLoader {
         self
     }
 
+    /// Append a secret source consulted for `${secret:name}` placeholders.
+    pub fn secret_source(mut self, source: impl SecretSource + 'static) -> Self {
+        self.secret_sources.push(std::sync::Arc::new(source));
+        self
+    }
+
+    /// Replace one secret placeholder, or fail with an error that names only
+    /// the secret, never its value.
+    pub(crate) fn resolve_secret(&self, value: &mut Value) -> ConfigResult<()> {
+        let Some(name) = placeholder_name(value.as_str().unwrap_or("")) else {
+            return Ok(());
+        };
+        for source in &self.secret_sources {
+            if let Some(secret) = source.resolve(name) {
+                *value = Value::String(secret);
+                return Ok(());
+            }
+        }
+        Err(ConfigError::new(format!("unresolved secret `{name}`")))
+    }
+
+    fn resolve_secrets_into(&self, value: &mut Value) -> ConfigResult<()> {
+        match value {
+            Value::String(_) => {
+                if placeholder_name(value.as_str().unwrap_or("")).is_some() {
+                    self.resolve_secret(value)?;
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.resolve_secrets_into(item)?;
+                }
+            }
+            Value::Table(table) => {
+                for (_, item) in table.iter_mut() {
+                    self.resolve_secrets_into(item)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Load and merge files, then apply environment overrides, then deserialize.
     pub fn load<T: DeserializeOwned>(&self) -> ConfigResult<T> {
         let mut root = Value::Table(Default::default());
@@ -124,6 +255,7 @@ impl ConfigLoader {
             merge(&mut root, value);
         }
         self.apply_env(&mut root)?;
+        self.resolve_secrets_into(&mut root)?;
         root.try_into()
             .map_err(|_| ConfigError::new("configuration does not match the target type"))
     }
@@ -238,6 +370,7 @@ mod tests {
         let first = base.join("default.toml");
         std::fs::write(&first, "secret = 'base'\n[server]\nport = 3000\n").expect("write");
         #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
         struct Simple {
             server: Server,
             secret: SecretString,
@@ -246,6 +379,82 @@ mod tests {
         assert_eq!(loaded.server.port, 3000);
         assert_eq!(format!("{:?}", loaded.secret), "SecretString(<redacted>)");
         assert_eq!(format!("{}", loaded.secret), "<redacted>");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn resolves_secret_placeholders_without_echoing_values() {
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        struct Simple {
+            token: SecretString,
+            missing: Option<SecretString>,
+        }
+        let base = std::env::temp_dir().join(format!(
+            "rustify-config-secret-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).expect("dir");
+        let file = base.join("secrets.toml");
+        std::fs::write(
+            &file,
+            "token = '${secret:api_token}'\nmissing = '${secret:missing}'\n",
+        )
+        .expect("write");
+        let source = StaticSecrets::new().insert("api_token", "super-secret");
+        let error = ConfigLoader::new()
+            .add_file(&file)
+            .secret_source(source)
+            .load::<Simple>()
+            .expect_err("missing secret should fail");
+        assert_eq!(error.to_string(), "unresolved secret `missing`");
+        assert!(!error.to_string().contains("super-secret"));
+        #[derive(Debug, Deserialize)]
+        struct Resolved {
+            token: SecretString,
+        }
+        let loaded = ConfigLoader::new()
+            .add_file(&file)
+            .secret_source(StaticSecrets::new().insert("api_token", "super-secret"))
+            .secret_source(StaticSecrets::new().insert("missing", "other-secret"))
+            .load::<Resolved>()
+            .expect("secret resolves");
+        assert_eq!(loaded.token.expose_secret(), "super-secret");
+        assert!(!format!("{loaded:?}").contains("super-secret"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn reload_replaces_on_success_and_keeps_last_good_value() {
+        #[derive(Debug, Deserialize)]
+        struct Simple {
+            server: Server,
+        }
+        let base = std::env::temp_dir().join(format!(
+            "rustify-config-reload-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).expect("dir");
+        let file = base.join("config.toml");
+        std::fs::write(&file, "[server]\nport = 3000\n").expect("write");
+        let handle =
+            ConfigHandle::<Simple>::new(ConfigLoader::new().add_file(&file)).expect("handle");
+        assert_eq!(handle.current().server.port, 3000);
+        std::fs::write(&file, "[server]\nport = 3001\n").expect("write");
+        handle.reload().expect("reload");
+        assert_eq!(handle.current().server.port, 3001);
+        std::fs::write(&file, "[server]\nport = 'oops'\n").expect("write");
+        assert!(handle.reload().is_err());
+        assert_eq!(handle.current().server.port, 3001);
+        assert!(handle.last_error().is_some());
         let _ = std::fs::remove_dir_all(base);
     }
 }

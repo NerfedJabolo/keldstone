@@ -33,7 +33,9 @@ is available behind the optional `http3` feature; see
 Core expansion adds a safe route catalog and named-route URL rendering,
 `serve_metrics` and route-template tracing labels, typed WebSocket routes with
 manifest v5 and generated clients, typed NDJSON streaming request bodies behind
-`streaming-input`, and CSRF form tokens; see ADRs 0043–0046.
+`streaming-input`, and CSRF form tokens; see ADRs 0043–0046. The optional
+[developer panel](panel.md) (ADR 0047) builds its route explorer and request
+tester on that catalog without joining the core dependency graph.
 
 ## Quick start
 
@@ -235,7 +237,7 @@ pointers below `#/body`.
 Three independent opt-in features extend typed bodies beyond JSON and forms:
 
 ```toml
-rustify = { version = "1.0.0", features = ["xml", "yaml", "messagepack"] }
+rustify = { package = "rustify-framework", version = "1.0.0", features = ["xml", "yaml", "messagepack"] }
 ```
 
 ```rust
@@ -418,6 +420,31 @@ status is not handled recursively, and a panic in a status handler becomes a
 same final status, the status handler runs last. Group-scoped fallback handlers
 and status handlers are not provided.
 
+### Typed error contracts and development diagnostics
+
+Error types can declare Problem Details metadata with `#[derive(rustify::ApiError)]`
+and attach it explicitly with `.errors::<E>()` on a typed route. The metadata
+appears in the route catalog, OpenAPI per-status responses, and manifest v6.
+The derive covers unit variants/structs with static metadata; implement
+`ApiError` and `IntoResponse` manually for dynamic details.
+
+The optional `dev-errors` feature installs loopback-first HTML diagnostics for
+common 4xx/5xx responses via `App::with_dev_error_page(DevErrorPage::new())`
+(call after routes). JSON requests, non-loopback peers, and production responses
+keep the normal Problem Details body. Custom status handlers run first; a
+handler returning `text/html` is preserved instead of being wrapped. `Rustify`
+never includes request bodies, secrets, or stack traces in the development page.
+
+Route builders record source locations for the route catalog and `explain`.
+`.deprecated()` and `.sunset(...)` mark lifecycle metadata; matching responses
+receive `Deprecation: true` and `Sunset` headers, and OpenAPI/manifest v6 carry
+the metadata. The guard/layer names attached through `.guard_named()` and
+`.layer_named()` are diagnostic labels only.
+
+`rustify explain METHOD PATH` reads the route catalog and prints contract,
+error, guard/layer, and matching diagnostics. `rustify contract diff` compares
+OpenAPI/manifest pairs, and `rustify check` composes common local and CI checks.
+
 ### Testing
 
 The optional `testing` feature adds `rustify::testing::TestClient` and
@@ -493,6 +520,24 @@ whole catalog. `App::url_for("get_user", [("id", "42")])` renders named routes;
 normal path values are percent-encoded, catch-all values preserve `/` with each
 segment encoded, and unknown/ambiguous/missing/extra parameters are errors.
 Query strings remain caller-owned.
+
+#### Developer panel
+
+The optional `rustify-panel` companion crate mounts an embedded development
+dashboard after route registration:
+
+```rust
+use rustify_panel::Panel;
+
+Panel::new().mount(&mut app, "/_rustify")?;
+```
+
+It lists routes and schemas from `App::route_catalog()`, sends test requests
+directly from the browser to the same origin, displays streaming responses,
+and exports manifest v5/OpenAPI snapshots. It is loopback-only by default,
+never proxies requests, and has no core default dependencies. See the
+[developer panel guide](panel.md) for access control, CSP with
+`SecurityHeaders`, and browser limitations.
 
 ## Guards
 
@@ -1306,14 +1351,17 @@ app.websocket("/chat/{room}")
 
 Handshake input is decoded before upgrade; guards run before upgrade and may
 return ordinary Problem Details. App/group middleware wraps the handshake.
-JSON text is the first message codec; binary messages are rejected with close
-code 1003. `recv` handles ping/pong internally, and the session exposes
+JSON text is the default message codec; binary messages on JSON routes are
+rejected with close code 1003. Enable `websocket-binary` to select a codec
+such as `MessagePackCodec` via `.codec(...)`, which adds bounded binary
+MessagePack/custom codec sessions and codec metadata in manifests, OpenAPI,
+and AsyncAPI. `recv` handles ping/pong internally, and the session exposes
 `send`, `close`, typed input/state via `Deref`, and raw snapshots when
 `.with_raw_request()` is used. `websocket-http2` registers the implicit HTTP/2
 CONNECT route. Manifest v5 includes WebSocket contracts and generated
 TypeScript v5 clients expose typed WebSocket connection methods
-(`WebSocketConnection<ServerMessage, ClientMessage>`); typed
-`websocket-deflate` and binary codecs remain follow-ups.
+(`WebSocketConnection<ServerMessage, ClientMessage>`); managed and codec routes
+support the opt-in `websocket-deflate` option.
 
 `accept` validates the HTTP/1.1 `Connection`/`Upgrade`, version, key, and empty
 body, writes `101 Switching Protocols`, and hands the connection to the
@@ -1351,9 +1399,9 @@ extended CONNECT is available through the `websocket-http2` feature; HTTP/3
 WebTransport/extended CONNECT remain unsupported.
 
 The opt-in `websocket-deflate` feature enables RFC 7692 `permessage-deflate`
-through `accept_deflate_with_options` and `DeflateWebSocket`, using Soketto
-framing with `ws-pmd` negotiation/codecs. The original `ManagedWebSocket`
-Tungstenite path does not negotiate extensions.
+through managed route options (default off) and through
+`accept_deflate_with_options` / `DeflateWebSocket`, using Soketto framing with
+`ws-pmd` negotiation/codecs for the raw API.
 
 Enable `websocket-http2` to accept RFC 8441 extended CONNECT WebSockets over
 HTTP/2. Register the WebSocket handler for CONNECT (and GET as well if the same
@@ -1629,7 +1677,7 @@ web surface:
 
 ```toml
 [dependencies]
-rustify = { version = "1.0.0", features = ["batteries"] }
+rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }
 ```
 
 It enables the Wave 2–4 web features plus TLS, HTTP/2, HTTP/3, validation, and
@@ -1706,6 +1754,9 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   v1-v5. Starters export v2 by default and v3/v4/v5 through their explicit
   flags. XML/YAML/MessagePack clients and non-JSON buffered response wrappers
   remain a documented boundary.
+- The optional developer panel is embedded and snapshots routes when mounted;
+  see the [panel guide](panel.md) for access, CSP, browser header/cookie
+  limits, and deferred operational views.
   Metrics are in-process route-template Prometheus metrics. Health checks are
   synchronous, and the `otel` feature requires an application-configured meter
   provider. Tracing spans can be bridged with `tracing-opentelemetry`; no
@@ -1714,8 +1765,11 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   `dev` command runs `cargo run` rather than watching files; export commands
   use an explicit file or the starter `src/bin/export.rs` convention. Client
   generation requires Node.js and accepts manifest v1-v5.
-- `rustify-sqlx` is a pool wrapper (drivers, migrations, and transactions are
-  application-owned; the full starter includes one migration example).
+- `rustify-sqlx` is a pool/migration helper (drivers and transaction policy
+  remain application-owned; the `migrate` feature adds status/verify/rollback
+  reporting and generated starters include DB admin binaries). `rustify-seaorm`
+  is an optional adapter; `rustify-stack` lifecycle hooks and the jobs outbox
+  helper are documented in the integration guide.
   `rustify-templates` wraps Askama/MiniJinja rendering; loading/reloading and
   asset pipelines remain application concerns.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
@@ -1727,8 +1781,8 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   and, with `websocket-http2`, HTTP/2 extended CONNECT; HTTP/3 WebSockets are
   not supported. Subprotocol selection and managed idle/heartbeat sessions are
   available; typed JSON WebSocket routes use managed sessions and manifest v5.
-  Opt-in `websocket-deflate` adds `permessage-deflate` through Soketto framing
-  and `ws-pmd` codecs for raw routes. Multipart storage is bounded memory/temp-
+  Opt-in `websocket-deflate` adds `permessage-deflate` to managed/typed routes
+  and the raw Soketto API. Multipart storage is bounded memory/temp-
   file spooling with named accessors and async readers.
 - Streaming compression is opt-in and supports gzip, deflate, Brotli
   (`compression-brotli`), and Zstandard (`compression-zstd`) where enabled; SSE

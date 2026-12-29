@@ -1,8 +1,9 @@
 //! Signed JSON webhook delivery.
 
 use hmac::{Hmac, Mac};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use http::header::{HeaderMap, HeaderName, HeaderValue};
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 
 use crate::error::{NotifyError, NotifyResult};
 
@@ -20,27 +21,43 @@ pub fn sign_webhook(secret: &[u8], body: &[u8]) -> String {
 pub fn verify_webhook_signature(secret: &[u8], body: &[u8], signature: &str) -> bool {
     let signature = signature.strip_prefix("sha256=").unwrap_or(signature);
     let expected = sign_webhook(secret, body);
-    constant_time_eq(signature.as_bytes(), expected.as_bytes())
+    bool::from(signature.as_bytes().ct_eq(expected.as_bytes()))
 }
 
 /// A signed webhook sender.
 #[derive(Clone)]
 pub struct WebhookSender {
-    client: reqwest::Client,
+    client: Result<rustify_http_client::HttpClient, rustify_http_client::HttpClientError>,
     url: String,
     secret: Option<Vec<u8>>,
     headers: HeaderMap,
+    timestamped: bool,
 }
 
 impl WebhookSender {
     /// Create a webhook sender.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: rustify_http_client::HttpClient::builder().build(),
             url: url.into(),
             secret: None,
             headers: HeaderMap::new(),
+            timestamped: false,
         }
+    }
+
+    /// Replace the outbound transport client (for shared SSRF, circuit-breaker,
+    /// timeout, and trace policy).
+    pub fn with_http_client(mut self, client: rustify_http_client::HttpClient) -> Self {
+        self.client = Ok(client);
+        self
+    }
+
+    /// Sign timestamped webhook payloads (`{timestamp}.{body}`) and emit
+    /// `x-rustify-timestamp`.
+    pub fn timestamped(mut self) -> Self {
+        self.timestamped = true;
+        self
     }
 
     /// Sign outgoing requests with a shared secret.
@@ -63,20 +80,63 @@ impl WebhookSender {
     pub async fn send(&self, payload: &serde_json::Value) -> NotifyResult<()> {
         let body = serde_json::to_vec(payload)
             .map_err(|_| NotifyError::new("notification payload could not be serialized"))?;
-        let mut request = self
+        let client = self
             .client
-            .post(&self.url)
-            .headers(self.headers.clone())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body.clone());
+            .as_ref()
+            .map_err(|_| NotifyError::new("webhook client could not be created"))?;
+        let mut request =
+            client
+                .post(&self.url)
+                .header("content-type", "application/json")
+                .map_err(|_| NotifyError::new("webhook request could not be built"))?
+                .text_body(String::from_utf8(body.clone()).map_err(|_| {
+                    NotifyError::new("notification payload could not be serialized")
+                })?);
+        for (name, value) in &self.headers {
+            let value = value
+                .to_str()
+                .map_err(|_| NotifyError::new("invalid webhook header value"))?;
+            request = request
+                .header(name.as_str(), value)
+                .map_err(|_| NotifyError::new("invalid webhook header"))?;
+        }
+        #[cfg(feature = "otel")]
+        if !self.headers.contains_key(rustify_trace::TRACEPARENT_HEADER)
+            && let Some(trace) = rustify_trace::TraceContext::current()
+        {
+            request = request
+                .header(rustify_trace::TRACEPARENT_HEADER, trace.traceparent())
+                .map_err(|_| NotifyError::new("webhook request could not be built"))?;
+            if let Some(tracestate) = trace.tracestate() {
+                request = request
+                    .header(rustify_trace::TRACESTATE_HEADER, tracestate)
+                    .map_err(|_| NotifyError::new("webhook request could not be built"))?;
+            }
+        }
         if let Some(secret) = &self.secret {
-            let signature = sign_webhook(secret, &body);
-            request = request.header("x-rustify-signature", format!("sha256={signature}"));
+            if self.timestamped {
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+                    .to_string();
+                let signature = rustify_webhook::timestamped_signature(secret, &timestamp, &body);
+                request = request
+                    .header("x-rustify-timestamp", timestamp)
+                    .map_err(|_| NotifyError::new("webhook request could not be built"))?
+                    .header("x-rustify-signature", format!("sha256={signature}"))
+                    .map_err(|_| NotifyError::new("webhook request could not be built"))?;
+            } else {
+                let signature = sign_webhook(secret, &body);
+                request = request
+                    .header("x-rustify-signature", format!("sha256={signature}"))
+                    .map_err(|_| NotifyError::new("webhook request could not be built"))?;
+            }
         }
         let response = request
             .send()
             .await
-            .map_err(|_| NotifyError::new("webhook request failed"))?;
+            .map_err(|error| NotifyError::new(error.to_string()))?;
         if !response.status().is_success() {
             return Err(NotifyError::new(format!(
                 "webhook returned HTTP {}",
@@ -95,15 +155,4 @@ fn hex_encode(bytes: &[u8]) -> String {
         output.push(HEX[(byte & 0x0f) as usize] as char);
     }
     output
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut difference = 0_u8;
-    for (left, right) in left.iter().zip(right) {
-        difference |= left ^ right;
-    }
-    difference == 0
 }

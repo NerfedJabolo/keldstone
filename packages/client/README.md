@@ -3,7 +3,7 @@
 Fetch runtime and TypeScript client generator for Rustify contract manifests.
 
 ```sh
-cargo run -p rustify --example contract_api -- manifest-v2 > manifest.json
+cargo run -p rustify-framework --example contract_api -- manifest-v2 > manifest.json
 rustify-client-gen manifest.json client.ts
 ```
 

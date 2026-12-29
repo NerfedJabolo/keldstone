@@ -2,13 +2,32 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "master"]
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
+  deny:
+    name: Supply-chain and license policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  msrv:
+    name: MSRV (Rust 1.95)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Check workspace on declared MSRV
+        run: cargo check --workspace --all-features --locked
+
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
@@ -23,13 +42,30 @@ jobs:
         run: cargo fmt --all --check
       - name: Package manifests
         run: |
-          for crate in rustify-core rustify-http rustify-derive rustify rustify-cli \
+          for crate in rustify-core rustify-http rustify-framework-derive rustify-framework rustify-framework-cli \
             rustify-auth-password rustify-authz-casbin rustify-auth-jwt \
             rustify-redis rustify-sqlx rustify-templates rustify-acme \
             rustify-jobs rustify-mail rustify-notify rustify-auth-session \
             rustify-auth-sqlx rustify-auth-oauth rustify-auth-passkey \
-            rustify-pubsub rustify-storage rustify-config; do
+            rustify-pubsub rustify-storage rustify-config rustify-panel \
+            rustify-stack rustify-testkit rustify-auth-ui rustify-webhook \
+            rustify-telemetry rustify-tenancy rustify-flags rustify-seaorm \
+            rustify-auth-api-key rustify-auth-sso rustify-scim rustify-audit \
+            rustify-http-client rustify-trace \
+            rustify-clock rustify-auth-totp rustify-webhooks rustify-tower \
+            rustify-cache rustify-lease rustify-i18n rustify-lambda rustify-orgs \
+            rustify-client-gen; do
             cargo package --list -p "$crate" >/dev/null
+            path="$crate"
+            case "$crate" in
+              rustify-framework) path="rustify" ;;
+              rustify-framework-derive) path="rustify-derive" ;;
+              rustify-framework-cli) path="rustify-cli" ;;
+            esac
+            grep -Fq "| \`crates/$path\` |" README.md || {
+              echo "README workspace table is missing crates/$path" >&2
+              exit 1
+            }
           done
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -48,53 +84,55 @@ jobs:
           cargo clippy -p rustify-http --all-targets --features http2 -- -D warnings
           cargo test -p rustify-http --features tls,http2
           cargo clippy -p rustify-http --all-targets --features tls,http2 -- -D warnings
-          cargo test -p rustify --features tls
-          cargo clippy -p rustify --all-targets --features tls -- -D warnings
-          cargo test -p rustify --features http2
-          cargo clippy -p rustify --all-targets --features http2 -- -D warnings
-          cargo test -p rustify --features tls,http2
-          cargo clippy -p rustify --all-targets --features tls,http2 -- -D warnings
+          cargo test -p rustify-framework --features tls
+          cargo clippy -p rustify-framework --all-targets --features tls -- -D warnings
+          cargo test -p rustify-framework --features http2
+          cargo clippy -p rustify-framework --all-targets --features http2 -- -D warnings
+          cargo test -p rustify-framework --features tls,http2
+          cargo clippy -p rustify-framework --all-targets --features tls,http2 -- -D warnings
       - name: Wave 1 feature matrix
         run: |
           cargo test -p rustify-http --features testing
-          cargo test -p rustify --features validation
-          cargo clippy -p rustify --all-targets --features validation -- -D warnings
-          cargo test -p rustify --features testing
-          cargo clippy -p rustify --all-targets --features testing -- -D warnings
-          cargo test -p rustify --features validation,testing
-          cargo clippy -p rustify --all-targets --features validation,testing -- -D warnings
+          cargo test -p rustify-framework --features validation
+          cargo clippy -p rustify-framework --all-targets --features validation -- -D warnings
+          cargo test -p rustify-framework --features testing
+          cargo clippy -p rustify-framework --all-targets --features testing -- -D warnings
+          cargo test -p rustify-framework --features validation,testing
+          cargo clippy -p rustify-framework --all-targets --features validation,testing -- -D warnings
       - name: Wave 2 feature matrix
         run: |
           for feature in static-files cookies sessions csrf auth security rate-limit sse; do
-            cargo clippy -p rustify --all-targets --features "$feature" -- -D warnings
+            cargo clippy -p rustify-framework --all-targets --features "$feature" -- -D warnings
           done
-          cargo test -p rustify --test wave2 \
+          cargo test -p rustify-framework --test wave2 \
             --features static-files,cookies,csrf,auth,security,rate-limit,sse
       - name: Wave 3 feature matrix
         run: |
           for feature in openapi metrics health; do
-            cargo clippy -p rustify --all-targets --features "$feature" -- -D warnings
+            cargo clippy -p rustify-framework --all-targets --features "$feature" -- -D warnings
           done
-          cargo clippy -p rustify --all-targets --features otel -- -D warnings
-          cargo test -p rustify --test wave3 --features openapi,metrics,health,auth
+          cargo clippy -p rustify-framework --all-targets --features otel -- -D warnings
+          cargo test -p rustify-framework --test wave3 --features openapi,metrics,health,auth
       - name: Wave 4 feature matrix
         run: |
-          cargo clippy -p rustify --all-targets --features multipart -- -D warnings
-          cargo clippy -p rustify --all-targets --features websocket -- -D warnings
-          cargo test -p rustify --test wave4 --features multipart,websocket
-          cargo test -p rustify --test tls --features tls,websocket
-          cargo test -p rustify --test http2 --features http2
+          cargo clippy -p rustify-framework --all-targets --features multipart -- -D warnings
+          cargo clippy -p rustify-framework --all-targets --features websocket -- -D warnings
+          cargo test -p rustify-framework --test wave4 --features multipart,websocket
+          cargo test -p rustify-framework --test tls --features tls,websocket
+          cargo test -p rustify-framework --test http2 --features http2
           cargo clippy -p rustify-http --all-targets --features http3 -- -D warnings
           cargo test -p rustify-http --features http3
-          cargo clippy -p rustify --all-targets --features http3 -- -D warnings
-          cargo test -p rustify --test http3 --features http3
+          cargo clippy -p rustify-framework --all-targets --features http3 -- -D warnings
+          cargo test -p rustify-framework --test http3 --features http3
       - name: Wave 5 platform matrix
         run: |
-          cargo clippy -p rustify --all-targets --features batteries -- -D warnings
-          cargo test -p rustify-cli
+          cargo clippy -p rustify-framework --all-targets --features batteries -- -D warnings
+          cargo test -p rustify-framework-cli
           cargo test -p rustify-sqlx --features sqlite
           cargo test -p rustify-sqlx --features sqlite,sessions
           cargo clippy -p rustify-sqlx --all-targets --features sqlite,sessions -- -D warnings
+          cargo test -p rustify-sqlx --features telemetry,sqlite
+          cargo clippy -p rustify-sqlx --all-targets --features telemetry,sqlite -- -D warnings
           cargo test -p rustify-templates --all-features
       - name: Wave A application capability matrix
         run: |
@@ -113,14 +151,59 @@ jobs:
       - name: Wave B authentication matrix
         run: |
           cargo test -p rustify-auth-session
+          cargo test -p rustify-auth-session --features audit,mail
+          cargo clippy -p rustify-auth-session --all-targets --features audit,mail -- -D warnings
           cargo test -p rustify-auth-session --features mail
           cargo clippy -p rustify-auth-session --all-targets --features mail -- -D warnings
           cargo test -p rustify-auth-sqlx --features sqlite
+          cargo test -p rustify-auth-sqlx --features sqlite,lockout
+          cargo clippy -p rustify-auth-sqlx --all-targets --features sqlite,lockout -- -D warnings
           cargo clippy -p rustify-auth-sqlx --all-targets --features sqlite -- -D warnings
+          cargo test -p rustify-auth-totp
+          cargo test -p rustify-auth-totp --features sqlite
+          cargo test -p rustify-auth-totp --features postgres --no-run
+          cargo test -p rustify-auth-totp --features mysql --no-run
+          cargo clippy -p rustify-auth-totp --all-targets -- -D warnings
+          cargo test -p rustify-webhooks
+          cargo test -p rustify-webhooks --features sqlx,sqlite
+          cargo check -p rustify-webhooks --features sqlx,postgres
+          cargo check -p rustify-webhooks --features sqlx,mysql
+          cargo clippy -p rustify-webhooks --all-targets -- -D warnings
           cargo test -p rustify-auth-oauth
           cargo clippy -p rustify-auth-oauth --all-targets -- -D warnings
           cargo test -p rustify-auth-passkey
           cargo clippy -p rustify-auth-passkey --all-targets -- -D warnings
+      - name: Wave 3 ecosystem and application services matrix
+        run: |
+          cargo test -p rustify-tower
+          cargo clippy -p rustify-tower --all-targets -- -D warnings
+          cargo test -p rustify-flags
+          cargo clippy -p rustify-flags --all-targets -- -D warnings
+          cargo test -p rustify-cache
+          cargo test -p rustify-cache --features redis
+          cargo clippy -p rustify-cache --all-targets --features redis -- -D warnings
+          cargo test -p rustify-lease
+          cargo test -p rustify-lease --features postgres,redis
+          cargo clippy -p rustify-lease --all-targets --features postgres,redis -- -D warnings
+          cargo test -p rustify-i18n --all-features
+          cargo test -p rustify-i18n --no-default-features
+          cargo test -p rustify-auth-session --features audit,mail,i18n
+          cargo test -p rustify-templates --features askama,minijinja,assets,i18n
+      - name: Wave 4 operations adapters matrix
+        run: |
+          cargo test -p rustify-framework --features in-process,uds,systemd,testing --test in_process --test uds --test systemd
+          cargo test -p rustify-http --features uds,systemd,in-process,testing --test uds
+          cargo clippy -p rustify-framework --all-targets --features uds,systemd,in-process,testing -- -D warnings
+          cargo test -p rustify-lambda
+          cargo clippy -p rustify-lambda --all-targets -- -D warnings
+          cargo test -p rustify-framework --features websocket-binary,openapi --test websocket_binary
+          cargo clippy -p rustify-framework --all-targets --features websocket-binary,openapi -- -D warnings
+          cargo test -p rustify-orgs --all-features
+          cargo clippy -p rustify-orgs --all-targets --all-features -- -D warnings
+          cargo test -p rustify-client-gen
+          cargo clippy -p rustify-client-gen --all-targets -- -D warnings
+          cargo test -p rustify-docs-examples
+          cargo clippy -p rustify-docs-examples --all-targets --no-deps -- -D warnings
       - name: Wave C/D application capability matrix
         run: |
           cargo test -p rustify-pubsub
@@ -138,32 +221,64 @@ jobs:
         run: |
           cargo test -p rustify-config
           cargo clippy -p rustify-config --all-targets -- -D warnings
-          cargo test -p rustify-cli
-          cargo clippy -p rustify-cli --all-targets -- -D warnings
+          cargo test -p rustify-framework-cli
+          cargo clippy -p rustify-framework-cli --all-targets -- -D warnings
       - name: Core expansion matrix
         run: |
-          cargo test -p rustify --test route_catalog
-          cargo test -p rustify --features metrics --test metrics_endpoint
-          cargo test -p rustify --features streaming-input,openapi --test streaming_input
-          cargo test -p rustify --features websocket,openapi --test websocket_typed
-          cargo test -p rustify --features websocket,websocket-http2 --test websocket_typed
-          cargo test -p rustify --features csrf --test csrf_form
-          cargo clippy -p rustify --all-targets \
+          cargo test -p rustify-framework --test route_catalog
+          cargo test -p rustify-framework --features metrics --test metrics_endpoint
+          cargo test -p rustify-framework --features streaming-input,openapi --test streaming_input
+          cargo test -p rustify-framework --features websocket,openapi --test websocket_typed
+          cargo test -p rustify-framework --features websocket,websocket-http2 --test websocket_typed
+          cargo test -p rustify-framework --features csrf --test csrf_form
+          cargo clippy -p rustify-framework --all-targets \
             --features streaming-input,websocket,openapi,metrics,csrf -- -D warnings
+      - name: Developer panel matrix
+        run: |
+          cargo test -p rustify-panel
+          cargo test -p rustify-panel --no-default-features
+          cargo test -p rustify-panel --features jobs,mail
+          cargo test -p rustify-panel --all-features
+          cargo clippy -p rustify-panel --all-targets --all-features -- -D warnings
+      - name: Platform layer matrix
+        run: |
+          cargo test -p rustify-trace --all-features
+          cargo clippy -p rustify-trace --all-targets --all-features -- -D warnings
+          cargo test -p rustify-clock
+          cargo clippy -p rustify-clock --all-targets -- -D warnings
+          cargo test -p rustify-sqlx --features migrate,sqlite
+          cargo test -p rustify-sqlx --features migrate,sqlite,tenancy
+          cargo clippy -p rustify-sqlx --all-targets --features migrate,sqlite -- -D warnings
+          cargo test -p rustify-seaorm --features sqlite
+          cargo clippy -p rustify-seaorm --all-targets --features sqlite -- -D warnings
+          cargo test -p rustify-jobs --features outbox,sqlite
+          cargo test -p rustify-jobs --features otel,sqlite
+          cargo clippy -p rustify-jobs --all-targets --features outbox,sqlite -- -D warnings
+          cargo test -p rustify-auth-api-key
+          cargo test -p rustify-auth-sqlx --features api-keys,sqlite
+          cargo clippy -p rustify-auth-sqlx --all-targets --features api-keys,sqlite -- -D warnings
+          cargo test -p rustify-auth-session --features audit
+          cargo test -p rustify-audit --features sqlx,sqlite
+          cargo clippy -p rustify-audit --all-targets --features sqlx,sqlite -- -D warnings
+          cargo test -p rustify-http-client
+          cargo test -p rustify-http-client --features ssrf,resilience
+          cargo clippy -p rustify-http-client --all-targets --all-features -- -D warnings
+          cargo test -p rustify-stack --features lifecycle,seaorm,http-client,sqlx,jobs
+          cargo clippy -p rustify-stack --all-targets --features lifecycle,seaorm,http-client,sqlx,jobs -- -D warnings
       - name: Batteries follow-up matrix
         run: |
           for feature in compression-brotli compression-zstd request-decompression form response-cache authorization idempotency websocket-deflate private-cookies websocket-http2 negotiation request-limits flash; do
-            cargo clippy -p rustify --all-targets --features "$feature" -- -D warnings
+            cargo clippy -p rustify-framework --all-targets --features "$feature" -- -D warnings
           done
-          cargo test -p rustify --features batteries \
+          cargo test -p rustify-framework --features batteries \
             --test compression_suite --test form --test cache --test proxy \
             --test sessions_rotation --test sse_replay --test idempotency \
             --test authorization --test openapi_security --test websocket_deflate \
             --test alt_svc --test trailers --test trailers_http2 --test fallback_status --test multipart_files --test private_cookies --test websocket_http2 --test negotiation --test static_files_extras --test request_limits --test flash
           for feature in xml yaml messagepack; do
-            cargo clippy -p rustify --all-targets --features "$feature" -- -D warnings
+            cargo clippy -p rustify-framework --all-targets --features "$feature" -- -D warnings
           done
-          cargo test -p rustify --test body_formats --features xml,yaml,messagepack,openapi
+          cargo test -p rustify-framework --test body_formats --features xml,yaml,messagepack,openapi
           cargo test -p rustify-acme
           cargo clippy -p rustify-acme --all-targets -- -D warnings
           cargo test -p rustify-auth-jwt
@@ -287,7 +402,7 @@ jobs:
           RUSTIFY_TEST_MYSQL_URL: mysql://rustify:rustify@127.0.0.1:3306/rustify
         run: cargo test -p rustify-auth-sqlx --features mysql --test drivers
       - name: Driver feature clippy
-        run: cargo clippy -p rustify-sqlx --all-targets --features sessions,sqlite,postgres,mysql -- -D warnings
+        run: cargo clippy -p rustify-sqlx --all-targets --features sessions,sqlite,postgres,mysql,telemetry -- -D warnings
 
   client:
     name: TypeScript client
@@ -305,6 +420,8 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Client tests
         run: pnpm --filter rustify-client test
+      - name: Panel frontend tests
+        run: pnpm test:panel
 
   client-e2e:
     name: Rust-to-TypeScript client E2E
@@ -349,3 +466,5 @@ jobs:
         run: pnpm --filter rustify-node test
       - name: Node parity matrix audit
         run: node scripts/check-node-parity.mjs
+      - name: Node package dry-run
+        run: pnpm --filter rustify-node exec npm pack --dry-run

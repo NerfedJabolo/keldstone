@@ -1,8 +1,21 @@
 //! HTTP/1.1 WebSocket upgrades.
+//!
+//! With the `websocket-deflate` feature, managed sessions can opt into RFC 7692
+//! `permessage-deflate` through `WebSocketOptions::permessage_deflate`.
+//! Compression is off by default; when enabled, clients that offer a supported
+//! alternative get compressed text/binary messages and clients that do not get
+//! the ordinary uncompressed session on the same API. Typed JSON and
+//! codec-backed routes use these managed sessions, so they inherit negotiation
+//! transparently. `accept_deflate_with_options` and `DeflateWebSocket`
+//! remain a separate Soketto-backed raw session API.
 
 use std::fmt;
 use std::future::Future;
+#[cfg(feature = "websocket-deflate")]
+use std::io::{self, Cursor};
 use std::pin::Pin;
+#[cfg(feature = "websocket-deflate")]
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -24,14 +37,22 @@ use soketto::data::ByteSlice125;
 use soketto::extension::Extension as SokettoExtension;
 #[cfg(feature = "websocket-deflate")]
 use soketto::{BoxedError, Storage as SokettoStorage};
+#[cfg(feature = "websocket-deflate")]
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Sleep, sleep};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 #[cfg(feature = "websocket-deflate")]
+use tokio_tungstenite::tungstenite::protocol::frame::FrameHeader;
+#[cfg(feature = "websocket-deflate")]
+use tokio_tungstenite::tungstenite::protocol::frame::coding::{
+    Data as FrameData, OpCode as FrameOpCode,
+};
+#[cfg(feature = "websocket-deflate")]
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
 #[cfg(feature = "websocket-deflate")]
 use ws_pmd::{
-    DecompressedLimit, Encoder as PmdEncoder, EncoderConfig, PmdComposition,
+    Decoder as PmdDecoder, DecompressedLimit, Encoder as PmdEncoder, EncoderConfig, PmdComposition,
     ServerConfig as PmdServerConfig, ServerHandshake as PmdServerHandshake,
 };
 
@@ -107,6 +128,10 @@ pub struct WebSocketOptions {
     protocols: Vec<String>,
     idle_timeout: Option<Duration>,
     heartbeat_interval: Option<Duration>,
+    #[cfg(feature = "websocket-deflate")]
+    permessage_deflate: bool,
+    max_message_size: Option<usize>,
+    max_frame_size: Option<usize>,
 }
 
 impl WebSocketOptions {
@@ -155,6 +180,80 @@ impl WebSocketOptions {
     pub fn subprotocols(&self) -> &[String] {
         &self.protocols
     }
+
+    /// Enable or disable RFC 7692 `permessage-deflate` negotiation.
+    ///
+    /// Compression is opt-in and disabled by default, matching the existing
+    /// managed Tungstenite session behavior. When enabled, a client that offers
+    /// no supported `permessage-deflate` alternative gets an ordinary
+    /// uncompressed session on the same API.
+    #[cfg(feature = "websocket-deflate")]
+    pub fn permessage_deflate(mut self, enabled: bool) -> Self {
+        self.permessage_deflate = enabled;
+        self
+    }
+
+    /// Set the maximum decompressed message size for a compressed session.
+    ///
+    /// This bounds a compressed session's decompressed receive size and also
+    /// tightens the uncompressed managed session's message limit. When unset,
+    /// the session uses an explicit [`WebSocketConfig`] limit when one was
+    /// installed; a compressed session otherwise defaults to 16 MiB.
+    pub fn max_message_size(mut self, bytes: usize) -> Self {
+        self.max_message_size = Some(bytes.max(1));
+        self
+    }
+
+    /// Set the maximum incoming wire frame payload size.
+    ///
+    /// For a compressed session this bounds the *compressed* frame payload
+    /// before decompression. It also tightens the uncompressed managed
+    /// session's frame limit. When unset, the session uses an explicit
+    /// [`WebSocketConfig`] limit when one was installed; a compressed session
+    /// otherwise defaults to 16 MiB.
+    pub fn max_frame_size(mut self, bytes: usize) -> Self {
+        self.max_frame_size = Some(bytes.max(1));
+        self
+    }
+}
+
+#[cfg(feature = "websocket-deflate")]
+const DEFAULT_DEFLATE_LIMIT: usize = 16 * 1024 * 1024;
+
+impl WebSocketOptions {
+    /// Apply explicit receive limits to the plain Tungstenite configuration.
+    fn with_explicit_limits(&self, config: Option<WebSocketConfig>) -> Option<WebSocketConfig> {
+        if self.max_message_size.is_none() && self.max_frame_size.is_none() {
+            return config;
+        }
+        let mut effective = config.unwrap_or_default();
+        if let Some(max) = self.max_message_size {
+            effective.max_message_size = Some(max);
+        }
+        if let Some(max) = self.max_frame_size {
+            effective.max_frame_size = Some(max);
+        }
+        Some(effective)
+    }
+}
+
+#[cfg(feature = "websocket-deflate")]
+impl WebSocketOptions {
+    /// Negotiated receive limits for a compressed session.
+    fn negotiated_limits(&self) -> (usize, usize) {
+        let config = self.config.as_ref();
+        let message = self
+            .max_message_size
+            .or_else(|| config.and_then(|config| config.max_message_size))
+            .unwrap_or(DEFAULT_DEFLATE_LIMIT)
+            .max(1);
+        let frame = self
+            .max_frame_size
+            .or_else(|| config.and_then(|config| config.max_frame_size))
+            .unwrap_or(DEFAULT_DEFLATE_LIMIT)
+            .max(1);
+        (message, frame)
+    }
 }
 
 /// Options for a managed WebSocket session with optional `permessage-deflate`.
@@ -184,8 +283,8 @@ impl DeflateWebSocketOptions {
             protocols: Vec::new(),
             idle_timeout: None,
             heartbeat_interval: None,
-            max_message_size: 16 * 1024 * 1024,
-            max_frame_size: 16 * 1024 * 1024,
+            max_message_size: DEFAULT_DEFLATE_LIMIT,
+            max_frame_size: DEFAULT_DEFLATE_LIMIT,
             permessage_deflate: true,
         }
     }
@@ -337,18 +436,464 @@ enum DeflateEvent {
     Heartbeat,
 }
 
+#[cfg(feature = "websocket-deflate")]
+fn invalid_data(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+#[cfg(feature = "websocket-deflate")]
+fn apply_mask(mask: Option<[u8; 4]>, payload: &mut [u8]) {
+    if let Some(mask) = mask {
+        for (index, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[index % 4];
+        }
+    }
+}
+
+#[cfg(feature = "websocket-deflate")]
+fn append_frame(out: &mut Vec<u8>, header: &FrameHeader, payload: &[u8]) -> Result<(), io::Error> {
+    header
+        .format(payload.len() as u64, out)
+        .map_err(|error| invalid_data(error.to_string()))?;
+    out.extend_from_slice(payload);
+    Ok(())
+}
+
+/// A Tungstenite framing stream with RFC 7692 message compression applied at
+/// the frame boundary.
+///
+/// The wrapper is deliberately internal: the negotiated extension header,
+/// codec state, and limits stay paired with the stream that owns the socket.
+/// Tungstenite remains responsible for masking, control frames, close codes,
+/// fragmentation, and UTF-8 validation, so managed sessions keep the same
+/// behavior whether or not compression was negotiated.
+#[cfg(feature = "websocket-deflate")]
+struct DeflateStream<T> {
+    inner: T,
+    encoder: PmdEncoder,
+    decoder: PmdDecoder,
+    max_message_size: usize,
+    max_frame_size: usize,
+    read_raw: Vec<u8>,
+    read_out: Vec<u8>,
+    read_offset: usize,
+    read_eof: bool,
+    reading_compressed_message: bool,
+    write_raw: Vec<u8>,
+    write_out: Vec<u8>,
+    write_offset: usize,
+    writing_plain_message: bool,
+}
+
+#[cfg(feature = "websocket-deflate")]
+impl<T> DeflateStream<T> {
+    fn new(
+        inner: T,
+        encoder: PmdEncoder,
+        decoder: PmdDecoder,
+        max_message_size: usize,
+        max_frame_size: usize,
+    ) -> Self {
+        Self {
+            inner,
+            encoder,
+            decoder,
+            max_message_size: max_message_size.max(1),
+            max_frame_size: max_frame_size.max(1),
+            read_raw: Vec::new(),
+            read_out: Vec::new(),
+            read_offset: 0,
+            read_eof: false,
+            reading_compressed_message: false,
+            write_raw: Vec::new(),
+            write_out: Vec::new(),
+            write_offset: 0,
+            writing_plain_message: false,
+        }
+    }
+
+    fn take_read_frame(&mut self) -> Result<Option<(FrameHeader, Vec<u8>)>, io::Error> {
+        let parsed = {
+            let mut cursor = Cursor::new(self.read_raw.as_slice());
+            FrameHeader::parse(&mut cursor).map_err(|error| invalid_data(error.to_string()))?
+        };
+        let Some((header, payload_len)) = parsed else {
+            return Ok(None);
+        };
+        if payload_len > self.max_frame_size as u64 {
+            return Err(invalid_data("WebSocket frame exceeds the configured limit"));
+        }
+        let payload_len = usize::try_from(payload_len)
+            .map_err(|_| invalid_data("WebSocket frame is too large"))?;
+        let header_len = header.len(payload_len as u64);
+        let total = header_len
+            .checked_add(payload_len)
+            .ok_or_else(|| invalid_data("WebSocket frame is too large"))?;
+        if self.read_raw.len() < total {
+            return Ok(None);
+        }
+        let payload = self.read_raw[header_len..total].to_vec();
+        self.read_raw.drain(..total);
+        Ok(Some((header, payload)))
+    }
+
+    fn push_read_frame(&mut self, header: &FrameHeader, payload: &[u8]) -> Result<(), io::Error> {
+        append_frame(&mut self.read_out, header, payload)
+    }
+
+    fn push_decompressed_frame(
+        &mut self,
+        original: &FrameHeader,
+        mut payload: Vec<u8>,
+    ) -> Result<(), io::Error> {
+        let mut header = original.clone();
+        header.rsv1 = false;
+        header.rsv2 = false;
+        header.rsv3 = false;
+        apply_mask(header.mask, &mut payload);
+        self.push_read_frame(&header, &payload)
+    }
+
+    fn process_read_frame(&mut self) -> Result<bool, io::Error> {
+        let Some((header, mut payload)) = self.take_read_frame()? else {
+            return Ok(false);
+        };
+        if matches!(header.opcode, FrameOpCode::Control(_)) {
+            if header.rsv1 || header.rsv2 || header.rsv3 {
+                return Err(invalid_data(
+                    "reserved bits are set on a WebSocket control frame",
+                ));
+            }
+            self.push_read_frame(&header, &payload)?;
+            return Ok(true);
+        }
+        match header.opcode {
+            FrameOpCode::Data(FrameData::Text | FrameData::Binary) => {
+                if header.rsv2 || header.rsv3 {
+                    return Err(invalid_data("unsupported WebSocket reserved bits"));
+                }
+                if header.rsv1 {
+                    if self.reading_compressed_message {
+                        return Err(invalid_data(
+                            "compressed WebSocket message started before the previous one ended",
+                        ));
+                    }
+                    apply_mask(header.mask, &mut payload);
+                    let decompressed = self
+                        .decoder
+                        .decompress(
+                            &payload,
+                            header.is_final,
+                            DecompressedLimit::bytes(self.max_message_size),
+                        )
+                        .map_err(|error| invalid_data(error.to_string()))?;
+                    if !header.is_final {
+                        self.reading_compressed_message = true;
+                    }
+                    self.push_decompressed_frame(&header, decompressed)?;
+                } else {
+                    if self.reading_compressed_message {
+                        return Err(invalid_data(
+                            "uncompressed WebSocket message interrupted a compressed message",
+                        ));
+                    }
+                    self.push_read_frame(&header, &payload)?;
+                }
+            }
+            FrameOpCode::Data(FrameData::Continue) => {
+                if header.rsv1 || header.rsv2 || header.rsv3 {
+                    return Err(invalid_data(
+                        "reserved bits are set on a WebSocket continuation frame",
+                    ));
+                }
+                if self.reading_compressed_message {
+                    apply_mask(header.mask, &mut payload);
+                    let decompressed = self
+                        .decoder
+                        .decompress(
+                            &payload,
+                            header.is_final,
+                            DecompressedLimit::bytes(self.max_message_size),
+                        )
+                        .map_err(|error| invalid_data(error.to_string()))?;
+                    if header.is_final {
+                        self.reading_compressed_message = false;
+                    }
+                    self.push_decompressed_frame(&header, decompressed)?;
+                } else {
+                    self.push_read_frame(&header, &payload)?;
+                }
+            }
+            _ => self.push_read_frame(&header, &payload)?,
+        }
+        Ok(true)
+    }
+
+    fn take_write_frame(&mut self) -> Result<Option<(FrameHeader, Vec<u8>)>, io::Error> {
+        let parsed = {
+            let mut cursor = Cursor::new(self.write_raw.as_slice());
+            FrameHeader::parse(&mut cursor).map_err(|error| invalid_data(error.to_string()))?
+        };
+        let Some((header, payload_len)) = parsed else {
+            return Ok(None);
+        };
+        let payload_len = usize::try_from(payload_len)
+            .map_err(|_| invalid_data("WebSocket frame is too large"))?;
+        let header_len = header.len(payload_len as u64);
+        let total = header_len
+            .checked_add(payload_len)
+            .ok_or_else(|| invalid_data("WebSocket frame is too large"))?;
+        if self.write_raw.len() < total {
+            return Ok(None);
+        }
+        let payload = self.write_raw[header_len..total].to_vec();
+        self.write_raw.drain(..total);
+        Ok(Some((header, payload)))
+    }
+
+    fn process_write_frame(&mut self) -> Result<bool, io::Error> {
+        let Some((header, mut payload)) = self.take_write_frame()? else {
+            return Ok(false);
+        };
+        let mut output_header = header.clone();
+        match header.opcode {
+            FrameOpCode::Data(FrameData::Text | FrameData::Binary) => {
+                if header.is_final {
+                    if !payload.is_empty() && !header.rsv1 {
+                        apply_mask(header.mask, &mut payload);
+                        let compressed = self
+                            .encoder
+                            .prepare_message(&payload)
+                            .map_err(|error| invalid_data(error.to_string()))?
+                            .commit();
+                        output_header.rsv1 = true;
+                        output_header.rsv2 = false;
+                        output_header.rsv3 = false;
+                        let mut compressed = compressed;
+                        apply_mask(output_header.mask, &mut compressed);
+                        payload = compressed;
+                    }
+                    self.writing_plain_message = false;
+                } else {
+                    self.writing_plain_message = true;
+                }
+            }
+            FrameOpCode::Data(FrameData::Continue) if header.is_final => {
+                self.writing_plain_message = false;
+            }
+            _ => {}
+        }
+        append_frame(&mut self.write_out, &output_header, &payload)?;
+        Ok(true)
+    }
+
+    fn drain_write_out(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>
+    where
+        T: AsyncWrite + Unpin,
+    {
+        while self.write_offset < self.write_out.len() {
+            let start = self.write_offset;
+            match Pin::new(&mut self.inner).poll_write(cx, &self.write_out[start..]) {
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero)));
+                }
+                Poll::Ready(Ok(written)) => self.write_offset += written,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        self.write_out.clear();
+        self.write_offset = 0;
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(feature = "websocket-deflate")]
+impl<T> AsyncRead for DeflateStream<T>
+where
+    T: AsyncRead + Unpin,
+{
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        loop {
+            if this.read_offset < this.read_out.len() {
+                let take = (this.read_out.len() - this.read_offset).min(buf.remaining());
+                buf.put_slice(&this.read_out[this.read_offset..this.read_offset + take]);
+                this.read_offset += take;
+                if this.read_offset == this.read_out.len() {
+                    this.read_out.clear();
+                    this.read_offset = 0;
+                }
+                return Poll::Ready(Ok(()));
+            }
+            match this.process_read_frame() {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => return Poll::Ready(Err(error)),
+            }
+            if this.read_eof {
+                return Poll::Ready(Ok(()));
+            }
+            let mut chunk = [0_u8; 8 * 1024];
+            let mut chunk_buf = ReadBuf::new(&mut chunk);
+            match Pin::new(&mut this.inner).poll_read(cx, &mut chunk_buf) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Ok(())) => {
+                    let read = chunk_buf.filled().len();
+                    if read == 0 {
+                        this.read_eof = true;
+                        return Poll::Ready(Ok(()));
+                    }
+                    this.read_raw.extend_from_slice(&chunk[..read]);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "websocket-deflate")]
+impl<T> AsyncWrite for DeflateStream<T>
+where
+    T: AsyncWrite + Unpin,
+{
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.as_mut().get_mut();
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        this.write_raw.extend_from_slice(buf);
+        loop {
+            match this.process_write_frame() {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => return Poll::Ready(Err(error)),
+            }
+        }
+        match this.drain_write_out(cx) {
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) | Poll::Pending => {}
+        }
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        loop {
+            match this.process_write_frame() {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => return Poll::Ready(Err(error)),
+            }
+        }
+        if !this.write_raw.is_empty() {
+            return Poll::Ready(Err(invalid_data(
+                "incomplete outgoing WebSocket frame at flush",
+            )));
+        }
+        match this.drain_write_out(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {}
+        }
+        Pin::new(&mut this.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        loop {
+            match this.process_write_frame() {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => return Poll::Ready(Err(error)),
+            }
+        }
+        if !this.write_raw.is_empty() {
+            return Poll::Ready(Err(invalid_data(
+                "incomplete outgoing WebSocket frame at shutdown",
+            )));
+        }
+        match this.drain_write_out(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {}
+        }
+        match Pin::new(&mut this.inner).poll_flush(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {}
+        }
+        Pin::new(&mut this.inner).poll_shutdown(cx)
+    }
+}
+
 /// A managed WebSocket session with optional idle timeout and heartbeats.
 ///
 /// Use [`ManagedWebSocket::recv`] and [`ManagedWebSocket::send`] in a loop.
 /// `recv` returns Ping/Pong control frames to the caller as well as data
 /// frames.
 pub struct ManagedWebSocket {
-    sink: SplitSink<WebSocket, Message>,
-    stream: SplitStream<WebSocket>,
+    socket: ManagedSocket,
     idle_timeout: Option<Duration>,
     heartbeat_interval: Option<Duration>,
     last_activity: Instant,
     last_heartbeat: Instant,
+}
+
+enum ManagedSocket {
+    Plain {
+        sink: SplitSink<WebSocket, Message>,
+        stream: SplitStream<WebSocket>,
+    },
+    #[cfg(feature = "websocket-deflate")]
+    Deflate {
+        sink: SplitSink<DeflateManagedWebSocket, Message>,
+        stream: SplitStream<DeflateManagedWebSocket>,
+    },
+}
+
+#[cfg(feature = "websocket-deflate")]
+type DeflateManagedWebSocket =
+    tokio_tungstenite::WebSocketStream<DeflateStream<rustify_http::UpgradedStream>>;
+
+impl ManagedSocket {
+    async fn next(&mut self) -> Option<Result<Message, tokio_tungstenite::tungstenite::Error>> {
+        match self {
+            Self::Plain { stream, .. } => stream.next().await,
+            #[cfg(feature = "websocket-deflate")]
+            Self::Deflate { stream, .. } => stream.next().await,
+        }
+    }
+
+    async fn send(
+        &mut self,
+        message: Message,
+    ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+        match self {
+            Self::Plain { sink, .. } => sink.send(message).await,
+            #[cfg(feature = "websocket-deflate")]
+            Self::Deflate { sink, .. } => sink.send(message).await,
+        }
+    }
+
+    async fn close(&mut self) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+        match self {
+            Self::Plain { sink, .. } => sink.close().await,
+            #[cfg(feature = "websocket-deflate")]
+            Self::Deflate { sink, .. } => sink.close().await,
+        }
+    }
 }
 
 enum SocketEvent {
@@ -370,7 +915,7 @@ impl ManagedWebSocket {
         });
         loop {
             let event = tokio::select! {
-                item = self.stream.next() => SocketEvent::Message(item),
+                item = self.socket.next() => SocketEvent::Message(item),
                 _ = wait_optional(idle_timer.as_mut()) => SocketEvent::Idle,
                 _ = wait_optional(heartbeat_timer.as_mut()) => SocketEvent::Heartbeat,
             };
@@ -383,7 +928,7 @@ impl ManagedWebSocket {
                 }
                 SocketEvent::Idle => return Err(WebSocketSessionError::IdleTimeout),
                 SocketEvent::Heartbeat => {
-                    self.sink
+                    self.socket
                         .send(Message::Ping(Vec::new().into()))
                         .await
                         .map_err(WebSocketSessionError::from)?;
@@ -398,7 +943,7 @@ impl ManagedWebSocket {
 
     /// Send one WebSocket frame.
     pub async fn send(&mut self, message: Message) -> Result<(), WebSocketSessionError> {
-        self.sink
+        self.socket
             .send(message)
             .await
             .map_err(WebSocketSessionError::from)?;
@@ -410,7 +955,10 @@ impl ManagedWebSocket {
 
     /// Close the WebSocket sink.
     pub async fn close(&mut self) -> Result<(), WebSocketSessionError> {
-        self.sink.close().await.map_err(WebSocketSessionError::from)
+        self.socket
+            .close()
+            .await
+            .map_err(WebSocketSessionError::from)
     }
 }
 
@@ -509,7 +1057,11 @@ where
 /// Validate a WebSocket upgrade and build a response for a managed session.
 ///
 /// The handler receives a [`ManagedWebSocket`] with optional idle timeout,
-/// heartbeat, and subprotocol negotiation.
+/// heartbeat, and subprotocol negotiation. With the `websocket-deflate`
+/// feature and `WebSocketOptions::permessage_deflate` enabled, a supported
+/// RFC 7692 offer is negotiated and the same managed session transparently
+/// compresses text and binary messages. Clients that offer no supported
+/// alternative get an ordinary uncompressed session.
 pub fn accept_with_options<H, Fut>(
     request: &RawRequest,
     options: WebSocketOptions,
@@ -520,20 +1072,76 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     let handshake = validate_handshake(request, &options.protocols)?;
+    #[cfg(feature = "websocket-deflate")]
+    let mut handshake = handshake;
+    #[cfg(feature = "websocket-deflate")]
+    let deflate_limits = options.negotiated_limits();
+    #[cfg(feature = "websocket-deflate")]
+    let negotiated = if options.permessage_deflate {
+        negotiate_deflate(&request.headers)?
+    } else {
+        None
+    };
+    #[cfg(feature = "websocket-deflate")]
+    if let Some(negotiated) = &negotiated {
+        handshake.extension = Some(negotiated.header.clone());
+    }
+    let plain_config = options.with_explicit_limits(options.config);
     let WebSocketOptions {
-        config,
         protocols: _,
         idle_timeout,
         heartbeat_interval,
+        ..
     } = options;
     let upgrade = Upgrade::new(move |stream| async move {
-        let socket =
-            tokio_tungstenite::WebSocketStream::from_raw_socket(stream, Role::Server, config).await;
-        let (sink, stream) = socket.split();
+        #[cfg(feature = "websocket-deflate")]
+        let socket = if let Some(negotiated) = negotiated {
+            let (max_message_size, max_frame_size) = deflate_limits;
+            let mut config = plain_config.unwrap_or_default();
+            config.max_message_size = Some(max_message_size);
+            // The wrapper enforces the compressed wire frame limit and the
+            // decompressed message limit. Tungstenite sees decompressed
+            // frames, so its frame limit must allow a full decoded message.
+            config.max_frame_size = Some(max_message_size);
+            let stream = DeflateStream::new(
+                stream,
+                negotiated.encoder,
+                negotiated.decoder,
+                max_message_size,
+                max_frame_size,
+            );
+            let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                stream,
+                Role::Server,
+                Some(config),
+            )
+            .await;
+            let (sink, stream) = socket.split();
+            ManagedSocket::Deflate { sink, stream }
+        } else {
+            let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                stream,
+                Role::Server,
+                plain_config,
+            )
+            .await;
+            let (sink, stream) = socket.split();
+            ManagedSocket::Plain { sink, stream }
+        };
+        #[cfg(not(feature = "websocket-deflate"))]
+        let socket = {
+            let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                stream,
+                Role::Server,
+                plain_config,
+            )
+            .await;
+            let (sink, stream) = socket.split();
+            ManagedSocket::Plain { sink, stream }
+        };
         let now = Instant::now();
         let socket = ManagedWebSocket {
-            sink,
-            stream,
+            socket,
             idle_timeout,
             heartbeat_interval,
             last_activity: now,
@@ -546,9 +1154,11 @@ where
 
 /// Validate a WebSocket upgrade for a managed compressed session.
 ///
-/// This is the compressed-session API; [`accept_with_options`] remains the
-/// Tungstenite-backed managed API. When the client does not offer a supported
-/// `permessage-deflate` alternative, the session proceeds uncompressed.
+/// This is the raw Soketto-backed compressed-session API. Managed sessions,
+/// including typed JSON and codec routes, opt into the same RFC 7692
+/// negotiation through `WebSocketOptions::permessage_deflate` instead. When
+/// the client does not offer a supported `permessage-deflate` alternative, the
+/// session proceeds uncompressed.
 #[cfg(feature = "websocket-deflate")]
 pub fn accept_deflate_with_options<H, Fut>(
     request: &RawRequest,
@@ -560,16 +1170,14 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     let mut handshake = validate_handshake(request, &options.protocols)?;
-    let negotiation = if options.permessage_deflate {
-        negotiate_deflate(&request.headers, options.max_message_size)?
+    let negotiated = if options.permessage_deflate {
+        negotiate_deflate(&request.headers)?
     } else {
         None
     };
-    handshake.extension = negotiation.as_ref().map(|(header, _)| header.clone());
-    let (_, extension) = match negotiation {
-        Some((header, extension)) => (Some(header), Some(extension)),
-        None => (None, None),
-    };
+    if let Some(negotiated) = &negotiated {
+        handshake.extension = Some(negotiated.header.clone());
+    }
     let DeflateWebSocketOptions {
         protocols: _,
         idle_timeout,
@@ -578,6 +1186,14 @@ where
         max_frame_size,
         permessage_deflate: _,
     } = options;
+    let extension = negotiated.map(|negotiated| PmdExtension {
+        encoder: Some(negotiated.encoder),
+        decoder: negotiated.decoder,
+        max_message_size,
+        fragmenting: false,
+        compressed_offset: 0,
+        decoded: Vec::new(),
+    });
     let upgrade = Upgrade::new(move |stream| async move {
         let socket = stream.compat();
         let mut builder = SokettoBuilder::new(socket, soketto::Mode::Server);
@@ -737,10 +1353,14 @@ fn switching_response(
 }
 
 #[cfg(feature = "websocket-deflate")]
-fn negotiate_deflate(
-    headers: &HeaderMap,
-    max_message_size: usize,
-) -> Result<Option<(String, PmdExtension)>, WebSocketError> {
+struct NegotiatedDeflate {
+    header: String,
+    encoder: PmdEncoder,
+    decoder: PmdDecoder,
+}
+
+#[cfg(feature = "websocket-deflate")]
+fn negotiate_deflate(headers: &HeaderMap) -> Result<Option<NegotiatedDeflate>, WebSocketError> {
     let handshake = PmdServerHandshake::accept(
         PmdServerConfig::new()
             .server_no_context_takeover(true)
@@ -768,23 +1388,17 @@ fn negotiate_deflate(
         return Ok(None);
     };
     let (encoder, decoder) = negotiated.into_codecs(EncoderConfig::new());
-    Ok(Some((
+    Ok(Some(NegotiatedDeflate {
         header,
-        PmdExtension {
-            encoder: Some(encoder),
-            decoder,
-            max_message_size,
-            fragmenting: false,
-            compressed_offset: 0,
-            decoded: Vec::new(),
-        },
-    )))
+        encoder,
+        decoder,
+    }))
 }
 
 #[cfg(feature = "websocket-deflate")]
 struct PmdExtension {
     encoder: Option<PmdEncoder>,
-    decoder: ws_pmd::Decoder,
+    decoder: PmdDecoder,
     max_message_size: usize,
     fragmenting: bool,
     compressed_offset: usize,

@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "Object storage abstraction with local and in-memory drivers for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-storage"
+keywords.workspace = true
+categories.workspace = true
 
 [features]
 default = ["memory", "local"]
@@ -14,20 +18,22 @@ local = ["dep:tokio"]
 memory = []
 opendal = ["dep:opendal", "opendal/services-memory"]
 opendal-cloud = ["opendal", "opendal/services-s3", "opendal/services-gcs", "opendal/services-azblob", "opendal/services-memory"]
-signed-upload = ["dep:hmac", "dep:sha2"]
+signed-upload = ["dep:base64", "dep:hmac", "dep:sha2", "dep:subtle"]
 upload-route = ["signed-upload", "dep:rustify"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
 bytes.workspace = true
 futures-util = "0.3"
 hmac = { version = "0.12", optional = true }
-opendal = { version = "0.57", optional = true, default-features = false, features = ["executors-tokio", "reqwest-rustls-tls"] }
-rustify = { version = "1.0.0", path = "../rustify", optional = true, default-features = false }
+opendal = { version = "0.60", optional = true, default-features = false, features = ["executors-tokio", "http-transport-reqwest-rustls", "reqsign-rustcrypto"] }
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", optional = true, default-features = false }
 sha2 = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["fs", "io-util", "rt", "sync"] }
 
 [dev-dependencies]
-rustify = { version = "1.0.0", path = "../rustify", features = ["testing"] }
+rustify = { package = "rustify-framework", version = "1.0.0", path = "../rustify", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

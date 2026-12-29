@@ -1,9 +1,81 @@
-## Unreleased — post-1.0 release follow-up
+## 1.0.0 — 2026-12-29
+
+This is the public Rust-first 1.0 release. Earlier entries below are retained
+as pre-release development milestones.
 
 ### Added
 
+- `rustify-auth-sso`: per-organization enterprise OIDC SSO connections, email
+  domain discovery, authorization-code + PKCE + state/nonce validation, JIT
+  account provisioning and organization membership, encrypted client secrets,
+  and memory/SQLx connection and pending-state stores.
+- `rustify-scim`: SCIM 2.0 Users and Groups endpoints over
+  `AuthService`/`OrgService`, with per-organization hashed bearer tokens,
+  memory/SQLx stores, configurable admin/member group mappings, audit hooks,
+  and owner/last-owner protections.
+- `rustify-orgs`: organization rename, owner-only deletion with transactional
+  cleanup and deletion guards for companion SSO/SCIM state, and atomic
+  ownership transfer, with audit events, router routes, and SQLx implementations
+  for SQLite/PostgreSQL/MySQL.
+- Rustify 1.0.0 release roadmap, release-order automation, SemVer baseline workflow,
+  release-check script, SBOM/checksum artifacts, and opt-in tag release
+  workflow.
+- `rustify-sqlx` idempotency feature with `SqlxIdempotencyStore`, fixed
+  `rustify_idempotency` table helpers, hashed keys, atomic claim/complete/abort
+  semantics, expiry reclaim, and SQLite/PostgreSQL/MySQL support.
+- `rustify-sqlx` opt-in `telemetry` feature with safe-by-default
+  `SqlxStatementLogging`, `configure_statement_logging`, and
+  `SQLX_QUERY_LOG_TARGET` for SQLx statement/slow-statement logging; no query
+  span injection or execution changes.
+- `rustify-auth-totp` versioned encryption key ring with key IDs,
+  active/decrypt-only/retired states, rotation/rewrap helpers and opportunistic
+  rewrap on successful verification/confirmation. Existing unversioned secrets
+  remain readable through a legacy key; additive `key_id` schema migration
+  helpers are included.
+- `rustify-audit` additive query, keyset pagination, age/count retention, and
+  bounded JSONL/CSV export APIs with defaulted `AuditSink` methods, SQLx
+  implementations, index setup helpers, and an `AuditAdminService`; custom 1.0
+  sinks remain source-compatible via unsupported-operation defaults.
+- `rustify-webhooks` terminal-only delivery retention/purge, dead-letter
+  redelivery with new delivery history, owner-scoped admin service helpers, and
+  optional audit hooks. Custom 1.0 stores remain source-compatible via a
+  defaulted retention method.
+- `rustify-webhooks` optional caller-keyed AES-256-GCM encryption at rest for
+  signing secrets, with versioned key rings, legacy-plaintext migration mode,
+  rewrap/activation/retirement helpers, and no breaking public field or
+  constructor changes.
+- `rustify-jobs` additive opt-in wakeup hints: in-process memory notifications
+  and PostgreSQL LISTEN/NOTIFY with reconnect/catch-up behavior; workers still
+  claim and poll as the correctness fallback.
+- `rustify-sqlx` read-only migration startup drift guard (`verify_startup` /
+  `ensure_migrations_up_to_date`) that fails closed on pending, dirty, missing,
+  mismatched, or duplicate migrations without applying them.
+- `rustify-auth-session` passwordless email step-up: additive service methods
+  and `/auth/step-up/magic-link` routes with session/user-bound, single-use
+  tokens; password step-up remains the default built-in path.
+- Core WebSocket route builders now accept opt-in `permessage-deflate` with
+  shared message/frame limits for managed and codec typed sessions; existing
+  managed defaults remain uncompressed and raw deflate APIs are unchanged.
+- `rustify-client-gen` additive Python target (`--language python`) emitting a
+  standalone standard-library-only Python 3 client for the buffered JSON
+  manifest v6/OpenAPI 3.1 subset; Rust remains the default target.
+- `rustify-panel` request timeline view and optional `metrics` feature with
+  `Panel::with_metrics`, a read-only `/api/metrics` Prometheus-text endpoint,
+  and a Metrics view; normal loopback/authorizer gating applies.
+
+- Published package naming: core `rustify-framework` (library crate
+  `rustify`, so imports stay `use rustify::...`), derive package
+  `rustify-framework-derive`, and CLI package `rustify-framework-cli`
+  (binary `rustify`). This resolves existing crates.io packages named
+  `rustify`, `rustify-derive`, and `rustify-cli`.
+- Platform-layer foundations: SQLx migration status/verify/rollback reporting,
+  generated starter DB admin binaries, `rustify-seaorm`, ordered
+  `rustify-stack` lifecycle hooks, API keys/PATs with SQLx storage and scope
+  guards, append-only audit events with auth integration, an optional outbound
+  HTTP client, and typed transactional outbox events over `rustify-jobs`.
+- [ADR 0052](docs/adr/0052-platform-layer-foundations.md).
 - MIT OR Apache-2.0 licensing, LICENSE files, workspace/package metadata,
-  README inheritance, Rust 1.89 MSRV metadata, versioned internal path
+  README inheritance, Rust 1.95 MSRV metadata, versioned internal path
   dependencies, and a [release checklist](docs/release.md).
 - `--manifest-v3` export support in all starter exporters and
   `rustify client --manifest-v3`.
@@ -25,8 +97,64 @@
 
 ### Changed
 
+- Database stack upgraded to SQLx 0.9.1 and `rustify-seaorm` to SeaORM 2.0.4
+  (both require Rust 1.94, within the 1.95 MSRV). Bundled SQLite now uses
+  `libsqlite3-sys` 0.40.0 (SQLite 3.54.1), clearing RUSTSEC-2026-0459 and
+  removing its `deny.toml` exception. Placeholder-rewritten dynamic SQL is
+  wrapped with SQLx's `AssertSqlSafe`, the migration status/verify/rollback
+  helpers use the default `_sqlx_migrations` table, and the `mysql` features
+  enable SQLx's `mysql-rsa` for non-TLS password authentication.
+- `rustify-seaorm` now targets SeaORM 2.0 because SeaORM 1.x still requires
+  SQLx 0.8. Applications that expose or construct SeaORM 1.x types must upgrade
+  to SeaORM 2.0 when adopting Rustify 1.0.0.
+
+- Public metadata now sets the repository, docs.rs documentation links,
+  shared keywords/categories, and crate-local READMEs for all publishable
+  crates. The Node adapter is versioned for release as `0.3.0-experimental.0`
+  on the experimental npm channel; Node-native application/contract parity is
+  implemented while dedicated-host performance certification and 1.0 promotion
+  are deferred with no performance claim.
+- Release hardening adds `deny.toml`/CI supply-chain checks and an MSRV CI job;
+  upgrades OpenDAL in `rustify-storage` to 0.60 to clear inherited quick-xml
+  advisories; and documents the accepted upstream advisory exceptions in
+  `docs/security.md`.
 - Request-limit documentation, the streaming upload example, TCP/TLS docs, and
   the limitations list now reflect the new convenience surfaces.
+- Review hardening: `rustify-http-client` now prepends the Bearer scheme,
+  reports invalid headers separately, honors `Retry-After`, and uses jittered
+  exponential backoff; webhook timestamp mode signs `{timestamp}.{body}` with a
+  bounded replay cache; OTLP trace/log exporters use batch processors with the
+  isolated blocking reqwest client (exports do not block Tokio worker threads);
+  login performs dummy Argon2id verification for unknown accounts;
+  API-key `last_used_at` writes are throttled; signed storage tokens use a
+  base64url v2 format and enforce expiry; CI covers `main` and `master` and
+  checks the README workspace table.
+- Wave-one foundations: W3C trace extraction/injection across core, outbound
+  HTTP, jobs, notify, and telemetry; generic `Input` derive with crate override;
+  cursor pagination and serializable pages; tenancy resolvers and Postgres RLS
+  transaction helper; `rustify-clock` with API-key/webhook integration; and
+  `AppRuntime` ordered shutdown with explicit telemetry flush.
+- Wave-one follow-ups/Wave-two start: auth-session and rate-limit clock
+  injection; jobs generic/in-memory/SQLite/SQLx/Redis clock injection; trybuild
+  compile-pass/fail derive coverage; opt-in SSRF URL policy
+  and per-origin circuit breaker in `rustify-http-client`.
+- Wave-two auth/webhooks: `rustify-auth-totp` (TOTP, encrypted secrets, replay
+  prevention, recovery codes); account lockout with SQLx storage and opt-in
+  step-up auth; `rustify-webhooks` for reliable signed customer deliveries with
+  job retries, rotation, dead-lettering, auto-disable, and SSRF policy; notify
+  webhooks now use the shared HTTP client transport. Optional SQLx stores are
+  available for TOTP enrollments and webhook endpoints/secrets/deliveries.
+- Wave-three ecosystem/services: buffered `rustify-tower` bridge;
+  runtime-reloadable flags with allow/deny and percentage rollouts;
+  `rustify-cache` TTL/tag invalidation/SWR/singleflight with optional Redis;
+  `rustify-lease` fenced leases on memory, PostgreSQL, and Redis;
+  `rustify-i18n` locale negotiation/catalogs plus auth email, templates, and
+  Problem Details hooks.
+- Wave-four operations adapters: Unix-domain and systemd-activated listeners;
+  production in-process invocation; `rustify-lambda` API Gateway v1/v2 adapter;
+  `rustify-orgs` organizations/memberships/invitations with memory/SQLx stores
+  and tenant/role context; typed binary WebSocket codec routes with MessagePack;
+  and the Rust-native `rustify-client-gen` manifest/OpenAPI client generator.
 
 ### Not changed
 
@@ -35,7 +163,7 @@
   OCSP/file watching, external HTTP/3 conformance, and dedicated-host
   performance evidence remain explicitly out of scope.
 
-## Unreleased — framework gap closure
+## Pre-1.0 — framework gap closure
 
 ### Added
 
@@ -94,7 +222,7 @@
 
 # Changelog
 
-## Unreleased — batteries completion and auth hardening
+## Pre-1.0 — batteries completion and auth hardening
 
 ### Added
 
@@ -144,7 +272,7 @@
 - Redis rate limiting now implements fixed-window, sliding-window-counter,
   and token-bucket algorithms.
 
-## Unreleased — HTTP/3 over QUIC
+## Pre-1.0 — HTTP/3 over QUIC
 
 ### Added
 
@@ -179,7 +307,7 @@
   The Node adapter and generated TypeScript client do not gain an HTTP/3
   transport.
 
-## Unreleased — post-M6 Wave 5 follow-up
+## Pre-1.0 — post-M6 Wave 5 follow-up
 
 ### Added
 
@@ -225,7 +353,7 @@
 - Redis integration tests run against a real Redis service in the CI Redis job
   (`RUSTIFY_REDIS_URL`); local runs skip them when the variable is unset.
 
-## Unreleased — post-M6 Wave 5
+## Pre-1.0 — post-M6 Wave 5
 
 ### Added
 
@@ -265,7 +393,7 @@
 - SQLx tests use an in-memory SQLite pool with the optional `sqlite` feature;
   template tests cover both Askama and MiniJinja wrappers.
 
-## Unreleased — post-M6 Wave 4
+## Pre-1.0 — post-M6 Wave 4
 
 ### Added
 
@@ -319,7 +447,7 @@
   cooperative timeout/stream cancellation.
 - Existing H1 allocation, H1/H2 conformance, and host gates remain mandatory.
 
-## Unreleased — post-M6 Wave 3
+## Pre-1.0 — post-M6 Wave 3
 
 ### Added
 
@@ -366,7 +494,7 @@
 - Existing Wave 1/2 tests and H1/H2 conformance checks continue to pass; no
   new performance-parity claim is published.
 
-## Unreleased — post-M6 Wave 2
+## Pre-1.0 — post-M6 Wave 2
 
 ### Added
 
@@ -417,7 +545,7 @@
 - Each Wave 2 feature compiles and lints independently; the combined feature
   set passes all Wave 2 tests.
 
-## Unreleased — post-M6 Wave 1
+## Pre-1.0 — post-M6 Wave 1
 
 ### Added
 
@@ -462,7 +590,7 @@
 - `validation` and `testing` are optional features; default builds retain the
   existing dependency and allocation profile.
 
-## Unreleased — Node adapter TLS and HTTP/2
+## Pre-1.0 — Node adapter TLS and HTTP/2
 
 ### Added
 
@@ -489,7 +617,7 @@
 - The new transport benchmark baselines and runner are smoke-tested; no
   dedicated-host performance result or parity claim has been recorded.
 
-## Unreleased — M6 native TLS and HTTP/2
+## Pre-1.0 — M6 native TLS and HTTP/2
 
 ### Added
 
@@ -557,7 +685,7 @@
 - No TLS/HTTP2 performance parity claim is made.
 - The consolidated limitation list is in [docs/limitations.md](docs/limitations.md).
 
-## Unreleased — M5 Node adapter
+## Pre-1.0 — M5 Node adapter
 
 ### Added
 
@@ -611,7 +739,7 @@
 - The experimental `crates/rustify-node` bridge is not a supported shipping
   surface.
 
-## 1.0.0 — 2026-12-25
+## Pre-1.0 milestone — 2026-12-25
 
 Rust v1 hardening milestone. The Rust crates and `rustify-client` are version
 1.0.0; the Node adapter remains a later milestone.

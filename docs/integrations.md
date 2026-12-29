@@ -8,7 +8,7 @@ template-engine, and Redis integrations.
 ```toml
 [dependencies]
 rustify-sqlx = "1.0.0"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
 ```
 
 `rustify-sqlx` exposes a generic `Database<DB>` wrapper over
@@ -41,6 +41,53 @@ The crate does not choose a driver by default. Enable SQLx drivers through the
 application's normal SQLx dependency; the optional `sqlite`, `postgres`, and
 `mysql` Cargo features are available for the example and tests. Migrations,
 pool sizing, and transaction policy remain application-owned.
+
+### Statement and slow-statement logging
+
+The optional `telemetry` feature configures SQLx's built-in statement logging
+without adding query spans or changing query execution:
+
+```toml
+rustify-sqlx = { version = "1.0.0", features = ["telemetry"] }
+```
+
+```rust
+use std::str::FromStr;
+use std::time::Duration;
+
+use rustify_sqlx::{
+    SqlxStatementLogging, StatementLogLevel, configure_statement_logging,
+};
+
+let logging = SqlxStatementLogging::default()
+    .with_statement_level(StatementLogLevel::Debug)
+    .with_slow_statement_level(StatementLogLevel::Warn, Duration::from_millis(250));
+let options = configure_statement_logging(
+    sqlx::sqlite::SqliteConnectOptions::from_str("sqlite://app.db")?,
+    &logging,
+);
+```
+
+The helper accepts `sqlx::sqlite::SqliteConnectOptions`,
+`sqlx::postgres::PgConnectOptions`,
+`sqlx::mysql::MySqlConnectOptions`, or any other `sqlx::ConnectOptions`. Pass
+the returned options to the driver's `connect_with` before creating a pool or
+connection. `SqlxStatementLogging::default()` and `disabled()` set both SQLx
+levels to `Off`; statement and slow-statement levels are independent. The
+helper does not install a logger, inject spans, or change query execution.
+
+SQLx 0.9.1's query logger includes SQL text/summary, rows affected, rows
+returned, elapsed time, and the slow threshold; its events do not include bound
+argument values. That is SQLx 0.9.1 behavior, not a redaction guarantee. Keep
+secrets out of SQL literals and interpolated SQL, avoid `Debug`-formatting SQLx
+`ConnectOptions` (driver options can include credentials), and review log
+redaction, access, and retention before enabling logs. SQLx 0.9 emits these
+events through `tracing` at target `sqlx::query` and checks the `log` facade;
+the subscriber or logger must enable that target at the configured level. With
+`rustify-telemetry`, set `RUST_LOG=info,sqlx::query=debug` (or `=warn` for slow
+events); `rustify_sqlx::SQLX_QUERY_LOG_TARGET` carries the target string. See
+the [`rustify-sqlx` README](../crates/rustify-sqlx/README.md#statement-logging)
+for driver examples and the privacy checklist.
 
 ### Sessions
 
@@ -332,8 +379,8 @@ mount `AuthRouter`. Session regeneration (`Session::regenerate()`) invalidates
 the old session id and issues a new cookie. Set session and cookie keys from
 secret configuration in production; the full starter uses development keys and
 an in-memory session store. Email delivery uses the `AuthMailer` trait, with
-`MailAuthMailer` available behind the `mail` feature; no HTML pages are
-provided, and no authentication token is logged.
+`MailAuthMailer` available behind the `mail` feature; `rustify-auth-ui` provides
+embedded HTML pages when needed, and no authentication token is logged.
 
 ### OAuth/OIDC and passkeys
 
@@ -352,8 +399,10 @@ email.
 ceremonies. It stores pending ceremony state server-side with a TTL, updates
 credential counters through an app-owned `PasskeyStore`, and exposes
 `MemoryPasskeyStore` for tests. Registration/login route handlers are available
-through `PasskeyRouter`; browser JavaScript and a successful
-authenticator fixture remain app/follow-up work.
+through `PasskeyRouter`; `rustify-auth-ui` includes browser WebAuthn ceremonies
+when `.passkeys(true)` and a matching passkey router prefix are configured.
+A successful browser authenticator flow remains operator-verified rather than
+CI-browser-tested.
 
 ## Pub/sub and presence
 
@@ -376,7 +425,9 @@ subscriptions attempt reconnect with backoff and report state through
 
 `rustify-storage` provides local and memory drivers with safe key validation,
 put/get/head/delete/list, and an optional HMAC-SHA256 signed-upload token
-helper (`signed-upload` feature). With `upload-route`, `SignedUploadHandler`
+helper (`signed-upload` feature). Signed tokens use a base64url-encoded v2
+format; verification enforces expiry and `verify_*` rejects expired tokens.
+With `upload-route`, `SignedUploadHandler`
 can be mounted as a raw route; it validates `x-rustify-upload-token`, expiry,
 size, and content type before storing the buffered body. Local, memory, and
 OpenDAL drivers implement `put_stream`/`get_stream`. The optional
@@ -458,7 +509,7 @@ PostgreSQL and MySQL use `setup_postgres` / `setup_mysql` with
 `JobClient::postgres` / `JobClient::mysql`; Redis uses
 `JobClient::redis(url).await` or `JobClient::redis_with_prefix` and atomic Lua
 scripts. The application owns the SQLx pool, Redis URL, and migrations. SQL
-backends use the existing SQLx 0.8 family so they do not introduce a second
+backends use the existing SQLx 0.9 family so they do not introduce a second
 heavy database client.
 
 For application data plus a job in one database commit, use
@@ -492,3 +543,225 @@ Webhook bodies are signed with HMAC-SHA256 and `verify_webhook_signature`
 checks the `x-rustify-signature` value. Notification failures are reported per
 fan-out after all configured channels have been attempted. No SMS, inbound
 mail, bounce processing, or provider-specific SDK integration is included.
+
+## Developer workflow companions
+
+- `rustify-stack`: optional `AppContext<C>` with a type-keyed service registry,
+  configuration loader integration, feature-gated jobs/mail/storage/panel/SQLx
+  helpers, explicit request-scoped `ScopeLayer`/`RequestScope` extensions, and a
+  `stack` starter template.
+- `rustify-testkit`: temporary directories, service replacement, optional
+  in-memory SQLite + migration fixtures, mail capture, and snapshot redaction
+  patterns.
+- `rustify-auth-ui`: embedded account pages for the JSON auth routes, including
+  verification, reset, magic-link, account views, OAuth provider links, and
+  browser passkey ceremonies.
+- `rustify-webhook`: inbound HMAC-SHA256 verification middleware. Timestamp
+  mode signs `"{timestamp}.{body}"` (use `timestamped_signature` in senders),
+  enforces tolerance, and keeps a bounded 4,096-entry replay cache.
+- `rustify-telemetry`: tracing/OpenTelemetry initialization (`otel` installs a
+  tracer provider/span layer; `otlp`, `otlp-metrics`, and `otlp-logs` add OTLP/
+  HTTP trace, metric, and log exporters). Job execution and optional mail sends
+  emit safe tracing spans.
+- `rustify-tenancy`: typed tenant extraction middleware; row scoping remains
+  application-owned.
+- `rustify-flags`: typed boolean flags from env/file/memory providers without
+  runtime reload.
+
+`rustify-templates` gains an `assets` feature for Vite production manifests and
+development-server tags. See the CLI guide for generators, `db`, `explain`,
+`contract diff`, `check`, `asyncapi`, and `upgrade`.
+
+`rustify-sqlx` includes `Pagination`/`Page` helpers alongside migrations and
+database transactions. `rustify-config` resolves `${secret:name}` placeholders
+through `EnvSecrets`, `FileSecrets`, `StaticSecrets`, or a `SecretChain`; failed
+lookups name only the secret. Authentication emails from `rustify-auth-session`
+now include a small HTML body when a mailer is configured.
+
+`rustify-config` also exposes `ConfigHandle` with `reload()`/`last_error()` and
+an optional polling watcher (`reload` feature); failed reloads keep the last
+good value. `rustify-jobs` transaction enqueue helpers are the recommended
+outbox pattern; no second outbox engine is included. `rustify-mail` exposes an
+optional `tracing` feature for an `mail.send` span without message/recipient
+fields.
+
+`rustify-mail` also has an `activity` feature: `Mailer::with_activity` records
+bounded summary entries (subject, recipient counts, HTML/attachment flags,
+delivery result) for a local panel; message bodies and addresses are never
+copied into the activity buffer.
+
+`rustify-testkit`'s optional `http` feature provides `MockUpstream`, a loopback
+server for explicit outbound HTTP tests. Point the application client at
+`MockUpstream::base_url()`, queue `MockResponse`s (including fault statuses),
+and inspect `requests()` for recorded method/path/query/headers/body. Rustify
+does not own the application's HTTP client, so this is not transparent
+interception.
+
+## Database migrations and SeaORM
+
+`rustify-sqlx` with the `migrate` feature adds `migration_status`,
+`verify_migrations`, and `rollback_migrations` alongside `run_migrations`.
+SQLx reversible migrations use `*.up.sql`/`*.down.sql`; rollback is explicit and
+refuses applied migrations without a down file. `migration_status` reports
+applied, pending, dirty, missing, and checksum-mismatch entries; `verify`
+rejects dirty/missing/mismatch states. HTTP errors remain safe through
+`MigrationError`'s `IntoResponse` implementation.
+
+Generated `db` binaries (full, stack, and fullstack-with-SQLx) expose:
+
+```text
+db migrate
+db status [--json]
+db verify
+db rollback <version> --yes
+db seed
+db reset --yes
+```
+
+`rustify-sqlx` remains the canonical SQL/migration layer. `rustify-seaorm`
+provides an optional wrapper around SeaORM's `DatabaseConnection`, safe
+`DbError` mapping, ping/close helpers, and a `rustify-stack` `seaorm` feature
+with `with_seaorm`/`seaorm` accessors. Migrations stay in the SQLx migration
+directory; SeaORM entities and queries are application-owned. Diesel remains an
+application integration rather than an official adapter.
+
+## Lifecycle and outbox
+
+`rustify-stack`'s `lifecycle` feature adds ordered `LifecycleHook`s,
+`Lifecycle::with_callbacks`, `Lifecycle::readiness()`, and a lightweight
+`StackModule` composition trait. Startup runs in registration order, failed
+startups stop already-started hooks in reverse, and shutdown attempts all hooks
+in reverse and aggregates failures. The `lifecycle` CLI battery wires this into
+stack/fullstack `main`; `rustify-jobs` exposes `WorkerHandle::shutdown` for
+worker draining.
+
+`rustify-jobs` with the `outbox` feature adds `OutboxEvent`,
+`OutboxRegistry`, and transactional `enqueue_*_transaction` helpers. The jobs
+table is the durable outbox: commit/rollback follows the business transaction,
+and the existing worker applies at-least-once delivery, retries, and retention.
+There is no separate relay or workflow engine; consumers should deduplicate by
+`event_id`.
+
+## API keys and audit
+
+`rustify-auth-api-key` provides issue/verify/revoke/list APIs, in-memory
+storage, `ApiKeyLayer` middleware (`x-api-key` or `Authorization: Bearer`),
+`ApiKeyPrincipal`, a `ScopeGuard`, and current-user routes at
+`/auth/api-keys`. Tokens use `rk_<id>.<secret>` and only a SHA-256 digest of the
+high-entropy secret is stored. `rustify-auth-sqlx`'s `api-keys` feature adds the
+fixed SQLx store and setup helpers. The optional `audit` feature records key
+issue/revoke and rejected authentication events without key material.
+
+`rustify-audit` defines safe `AuditEvent`/`AuditSink` types, a bounded memory
+sink, `AuditLog`, and optional SQLx storage (`sqlx`, `sqlite`, `postgres`,
+`mysql` features). `rustify-auth-session`'s `audit` feature records safe
+registration/login/verification/reset/magic-link/external-login events. Audit
+metadata is application-supplied; never put passwords, tokens, cookies, auth
+headers, or bodies in it.
+
+## Outbound HTTP client
+
+`rustify-http-client` is an optional buffered client for service calls:
+base URL, default headers, timeouts, response-size limits, JSON/text bodies,
+explicit idempotency, bounded retries, and safe errors. Retries are disabled by
+default and only apply to idempotent requests (`GET`/`HEAD`/`OPTIONS`/`PUT`/
+`DELETE`, or explicit `.idempotent(true)`). The optional `tracing` feature emits
+`http.client.request` spans without headers or bodies. Enable `rustify-stack`'s
+`http-client` feature for `with_http_client`/`http_client` accessors.
+
+The optional `ssrf` feature adds `UrlPolicy` (`public_only`, `allow_host`,
+`allow_private`) for blocking loopback/private/link-local/metadata destinations;
+policy-enabled clients do not auto-follow redirects. The optional `resilience`
+feature adds a per-origin circuit breaker. Both are opt-in; DNS pinning and
+redirect revalidation remain follow-ups.
+
+## B2B authentication and reliable webhooks
+
+`rustify-auth-totp` provides RFC 6238 TOTP with encrypted-secret storage
+(`TotpCipher`), replay prevention, and single-use recovery codes. Use
+`TotpService::{enroll, confirm, verify, recover, disable}`. The optional
+`rustify-auth-totp` `sqlite`/`postgres`/`mysql` features enable
+`SqlxTotpStore` and setup helpers; the default store is in-memory.
+
+`rustify-auth-session` adds per-account login lockout through
+`with_login_throttle(store, config)` and an opt-in `StepUpGuard`. Locked and
+unknown accounts return the same 429 problem with `Retry-After`; sensitive
+routes attach `.guard(service.step_up_guard())`. `rustify-auth-sqlx` exposes
+the `lockout` feature and `SqlxLoginLockoutStore`.
+
+`rustify-webhooks` manages customer endpoints and secrets, dispatches events as
+jobs, signs `timestamp.body` with `x-rustify-timestamp`/`x-rustify-signature`,
+and applies SSRF policy by default. Rotation can dual-sign with the previous
+secret; failed deliveries retry via jobs, then dead-letter and auto-disable the
+endpoint after the configured threshold. Enable its `sqlite`/`postgres`/`mysql`
+features for `SqlxWebhookStore` and setup helpers.
+
+## Wave-three ecosystem services
+
+`rustify-tower` bridges buffered Tower services into Rustify raw routes or
+middleware, and wraps a Rustify `App` as a Tower service. Both directions bound
+request/response bodies, preserve status/headers, and map errors safely;
+streaming, WebSockets, gRPC, and trailers are excluded.
+
+`rustify-flags` keeps static `FlagSet` APIs and adds `FlagStore`/`FlagHandle`
+runtime reloads with last-known-good panic isolation. Rules support default
+booleans, subject allow/deny lists, and stable percentage rollouts.
+
+`rustify-cache` provides typed TTL caching with tags/prefix invalidation,
+stale-while-revalidate, and per-key singleflight; enable `redis` for explicit
+key/tag index storage without request-path scans. `rustify-lease` provides
+fenced leases with memory, PostgreSQL table, and Redis Lua backends; downstream
+writes should record and reject lower fencing tokens.
+
+`rustify-i18n` negotiates Accept-Language, loads JSON/TOML or in-memory
+catalogs, interpolates named placeholders, and inserts locale/I18n extensions.
+`rustify-auth-session` and `rustify-templates` expose optional `i18n` features
+for localized email copy and template translations; default English behavior
+is unchanged without them.
+
+## Wave-four operations adapters
+
+Enable `uds` for `App::bind_uds`/`UnixServer` (plain HTTP/1.1, optional TLS/
+HTTP2; HTTP/3 is rejected) with explicit socket permissions and cleanup.
+Enable `systemd` (which uses `listenfd`) for inherited TCP/Unix stream
+listeners via `App::bind_systemd`/`SystemdServer`. The production `in-process`
+feature exposes `InProcessClient`/`App::invoke` for buffered pipeline
+invocation without a socket.
+
+`rustify-lambda` maps API Gateway v2 and REST v1 events to the in-process
+adapter and back, enforcing body/header limits and safe error responses.
+`rustify-orgs` provides organization/membership/invitation services,
+organization rename/delete and ownership-transfer lifecycle operations,
+optional memory or SQLx stores (`sqlite`/`postgres`/`mysql` features), audit
+hooks, role guards, a deletion guard for companion SSO/SCIM state, and an
+explicit tenancy resolver.
+
+`websocket-binary` adds codec-driven typed WebSocket routes (JSON or
+MessagePack over binary frames) with bounded messages, raw-byte session hooks,
+and additive manifest/OpenAPI/AsyncAPI metadata. `rustify-client-gen` is a
+separate Rust/Python client generator/CLI for buffered JSON manifest
+v6/OpenAPI 3.1 operations; Rust targets `rustify-http-client`, while Python
+emits a standalone stdlib-only module.
+
+## Wave-one production foundations
+
+`rustify-trace` validates and formats W3C `traceparent`/`tracestate` values.
+With the `otel` feature, Rustify extracts incoming context into the request
+extensions and parents the request span; `rustify-http-client` and
+`rustify-notify` inject current context into outbound requests. `rustify-jobs`
+stores optional `trace_parent`/`trace_state` fields and restores the parent on
+the worker span.
+
+`#[derive(Input)]` supports generic structs and `#[input(crate = "path")]`.
+`rustify-sqlx` exposes `CursorParams`, opaque `Cursor`, `CursorPage`, and
+`Serialize`/`JsonSchema` `Page<T>`; keyset SQL remains app-owned.
+`rustify-tenancy` adds header, path, host-subdomain, and principal-claim
+resolvers. The `tenancy` feature on `rustify-sqlx` provides
+`begin_tenant_transaction` for Postgres RLS using transaction-local
+`set_config`.
+
+`rustify-clock` provides `SystemClock` and `ManualClock`; API-key, webhook,
+auth-session, rate-limit, and jobs constructors/backends accept an explicit
+clock. `rustify-stack`'s `runtime` feature adds
+`AppRuntime::serve_until`, which drains HTTP, workers, lifecycle hooks, and
+telemetry in order.

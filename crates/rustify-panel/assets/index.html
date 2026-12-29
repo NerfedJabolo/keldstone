@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>Rustify Developer Panel</title>
+    <link rel="stylesheet" href="assets/panel.css">
+  </head>
+  <body>
+    <div class="panel-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">R</span>
+          <div>
+            <div class="brand-name">Rustify</div>
+            <div class="brand-subtitle">Developer panel</div>
+          </div>
+        </div>
+
+        <div class="sidebar-tools">
+          <label class="field-label" for="route-search">Find a route</label>
+          <input id="route-search" class="text-input" type="search"
+                 placeholder="Path, name, tag…" autocomplete="off" spellcheck="false">
+          <div class="filter-row">
+            <label class="field-label" for="method-filter">Method</label>
+            <select id="method-filter" class="select-input">
+              <option value="">All methods</option>
+            </select>
+          </div>
+          <div class="filter-row">
+            <label class="field-label" for="kind-filter">Kind</label>
+            <select id="kind-filter" class="select-input">
+              <option value="">All kinds</option>
+            </select>
+          </div>
+          <div class="filter-row">
+            <label class="field-label" for="tag-filter">Tag</label>
+            <select id="tag-filter" class="select-input">
+              <option value="">All tags</option>
+            </select>
+          </div>
+          <div id="route-count" class="route-count" aria-live="polite"></div>
+        </div>
+
+        <section class="history" aria-label="Recent requests">
+          <div class="field-label">Recent requests</div>
+          <div id="history-list" class="history-list"></div>
+        </section>
+
+        <nav id="route-list" class="route-list" aria-label="Routes"></nav>
+        <div id="sidebar-note" class="sidebar-note"></div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div>
+            <div class="eyebrow">Runtime explorer</div>
+            <h1 id="page-title">Routes</h1>
+          </div>
+          <div id="export-actions" class="export-actions"></div>
+        </header>
+        <section id="detail" class="detail">
+          <div class="empty-state">Loading route catalog…</div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="assets/panel.js"></script>
+  </body>
+</html>

@@ -3,10 +3,10 @@
 use std::fmt;
 
 use http::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// One reason a request input failed validation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationIssue {
     pointer: String,
     code: String,
@@ -92,7 +92,7 @@ impl std::error::Error for ValidationErrors {}
 /// The instance is serialized as `application/problem+json`; the optional
 /// fields are omitted when absent. The `errors` member is a Rustify-defined
 /// extension carrying request validation issues.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProblemDetails {
     #[serde(rename = "type")]
     type_uri: Box<str>,

@@ -4,6 +4,11 @@
 //! single-process applications. SQL backends are opt-in companion features and
 //! use the same application-owned SQLx stack as `rustify-sqlx`.
 //!
+//! Workers poll their backend by default. Opt in to best-effort wakeups with
+//! [`Worker::wakeups`] to reduce dispatch latency on the in-memory and
+//! PostgreSQL backends; periodic polling remains the correctness fallback and
+//! is the only mechanism for other backends and for delayed or retried work.
+//!
 //! ```
 //! use rustify_jobs::{Job, JobClient, Worker};
 //! use serde::{Deserialize, Serialize};
@@ -32,9 +37,12 @@ mod cancellation;
 mod client;
 mod error;
 mod job;
+#[cfg(feature = "outbox")]
+mod outbox;
 #[cfg(feature = "cron")]
 mod scheduler;
 mod util;
+mod wakeup;
 mod worker;
 
 pub use cancellation::JobCancellationToken;
@@ -44,16 +52,26 @@ pub use job::{
     Job, JobContext, JobFilter, JobHandlerFuture, JobHandlerResult, JobId, JobOptions, JobStatus,
     JobSummary,
 };
-pub use worker::Worker;
+#[cfg(all(feature = "outbox", feature = "mysql"))]
+pub use outbox::enqueue_mysql_transaction;
+#[cfg(all(feature = "outbox", feature = "postgres"))]
+pub use outbox::enqueue_postgres_transaction;
+#[cfg(all(feature = "outbox", feature = "sqlite"))]
+pub use outbox::enqueue_sqlite_transaction;
+#[cfg(feature = "outbox")]
+pub use outbox::{OutboxEvent, OutboxRegistry};
+pub use worker::{Worker, WorkerHandle};
 
 #[cfg(feature = "sqlite")]
 pub use backend::sqlite::{
     SQLITE_JOBS_INDEX_SQL, SQLITE_JOBS_TABLE_SQL, enqueue_in_sqlite_transaction, setup_sqlite,
 };
+#[cfg(feature = "postgres")]
+pub use backend::sqlx_backend::{
+    POSTGRES_JOBS_WAKEUP_CHANNEL, enqueue_in_postgres_transaction, setup_postgres,
+};
 #[cfg(feature = "mysql")]
 pub use backend::sqlx_backend::{enqueue_in_mysql_transaction, setup_mysql};
-#[cfg(feature = "postgres")]
-pub use backend::sqlx_backend::{enqueue_in_postgres_transaction, setup_postgres};
 #[cfg(feature = "redis")]
 pub use redis::aio::ConnectionManager;
 #[cfg(feature = "cron")]

@@ -9,8 +9,10 @@ use tokio::sync::Mutex;
 use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob};
 use crate::client::prepare_new_job;
 use crate::error::JobError;
+use crate::util::now_millis_with;
 use crate::util::{now_millis, time_from_millis};
 use crate::{Job, JobFilter, JobId, JobOptions, JobStatus, JobSummary};
+use rustify_clock::Clock;
 
 /// DDL for the SQLite jobs table.
 pub const SQLITE_JOBS_TABLE_SQL: &str = r#"
@@ -19,6 +21,8 @@ CREATE TABLE IF NOT EXISTS rustify_jobs (
     name TEXT NOT NULL,
     queue TEXT NOT NULL,
     payload TEXT NOT NULL,
+    trace_parent TEXT,
+    trace_state TEXT,
     priority INTEGER NOT NULL,
     status TEXT NOT NULL,
     run_at INTEGER NOT NULL,
@@ -54,6 +58,12 @@ pub async fn setup_sqlite(pool: &SqlitePool) -> Result<(), JobError> {
         .execute(pool)
         .await
         .map_err(|error| sql_error("setup index", error))?;
+    for statement in [
+        "ALTER TABLE rustify_jobs ADD COLUMN trace_parent TEXT",
+        "ALTER TABLE rustify_jobs ADD COLUMN trace_state TEXT",
+    ] {
+        let _ = sqlx::query(statement).execute(pool).await;
+    }
     Ok(())
 }
 
@@ -63,14 +73,24 @@ pub(crate) struct SqliteBackend {
     // Serializes claim/enqueue transactions inside this process. SQLite still
     // provides file-level locking across processes.
     transaction: Arc<Mutex<()>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl SqliteBackend {
     pub(crate) fn new(pool: SqlitePool) -> Self {
+        Self::with_clock(pool, Arc::new(rustify_clock::SystemClock::new()))
+    }
+
+    pub(crate) fn with_clock(pool: SqlitePool, clock: Arc<dyn Clock>) -> Self {
         Self {
             pool,
             transaction: Arc::new(Mutex::new(())),
+            clock,
         }
+    }
+
+    fn now(&self) -> i64 {
+        now_millis_with(self.clock.as_ref())
     }
 }
 
@@ -83,7 +103,7 @@ impl JobBackend for SqliteBackend {
                 .begin()
                 .await
                 .map_err(|error| sql_error("enqueue", error))?;
-            let id = insert_in_transaction(&mut transaction, &job).await?;
+            let id = insert_in_transaction(&mut transaction, &job, self.now()).await?;
             transaction
                 .commit()
                 .await
@@ -98,7 +118,7 @@ impl JobBackend for SqliteBackend {
                 return Ok(None);
             }
             let _guard = self.transaction.lock().await;
-            let now = now_millis();
+            let now = self.now();
             let mut transaction = self
                 .pool
                 .begin()
@@ -139,7 +159,8 @@ impl JobBackend for SqliteBackend {
                  AND queue IN ({placeholders}) \
                  ORDER BY priority DESC, run_at ASC, id ASC LIMIT 1"
             );
-            let mut select = sqlx::query_scalar::<_, String>(&select_sql).bind(now);
+            let mut select =
+                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(select_sql.as_str())).bind(now);
             for queue in &request.queues {
                 select = select.bind(queue);
             }
@@ -174,7 +195,7 @@ impl JobBackend for SqliteBackend {
             }
 
             let row = sqlx::query(
-                "SELECT id, name, queue, payload, attempts, max_attempts, retry_backoff_ms, timeout_ms \
+                "SELECT id, name, queue, payload, trace_parent, trace_state, attempts, max_attempts, retry_backoff_ms, timeout_ms \
                  FROM rustify_jobs WHERE id = ?",
             )
             .bind(&id)
@@ -194,6 +215,12 @@ impl JobBackend for SqliteBackend {
                 payload: row
                     .try_get("payload")
                     .map_err(|error| sql_error("claim decode payload", error))?,
+                trace_parent: row
+                    .try_get("trace_parent")
+                    .map_err(|error| sql_error("claim decode trace_parent", error))?,
+                trace_state: row
+                    .try_get("trace_state")
+                    .map_err(|error| sql_error("claim decode trace_state", error))?,
                 attempts: u32::try_from(
                     row.try_get::<i64, _>("attempts")
                         .map_err(|error| sql_error("claim decode attempts", error))?,
@@ -221,7 +248,7 @@ impl JobBackend for SqliteBackend {
 
     fn complete<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
-            let now = now_millis();
+            let now = self.now();
             sqlx::query(
                 "UPDATE rustify_jobs SET status = 'completed', finished_at = ?, worker_id = NULL, \
                  lease_until = NULL, last_error = NULL, \
@@ -240,7 +267,7 @@ impl JobBackend for SqliteBackend {
 
     fn fail<'a>(&'a self, id: &'a str, failure: FailRequest) -> BackendFuture<'a, ()> {
         Box::pin(async move {
-            let now = now_millis();
+            let now = self.now();
             let retry = i64::from(failure.retry);
             let next_run = now + failure.delay_ms.max(0);
             sqlx::query(
@@ -283,7 +310,7 @@ impl JobBackend for SqliteBackend {
                 "UPDATE rustify_jobs SET lease_until = ? \
                  WHERE id = ? AND worker_id = ? AND status = 'running'",
             )
-            .bind(now_millis() + lease_ms.max(1))
+            .bind(self.now() + lease_ms.max(1))
             .bind(id)
             .bind(worker_id)
             .execute(&self.pool)
@@ -321,7 +348,7 @@ impl JobBackend for SqliteBackend {
                 sql.push_str(" AND status = ?");
             }
             sql.push_str(" ORDER BY created_at ASC, id ASC LIMIT ?");
-            let mut query = sqlx::query(&sql);
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(queue) = &filter.queue {
                 query = query.bind(queue);
             }
@@ -339,7 +366,7 @@ impl JobBackend for SqliteBackend {
 
     fn retry<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
-            let now = now_millis();
+            let now = self.now();
             let result = sqlx::query(
                 "UPDATE rustify_jobs SET status = 'queued', attempts = 0, run_at = ?, \
                  worker_id = NULL, lease_until = NULL, last_error = NULL, \
@@ -369,7 +396,7 @@ impl JobBackend for SqliteBackend {
 
     fn cancel<'a>(&'a self, id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
-            let now = now_millis();
+            let now = self.now();
             let result = sqlx::query(
                 "UPDATE rustify_jobs SET status = 'cancelled', finished_at = ?, \
                  worker_id = NULL, lease_until = NULL, \
@@ -423,8 +450,8 @@ impl JobBackend for SqliteBackend {
 async fn insert_in_transaction(
     transaction: &mut Transaction<'_, Sqlite>,
     job: &NewJob,
+    now: i64,
 ) -> Result<JobId, JobError> {
-    let now = now_millis();
     if let Some(unique_key) = &job.unique_key {
         let existing = sqlx::query_scalar::<_, String>(
             "SELECT id FROM rustify_jobs WHERE unique_key = ? \
@@ -442,15 +469,17 @@ async fn insert_in_transaction(
     }
     sqlx::query(
         "INSERT INTO rustify_jobs \
-         (id, name, queue, payload, priority, status, run_at, attempts, max_attempts, \
+         (id, name, queue, payload, trace_parent, trace_state, priority, status, run_at, attempts, max_attempts, \
           retry_backoff_ms, timeout_ms, unique_key, unique_until, worker_id, lease_until, \
           last_error, created_at, finished_at, retention_ms, retain_until) \
-         VALUES (?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, NULL)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, NULL)",
     )
     .bind(&job.id)
     .bind(&job.name)
     .bind(&job.queue)
     .bind(&job.payload)
+    .bind(&job.trace_parent)
+    .bind(&job.trace_state)
     .bind(job.priority)
     .bind(job.run_at_ms)
     .bind(job.max_attempts)
@@ -476,7 +505,7 @@ pub async fn enqueue_in_sqlite_transaction<J: Job>(
     options: JobOptions,
 ) -> Result<JobId, JobError> {
     let job = prepare_new_job(job, options, crate::client::DEFAULT_MAX_PAYLOAD_BYTES)?;
-    insert_in_transaction(transaction, &job).await
+    insert_in_transaction(transaction, &job, now_millis()).await
 }
 
 fn summary_from_row(row: &SqliteRow) -> Result<JobSummary, JobError> {

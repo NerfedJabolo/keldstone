@@ -20,6 +20,11 @@ pub enum TokenPurpose {
     /// Reset a password.
     PasswordReset,
     /// Sign in without a password.
+    ///
+    /// Email step-up tokens also use this purpose to reuse the existing
+    /// single-use storage; they carry the reserved
+    /// [`STEP_UP_MAGIC_LINK_TOKEN_PREFIX`](crate::STEP_UP_MAGIC_LINK_TOKEN_PREFIX)
+    /// and are only accepted by the step-up service methods and routes.
     MagicLink,
 }
 

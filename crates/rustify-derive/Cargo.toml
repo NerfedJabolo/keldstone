@@ -1,11 +1,15 @@
 [package]
-name = "rustify-derive"
+name = "rustify-framework-derive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "Derive macros for Rustify route contracts"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-framework-derive"
+keywords.workspace = true
+categories.workspace = true
 
 [lints]
 workspace = true

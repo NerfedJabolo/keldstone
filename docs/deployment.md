@@ -1,5 +1,9 @@
 # Deployment examples
 
+Companion guides: [compatibility and feature matrix](compatibility.md),
+[security and operations checklist](security.md), and [provider and backend
+recipes](providers.md).
+
 ## Build a release binary
 
 ```sh
@@ -10,7 +14,7 @@ RUSTIFY_ADDR=0.0.0.0:3000 ./target/release/my-api
 Use individual features when the full `batteries` surface is not needed:
 
 ```toml
-rustify = { version = "1.0.0", features = ["tls", "http2", "security", "health", "metrics"] }
+rustify = { package = "rustify-framework", version = "1.0.0", features = ["tls", "http2", "security", "health", "metrics"] }
 ```
 
 ## Container image
@@ -171,6 +175,15 @@ WantedBy=multi-user.target
 The starter handles SIGINT and SIGTERM via the same graceful-shutdown hook, so
 `systemctl stop` gets the existing drain behavior. Review the
 `shutdown_grace`, write, and body-read timeouts for your workload.
+
+For socket activation, enable the `systemd` feature (which uses `listenfd`),
+configure a `.socket` unit, and call `App::bind_systemd`; inherited TCP and
+Unix stream listeners are supported, while UDP/HTTP3 activation is not. For
+reverse-proxy deployments on one host, the optional `uds` feature binds a
+Unix-domain socket with explicit permissions (`UnixBindOptions`); plain HTTP/1.1
+is the primary mode, TLS/HTTP2 reuse the stream engine, and HTTP/3 is rejected
+on UDS. Ensure the socket directory is writable by the service user and that
+stale paths are handled by your deployment unit rather than silently removed.
 
 ## Database migrations
 

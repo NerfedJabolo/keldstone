@@ -1,0 +1,30 @@
+[package]
+name = "rustify-lease"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Fenced distributed leases for Rustify"
+repository.workspace = true
+documentation = "https://docs.rs/rustify-lease"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["memory"]
+memory = ["dep:rustify-clock"]
+postgres = ["dep:sqlx", "sqlx/postgres"]
+redis = ["dep:redis"]
+
+[dependencies]
+rustify-clock = { version = "1.0.0", path = "../rustify-clock", optional = true }
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio"] }
+redis = { version = "0.32", optional = true, default-features = false, features = ["connection-manager", "tokio-comp"] }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[lints]
+workspace = true
