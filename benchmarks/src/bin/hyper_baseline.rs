@@ -2,7 +2,7 @@
 //!
 //! It deliberately contains no framework layer: one connection task per
 //! accepted socket, hyper's HTTP/1.1 server, and hand-written route matching.
-//! Rustify's own engine must be compared against this server under identical
+//! Keldstone's own engine must be compared against this server under identical
 //! runtime settings.
 
 use std::convert::Infallible;
@@ -16,7 +16,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use rustify_benchmarks::{
+use keldstone_benchmarks::{
     ECHO_CONTENT_TYPE, JSON_BODY, JSON_CONTENT_TYPE, STATIC_BODY, STATIC_CONTENT_TYPE,
 };
 use tokio::net::TcpListener;

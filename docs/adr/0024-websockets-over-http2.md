@@ -7,7 +7,7 @@
 
 ## Context
 
-Rustify supported WebSocket upgrades over HTTP/1.1/TLS and optional
+Keldstone supported WebSocket upgrades over HTTP/1.1/TLS and optional
 `permessage-deflate`, while its HTTP/2 transport rejected every CONNECT. Axum
 and other Rust frameworks support RFC 8441 WebSockets over HTTP/2, and the
 underlying h2 crate exposes both the extended-CONNECT setting and the per-stream

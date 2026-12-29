@@ -1,16 +1,16 @@
 {
-  "name": "rustify-node",
+  "name": "keldstone-node",
   "version": "0.3.0-experimental.0",
-  "description": "Node.js adapter for Rustify",
+  "description": "Node.js adapter for Keldstone",
   "license": "MIT OR Apache-2.0",
-  "homepage": "https://github.com/NerfedJabolo/rustify",
+  "homepage": "https://github.com/NerfedJabolo/keldstone",
   "repository": {
     "type": "git",
-    "url": "https://github.com/NerfedJabolo/rustify.git",
+    "url": "https://github.com/NerfedJabolo/keldstone.git",
     "directory": "packages/node"
   },
   "keywords": [
-    "rustify",
+    "keldstone",
     "http",
     "server",
     "typescript"
@@ -64,6 +64,6 @@
     "zod": "^4.6.7"
   },
   "bin": {
-    "rustify-node": "./dist/cli.js"
+    "keldstone-node": "./dist/cli.js"
   }
 }

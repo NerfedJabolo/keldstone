@@ -26,7 +26,7 @@
 
 ## Current implementation
 
-- `rustify-storage` local/memory drivers, key validation, signed-upload token
+- `keldstone-storage` local/memory drivers, key validation, signed-upload token
   helper (base64url v2 tokens, expiry enforced on verification), signed direct
   upload raw handler, streaming put/get, and focused
   tests. `opendal`/`opendal-cloud` drivers add streaming and S3/GCS/Azure Blob

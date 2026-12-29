@@ -1,8 +1,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rustify::http::{HeaderMap, HeaderName, HeaderValue, Method};
-use rustify::{
+use keldstone::http::{HeaderMap, HeaderName, HeaderValue, Method};
+use keldstone::{
     ManagedWebSocket, RawRequest, Scheme, Version, WebSocket, WebSocketOptions, websocket,
 };
 

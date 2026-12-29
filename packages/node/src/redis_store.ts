@@ -40,7 +40,7 @@ export interface RedisStoreClient {
 /** Options shared by the Redis stores. */
 export interface RedisStoreOptions {
   client: RedisStoreClient;
-  /** Key namespace. Defaults to `rustify:`; a trailing colon is added. */
+  /** Key namespace. Defaults to `keldstone:`; a trailing colon is added. */
   prefix?: string;
 }
 
@@ -168,7 +168,7 @@ interface StoredCache {
 
 function normalizePrefix(prefix: string | undefined): string {
   if (prefix === undefined || prefix.length === 0) {
-    return "rustify:";
+    return "keldstone:";
   }
   return prefix.endsWith(":") ? prefix : `${prefix}:`;
 }

@@ -20,7 +20,7 @@ stopped short of their documented production use cases.
   metadata, and version internal path dependencies so Cargo can package crates
   in dependency order. Leave repository/homepage URLs unset until a public URL
   is chosen.
-- Add `--manifest-v3` to all starter exporters and to `rustify client`. Manifest
+- Add `--manifest-v3` to all starter exporters and to `keldstone client`. Manifest
   v2 remains the default; generated clients keep JSON/form-only support and
   continue to reject XML/YAML/MessagePack contracts as an explicit boundary.
 - Add a shared byte budget to `RequestBody` that `BodyLimit` installs on streamed

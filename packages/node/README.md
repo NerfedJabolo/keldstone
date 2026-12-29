@@ -1,11 +1,11 @@
-# rustify-node
+# keldstone-node
 
 Experimental npm channel: version `0.3.0-experimental.0`. Node-native application
 and contract parity are implemented, but dedicated-host performance
 certification is deferred and no performance claim is made; 1.0 promotion is
 pending that certification. The optional native transport remains a preview.
 
-Node.js adapter for Rustify. TypeScript-only applications get Rustify's route
+Node.js adapter for Keldstone. TypeScript-only applications get Keldstone's route
 patterns, Standard Schema validation, JSON/XML/YAML/MessagePack body support,
 response helpers, and Problem Details
 conventions on Node's built-in HTTP, HTTPS, and HTTP/2 servers. The shipped
@@ -13,7 +13,7 @@ adapter is pure
 TypeScript/JavaScript and does not load a native addon or the Rust engine.
 
 ```ts
-import { createServer, json } from "rustify-node";
+import { createServer, json } from "keldstone-node";
 
 const server = createServer();
 server.get("/users/{id}", (ctx) => json({ id: ctx.params.id }));
@@ -22,7 +22,7 @@ const info = await server.listen({ port: 3000 });
 console.log(`listening on ${info.address}`);
 ```
 
-Routes use Rustify patterns (`{id}` and trailing `{*path}`), not Express
+Routes use Keldstone patterns (`{id}` and trailing `{*path}`), not Express
 `:`-style parameters. The route table freezes once `listen()` starts. Request
 bodies are buffered (16 MiB limit by default, configurable with
 `bodyLimitBytes`); handlers receive a typed context with lazy `headers` and
@@ -58,7 +58,7 @@ decompression (including decoded-before-middleware buffered, fallback, and raw
 streaming routes) are available through the `compression` and
 `requestDecompression` server options. `AcmeProvisioner` and
 `ACME_HTTP01_ROUTE` add HTTP-01 certificate provisioning with account reuse and
-TLS install callbacks. The `rustify-node` CLI scaffolds `api`, `web`, and
+TLS install callbacks. The `keldstone-node` CLI scaffolds `api`, `web`, and
 `full` projects, prints route tables, validates OpenAPI 3.1, and delegates
 client generation. App-wide `cors` and
 `securityHeaders` options handle preflights, origin policies, and secure response
@@ -97,9 +97,9 @@ documents with structured body formats, raw JSON Schema documents or the
 `standardJsonSchema` helper, bounded 32-bit integer inference, security schemes,
 and declared responses; `OpenApiDocs` serves
 self-contained, Scalar, ReDoc, and Swagger UI viewers. Node manifests feed the
-existing `rustify-client-gen` e2e harness. The 0.5 native-engine prototype lives
-in `crates/rustify-node-native` and is opt-in via `Server.createNativeDispatcher`
-and the optional `rustify-node-native` addon package;
+existing `keldstone-client-gen` e2e harness. The 0.5 native-engine prototype lives
+in `crates/keldstone-node-native` and is opt-in via `Server.createNativeDispatcher`
+and the optional `keldstone-node-native` addon package;
 the prototype currently covers HTTP/1.1, native TLS, h2c, secure HTTP/2, and
 opt-in streamed request and bounded streamed response handoff, with native
 TLS (including SNI/wildcard via `createSniCallback`, mTLS, `ocspResponse`
@@ -113,7 +113,7 @@ API:
 
 ```ts
 import { readFile } from "node:fs/promises";
-import { createServer, json } from "rustify-node";
+import { createServer, json } from "keldstone-node";
 
 const server = createServer({
   https: {
@@ -151,7 +151,7 @@ Build and test from the repository root:
 
 ```sh
 pnpm install
-pnpm --filter rustify-node test
+pnpm --filter keldstone-node test
 ```
 
 Node.js 22 or later is required. CI tests Node 22 and 24. The package has no

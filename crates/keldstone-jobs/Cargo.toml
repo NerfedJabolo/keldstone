@@ -1,0 +1,43 @@
+[package]
+name = "keldstone-jobs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Durable background jobs and scheduling for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-jobs"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["memory"]
+memory = []
+mysql = ["dep:sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
+postgres = ["dep:sqlx", "sqlx/postgres"]
+redis = ["dep:redis"]
+sqlite = ["dep:sqlx", "sqlx/sqlite"]
+cron = ["dep:chrono", "dep:cron"]
+outbox = []
+otel = ["dep:keldstone-trace", "keldstone-trace/otel"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio"] }
+redis = { version = "0.32", optional = true, default-features = false, features = ["connection-manager", "tokio-comp"] }
+chrono = { version = "0.4", optional = true, default-features = false, features = ["clock", "std"] }
+cron = { version = "0.15", optional = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+keldstone-trace = { version = "1.0.0", path = "../keldstone-trace", optional = true }
+keldstone-clock = { version = "1.0.0", path = "../keldstone-clock" }
+
+[dev-dependencies]
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

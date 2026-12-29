@@ -1,0 +1,22 @@
+[package]
+name = "keldstone-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Router, contract, context, and error model for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-core"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+smallvec.workspace = true

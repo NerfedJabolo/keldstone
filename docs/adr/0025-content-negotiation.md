@@ -7,7 +7,7 @@
 
 ## Context
 
-Rustify had an `Accept-Encoding` compression decision but no general
+Keldstone had an `Accept-Encoding` compression decision but no general
 `Accept`/`Content-Type` negotiation API. Applications commonly choose between
 `application/json` and `text/html` and need q-value, wildcard, and specificity
 handling without each handler reimplementing parser rules. The proposed

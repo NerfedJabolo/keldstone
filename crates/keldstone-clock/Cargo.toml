@@ -1,0 +1,17 @@
+[package]
+name = "keldstone-clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Small injectable clock abstraction for deterministic Keldstone tests"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-clock"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -5,83 +5,83 @@ as pre-release development milestones.
 
 ### Added
 
-- `rustify-auth-sso`: per-organization enterprise OIDC SSO connections, email
+- `keldstone-auth-sso`: per-organization enterprise OIDC SSO connections, email
   domain discovery, authorization-code + PKCE + state/nonce validation, JIT
   account provisioning and organization membership, encrypted client secrets,
   and memory/SQLx connection and pending-state stores.
-- `rustify-scim`: SCIM 2.0 Users and Groups endpoints over
+- `keldstone-scim`: SCIM 2.0 Users and Groups endpoints over
   `AuthService`/`OrgService`, with per-organization hashed bearer tokens,
   memory/SQLx stores, configurable admin/member group mappings, audit hooks,
   and owner/last-owner protections.
-- `rustify-orgs`: organization rename, owner-only deletion with transactional
+- `keldstone-orgs`: organization rename, owner-only deletion with transactional
   cleanup and deletion guards for companion SSO/SCIM state, and atomic
   ownership transfer, with audit events, router routes, and SQLx implementations
   for SQLite/PostgreSQL/MySQL.
-- Rustify 1.0.0 release roadmap, release-order automation, SemVer baseline workflow,
+- Keldstone 1.0.0 release roadmap, release-order automation, SemVer baseline workflow,
   release-check script, SBOM/checksum artifacts, and opt-in tag release
   workflow.
-- `rustify-sqlx` idempotency feature with `SqlxIdempotencyStore`, fixed
-  `rustify_idempotency` table helpers, hashed keys, atomic claim/complete/abort
+- `keldstone-sqlx` idempotency feature with `SqlxIdempotencyStore`, fixed
+  `keldstone_idempotency` table helpers, hashed keys, atomic claim/complete/abort
   semantics, expiry reclaim, and SQLite/PostgreSQL/MySQL support.
-- `rustify-sqlx` opt-in `telemetry` feature with safe-by-default
+- `keldstone-sqlx` opt-in `telemetry` feature with safe-by-default
   `SqlxStatementLogging`, `configure_statement_logging`, and
   `SQLX_QUERY_LOG_TARGET` for SQLx statement/slow-statement logging; no query
   span injection or execution changes.
-- `rustify-auth-totp` versioned encryption key ring with key IDs,
+- `keldstone-auth-totp` versioned encryption key ring with key IDs,
   active/decrypt-only/retired states, rotation/rewrap helpers and opportunistic
   rewrap on successful verification/confirmation. Existing unversioned secrets
   remain readable through a legacy key; additive `key_id` schema migration
   helpers are included.
-- `rustify-audit` additive query, keyset pagination, age/count retention, and
+- `keldstone-audit` additive query, keyset pagination, age/count retention, and
   bounded JSONL/CSV export APIs with defaulted `AuditSink` methods, SQLx
   implementations, index setup helpers, and an `AuditAdminService`; custom 1.0
   sinks remain source-compatible via unsupported-operation defaults.
-- `rustify-webhooks` terminal-only delivery retention/purge, dead-letter
+- `keldstone-webhooks` terminal-only delivery retention/purge, dead-letter
   redelivery with new delivery history, owner-scoped admin service helpers, and
   optional audit hooks. Custom 1.0 stores remain source-compatible via a
   defaulted retention method.
-- `rustify-webhooks` optional caller-keyed AES-256-GCM encryption at rest for
+- `keldstone-webhooks` optional caller-keyed AES-256-GCM encryption at rest for
   signing secrets, with versioned key rings, legacy-plaintext migration mode,
   rewrap/activation/retirement helpers, and no breaking public field or
   constructor changes.
-- `rustify-jobs` additive opt-in wakeup hints: in-process memory notifications
+- `keldstone-jobs` additive opt-in wakeup hints: in-process memory notifications
   and PostgreSQL LISTEN/NOTIFY with reconnect/catch-up behavior; workers still
   claim and poll as the correctness fallback.
-- `rustify-sqlx` read-only migration startup drift guard (`verify_startup` /
+- `keldstone-sqlx` read-only migration startup drift guard (`verify_startup` /
   `ensure_migrations_up_to_date`) that fails closed on pending, dirty, missing,
   mismatched, or duplicate migrations without applying them.
-- `rustify-auth-session` passwordless email step-up: additive service methods
+- `keldstone-auth-session` passwordless email step-up: additive service methods
   and `/auth/step-up/magic-link` routes with session/user-bound, single-use
   tokens; password step-up remains the default built-in path.
 - Core WebSocket route builders now accept opt-in `permessage-deflate` with
   shared message/frame limits for managed and codec typed sessions; existing
   managed defaults remain uncompressed and raw deflate APIs are unchanged.
-- `rustify-client-gen` additive Python target (`--language python`) emitting a
+- `keldstone-client-gen` additive Python target (`--language python`) emitting a
   standalone standard-library-only Python 3 client for the buffered JSON
   manifest v6/OpenAPI 3.1 subset; Rust remains the default target.
-- `rustify-panel` request timeline view and optional `metrics` feature with
+- `keldstone-panel` request timeline view and optional `metrics` feature with
   `Panel::with_metrics`, a read-only `/api/metrics` Prometheus-text endpoint,
   and a Metrics view; normal loopback/authorizer gating applies.
 - Release automation now paces new crate names at crates.io's 10-minute limit,
   handles 429 retry timestamps, and splits Rust publication into resumable
   batches under GitHub Actions' job timeout.
 
-- Published package naming: core `rustify-framework` (library crate
-  `rustify`, so imports stay `use rustify::...`), derive package
-  `rustify-framework-derive`, and CLI package `rustify-framework-cli`
-  (binary `rustify`). This resolves existing crates.io packages named
-  `rustify`, `rustify-derive`, and `rustify-cli`.
+- Published package naming: the project has been renamed from Rustify to
+  Keldstone. The core package and library crate are `keldstone`, the derive
+  package is `keldstone-derive`, and the CLI package is `keldstone-cli`
+  (binary `keldstone`). The earlier `rustify-*` crate names published during
+  staging are yanked/deprecated.
 - Platform-layer foundations: SQLx migration status/verify/rollback reporting,
-  generated starter DB admin binaries, `rustify-seaorm`, ordered
-  `rustify-stack` lifecycle hooks, API keys/PATs with SQLx storage and scope
+  generated starter DB admin binaries, `keldstone-seaorm`, ordered
+  `keldstone-stack` lifecycle hooks, API keys/PATs with SQLx storage and scope
   guards, append-only audit events with auth integration, an optional outbound
-  HTTP client, and typed transactional outbox events over `rustify-jobs`.
+  HTTP client, and typed transactional outbox events over `keldstone-jobs`.
 - [ADR 0052](docs/adr/0052-platform-layer-foundations.md).
 - MIT OR Apache-2.0 licensing, LICENSE files, workspace/package metadata,
   README inheritance, Rust 1.95 MSRV metadata, versioned internal path
   dependencies, and a [release checklist](docs/release.md).
 - `--manifest-v3` export support in all starter exporters and
-  `rustify client --manifest-v3`.
+  `keldstone client --manifest-v3`.
 - Streaming `BodyLimit` byte budgets on `RequestBody`; `RequestBodyError`
   implements `IntoResponse` for 413/408/400 Problem Details.
 - Route-level `.produces(...)` and `.consumes(...)` constraints for typed and
@@ -100,16 +100,16 @@ as pre-release development milestones.
 
 ### Changed
 
-- Database stack upgraded to SQLx 0.9.1 and `rustify-seaorm` to SeaORM 2.0.4
+- Database stack upgraded to SQLx 0.9.1 and `keldstone-seaorm` to SeaORM 2.0.4
   (both require Rust 1.94, within the 1.95 MSRV). Bundled SQLite now uses
   `libsqlite3-sys` 0.40.0 (SQLite 3.54.1), clearing RUSTSEC-2026-0459 and
   removing its `deny.toml` exception. Placeholder-rewritten dynamic SQL is
   wrapped with SQLx's `AssertSqlSafe`, the migration status/verify/rollback
   helpers use the default `_sqlx_migrations` table, and the `mysql` features
   enable SQLx's `mysql-rsa` for non-TLS password authentication.
-- `rustify-seaorm` now targets SeaORM 2.0 because SeaORM 1.x still requires
+- `keldstone-seaorm` now targets SeaORM 2.0 because SeaORM 1.x still requires
   SQLx 0.8. Applications that expose or construct SeaORM 1.x types must upgrade
-  to SeaORM 2.0 when adopting Rustify 1.0.0.
+  to SeaORM 2.0 when adopting Keldstone 1.0.0.
 
 - Public metadata now sets the repository, docs.rs documentation links,
   shared keywords/categories, and crate-local READMEs for all publishable
@@ -118,12 +118,12 @@ as pre-release development milestones.
   implemented while dedicated-host performance certification and 1.0 promotion
   are deferred with no performance claim.
 - Release hardening adds `deny.toml`/CI supply-chain checks and an MSRV CI job;
-  upgrades OpenDAL in `rustify-storage` to 0.60 to clear inherited quick-xml
+  upgrades OpenDAL in `keldstone-storage` to 0.60 to clear inherited quick-xml
   advisories; and documents the accepted upstream advisory exceptions in
   `docs/security.md`.
 - Request-limit documentation, the streaming upload example, TCP/TLS docs, and
   the limitations list now reflect the new convenience surfaces.
-- Review hardening: `rustify-http-client` now prepends the Bearer scheme,
+- Review hardening: `keldstone-http-client` now prepends the Bearer scheme,
   reports invalid headers separately, honors `Retry-After`, and uses jittered
   exponential backoff; webhook timestamp mode signs `{timestamp}.{body}` with a
   bounded replay cache; OTLP trace/log exporters use batch processors with the
@@ -135,29 +135,29 @@ as pre-release development milestones.
 - Wave-one foundations: W3C trace extraction/injection across core, outbound
   HTTP, jobs, notify, and telemetry; generic `Input` derive with crate override;
   cursor pagination and serializable pages; tenancy resolvers and Postgres RLS
-  transaction helper; `rustify-clock` with API-key/webhook integration; and
+  transaction helper; `keldstone-clock` with API-key/webhook integration; and
   `AppRuntime` ordered shutdown with explicit telemetry flush.
 - Wave-one follow-ups/Wave-two start: auth-session and rate-limit clock
   injection; jobs generic/in-memory/SQLite/SQLx/Redis clock injection; trybuild
   compile-pass/fail derive coverage; opt-in SSRF URL policy
-  and per-origin circuit breaker in `rustify-http-client`.
-- Wave-two auth/webhooks: `rustify-auth-totp` (TOTP, encrypted secrets, replay
+  and per-origin circuit breaker in `keldstone-http-client`.
+- Wave-two auth/webhooks: `keldstone-auth-totp` (TOTP, encrypted secrets, replay
   prevention, recovery codes); account lockout with SQLx storage and opt-in
-  step-up auth; `rustify-webhooks` for reliable signed customer deliveries with
+  step-up auth; `keldstone-webhooks` for reliable signed customer deliveries with
   job retries, rotation, dead-lettering, auto-disable, and SSRF policy; notify
   webhooks now use the shared HTTP client transport. Optional SQLx stores are
   available for TOTP enrollments and webhook endpoints/secrets/deliveries.
-- Wave-three ecosystem/services: buffered `rustify-tower` bridge;
+- Wave-three ecosystem/services: buffered `keldstone-tower` bridge;
   runtime-reloadable flags with allow/deny and percentage rollouts;
-  `rustify-cache` TTL/tag invalidation/SWR/singleflight with optional Redis;
-  `rustify-lease` fenced leases on memory, PostgreSQL, and Redis;
-  `rustify-i18n` locale negotiation/catalogs plus auth email, templates, and
+  `keldstone-cache` TTL/tag invalidation/SWR/singleflight with optional Redis;
+  `keldstone-lease` fenced leases on memory, PostgreSQL, and Redis;
+  `keldstone-i18n` locale negotiation/catalogs plus auth email, templates, and
   Problem Details hooks.
 - Wave-four operations adapters: Unix-domain and systemd-activated listeners;
-  production in-process invocation; `rustify-lambda` API Gateway v1/v2 adapter;
-  `rustify-orgs` organizations/memberships/invitations with memory/SQLx stores
+  production in-process invocation; `keldstone-lambda` API Gateway v1/v2 adapter;
+  `keldstone-orgs` organizations/memberships/invitations with memory/SQLx stores
   and tenant/role context; typed binary WebSocket codec routes with MessagePack;
-  and the Rust-native `rustify-client-gen` manifest/OpenAPI client generator.
+  and the Rust-native `keldstone-client-gen` manifest/OpenAPI client generator.
 
 ### Not changed
 
@@ -191,13 +191,13 @@ as pre-release development milestones.
   with optional queue timeout), `Timeout` (504 request timeout with
   cancellation), and `BodyLimit` (declared and buffered body checks), usable at
   app/group level and, for concurrency/timeout, as typed route layers.
-- Optional `rustify-sqlx` `sessions` feature with a fixed `rustify_sessions`
+- Optional `keldstone-sqlx` `sessions` feature with a fixed `keldstone_sessions`
   table, transactional delete+insert saves, SQLite/PostgreSQL/MySQL placeholder
   handling, expired-row filtering, and exported `CREATE_SESSIONS_TABLE_SQL`.
 - `CertificateReloader` with exact/wildcard/default SNI resolution, atomic
   certificate reload from PEM bytes or files, failed-reload preservation, and
   `TlsConfig::from_reloader` for new HTTP/1.1, HTTP/2, and HTTP/3 connections.
-- Optional experimental `rustify-acme` crate for HTTP-01 certificate
+- Optional experimental `keldstone-acme` crate for HTTP-01 certificate
   provisioning through `instant-acme`: account/order handling, shared challenge
   handler, `CertificateReloader` installation, explicit terms/contact config,
   and redacted certificate debug output.
@@ -210,7 +210,7 @@ as pre-release development milestones.
   export rejection for formats generated clients cannot consume.
 - Optional session-backed `flash` middleware and `FlashMessages` extension:
   one-shot incoming/outgoing strings, bounded counts and byte lengths, reserved
-  `__rustify_flash` session key, and clear ordering requirements with
+  `__keldstone_flash` session key, and clear ordering requirements with
   `Sessions`.
 - Manifest v3 with a `file` schema kind and per-route `files` metadata; v1/v2
   export rejects file-bearing routes. OpenAPI merges file fields as binary
@@ -241,9 +241,9 @@ as pre-release development milestones.
 - `idempotency`: `Idempotency-Key` claim/replay semantics with bounded memory
   and Redis stores.
 - `authorization`: verified `Principal`, asynchronous `Authorizer`, and
-  authentication/role/scope guards. Companion crates `rustify-auth-jwt`
-  (JSON Web Key Set verification), `rustify-auth-password` (Argon2id), and
-  `rustify-authz-casbin`.
+  authentication/role/scope guards. Companion crates `keldstone-auth-jwt`
+  (JSON Web Key Set verification), `keldstone-auth-password` (Argon2id), and
+  `keldstone-authz-casbin`.
 - Trusted-proxy CIDR networks and RFC 7239 `Forwarded`; session sliding TTLs
   and previous-key rotation; SSE `SseEventLog` replay; sliding-window and
   token-bucket rate limits in memory.
@@ -257,10 +257,10 @@ as pre-release development milestones.
   buffered `Request::trailers`, `RawRequest::trailers`, and
   `Response::with_trailer`/`with_trailers` with bounded parser storage and
   unsafe trailer-field filtering. Streaming request trailers are not exposed.
-- Optional `rustify-auth-jwt` `oidc` feature with OpenID Connect discovery,
+- Optional `keldstone-auth-jwt` `oidc` feature with OpenID Connect discovery,
   ID-token validation, nonce verification, safe algorithm filtering, and
   integration with `JwtAuthentication` through the new `TokenVerifier` trait.
-- Redis stores for idempotency and response caching in `rustify-redis`; its
+- Redis stores for idempotency and response caching in `keldstone-redis`; its
   test suite is now exercised by the CI Redis job.
 - [ADR 0021](docs/adr/0021-batteries-completion-and-auth-hardening.md).
 
@@ -279,7 +279,7 @@ as pre-release development milestones.
 
 ### Added
 
-- Opt-in `http3` feature in `rustify-http` and `rustify` (included in
+- Opt-in `http3` feature in `keldstone-http` and `keldstone` (included in
   `batteries`) backed by `h3`, `h3-quinn`, and `quinn`.
 - `Http3Config` (100 concurrent bidirectional streams per connection, 256
   in-flight requests per listener by default; validated builders) and
@@ -318,17 +318,17 @@ as pre-release development milestones.
   plus a `websocket_handshake` fuzz target and error-path tests for malformed
   multipart bodies, template failures, safe SQLx errors, and WebSocket version
   rejection.
-- Manifest v2 consumption in `rustify-client`/`rustify-client-gen`:
+- Manifest v2 consumption in `keldstone-client`/`keldstone-client-gen`:
   generated header/cookie inputs, constraint checks with
   `ClientValidationError`, v2 route documentation, and v1 backward
   compatibility; starter exporters now emit v2 by default.
 - OpenAPI security schemes and operation requirements inferred from canonical
   `BearerToken`/`BasicCredentials`/`ApiKey` inputs, plus group tag inheritance.
-- `rustify new --template full` starter with SQLx SQLite, Askama rendering, a
+- `keldstone new --template full` starter with SQLx SQLite, Askama rendering, a
   migration, and a typed users API.
-- Opt-in `rustify-redis` crate with `RedisSessionStore`,
+- Opt-in `keldstone-redis` crate with `RedisSessionStore`,
   `RedisRateLimitStore`, and a pluggable `RateLimitStore` API.
-- `rustify.request` tracing spans with request-id/status/latency correlation;
+- `keldstone.request` tracing spans with request-id/status/latency correlation;
   OpenTelemetry tracing can be bridged through a subscriber such as
   `tracing-opentelemetry`.
 - Managed WebSocket sessions (`WebSocketOptions`, `ManagedWebSocket`) with
@@ -341,7 +341,7 @@ as pre-release development milestones.
 - `RateLimit::with_store` accepts async stores; store errors fail open while
   the default bounded in-memory limiter keeps its existing behavior.
 - Starters export manifest v2; generated clients remain compatible with v1.
-- `rustify routes`/`openapi`/`client`, docs, and deployment guidance reflect
+- `keldstone routes`/`openapi`/`client`, docs, and deployment guidance reflect
   the new integrations and retained limitations (HTTP/2 extended CONNECT,
   custom OpenAPI auth metadata, and single Redis connection-manager scope).
 
@@ -354,7 +354,7 @@ as pre-release development milestones.
 - Wave 3/4 tests cover OpenAPI security/group metadata, managed
   WebSocket options, malformed multipart, and error paths.
 - Redis integration tests run against a real Redis service in the CI Redis job
-  (`RUSTIFY_REDIS_URL`); local runs skip them when the variable is unset.
+  (`KELDSTONE_REDIS_URL`); local runs skip them when the variable is unset.
 
 ## Pre-1.0 — post-M6 Wave 5
 
@@ -363,25 +363,25 @@ as pre-release development milestones.
 - Opt-in `batteries` meta-feature enabling static files, cookies, sessions,
   CSRF, auth, security, rate limiting, SSE, OpenAPI, metrics, health,
   OpenTelemetry, multipart, WebSocket, TLS, HTTP/2, validation, and testing.
-- `rustify-cli` with the `rustify` binary:
+- `keldstone-cli` with the `keldstone` binary:
   - `new` with `api` and `web` starter templates, Dockerfiles, and export
     binaries;
   - `dev` wrapper for `cargo run`;
   - `routes` for manifest v1/v2 or OpenAPI route tables;
   - `openapi` validation/format/export;
-  - `client` delegation to `rustify-client-gen` with environment, local, and
+  - `client` delegation to `keldstone-client-gen` with environment, local, and
     PATH resolution.
-- Official `rustify-sqlx` crate with `Database<DB>`, pool/transaction/ping
+- Official `keldstone-sqlx` crate with `Database<DB>`, pool/transaction/ping
   helpers, safe `DbError` Problem Details mapping, and a SQLite example.
-- Official `rustify-templates` crate with optional `askama` and `minijinja`
-  response helpers under the `rustify-templates` package.
+- Official `keldstone-templates` crate with optional `askama` and `minijinja`
+  response helpers under the `keldstone-templates` package.
 - [CLI guide](docs/cli.md), [integration guide](docs/integrations.md),
   [cookbook](docs/cookbook.md), [deployment guide](docs/deployment.md), and
   [ADR 0018](docs/adr/0018-wave5-batteries-cli-and-integrations.md).
 
 ### Changed
 
-- `rustify` remains lean by default; `batteries` and the integration crates
+- `keldstone` remains lean by default; `batteries` and the integration crates
   are opt-in.
 - Starter projects use `batteries` and include `schemars` for `JsonSchema`
   derives.
@@ -530,7 +530,7 @@ as pre-release development milestones.
 
 ### Changed
 
-- `rustify-http` now honors `Response::with_content_length` for streaming
+- `keldstone-http` now honors `Response::with_content_length` for streaming
   bodies; full/empty bodies still derive their length from the body.
 - The H1/H2 sized-stream paths preserve the existing static-GET allocation
   gate; all Wave 2 features are opt-in and absent from the default build's
@@ -568,8 +568,8 @@ as pre-release development milestones.
 - Response wrappers `Text`, `Html`, `Bytes`, and `Redirect`, and
   `App::with_error_hook` for 4xx/5xx reporting after response shaping.
 - Optional `testing` feature with in-process `TestClient`/`TestResponse` and
-  real-listener `TestServer`, backed by a safe `rustify-http` request builder.
-- `rustify::prelude` and [ADR 0014](docs/adr/0014-wave1-routing-middleware-and-inputs.md).
+  real-listener `TestServer`, backed by a safe `keldstone-http` request builder.
+- `keldstone::prelude` and [ADR 0014](docs/adr/0014-wave1-routing-middleware-and-inputs.md).
 
 ### Changed
 
@@ -597,7 +597,7 @@ as pre-release development milestones.
 
 ### Added
 
-- `rustify-node` 0.2.0 adds `https` and `http2` server options: HTTPS
+- `keldstone-node` 0.2.0 adds `https` and `http2` server options: HTTPS
   HTTP/1.1, secure HTTP/2 with HTTP/1.1 ALPN fallback, and prior-knowledge
   h2c behind the existing route, validation, response-helper, deadline, and
   cancellation API.
@@ -611,11 +611,11 @@ as pre-release development milestones.
 
 - The Node adapter uses Node's built-in HTTPS/HTTP2 servers and OpenSSL stack;
   the rejected N-API bridge remains an experimental benchmark artifact.
-- `rustify-node` is now 0.2.0. The generated TypeScript client is unchanged.
+- `keldstone-node` is now 0.2.0. The generated TypeScript client is unchanged.
 
 ### Verification
 
-- `pnpm --filter rustify-node test` passes the HTTP, HTTPS, secure HTTP/2, and
+- `pnpm --filter keldstone-node test` passes the HTTP, HTTPS, secure HTTP/2, and
   h2c adapter tests, including the type consumer check.
 - The new transport benchmark baselines and runner are smoke-tested; no
   dedicated-host performance result or parity claim has been recorded.
@@ -626,7 +626,7 @@ as pre-release development milestones.
 
 - Optional `tls` feature with `TlsConfig`, `TransportConfig`,
   `App::bind_transport`, `Server::bind_transport`, and
-  `rustify_http::serve_transport`. TLS uses rustls, TLS 1.2/1.3, ALPN, and a
+  `keldstone_http::serve_transport`. TLS uses rustls, TLS 1.2/1.3, ALPN, and a
   configurable 10-second handshake default.
 - Optional `http2` feature with `Http2Config`, HTTP/2 over TLS with ALPN
   `h2`/`http/1.1` fallback, and prior-knowledge h2c. Defaults are 32
@@ -638,13 +638,13 @@ as pre-release development milestones.
   rejection, stream-local errors, idle close, and GOAWAY graceful shutdown.
 - ADR 0011, ADR 0012, the HTTP/2 requirements matrix, and pinned h2spec 2.6.0
   CI coverage (`scripts/h2spec.sh`).
-- A `http2_semantics` fuzz target covering Rustify-owned request conversion,
+- A `http2_semantics` fuzz target covering Keldstone-owned request conversion,
   header validation, and response-header sanitization, beyond upstream
   h2/rustls fuzzing.
 - Runnable TLS/HTTP2 and prior-knowledge h2c framework examples under
-  `crates/rustify/examples/`, plus a consolidated limitations page.
+  `crates/keldstone/examples/`, plus a consolidated limitations page.
 - M6.4 TLS/HTTP2 benchmark baselines (`hyper-http2-baseline`,
-  `rustify-http2-engine-baseline`, `rustify-http2-framework-baseline`), the
+  `keldstone-http2-engine-baseline`, `keldstone-http2-framework-baseline`), the
   `run-tls-http2-baselines.sh` runner, and the pre-registered
   [TLS/HTTP2 performance protocol](benchmarks/tls-http2-performance-protocol.md).
 
@@ -692,11 +692,11 @@ as pre-release development milestones.
 
 ### Added
 
-- `rustify-node` 0.1.0: TypeScript-only server API with `createServer`, route
+- `keldstone-node` 0.1.0: TypeScript-only server API with `createServer`, route
   helpers, Standard Schema validation for params/query/body, typed contexts,
   response helpers, `HttpError`, Problem Details output, request deadlines,
   bounded in-flight handling, and client-disconnect signal cancellation.
-- A TypeScript router that mirrors Rustify's static-priority, parameter,
+- A TypeScript router that mirrors Keldstone's static-priority, parameter,
   catch-all, backtracking, automatic HEAD, and automatic OPTIONS rules.
 - Node-native adapter tests covering routing, validation, response/error
   shapes, timeouts, saturation, and disconnect cancellation. CI runs them on
@@ -705,7 +705,7 @@ as pre-release development milestones.
   `WORKLOADS`, optional per-process CPU/memory ceilings via systemd cgroups,
   per-workload warmups, paired-trial summaries, per-server CPU/RSS sampling,
   and an isolated build helper for the experimental N-API bridge.
-- A typed-framework benchmark baseline (`rustify-framework-baseline`) plus
+- A typed-framework benchmark baseline (`keldstone-baseline`) plus
   benchmark-only engine attribution controls for timeout and connection-cap
   experiments.
 - A pre-registered dedicated-host performance protocol and Phase 0 readiness
@@ -724,7 +724,7 @@ as pre-release development milestones.
 
 ### Verification
 
-- `pnpm --filter rustify-node test` passes all adapter tests and the type
+- `pnpm --filter keldstone-node test` passes all adapter tests and the type
   consumer check.
 - The final five-trial pinned reference JSON gate recorded 82,607 req/s and
   1.509 ms p99 for the adapter against Fastify's 69,950 req/s and 1.749 ms
@@ -739,12 +739,12 @@ as pre-release development milestones.
 
 - The adapter is buffered and single-process; streaming, TLS, and HTTP/2 are
   not part of M5.
-- The experimental `crates/rustify-node` bridge is not a supported shipping
+- The experimental `crates/keldstone-node` bridge is not a supported shipping
   surface.
 
 ## Pre-1.0 milestone — 2026-12-25
 
-Rust v1 hardening milestone. The Rust crates and `rustify-client` are version
+Rust v1 hardening milestone. The Rust crates and `keldstone-client` are version
 1.0.0; the Node adapter remains a later milestone.
 
 ### Added
@@ -752,8 +752,8 @@ Rust v1 hardening milestone. The Rust crates and `rustify-client` are version
 - Typed Rust route contracts, compile-time input decoding, scalar
   `min`/`max`/`min_len`/`max_len` constraints, guards, route layers, shared
   state, typed extensions, raw routes, and raw request snapshots.
-- Contract manifest version 1 and the generated `rustify-client` TypeScript
-  client with exact success-status handling and typed `RustifyError` errors.
+- Contract manifest version 1 and the generated `keldstone-client` TypeScript
+  client with exact success-status handling and typed `KeldstoneError` errors.
 - Opt-in application built-ins: request ids, CORS preflights and response
   headers, gzip for complete buffered responses, and request tracing events.
 - H1 HTTP/1.1 engine with strict framing, Host validation, limits, timeouts,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pre-release verification for Rustify. This script never publishes anything.
+# Pre-release verification for Keldstone. This script never publishes anything.
 #
 # Checks run in this order:
 #   1. rustfmt

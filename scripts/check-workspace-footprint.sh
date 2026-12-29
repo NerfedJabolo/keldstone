@@ -27,8 +27,8 @@ if [[ "$clean" -eq 1 ]]; then
     echo "Cleaning known build and temporary artifacts..."
     rm -rf target packages/client/dist packages/node/dist benchmarks/results/raw \
         benchmarks/node/.native benchmarks/node/node_modules \
-        packages/node-native/rustify_node_native.node
-    find "$ROOT" -maxdepth 4 -type d -name 'rustify-wave-*' -prune -exec rm -rf {} +
+        packages/node-native/keldstone_node_native.node
+    find "$ROOT" -maxdepth 4 -type d -name 'keldstone-wave-*' -prune -exec rm -rf {} +
     echo "Cleanup complete."
     echo
     echo "Workspace footprint after cleanup:"

@@ -1,0 +1,35 @@
+[package]
+name = "keldstone-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Temporary directories, service overrides, and snapshot redaction helpers for Keldstone tests"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-testkit"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+keldstone-stack = { version = "1.0.0", path = "../keldstone-stack" }
+keldstone-jobs = { version = "1.0.0", path = "../keldstone-jobs", optional = true }
+keldstone-mail = { version = "1.0.0", path = "../keldstone-mail", optional = true }
+keldstone-sqlx = { version = "1.0.0", path = "../keldstone-sqlx", optional = true, features = ["migrate"] }
+keldstone-storage = { version = "1.0.0", path = "../keldstone-storage", optional = true }
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "sqlite"] }
+keldstone = { version = "1.0.0", path = "../keldstone", optional = true, features = ["testing"] }
+
+[features]
+default = []
+jobs = ["dep:keldstone-jobs"]
+mail = ["dep:keldstone-mail"]
+sqlite = ["dep:keldstone-sqlx", "dep:sqlx", "keldstone-sqlx/sqlite"]
+storage = ["dep:keldstone-storage"]
+http = ["dep:keldstone"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }
+
+[lints]
+workspace = true

@@ -7,7 +7,7 @@ const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(packageRoot, "..", "..");
 const build = spawnSync(
   "cargo",
-  ["build", "-p", "rustify-node-native", "--release"],
+  ["build", "-p", "keldstone-node-native", "--release"],
   { cwd: repoRoot, encoding: "utf8", stdio: "inherit" },
 );
 if (build.status !== 0) {
@@ -27,8 +27,8 @@ const targetRoot = resolve(
 const source = join(
   targetRoot,
   "release",
-  `${prefix}rustify_node_native.${extension}`,
+  `${prefix}keldstone_node_native.${extension}`,
 );
-const destination = join(packageRoot, "rustify_node_native.node");
+const destination = join(packageRoot, "keldstone_node_native.node");
 copyFileSync(source, destination);
 console.log(`Copied ${destination}`);

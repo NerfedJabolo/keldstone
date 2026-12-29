@@ -1,0 +1,42 @@
+[package]
+name = "keldstone-auth-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Interactive account sessions, email flows, and remember-me for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-auth-session"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+mail = ["dep:keldstone-mail"]
+audit = ["dep:keldstone-audit"]
+i18n = ["dep:keldstone-i18n"]
+
+[dependencies]
+cookie.workspace = true
+http.workspace = true
+keldstone = { version = "1.0.0", path = "../keldstone", default-features = false, features = ["authorization", "cookies", "sessions"] }
+keldstone-auth-password = { version = "1.0.0", path = "../keldstone-auth-password" }
+keldstone-clock = { version = "1.0.0", path = "../keldstone-clock" }
+keldstone-mail = { version = "1.0.0", path = "../keldstone-mail", default-features = false, optional = true }
+keldstone-audit = { version = "1.0.0", path = "../keldstone-audit", optional = true }
+keldstone-i18n = { version = "1.0.0", path = "../keldstone-i18n", default-features = false, optional = true }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+keldstone = { version = "1.0.0", path = "../keldstone", features = ["authorization", "cookies", "sessions", "testing"] }
+keldstone-mail = { version = "1.0.0", path = "../keldstone-mail", default-features = false }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

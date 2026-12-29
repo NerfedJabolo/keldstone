@@ -121,7 +121,7 @@ export class OpenApiInfo {
   #description: string | undefined;
   readonly #securitySchemes: [string, OpenApiSecurityScheme][] = [];
 
-  constructor(title = "Rustify API", version = "1.0.0") {
+  constructor(title = "Keldstone API", version = "1.0.0") {
     if (typeof title !== "string") {
       throw new TypeError("OpenAPI title must be a string");
     }

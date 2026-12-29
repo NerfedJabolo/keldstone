@@ -1,0 +1,35 @@
+[package]
+name = "keldstone-redis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Official Redis-backed session, rate-limit, idempotency, and response-cache stores for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-redis"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["sessions", "rate-limit"]
+sessions = ["dep:keldstone", "keldstone/sessions", "dep:serde", "dep:serde_json"]
+rate-limit = ["dep:keldstone", "keldstone/rate-limit"]
+idempotency = ["dep:keldstone", "keldstone/idempotency", "dep:serde", "dep:serde_json", "dep:base64", "dep:http"]
+response-cache = ["dep:keldstone", "keldstone/response-cache", "dep:serde", "dep:serde_json", "dep:base64", "dep:http"]
+
+[dependencies]
+redis = { version = "0.32", default-features = false, features = ["tokio-comp", "connection-manager"] }
+base64 = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+keldstone = { version = "1.0.0", path = "../keldstone", default-features = false, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+keldstone = { version = "1.0.0", path = "../keldstone", features = ["sessions", "rate-limit", "idempotency", "response-cache"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

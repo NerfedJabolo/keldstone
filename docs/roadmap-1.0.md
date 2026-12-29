@@ -1,4 +1,4 @@
-# Rustify 1.0.0 release roadmap
+# Keldstone 1.0.0 release roadmap
 
 - Status: 1.0.0 release scope complete; post-1.0 follow-ups tracked below
 - Baseline: first public 1.0 release (no prior crates.io baseline)
@@ -17,11 +17,11 @@ lean; new capabilities remain opt-in features or companion crates.
 - Phase 0: SQLx 0.9.1 and SeaORM 2.0.4 upgrade complete; bundled SQLite
   advisory cleared; release order/check/SemVer/release workflows and
   SBOM/checksum scripts added; stale limitation text refreshed.
-- Enterprise identity: first OIDC SSO slice (`rustify-auth-sso`) and SCIM 2.0
-  server slice (`rustify-scim`) implemented and verified; organization rename,
+- Enterprise identity: first OIDC SSO slice (`keldstone-auth-sso`) and SCIM 2.0
+  server slice (`keldstone-scim`) implemented and verified; organization rename,
   deletion (with a deletion-guard hook for companion SSO/SCIM state), and
-  ownership transfer implemented in `rustify-orgs`.
-- Production reliability: `rustify-sqlx` idempotency store added with fixed
+  ownership transfer implemented in `keldstone-orgs`.
+- Production reliability: `keldstone-sqlx` idempotency store added with fixed
   table helpers and SQLite/PostgreSQL/MySQL support.
 - Enterprise auth: TOTP encryption key ring with versioned key IDs,
   rotation/rewrap support, legacy compatibility, and SQLx migration helpers.
@@ -38,12 +38,12 @@ lean; new capabilities remain opt-in features or companion crates.
 - Protocol/runtime: opt-in `permessage-deflate` on managed and typed WebSocket
   routes with message/frame limits and uncompressed fallback.
 - Gated bet: first multi-language client target — Python client generation via
-  `rustify-client-gen --language python` — implemented for the buffered JSON
+  `keldstone-client-gen --language python` — implemented for the buffered JSON
   subset, with Rust remaining the default.
 - Observability: panel request-timeline view and optional Prometheus metrics
   view/endpoint via `Panel::with_metrics`; no distributed trace store.
 - Observability: opt-in SQLx statement/slow-query logging configuration in
-  `rustify-sqlx` with disabled-by-default levels and explicit SQL-text
+  `keldstone-sqlx` with disabled-by-default levels and explicit SQL-text
   retention/redaction guidance; no automatic SQLx query span injection.
 - Deferred to post-1.0 by product decision: cache/lease/lockout depth,
   automatic SQLx query spans, standalone panel hosting, HTTP/2 streaming
@@ -78,13 +78,13 @@ lean; new capabilities remain opt-in features or companion crates.
 ### Enterprise identity, tenancy, and observability
 
 - **Must-have:** OIDC SSO and SCIM-style user/group provisioning.
-- Organization rename/delete/ownership transfer (implemented in `rustify-orgs`).
+- Organization rename/delete/ownership transfer (implemented in `keldstone-orgs`).
 - Passwordless step-up policies.
 - TOTP key rotation/versioning and recovery-code policy.
 - Audit retention, export, and admin queries.
 - SQLx query spans, safer database telemetry, redaction controls.
 - Panel trace/metrics views and optional request-log persistence hooks.
-- Standalone `rustify panel` hosting when securable and opt-in.
+- Standalone `keldstone panel` hosting when securable and opt-in.
 
 SAML remains optional for 1.0 unless a concrete provider requirement appears.
 
@@ -99,12 +99,12 @@ SAML remains optional for 1.0 unless a concrete provider requirement appears.
 ## Parallel track: Node parity
 
 - Run dedicated-host JSON/TLS/HTTP2 gates when hardware is available.
-- Promote `rustify-node` to 1.0 only if those gates pass; otherwise keep the
+- Promote `keldstone-node` to 1.0 only if those gates pass; otherwise keep the
   experimental channel and improve parity without a 1.0 claim.
 - Continue optional native-transport preview work where it does not destabilize
   the pure TypeScript adapter.
 
-Node 1.0 is not a hard gate for Rustify 1.0.0.
+Node 1.0 is not a hard gate for Keldstone 1.0.0.
 
 ## Gated bets
 

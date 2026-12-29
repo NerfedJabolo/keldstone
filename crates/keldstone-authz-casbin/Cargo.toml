@@ -1,0 +1,24 @@
+[package]
+name = "keldstone-authz-casbin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Apache Casbin authorization adapter for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-authz-casbin"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+casbin = { version = "3", default-features = false, features = ["runtime-tokio"] }
+keldstone = { version = "1.0.0", path = "../keldstone", default-features = false, features = ["authorization"] }
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+http.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

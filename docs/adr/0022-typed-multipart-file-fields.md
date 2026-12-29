@@ -47,7 +47,7 @@ and temporary-file spooling, so file support should reuse those guarantees.
 - OpenAPI request bodies merge file fields into object properties as
   `type: string`, `format: binary`; required and repeated semantics follow the
   input contract.
-- `rustify-client-gen` accepts manifest v3, emits `Blob` types for files, and
+- `keldstone-client-gen` accepts manifest v3, emits `Blob` types for files, and
   spreads the text body plus file fields into a multipart `FormData` body. The
   runtime rejects file values for URL-encoded bodies.
 

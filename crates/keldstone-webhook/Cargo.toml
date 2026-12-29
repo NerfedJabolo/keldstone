@@ -1,0 +1,22 @@
+[package]
+name = "keldstone-webhook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Inbound signed webhook verification middleware for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-webhook"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+hmac = "0.12"
+keldstone = { version = "1.0.0", path = "../keldstone", default-features = false }
+keldstone-clock = { version = "1.0.0", path = "../keldstone-clock" }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+
+[lints]
+workspace = true

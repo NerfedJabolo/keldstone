@@ -1,13 +1,13 @@
 # Developer panel
 
-`rustify-panel` is an optional companion crate that embeds a dev-oriented
-dashboard in a Rustify application. It lists the registered routes and their
+`keldstone-panel` is an optional companion crate that embeds a dev-oriented
+dashboard in a Keldstone application. It lists the registered routes and their
 schemas, lets you send requests to the real application from the browser, view
 streaming responses, test a WebSocket route, and download the current manifest
 v5 or OpenAPI document.
 
 The panel is an explicit opt-in. It adds no dependencies to the default
-`rustify` build, is loopback-only by default, and has no server-side request
+`keldstone` build, is loopback-only by default, and has no server-side request
 proxy.
 
 ## Example application
@@ -17,8 +17,8 @@ and header inputs, NDJSON streaming input, an SSE stream, multipart upload, a
 typed WebSocket route, and a raw ping route:
 
 ```sh
-cargo run -p rustify-panel --example dev_panel
-# open http://127.0.0.1:3000/_rustify/
+cargo run -p keldstone-panel --example dev_panel
+# open http://127.0.0.1:3000/_keldstone/
 ```
 
 The example mounts the panel after all routes, enables streaming request bodies
@@ -29,16 +29,16 @@ for the NDJSON route, and prints the demo, panel, and OpenAPI URLs.
 Generate a project with the panel dependency and debug-only mount:
 
 ```sh
-rustify new my-api --with-panel
+keldstone new my-api --with-panel
 cd my-api
-rustify dev
-# open http://127.0.0.1:3000/_rustify/
+keldstone dev
+# open http://127.0.0.1:3000/_keldstone/
 ```
 
 The generated starter mounts the panel in `src/main.rs` only under
 `#[cfg(debug_assertions)]`, prints the panel URL at startup, and adds a short
 README note. Release builds do not mount it. `src/lib.rs` remains unchanged, so
-the exporter and catalog do not include panel routes. `rustify dev` watches the
+the exporter and catalog do not include panel routes. `keldstone dev` watches the
 project and restarts after source/config changes.
 
 ## Mounting
@@ -47,18 +47,18 @@ Add the companion crate and mount the panel **after** registering the routes it
 should expose:
 
 ```rust
-use rustify::App;
-use rustify_panel::Panel;
+use keldstone::App;
+use keldstone_panel::Panel;
 
 let mut app = App::new(());
 app.get("/users/{id}")
     .input::<GetUser>()
     .handle(get_user)?;
 
-Panel::new().mount(&mut app, "/_rustify")?;
+Panel::new().mount(&mut app, "/_keldstone")?;
 ```
 
-Open `/_rustify/`. The panel captures a point-in-time snapshot of the route
+Open `/_keldstone/`. The panel captures a point-in-time snapshot of the route
 catalog, manifest v5, and OpenAPI document when `mount` runs. Routes registered
 after mounting are not in that snapshot, and the panel does not list its own
 endpoints. Mount the panel last.
@@ -78,8 +78,8 @@ for panel tests.
 Remote access requires an explicit opt-in:
 
 ```rust
-use rustify::sessions::Session;
-use rustify_panel::Panel;
+use keldstone::sessions::Session;
+use keldstone_panel::Panel;
 
 Panel::new()
     .allow_remote()
@@ -89,7 +89,7 @@ Panel::new()
             .and_then(|session| session.get::<String>("user"))
             .is_some()
     })
-    .mount(&mut app, "/_rustify")?;
+    .mount(&mut app, "/_keldstone")?;
 ```
 
 `authorize` receives the raw request and the request extensions map, so it can
@@ -123,15 +123,15 @@ panel response and its default `default-src 'none'` policy will block the
 panel. Configure the panel policy when mounting:
 
 ```rust
-use rustify::SecurityHeaders;
-use rustify_panel::{Panel, RECOMMENDED_CSP};
+use keldstone::SecurityHeaders;
+use keldstone_panel::{Panel, RECOMMENDED_CSP};
 
 let mut app = App::new(())
     .layer(
         SecurityHeaders::new()
             .content_security_policy(RECOMMENDED_CSP)?,
     );
-Panel::new().mount(&mut app, "/_rustify")?;
+Panel::new().mount(&mut app, "/_keldstone")?;
 ```
 
 The embedded UI does not use inline scripts or style attributes.
@@ -157,7 +157,7 @@ down the route catalog; the UI disables unavailable downloads and shows the
 capture error in the meta metadata.
 
 The panel exports manifest **v5** (the current format). v4 and earlier exports
-remain available through the core `App` methods and the `rustify` CLI.
+remain available through the core `App` methods and the `keldstone` CLI.
 The panel's `openapi` feature is enabled by default; disable it with
 `default-features = false` to omit the OpenAPI snapshot and endpoint.
 

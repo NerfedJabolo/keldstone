@@ -1,0 +1,21 @@
+[package]
+name = "keldstone-flags"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "In-process typed feature flags with deterministic rules and runtime reload for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-flags"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

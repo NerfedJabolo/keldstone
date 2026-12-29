@@ -12,9 +12,9 @@ Host: shared development host (not pinned, not dedicated)
 
 Servers were started from:
 
-- `benchmarks/node/rustify_native_engine_baseline.mjs` with the release
-  `rustify-node-native` addon (`benchmarks/node/build-native-engine-addon.mjs`)
-- `benchmarks/node/rustify_adapter_baseline.mjs` (Node-native runtime)
+- `benchmarks/node/keldstone_native_engine_baseline.mjs` with the release
+  `keldstone-node-native` addon (`benchmarks/node/build-native-engine-addon.mjs`)
+- `benchmarks/node/keldstone_adapter_baseline.mjs` (Node-native runtime)
 - `benchmarks/node/fastify_baseline.mjs` (Fastify 5)
 
 ## Results
@@ -41,8 +41,8 @@ all-native option and an explicitly documented transport exception.
 
 ```sh
 node benchmarks/node/build-native-engine-addon.mjs
-node benchmarks/node/rustify_native_engine_baseline.mjs 127.0.0.1:3107
-node benchmarks/node/rustify_adapter_baseline.mjs 127.0.0.1:3104
+node benchmarks/node/keldstone_native_engine_baseline.mjs 127.0.0.1:3107
+node benchmarks/node/keldstone_adapter_baseline.mjs 127.0.0.1:3104
 node benchmarks/node/fastify_baseline.mjs 127.0.0.1:3102
 oha --no-tui --output-format json -z 2s -c 64 http://127.0.0.1:3107/json
 ```

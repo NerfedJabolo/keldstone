@@ -6,10 +6,10 @@
 
 ## Decisions
 
-1. `rustify-config` provides layered TOML loading and `PREFIX__SECTION__KEY`
+1. `keldstone-config` provides layered TOML loading and `PREFIX__SECTION__KEY`
    environment overrides, with `SecretString` redacting Debug/Display output.
-   It is a companion crate and adds no dependency to `rustify`.
-2. `rustify doctor` delegates to a project `src/bin/doctor.rs` when present.
+   It is a companion crate and adds no dependency to `keldstone`.
+2. `keldstone doctor` delegates to a project `src/bin/doctor.rs` when present.
    Otherwise it performs safe built-in checks (project manifest, listen address
    parsing, optional config file, cargo availability) and supports `--json`
    with a nonzero exit on failure.
@@ -21,8 +21,8 @@
 
 ## Current implementation
 
-- `rustify-config` layered loader, secret wrapper, and tests.
+- `keldstone-config` layered loader, secret wrapper, and tests.
 - CLI `doctor` command with project-delegation/fallback checks and JSON output.
 - Root and full-starter `AGENTS.md`, plus a starter `doctor` binary using
-  `rustify-config` and database/address checks.
+  `keldstone-config` and database/address checks.
 - Open: streaming contract metadata/manifest v4 and generated streaming clients.

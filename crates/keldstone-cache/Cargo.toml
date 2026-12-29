@@ -1,0 +1,33 @@
+[package]
+name = "keldstone-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Typed cache with TTL, invalidation, stale fallback, and singleflight for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-cache"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+redis = ["dep:redis"]
+
+[dependencies]
+redis = { version = "0.32", optional = true, default-features = false, features = ["connection-manager", "tokio-comp"] }
+keldstone-clock = { version = "1.0.0", path = "../keldstone-clock" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+
+[[test]]
+name = "redis"
+required-features = ["redis"]
+
+[lints]
+workspace = true

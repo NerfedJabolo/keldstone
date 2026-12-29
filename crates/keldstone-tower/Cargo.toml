@@ -1,0 +1,39 @@
+[package]
+name = "keldstone-tower"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Opt-in Tower service bridge for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-tower"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+# Preserve HTTP/2 and HTTP/3 request versions when converting a Tower request
+# into the Keldstone request view. Both features are opt-in pass-throughs; the
+# default bridge targets HTTP/1.0 and HTTP/1.1.
+http2 = ["keldstone/http2"]
+http3 = ["http2", "keldstone/http3"]
+
+[dependencies]
+bytes = { workspace = true }
+http = { workspace = true }
+http-body = "1"
+http-body-util = "0.1"
+keldstone = { version = "1.0.0", path = "../keldstone" }
+# The reverse adapter needs the synthetic-request builder from the engine's
+# testing module. The feature adds no dependencies; it only exposes the
+# existing framework-level request constructor.
+keldstone-http = { version = "1.0.0", path = "../keldstone-http", features = ["testing"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[dev-dependencies]
+keldstone = { version = "1.0.0", path = "../keldstone", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

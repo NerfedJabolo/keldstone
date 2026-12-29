@@ -2,10 +2,10 @@
 
 ## Rust and Python client generators
 
-`rustify-client-gen` is a separate opt-in crate and CLI for teams that want a
+`keldstone-client-gen` is a separate opt-in crate and CLI for teams that want a
 typed Rust or Python client. It reads manifest v6 or OpenAPI 3.1 JSON and
 generates typed request/response structs and Rust async methods targeting
-`rustify-http-client`, or a standalone stdlib-only Python module with
+`keldstone-http-client`, or a standalone stdlib-only Python module with
 dataclass models and synchronous `urllib` methods. The supported subset is
 path/query/header parameters, buffered JSON, declared errors, base URL
 configuration, and bearer/API-key helpers. Use `--language rust|python`, plus
@@ -17,7 +17,7 @@ The client pipeline has three parts:
 
 1. Rust route contracts and schema-bearing response wrappers.
 2. A deterministic, versioned contract manifest exported without a socket.
-3. A generated TypeScript client backed by the `rustify-client` runtime, for
+3. A generated TypeScript client backed by the `keldstone-client` runtime, for
    manifest versions 1 through 6.
 
 The server has no Node.js dependency. The generator runs in Node.js and consumes
@@ -32,31 +32,31 @@ let json = app.contract_manifest_v2_json()?;
 std::fs::write("contract-manifest.json", json)?;
 ```
 
-The repository's [contract API example](../crates/rustify/examples/contract_api.rs)
+The repository's [contract API example](../crates/keldstone/examples/contract_api.rs)
 implements this as a command:
 
 ```sh
-cargo run -p rustify-framework --example contract_api -- manifest-v2 > contract-manifest.json
-cargo run -p rustify-framework --example contract_api -- manifest > contract-manifest-v1.json
+cargo run -p keldstone --example contract_api -- manifest-v2 > contract-manifest.json
+cargo run -p keldstone --example contract_api -- manifest > contract-manifest-v1.json
 ```
 
 Generate and use the client:
 
 ```sh
-rustify-client-gen contract-manifest.json src/api-client.ts
+keldstone-client-gen contract-manifest.json src/api-client.ts
 ```
 
-The `rustify` CLI wraps this generator and the starter export convention:
+The `keldstone` CLI wraps this generator and the starter export convention:
 
 ```sh
-rustify client src/api-client.ts
+keldstone client src/api-client.ts
 ```
 
 To fail CI when the checked-in client no longer matches the manifest:
 
 ```sh
-rustify client --manifest-v6 --check src/api-client.ts
-rustify client --manifest-v6 --watch src/api-client.ts
+keldstone client --manifest-v6 --check src/api-client.ts
+keldstone client --manifest-v6 --watch src/api-client.ts
 ```
 
 `--check` regenerates into a temporary file, compares it byte-for-byte without
@@ -68,7 +68,7 @@ regenerates the output path when the source changes; it cannot be combined with
 See the [CLI guide](cli.md) for generator resolution and fallbacks.
 
 ```ts
-import { createClient, RustifyError } from "./api-client.js";
+import { createClient, KeldstoneError } from "./api-client.js";
 
 const api = createClient({ baseUrl: "https://api.example.com" });
 const user = await api.getUser({ id: 1, tags: ["staff"], verbose: true });
@@ -76,17 +76,17 @@ const user = await api.getUser({ id: 1, tags: ["staff"], verbose: true });
 try {
   await api.getUser({ id: 0 });
 } catch (error) {
-  if (error instanceof RustifyError) {
+  if (error instanceof KeldstoneError) {
     console.error(error.status, error.problem?.title, error.problem?.detail);
   }
 }
 ```
 
-`rustify-client-gen` is the `bin` entry of the `rustify-client` package. The
+`keldstone-client-gen` is the `bin` entry of the `keldstone-client` package. The
 generator is also available programmatically:
 
 ```ts
-import { generateClient } from "rustify-client/generate";
+import { generateClient } from "keldstone-client/generate";
 ```
 
 ## Schema metadata in Rust
@@ -94,7 +94,7 @@ import { generateClient } from "rustify-client/generate";
 Type-level parsing stays in Rust. Schema metadata is an additional compile-time
 artifact, not a runtime JSON Schema interpreter.
 
-- `#[derive(rustify::JsonSchema)]` on response body types, body input types,
+- `#[derive(keldstone::JsonSchema)]` on response body types, body input types,
   and any custom scalar/enum used by path or query fields.
 - `Json<T>` and `Created<T>` require `T: JsonSchema` and declare a 200 or 201
   success response. `NoContent` declares 204 with no body.
@@ -204,7 +204,7 @@ Version 2 keeps the version-1 fields and adds:
   `in`.
 
 The generator accepts manifest versions 1 through 6. Starter exporters and
-`rustify client` use version 2 by default; pass `--manifest-v3`,
+`keldstone client` use version 2 by default; pass `--manifest-v3`,
 `--manifest-v4`, `--manifest-v5`, or `--manifest-v6` to opt into multipart
 file metadata, response-stream metadata, WebSocket/streaming-request metadata,
 or declared errors/deprecation metadata. Older versions remain supported for
@@ -289,7 +289,7 @@ contract names in the same input object.
 - Each method requires the exact declared success status (200, 201, 204, or a
   custom wrapper's status). A different status, including a different 2xx
   status, is an error.
-- Non-success and contract-violating responses throw `RustifyError` with
+- Non-success and contract-violating responses throw `KeldstoneError` with
   `status`, optional `problem` (RFC 9457 Problem Details), and `body` (parsed
   JSON when available, otherwise raw text).
 - Client options accept `baseUrl`, a custom `fetch`, and default headers,
@@ -304,16 +304,16 @@ contract names in the same input object.
   constraints per element. Rust regex/filter details can be approximated
   client-side; the server remains authoritative.
 
-Generated code imports the runtime from `rustify-client`. The runtime uses the
+Generated code imports the runtime from `keldstone-client`. The runtime uses the
 platform fetch API, so the same client works in browsers and current Node.js
-LTS releases. Generated modules re-export `RustifyError` and
+LTS releases. Generated modules re-export `KeldstoneError` and
 `ClientValidationError`.
 
 Manifest version 1 still omits scalar constraints and header/cookie fields, so
 v1-generated clients rely on the Rust server for those checks. Manifest
 version 2 includes the metadata and the generated client applies the local
 checks above; the server still validates every request and returns a
-`RustifyError` with a 400 Problem Details body on failure.
+`KeldstoneError` with a 400 Problem Details body on failure.
 
 ## Evidence and current limitations
 

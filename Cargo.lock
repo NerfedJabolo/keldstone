@@ -2425,6 +2425,748 @@ dependencies = [
 ]
 
 [[package]]
+name = "keldstone"
+version = "1.0.0"
+dependencies = [
+ "async-compression",
+ "base64 0.22.1",
+ "brotli",
+ "bytes",
+ "cookie",
+ "flate2",
+ "form_urlencoded",
+ "forwarded-header-value",
+ "futures-util",
+ "garde",
+ "h2",
+ "h3",
+ "h3-quinn",
+ "http",
+ "httpdate",
+ "ipnet",
+ "keldstone-clock",
+ "keldstone-core",
+ "keldstone-derive",
+ "keldstone-http",
+ "keldstone-trace",
+ "mime",
+ "mime_guess",
+ "multer",
+ "negotiator",
+ "opentelemetry",
+ "quick-xml 0.43.0",
+ "quinn",
+ "rcgen",
+ "regex",
+ "rmp-serde",
+ "rustls",
+ "schemars 1.2.3",
+ "serde",
+ "serde_html_form",
+ "serde_json",
+ "sha2 0.10.9",
+ "socket2",
+ "soketto",
+ "subtle",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "trybuild",
+ "uuid",
+ "ws-pmd",
+ "yaml_serde",
+ "zstd",
+]
+
+[[package]]
+name = "keldstone-acme"
+version = "1.0.0"
+dependencies = [
+ "http",
+ "instant-acme",
+ "keldstone",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-audit"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-auth-api-key"
+version = "1.0.0"
+dependencies = [
+ "keldstone",
+ "keldstone-audit",
+ "keldstone-auth-session",
+ "keldstone-clock",
+ "schemars 1.2.3",
+ "serde",
+ "sha2 0.10.9",
+ "subtle",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-auth-jwt"
+version = "1.0.0"
+dependencies = [
+ "http",
+ "jsonwebtoken",
+ "keldstone",
+ "openidconnect",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-auth-oauth"
+version = "1.0.0"
+dependencies = [
+ "keldstone",
+ "keldstone-auth-session",
+ "openidconnect",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-auth-passkey"
+version = "1.0.0"
+dependencies = [
+ "keldstone",
+ "keldstone-auth-session",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "webauthn-authenticator-rs",
+ "webauthn-rs",
+]
+
+[[package]]
+name = "keldstone-auth-password"
+version = "1.0.0"
+dependencies = [
+ "argon2",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "keldstone-auth-session"
+version = "1.0.0"
+dependencies = [
+ "cookie",
+ "http",
+ "keldstone",
+ "keldstone-audit",
+ "keldstone-auth-password",
+ "keldstone-clock",
+ "keldstone-i18n",
+ "keldstone-mail",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-auth-sqlx"
+version = "1.0.0"
+dependencies = [
+ "keldstone-auth-api-key",
+ "keldstone-auth-session",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-auth-sso"
+version = "1.0.0"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "base64 0.22.1",
+ "keldstone",
+ "keldstone-audit",
+ "keldstone-auth-session",
+ "keldstone-clock",
+ "keldstone-orgs",
+ "openidconnect",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-auth-totp"
+version = "1.0.0"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "base64 0.22.1",
+ "hmac 0.12.1",
+ "keldstone-clock",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-auth-ui"
+version = "1.0.0"
+dependencies = [
+ "keldstone",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-authz-casbin"
+version = "1.0.0"
+dependencies = [
+ "casbin",
+ "http",
+ "keldstone",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-benchmarks"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "keldstone",
+ "keldstone-http",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "keldstone-cache"
+version = "1.0.0"
+dependencies = [
+ "keldstone-clock",
+ "redis",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-cli"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "keldstone-client-gen"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "keldstone-clock"
+version = "1.0.0"
+
+[[package]]
+name = "keldstone-config"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "tokio",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "keldstone-core"
+version = "1.0.0"
+dependencies = [
+ "http",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "smallvec",
+]
+
+[[package]]
+name = "keldstone-derive"
+version = "1.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "regex",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "keldstone-docs-examples"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "keldstone",
+ "keldstone-auth-session",
+ "keldstone-cache",
+ "keldstone-client-gen",
+ "keldstone-clock",
+ "keldstone-flags",
+ "keldstone-http-client",
+ "keldstone-i18n",
+ "keldstone-jobs",
+ "keldstone-lambda",
+ "keldstone-lease",
+ "keldstone-mail",
+ "keldstone-notify",
+ "keldstone-orgs",
+ "keldstone-sqlx",
+ "keldstone-stack",
+ "keldstone-telemetry",
+ "keldstone-testkit",
+ "keldstone-tower",
+ "keldstone-webhook",
+ "keldstone-webhooks",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "keldstone-flags"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-http"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "h2",
+ "h3",
+ "h3-quinn",
+ "http",
+ "listenfd",
+ "memchr",
+ "quinn",
+ "rcgen",
+ "rustls",
+ "smallvec",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "keldstone-http-client"
+version = "1.0.0"
+dependencies = [
+ "keldstone-trace",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "keldstone-i18n"
+version = "1.0.0"
+dependencies = [
+ "keldstone",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "keldstone-jobs"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "cron",
+ "keldstone-clock",
+ "keldstone-trace",
+ "redis",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-lambda"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "form_urlencoded",
+ "futures-util",
+ "http",
+ "keldstone",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-lease"
+version = "1.0.0"
+dependencies = [
+ "keldstone-clock",
+ "redis",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-mail"
+version = "1.0.0"
+dependencies = [
+ "keldstone-jobs",
+ "keldstone-templates",
+ "lettre",
+ "reqwest 0.12.28",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "keldstone-node"
+version = "1.0.0"
+dependencies = [
+ "http",
+ "keldstone-core",
+ "keldstone-http",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-node-native"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "http",
+ "keldstone-http",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-notify"
+version = "1.0.0"
+dependencies = [
+ "hmac 0.12.1",
+ "http",
+ "keldstone-http-client",
+ "keldstone-jobs",
+ "keldstone-mail",
+ "keldstone-trace",
+ "keldstone-webhook",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-orgs"
+version = "1.0.0"
+dependencies = [
+ "keldstone",
+ "keldstone-audit",
+ "keldstone-auth-session",
+ "keldstone-clock",
+ "keldstone-tenancy",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-panel"
+version = "1.0.0"
+dependencies = [
+ "futures-util",
+ "keldstone",
+ "keldstone-jobs",
+ "keldstone-mail",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-pubsub"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "keldstone",
+ "redis",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-redis"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "http",
+ "keldstone",
+ "redis",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-scim"
+version = "1.0.0"
+dependencies = [
+ "form_urlencoded",
+ "keldstone",
+ "keldstone-audit",
+ "keldstone-auth-session",
+ "keldstone-clock",
+ "keldstone-orgs",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-seaorm"
+version = "1.0.0"
+dependencies = [
+ "http",
+ "keldstone",
+ "sea-orm",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-sqlx"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "http",
+ "keldstone",
+ "keldstone-tenancy",
+ "log",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keldstone-stack"
+version = "1.0.0"
+dependencies = [
+ "keldstone",
+ "keldstone-config",
+ "keldstone-http-client",
+ "keldstone-jobs",
+ "keldstone-mail",
+ "keldstone-panel",
+ "keldstone-seaorm",
+ "keldstone-sqlx",
+ "keldstone-storage",
+ "keldstone-telemetry",
+ "schemars 1.2.3",
+ "serde",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-storage"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "hmac 0.12.1",
+ "keldstone",
+ "opendal",
+ "sha2 0.10.9",
+ "subtle",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-telemetry"
+version = "1.0.0"
+dependencies = [
+ "opentelemetry",
+ "opentelemetry-appender-tracing",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "keldstone-templates"
+version = "1.0.0"
+dependencies = [
+ "askama",
+ "http",
+ "keldstone",
+ "keldstone-i18n",
+ "minijinja",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "keldstone-tenancy"
+version = "1.0.0"
+dependencies = [
+ "keldstone",
+]
+
+[[package]]
+name = "keldstone-testkit"
+version = "1.0.0"
+dependencies = [
+ "keldstone",
+ "keldstone-jobs",
+ "keldstone-mail",
+ "keldstone-sqlx",
+ "keldstone-stack",
+ "keldstone-storage",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "keldstone-tower"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
+ "keldstone",
+ "keldstone-http",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "keldstone-trace"
+version = "1.0.0"
+dependencies = [
+ "opentelemetry",
+ "tracing",
+ "tracing-opentelemetry",
+]
+
+[[package]]
+name = "keldstone-webhook"
+version = "1.0.0"
+dependencies = [
+ "hmac 0.12.1",
+ "keldstone",
+ "keldstone-clock",
+ "sha2 0.10.9",
+ "subtle",
+]
+
+[[package]]
+name = "keldstone-webhooks"
+version = "1.0.0"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "base64 0.22.1",
+ "http",
+ "keldstone-audit",
+ "keldstone-clock",
+ "keldstone-http-client",
+ "keldstone-jobs",
+ "keldstone-testkit",
+ "keldstone-webhook",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4259,748 +5001,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
 dependencies = [
  "nom 7.1.3",
-]
-
-[[package]]
-name = "rustify-acme"
-version = "1.0.0"
-dependencies = [
- "http",
- "instant-acme",
- "rustify-framework",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-audit"
-version = "1.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-auth-api-key"
-version = "1.0.0"
-dependencies = [
- "rustify-audit",
- "rustify-auth-session",
- "rustify-clock",
- "rustify-framework",
- "schemars 1.2.3",
- "serde",
- "sha2 0.10.9",
- "subtle",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-auth-jwt"
-version = "1.0.0"
-dependencies = [
- "http",
- "jsonwebtoken",
- "openidconnect",
- "reqwest 0.12.28",
- "rustify-framework",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-auth-oauth"
-version = "1.0.0"
-dependencies = [
- "openidconnect",
- "rustify-auth-session",
- "rustify-framework",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-auth-passkey"
-version = "1.0.0"
-dependencies = [
- "rustify-auth-session",
- "rustify-framework",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
- "webauthn-authenticator-rs",
- "webauthn-rs",
-]
-
-[[package]]
-name = "rustify-auth-password"
-version = "1.0.0"
-dependencies = [
- "argon2",
- "tokio",
- "zeroize",
-]
-
-[[package]]
-name = "rustify-auth-session"
-version = "1.0.0"
-dependencies = [
- "cookie",
- "http",
- "rustify-audit",
- "rustify-auth-password",
- "rustify-clock",
- "rustify-framework",
- "rustify-i18n",
- "rustify-mail",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "rustify-auth-sqlx"
-version = "1.0.0"
-dependencies = [
- "rustify-auth-api-key",
- "rustify-auth-session",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-auth-sso"
-version = "1.0.0"
-dependencies = [
- "aes-gcm 0.10.3",
- "base64 0.22.1",
- "openidconnect",
- "rustify-audit",
- "rustify-auth-session",
- "rustify-clock",
- "rustify-framework",
- "rustify-orgs",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-auth-totp"
-version = "1.0.0"
-dependencies = [
- "aes-gcm 0.10.3",
- "base64 0.22.1",
- "hmac 0.12.1",
- "rustify-clock",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "sqlx",
- "subtle",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-auth-ui"
-version = "1.0.0"
-dependencies = [
- "rustify-framework",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-authz-casbin"
-version = "1.0.0"
-dependencies = [
- "casbin",
- "http",
- "rustify-framework",
- "tokio",
-]
-
-[[package]]
-name = "rustify-benchmarks"
-version = "1.0.0"
-dependencies = [
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rustify-framework",
- "rustify-http",
- "rustls",
- "tokio",
- "tokio-rustls",
-]
-
-[[package]]
-name = "rustify-cache"
-version = "1.0.0"
-dependencies = [
- "redis",
- "rustify-clock",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-client-gen"
-version = "1.0.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rustify-clock"
-version = "1.0.0"
-
-[[package]]
-name = "rustify-config"
-version = "1.0.0"
-dependencies = [
- "serde",
- "tokio",
- "toml 0.8.23",
-]
-
-[[package]]
-name = "rustify-core"
-version = "1.0.0"
-dependencies = [
- "http",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "smallvec",
-]
-
-[[package]]
-name = "rustify-docs-examples"
-version = "1.0.0"
-dependencies = [
- "bytes",
- "http",
- "http-body-util",
- "rustify-auth-session",
- "rustify-cache",
- "rustify-client-gen",
- "rustify-clock",
- "rustify-flags",
- "rustify-framework",
- "rustify-http-client",
- "rustify-i18n",
- "rustify-jobs",
- "rustify-lambda",
- "rustify-lease",
- "rustify-mail",
- "rustify-notify",
- "rustify-orgs",
- "rustify-sqlx",
- "rustify-stack",
- "rustify-telemetry",
- "rustify-testkit",
- "rustify-tower",
- "rustify-webhook",
- "rustify-webhooks",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "rustify-flags"
-version = "1.0.0"
-dependencies = [
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-framework"
-version = "1.0.0"
-dependencies = [
- "async-compression",
- "base64 0.22.1",
- "brotli",
- "bytes",
- "cookie",
- "flate2",
- "form_urlencoded",
- "forwarded-header-value",
- "futures-util",
- "garde",
- "h2",
- "h3",
- "h3-quinn",
- "http",
- "httpdate",
- "ipnet",
- "mime",
- "mime_guess",
- "multer",
- "negotiator",
- "opentelemetry",
- "quick-xml 0.43.0",
- "quinn",
- "rcgen",
- "regex",
- "rmp-serde",
- "rustify-clock",
- "rustify-core",
- "rustify-framework-derive",
- "rustify-http",
- "rustify-trace",
- "rustls",
- "schemars 1.2.3",
- "serde",
- "serde_html_form",
- "serde_json",
- "sha2 0.10.9",
- "socket2",
- "soketto",
- "subtle",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tokio-util",
- "tracing",
- "trybuild",
- "uuid",
- "ws-pmd",
- "yaml_serde",
- "zstd",
-]
-
-[[package]]
-name = "rustify-framework-cli"
-version = "1.0.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "rustify-framework-derive"
-version = "1.0.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "regex",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "rustify-http"
-version = "1.0.0"
-dependencies = [
- "bytes",
- "futures-core",
- "h2",
- "h3",
- "h3-quinn",
- "http",
- "listenfd",
- "memchr",
- "quinn",
- "rcgen",
- "rustls",
- "smallvec",
- "tokio",
- "tokio-rustls",
-]
-
-[[package]]
-name = "rustify-http-client"
-version = "1.0.0"
-dependencies = [
- "reqwest 0.12.28",
- "rustify-trace",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rustify-i18n"
-version = "1.0.0"
-dependencies = [
- "rustify-framework",
- "serde",
- "serde_json",
- "tokio",
- "toml 0.8.23",
-]
-
-[[package]]
-name = "rustify-jobs"
-version = "1.0.0"
-dependencies = [
- "chrono",
- "cron",
- "redis",
- "rustify-clock",
- "rustify-trace",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "rustify-lambda"
-version = "1.0.0"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "form_urlencoded",
- "futures-util",
- "http",
- "rustify-framework",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-lease"
-version = "1.0.0"
-dependencies = [
- "redis",
- "rustify-clock",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-mail"
-version = "1.0.0"
-dependencies = [
- "lettre",
- "reqwest 0.12.28",
- "rustify-jobs",
- "rustify-templates",
- "serde",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rustify-node"
-version = "1.0.0"
-dependencies = [
- "http",
- "napi",
- "napi-build",
- "napi-derive",
- "rustify-core",
- "rustify-http",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-node-native"
-version = "1.0.0"
-dependencies = [
- "bytes",
- "futures-core",
- "http",
- "napi",
- "napi-build",
- "napi-derive",
- "rustify-http",
- "tokio",
-]
-
-[[package]]
-name = "rustify-notify"
-version = "1.0.0"
-dependencies = [
- "hmac 0.12.1",
- "http",
- "rustify-http-client",
- "rustify-jobs",
- "rustify-mail",
- "rustify-trace",
- "rustify-webhook",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "tokio",
-]
-
-[[package]]
-name = "rustify-orgs"
-version = "1.0.0"
-dependencies = [
- "rustify-audit",
- "rustify-auth-session",
- "rustify-clock",
- "rustify-framework",
- "rustify-tenancy",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-panel"
-version = "1.0.0"
-dependencies = [
- "futures-util",
- "rustify-framework",
- "rustify-jobs",
- "rustify-mail",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-pubsub"
-version = "1.0.0"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "futures-util",
- "redis",
- "rustify-framework",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-redis"
-version = "1.0.0"
-dependencies = [
- "base64 0.22.1",
- "http",
- "redis",
- "rustify-framework",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-scim"
-version = "1.0.0"
-dependencies = [
- "form_urlencoded",
- "rustify-audit",
- "rustify-auth-session",
- "rustify-clock",
- "rustify-framework",
- "rustify-orgs",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "subtle",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-seaorm"
-version = "1.0.0"
-dependencies = [
- "http",
- "rustify-framework",
- "sea-orm",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "rustify-sqlx"
-version = "1.0.0"
-dependencies = [
- "base64 0.22.1",
- "http",
- "log",
- "rustify-framework",
- "rustify-tenancy",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rustify-stack"
-version = "1.0.0"
-dependencies = [
- "rustify-config",
- "rustify-framework",
- "rustify-http-client",
- "rustify-jobs",
- "rustify-mail",
- "rustify-panel",
- "rustify-seaorm",
- "rustify-sqlx",
- "rustify-storage",
- "rustify-telemetry",
- "schemars 1.2.3",
- "serde",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "rustify-storage"
-version = "1.0.0"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "futures-util",
- "hmac 0.12.1",
- "opendal",
- "rustify-framework",
- "sha2 0.10.9",
- "subtle",
- "tokio",
-]
-
-[[package]]
-name = "rustify-telemetry"
-version = "1.0.0"
-dependencies = [
- "opentelemetry",
- "opentelemetry-appender-tracing",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rustify-templates"
-version = "1.0.0"
-dependencies = [
- "askama",
- "http",
- "minijinja",
- "rustify-framework",
- "rustify-i18n",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rustify-tenancy"
-version = "1.0.0"
-dependencies = [
- "rustify-framework",
-]
-
-[[package]]
-name = "rustify-testkit"
-version = "1.0.0"
-dependencies = [
- "rustify-framework",
- "rustify-jobs",
- "rustify-mail",
- "rustify-sqlx",
- "rustify-stack",
- "rustify-storage",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "rustify-tower"
-version = "1.0.0"
-dependencies = [
- "bytes",
- "http",
- "http-body",
- "http-body-util",
- "rustify-framework",
- "rustify-http",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "rustify-trace"
-version = "1.0.0"
-dependencies = [
- "opentelemetry",
- "tracing",
- "tracing-opentelemetry",
-]
-
-[[package]]
-name = "rustify-webhook"
-version = "1.0.0"
-dependencies = [
- "hmac 0.12.1",
- "rustify-clock",
- "rustify-framework",
- "sha2 0.10.9",
- "subtle",
-]
-
-[[package]]
-name = "rustify-webhooks"
-version = "1.0.0"
-dependencies = [
- "aes-gcm 0.10.3",
- "base64 0.22.1",
- "http",
- "rustify-audit",
- "rustify-clock",
- "rustify-http-client",
- "rustify-jobs",
- "rustify-testkit",
- "rustify-webhook",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "uuid",
 ]
 
 [[package]]

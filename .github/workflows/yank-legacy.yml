@@ -1,0 +1,48 @@
+name: Yank legacy Rustify crates
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Yank the eight legacy rustify-* 1.0.0 crates"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  yank:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.confirm == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+    steps:
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Yank legacy Rustify crate versions
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "The release environment must provide CARGO_REGISTRY_TOKEN." >&2
+            exit 1
+          fi
+          for crate in \
+            rustify-audit \
+            rustify-auth-password \
+            rustify-client-gen \
+            rustify-clock \
+            rustify-auth-totp \
+            rustify-cache \
+            rustify-config \
+            rustify-core
+          do
+            echo "Yanking ${crate} 1.0.0"
+            cargo yank --vers 1.0.0 --token "${CARGO_REGISTRY_TOKEN}" "${crate}"
+          done

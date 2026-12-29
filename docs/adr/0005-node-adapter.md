@@ -5,7 +5,7 @@
 
 ## Context
 
-TypeScript is optional for Rustify. The generated typed client lets TypeScript
+TypeScript is optional for Keldstone. The generated typed client lets TypeScript
 consumers call Rust-defined services without a Node server, but TypeScript
 developers should also be able to write handlers. Running arbitrary JavaScript
 inside the Rust server would require an embedded engine, a second runtime, and
@@ -19,7 +19,7 @@ runtime while Rust keeps the sockets and protocol path.
    TypeScript routes are not mixed in one server.
 2. Rust owns listeners, HTTP parsing, body buffering, and route matching. Routes
    are registered from TypeScript before `listen` and the table is frozen once
-   serving starts. Path syntax and matching semantics match Rustify's Rust
+   serving starts. Path syntax and matching semantics match Keldstone's Rust
    router.
 3. JavaScript executes only on Node's main thread. Requests reach it through a
    bounded N-API thread-safe queue; engine threads never invoke JavaScript or

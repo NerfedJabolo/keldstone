@@ -78,7 +78,7 @@ size policy.
 ### WebSocket upgrades
 
 The `websocket` feature uses `tokio-tungstenite 0.28` for frame protocol
-handling; Rustify validates the HTTP/1.1 handshake itself and uses
+handling; Keldstone validates the HTTP/1.1 handshake itself and uses
 `derive_accept_key` for `Sec-WebSocket-Accept`. `websocket::accept` and
 `accept_with_config` validate GET, HTTP/1.1, `Connection`/`Upgrade` tokens,
 version 13, a valid 16-byte `Sec-WebSocket-Key`, and an empty request body. They

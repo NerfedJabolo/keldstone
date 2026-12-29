@@ -1,10 +1,10 @@
-//! Shared benchmark fixtures for Rustify baselines.
+//! Shared benchmark fixtures for Keldstone baselines.
 //!
-//! Keeping the workload bodies in one crate makes the Rustify server and the
+//! Keeping the workload bodies in one crate makes the Keldstone server and the
 //! reference servers answer the same bytes for the same request.
 
 /// Body returned by `GET /static`.
-pub const STATIC_BODY: &[u8] = b"hello from rustify\n";
+pub const STATIC_BODY: &[u8] = b"hello from keldstone\n";
 
 /// Content type returned by `GET /static`.
 pub const STATIC_CONTENT_TYPE: &str = "text/plain; charset=utf-8";

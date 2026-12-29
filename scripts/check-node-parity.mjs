@@ -43,8 +43,8 @@ for (const row of rows) {
   }
   const isNativeException = row.current.includes("ADR 0036");
   const isDedicatedHostGate = row.capability.startsWith("Dedicated-host");
-  const isRustifyExcluded = row.target === "N/A";
-  if (!isNativeException && !isDedicatedHostGate && !isRustifyExcluded) {
+  const isKeldstoneExcluded = row.target === "N/A";
+  if (!isNativeException && !isDedicatedHostGate && !isKeldstoneExcluded) {
     unexplained.push(row);
   }
 }

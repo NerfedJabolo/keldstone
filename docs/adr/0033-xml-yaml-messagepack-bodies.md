@@ -15,7 +15,7 @@ schemas are only approximately described by JSON Schema.
 
 ## Decisions
 
-- Add independent opt-in features `xml`, `yaml`, and `messagepack` to `rustify`
+- Add independent opt-in features `xml`, `yaml`, and `messagepack` to `keldstone`
   and keep them out of `batteries`. Add `BodyFormat::{Xml, Yaml, MessagePack}`
   to the shared contract enum and Input derive spellings (with `msgpack` as an
   alias for MessagePack).

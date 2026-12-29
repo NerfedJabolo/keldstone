@@ -105,7 +105,7 @@ the OpenTelemetry global meter provider and creates:
 - `http.server.request.duration` (`f64` histogram, seconds).
 
 Attributes are `http.request.method`, `http.route`, and
-`http.response.status_code`. Rustify does not add an SDK or exporter; the
+`http.response.status_code`. Keldstone does not add an SDK or exporter; the
 application initializes its own global meter provider before constructing
 metrics.
 

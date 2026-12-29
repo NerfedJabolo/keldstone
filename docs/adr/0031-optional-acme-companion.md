@@ -15,7 +15,7 @@ require provider-specific or listener-specific integrations.
 
 ## Decisions
 
-- Add a separate opt-in `rustify-acme` crate depending on the maintained
+- Add a separate opt-in `keldstone-acme` crate depending on the maintained
   `instant-acme` client with its `rcgen` finalize helper. The core crate does
   not gain ACME dependencies.
 - Support HTTP-01 first. The crate creates or restores an ACME account, creates

@@ -10,12 +10,12 @@ auth, job, cache, webhook, flag, translation, or observability plumbing.
 - Compatibility and feature matrix: [compatibility](compatibility.md)
 - Security and operations checklist: [security](security.md)
 - Provider and backend recipes: [providers](providers.md)
-- Compile-tested/runnable examples: [rustify-docs-examples](../crates/rustify-docs-examples/README.md)
+- Compile-tested/runnable examples: [keldstone-docs-examples](../crates/keldstone-docs-examples/README.md)
 
 ## Multi-tenant SaaS
 
-**Use:** `rustify-auth-session`, `rustify-auth-sqlx`, `rustify-orgs`,
-`rustify-audit`, `rustify-tenancy`, and `rustify-sqlx`'s `tenancy` feature.
+**Use:** `keldstone-auth-session`, `keldstone-auth-sqlx`, `keldstone-orgs`,
+`keldstone-audit`, `keldstone-tenancy`, and `keldstone-sqlx`'s `tenancy` feature.
 
 1. Set up the auth stores with `setup_sqlite` (or Postgres/MySQL) and mount
    `AuthRouter`.
@@ -24,7 +24,7 @@ auth, job, cache, webhook, flag, translation, or observability plumbing.
 3. Install `OrganizationContextLayer::header` or `::active`.
 4. Add `OrgRoleGuard::member/admin/owner()` to organization-scoped routes.
 5. For Postgres RLS, start a transaction with
-   `rustify_sqlx::begin_tenant_transaction(&pool, &tenant)` from an explicit
+   `keldstone_sqlx::begin_tenant_transaction(&pool, &tenant)` from an explicit
    policy; the framework does not silently set database claims.
 
 ```rust
@@ -58,8 +58,8 @@ role are checked by the service/guard.
 
 ## Durable work, outbox, and customer webhooks
 
-**Use:** `rustify-jobs` (`sqlite|postgres|mysql|redis`, `outbox`, `cron`) and
-`rustify-webhooks` (`sqlite|postgres|mysql`).
+**Use:** `keldstone-jobs` (`sqlite|postgres|mysql|redis`, `outbox`, `cron`) and
+`keldstone-webhooks` (`sqlite|postgres|mysql`).
 
 1. Set up the jobs schema/store and create one `JobClient`.
 2. Keep the business write and outbox enqueue in one SQL transaction.
@@ -102,7 +102,7 @@ sqlx::query("INSERT INTO invoices (id, total) VALUES (?, ?)")
     .bind(100)
     .execute(&mut *tx)
     .await?;
-rustify_jobs::enqueue_sqlite_transaction(
+keldstone_jobs::enqueue_sqlite_transaction(
     &mut tx,
     "invoice.paid",
     &InvoicePaid { id: 42 },
@@ -127,13 +127,13 @@ trusted local hosts only for development.
 
 ## Transactional mail and notifications
 
-**Use:** `rustify-mail` and `rustify-notify`.
+**Use:** `keldstone-mail` and `keldstone-notify`.
 
 1. Configure `Mailer` with capture, SMTP, or HTTP transport.
 2. Call `register_notification_worker` to attach queued notification delivery.
 3. Enqueue with `Notifier::notify_later`; do not block request handlers on SMTP.
 4. Use `MailActivity` for bounded operational summaries, not message bodies.
-5. Use `rustify-auth-session`'s `with_i18n` for localized auth email copy.
+5. Use `keldstone-auth-session`'s `with_i18n` for localized auth email copy.
 
 ```rust
 let mailer = Mailer::new(SmtpTransport::new(config)?)
@@ -150,12 +150,12 @@ notifier
     .await?;
 ```
 
-For per-customer webhooks use `rustify-webhooks`, not ad-hoc `Notifier` code;
-for inbound provider callbacks use `rustify-webhook`.
+For per-customer webhooks use `keldstone-webhooks`, not ad-hoc `Notifier` code;
+for inbound provider callbacks use `keldstone-webhook`.
 
 ## Cache, singleflight, and leases
 
-**Use:** `rustify-cache` (`redis`) and `rustify-lease` (`postgres`, `redis`).
+**Use:** `keldstone-cache` (`redis`) and `keldstone-lease` (`postgres`, `redis`).
 
 1. Use `Cache::get_or_load` when concurrent requests should coalesce behind one
    loader. `get_or_load_swr` returns stale immediately and refreshes once.
@@ -194,7 +194,7 @@ enforce fencing tokens.
 
 ## Runtime flags and localization
 
-**Use:** `rustify-flags`, `rustify-i18n`, and optional auth/template i18n
+**Use:** `keldstone-flags`, `keldstone-i18n`, and optional auth/template i18n
 features.
 
 1. Build `FlagStore` from validated JSON/rules and share `FlagHandle`.
@@ -224,7 +224,7 @@ negotiation + catalogs + named interpolation, not an ICU plural/date engine.
 
 ## Observability and ordered shutdown
 
-**Use:** `rustify-telemetry`, core `metrics`/`health`/`otel`, `rustify-stack`.
+**Use:** `keldstone-telemetry`, core `metrics`/`health`/`otel`, `keldstone-stack`.
 
 1. Initialize `Telemetry::builder(...)` and keep the guard alive.
 2. Attach it to `AppRuntime` with workers and lifecycle hooks.
@@ -250,22 +250,22 @@ Choose the adapter instead of writing a custom runtime:
   `App::bind_systemd`. HTTP/3 activation is unsupported; existing socket paths
   are not silently removed.
 - **In-process / Lambda:** `in-process` feature for buffered pipeline
-  invocation; `rustify-lambda` maps API Gateway HTTP API v2/REST proxy v1
+  invocation; `keldstone-lambda` maps API Gateway HTTP API v2/REST proxy v1
   events. Both are buffered, not TCP/HTTP servers.
-- **Tower:** `rustify-tower` bridges buffered Tower services and Rustify raw
+- **Tower:** `keldstone-tower` bridges buffered Tower services and Keldstone raw
   routes, or exposes an `App` as a Tower service. Streaming/WebSockets/gRPC are
   not bridged.
 
 ## Contracts and generated clients
 
-**Use:** `rustify` OpenAPI/manifest export, `rustify-framework-cli`, and
-`rustify-client-gen`.
+**Use:** `keldstone` OpenAPI/manifest export, `keldstone-cli`, and
+`keldstone-client-gen`.
 
 1. Declare `operation_id`, responses/errors, deprecations, and security
    metadata on routes.
-2. Export with `rustify routes --catalog` and `rustify openapi --out openapi.json`.
-3. Generate TypeScript with `rustify client --manifest-v6 --check client.ts`.
-4. Generate Rust with `cargo run -p rustify-client-gen -- --input openapi.json --output-path src/api_client.rs --check`.
+2. Export with `keldstone routes --catalog` and `keldstone openapi --out openapi.json`.
+3. Generate TypeScript with `keldstone client --manifest-v6 --check client.ts`.
+4. Generate Rust with `cargo run -p keldstone-client-gen -- --input openapi.json --output-path src/api_client.rs --check`.
 5. Keep the generated output in CI; both generators are deterministic drift
    checks.
 
@@ -275,7 +275,7 @@ clients remain the path for streaming and WebSocket methods.
 
 ## Deterministic tests
 
-**Use:** `testing`/`in-process`, `rustify-testkit`, and `rustify-clock`.
+**Use:** `testing`/`in-process`, `keldstone-testkit`, and `keldstone-clock`.
 
 1. Use `app.test_client()` for route tests and `InProcessClient` where the app
    is production code.

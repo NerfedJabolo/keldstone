@@ -10,7 +10,7 @@ const repositoryRoot = resolve(scriptDirectory, "..", "..");
 
 const build = spawnSync(
   "cargo",
-  ["build", "-p", "rustify-node-native", "--release"],
+  ["build", "-p", "keldstone-node-native", "--release"],
   { cwd: repositoryRoot, stdio: "inherit" },
 );
 if (build.error) {
@@ -33,12 +33,12 @@ const targetDirectory = process.env.CARGO_TARGET_DIR
 const source = join(
   targetDirectory,
   "release",
-  `${prefix}rustify_node_native.${extension}`,
+  `${prefix}keldstone_node_native.${extension}`,
 );
 const destination = join(
   scriptDirectory,
   ".native",
-  "rustify_node_native.node",
+  "keldstone_node_native.node",
 );
 mkdirSync(dirname(destination), { recursive: true });
 copyFileSync(source, destination);

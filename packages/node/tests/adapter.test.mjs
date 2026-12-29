@@ -333,8 +333,8 @@ function nextWebSocketMessage(socket) {
 }
 
 function staticFixture() {
-  const root = mkdtempSync(path.join(tmpdir(), "rustify-static-"));
-  const outside = mkdtempSync(path.join(tmpdir(), "rustify-outside-"));
+  const root = mkdtempSync(path.join(tmpdir(), "keldstone-static-"));
+  const outside = mkdtempSync(path.join(tmpdir(), "keldstone-outside-"));
   writeFileSync(path.join(root, "hello.txt"), "hello static");
   writeFileSync(path.join(root, "index.html"), "<h1>root index</h1>");
   writeFileSync(
@@ -612,7 +612,7 @@ test("route table validation rejects invalid patterns and conflicts", { timeout:
   await assert.rejects(duplicate.listen({ port: 0 }), /route conflict/);
 });
 
-test("route matching keeps Rustify priority, backtracking, and method rules", { timeout: 15_000 }, async () => {
+test("route matching keeps Keldstone priority, backtracking, and method rules", { timeout: 15_000 }, async () => {
   const server = createServer();
   server.get("/tree/static/leaf", () => json({ branch: "static" }));
   server.get("/tree/{name}/other", (ctx) =>
@@ -3510,7 +3510,7 @@ test("flash messages are one-shot, bounded, and require sessions", { timeout: 20
     }
   });
   server.get("/flash/seed", (ctx) => {
-    ctx.session.set("__rustify_flash", ["123456", "ok", "extra"]);
+    ctx.session.set("__keldstone_flash", ["123456", "ok", "extra"]);
     return text("seeded");
   });
 
@@ -5163,31 +5163,31 @@ test("metrics record route templates and render Prometheus text", { timeout: 15_
       "text/plain; version=0.0.4; charset=utf-8",
     );
     let body = await response.text();
-    assert.ok(body.includes("# HELP rustify_http_requests_total Total HTTP requests handled."));
-    assert.ok(body.includes("# TYPE rustify_http_request_duration_seconds histogram"));
+    assert.ok(body.includes("# HELP keldstone_http_requests_total Total HTTP requests handled."));
+    assert.ok(body.includes("# TYPE keldstone_http_request_duration_seconds histogram"));
     assert.ok(
       body.includes(
-        'rustify_http_requests_total{method="GET",route="/users/{id}",status="200"} 2',
+        'keldstone_http_requests_total{method="GET",route="/users/{id}",status="200"} 2',
       ),
     );
     assert.ok(
       body.includes(
-        'rustify_http_requests_total{method="GET",route="<not-found>",status="404"} 1',
+        'keldstone_http_requests_total{method="GET",route="<not-found>",status="404"} 1',
       ),
     );
     assert.ok(
       body.includes(
-        'rustify_http_requests_total{method="POST",route="<method-not-allowed>",status="405"} 1',
+        'keldstone_http_requests_total{method="POST",route="<method-not-allowed>",status="405"} 1',
       ),
     );
     assert.ok(
       body.includes(
-        'rustify_http_request_duration_seconds_bucket{method="GET",route="/users/{id}",le="+Inf"} 2',
+        'keldstone_http_request_duration_seconds_bucket{method="GET",route="/users/{id}",le="+Inf"} 2',
       ),
     );
     assert.ok(
       body.includes(
-        'rustify_http_request_duration_seconds_count{method="GET",route="/users/{id}"} 2',
+        'keldstone_http_request_duration_seconds_count{method="GET",route="/users/{id}"} 2',
       ),
     );
 
@@ -5195,7 +5195,7 @@ test("metrics record route templates and render Prometheus text", { timeout: 15_
     body = await response.text();
     assert.ok(
       body.includes(
-        'rustify_http_requests_total{method="GET",route="/metrics",status="200"} 1',
+        'keldstone_http_requests_total{method="GET",route="/metrics",status="200"} 1',
       ),
     );
   });
@@ -6950,7 +6950,7 @@ test("route contracts generate OpenAPI 3.1 with parameters, bodies, and security
 
   const defaultServer = createServer();
   assert.deepEqual(defaultServer.openapi().document.info, {
-    title: "Rustify API",
+    title: "Keldstone API",
     version: "1.0.0",
   });
 });
@@ -7531,7 +7531,7 @@ test("multipart uploads stream with chunked transfer encoding and incremental sp
   });
   await withServer(server, async (base) => {
     const { hostname, port } = new URL(base);
-    const boundary = "----rustify-streaming-multipart";
+    const boundary = "----keldstone-streaming-multipart";
     const response = await new Promise((resolve, reject) => {
       const request = http.request(
         {
@@ -7657,7 +7657,7 @@ test("streaming raw and multipart requests decompress incrementally within bound
       "decoded request body exceeds the configured limit",
     );
 
-    const boundary = "----rustify-compressed-multipart";
+    const boundary = "----keldstone-compressed-multipart";
     const multipart = Buffer.from(
       `--${boundary}\r\nContent-Disposition: form-data; name="note"\r\n\r\ncompressed\r\n` +
         `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="x.txt"\r\nContent-Type: text/plain\r\n\r\n` +
@@ -7686,7 +7686,7 @@ test("streaming raw and multipart requests decompress incrementally within bound
   }
 });
 
-test("OpenTelemetry adapters emit request metrics and rustify.request spans", { timeout: 15_000 }, async () => {
+test("OpenTelemetry adapters emit request metrics and keldstone.request spans", { timeout: 15_000 }, async () => {
   const counters = [];
   const histograms = [];
   const instrumentOptions = [];
@@ -7775,7 +7775,7 @@ test("OpenTelemetry adapters emit request metrics and rustify.request spans", { 
   assert.equal(counters.length, 2);
   assert.equal(histograms.length, 2);
   assert.equal(spans.length, 1);
-  assert.equal(spans[0].name, "rustify.request");
+  assert.equal(spans[0].name, "keldstone.request");
   assert.equal(spans[0].ended, true);
   assert.equal(spans[0].attributes.method, "GET");
   assert.equal(spans[0].attributes.path, "/users/42");
@@ -8001,7 +8001,7 @@ test("SQL session stores use dialect placeholders, expiry checks, and transactio
         const row = rows.get(params[0]);
         return { rows: row === undefined ? [] : [row] };
       }
-      if (sql.startsWith("DELETE FROM rustify_sessions WHERE expires_at <= ")) {
+      if (sql.startsWith("DELETE FROM keldstone_sessions WHERE expires_at <= ")) {
         for (const [id, row] of rows) {
           if (row.expires_at <= params[0]) {
             rows.delete(id);
@@ -8009,11 +8009,11 @@ test("SQL session stores use dialect placeholders, expiry checks, and transactio
         }
         return { rows: [] };
       }
-      if (sql.startsWith("DELETE FROM rustify_sessions WHERE id = ")) {
+      if (sql.startsWith("DELETE FROM keldstone_sessions WHERE id = ")) {
         rows.delete(params[0]);
         return { rows: [] };
       }
-      if (sql.startsWith("INSERT INTO rustify_sessions")) {
+      if (sql.startsWith("INSERT INTO keldstone_sessions")) {
         rows.set(params[0], { data: params[1], expires_at: params[2] });
         return { rows: [] };
       }
@@ -8041,7 +8041,7 @@ test("SQL session stores use dialect placeholders, expiry checks, and transactio
     calls.some(
       (call) =>
         call.sql ===
-          "SELECT data, expires_at FROM rustify_sessions WHERE id = $1" &&
+          "SELECT data, expires_at FROM keldstone_sessions WHERE id = $1" &&
         call.params[0] === "session-1",
     ),
   );
@@ -8059,7 +8059,7 @@ test("SQL session stores use dialect placeholders, expiry checks, and transactio
     calls.some(
       (call) =>
         call.sql ===
-          "INSERT INTO rustify_sessions (id, data, expires_at) VALUES (?, ?, ?)",
+          "INSERT INTO keldstone_sessions (id, data, expires_at) VALUES (?, ?, ?)",
     ),
   );
   assert.equal(rows.get("session-2").data, '{"user":"Lin"}');
@@ -8186,7 +8186,7 @@ test("Redis stores serialize sessions, rate limits, idempotency, and cache entri
   replies.push(1);
   await idempotency.abort("key", "fp");
   const idemCalls = actions.filter((action) => action.command === "eval").slice(-3);
-  assert.ok(idemCalls.every((call) => call.keys[0] === "rustify:idempotency:key"));
+  assert.ok(idemCalls.every((call) => call.keys[0] === "keldstone:idempotency:key"));
 
   const cache = new RedisResponseCacheStore({ client, prefix: "cache" });
   const cached = {
@@ -8609,7 +8609,7 @@ test("Casbin guards authorize matched route templates and fail closed", { timeou
 
 test("Node CLI scaffolds projects and inspects manifests and OpenAPI", { timeout: 20_000 }, async () => {
   const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-  const workspace = mkdtempSync(path.join(tmpdir(), "rustify-node-cli-"));
+  const workspace = mkdtempSync(path.join(tmpdir(), "keldstone-node-cli-"));
   try {
     const run = (args, options = {}) =>
       spawnSync(process.execPath, [cli, ...args], {
@@ -8632,7 +8632,7 @@ test("Node CLI scaffolds projects and inspects manifests and OpenAPI", { timeout
     }
     assert.match(
       readFileSync(path.join(workspace, "api-app", "package.json"), "utf8"),
-      /"rustify-node"/,
+      /"keldstone-node"/,
     );
     assert.equal(
       readFileSync(path.join(workspace, "api-app", "src", "app.ts"), "utf8").includes('"/users/{id}"'),
@@ -8705,7 +8705,7 @@ test("Node CLI scaffolds projects and inspects manifests and OpenAPI", { timeout
 
     const generatorDir = path.join(workspace, "node_modules", ".bin");
     mkdirSync(generatorDir, { recursive: true });
-    const generator = path.join(generatorDir, "rustify-client-gen");
+    const generator = path.join(generatorDir, "keldstone-client-gen");
     writeFileSync(
       generator,
       "#!/bin/sh\nprintf '%s' \"$1\" > generated.txt\n",

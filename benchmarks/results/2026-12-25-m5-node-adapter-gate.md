@@ -161,7 +161,7 @@ the optimization path rather than to claim a general speed advantage.
 
 ## Verification
 
-- `pnpm --filter rustify-node test` passes eight tests covering routing
+- `pnpm --filter keldstone-node test` passes eight tests covering routing
   priority/backtracking/method rules, validation, helpers, malformed JSON,
   sanitized errors, timeout abort, in-flight saturation, and client-disconnect
   abort.
@@ -176,7 +176,7 @@ the optimization path rather than to claim a general speed advantage.
 
 ## Decision
 
-Ship the Node-native adapter behind the same `rustify-node` TypeScript API.
+Ship the Node-native adapter behind the same `keldstone-node` TypeScript API.
 Do not ship the N-API bridge or its prebuilt native platform packages. The
 reference JSON gate is met at parity under the resource-capped recheck; the
 shared host and wide paired variance mean this remains a host-specific result

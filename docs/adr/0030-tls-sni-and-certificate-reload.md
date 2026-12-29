@@ -16,7 +16,7 @@ framework can add a dynamic resolver rather than managing TLS files itself.
 
 ## Decisions
 
-- Add `CertificateReloader` in `rustify-http`, re-exported by `rustify`. It
+- Add `CertificateReloader` in `keldstone-http`, re-exported by `keldstone`. It
   implements `rustls::server::ResolvesServerCert` and stores a default
   `CertifiedKey` plus a map of exact/wildcard SNI names.
 - Selection order is exact match, then the longest single-label wildcard

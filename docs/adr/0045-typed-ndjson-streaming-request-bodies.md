@@ -25,7 +25,7 @@
    disabled server streaming to 500.
 5. Manifest v5 includes `requestStream: { name, format: "ndjson", schema }`.
    v1–v4 omit streaming-input routes. OpenAPI represents the request as
-   `application/x-ndjson` with an item schema and `x-rustify-stream`.
+   `application/x-ndjson` with an item schema and `x-keldstone-stream`.
 6. Generated TypeScript v5 clients type the streaming field as
    `AsyncIterable<Item>`, send a `ReadableStream` body with `duplex: "half"`
    where required, and preserve abort signals. The shared runtime request

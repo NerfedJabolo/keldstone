@@ -124,7 +124,7 @@ Add an optional `testing` feature. It exposes:
   its address and graceful shutdown.
 
 The testing feature is not enabled by default. It forwards to a `testing`
-feature in `rustify-http` that provides the safe request builder; no unsafe
+feature in `keldstone-http` that provides the safe request builder; no unsafe
 test code is needed in the facade.
 
 ### Performance and compatibility

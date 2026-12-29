@@ -5,7 +5,7 @@
 
 ## Context
 
-Rustify's primary performance bet is a custom HTTP/1.1 engine on Tokio. Existing
+Keldstone's primary performance bet is a custom HTTP/1.1 engine on Tokio. Existing
 HTTP servers are mature and highly optimized, so owning the parser, framing,
 and connection lifecycle is justified only if it produces measurable value and
 does not compromise correctness. The framework also needs room for the Node
@@ -14,7 +14,7 @@ or user-facing APIs.
 
 ## Decision
 
-1. The initial engine is written in-house in `rustify-http`. Tokio provides the
+1. The initial engine is written in-house in `keldstone-http`. Tokio provides the
    runtime and sockets. Low-level utility crates such as `bytes`, `http` value
    types, `memchr`, `serde`, and `tracing` are allowed. The initial path does
    not use an existing HTTP server or middleware framework, including hyper,
@@ -23,10 +23,10 @@ or user-facing APIs.
    response encoding, connection persistence, limits, and timeouts. Its
    normative scope is recorded in `docs/http11-requirements.md`. HTTP/2, TLS,
    upgrades, and CONNECT are outside the initial engine.
-3. The engine exposes a raw dispatch seam over Rustify-owned request and
+3. The engine exposes a raw dispatch seam over Keldstone-owned request and
    response types. Routing, contracts, context, middleware, and errors live
    above that seam and do not depend on parser or wire types. The public
-   `rustify` API does not expose engine internals.
+   `keldstone` API does not expose engine internals.
 4. Connection handling is generic over Tokio byte streams so TLS can wrap the
    transport later. Wire framing stays in the engine so another protocol
    version can reuse the layer above it. No generic protocol abstraction is

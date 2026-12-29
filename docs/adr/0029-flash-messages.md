@@ -7,7 +7,7 @@
 
 ## Context
 
-Rustify sessions carry arbitrary JSON and CSRF state, but applications had no
+Keldstone sessions carry arbitrary JSON and CSRF state, but applications had no
 reusable way to show a message on the next request after a redirect. The
 framework already owns session lifecycle, lazy dirty tracking, and bounded
 request middleware, so flash belongs there rather than in every application.
@@ -20,7 +20,7 @@ request middleware, so flash belongs there rather than in every application.
   extension. `Sessions` must be registered outside `Flash`; a missing session
   returns a 500 Problem Details response instead of silently dropping messages.
 - Messages are strings. Incoming messages are read and removed from the
-  reserved session key `__rustify_flash` before the handler runs; messages
+  reserved session key `__keldstone_flash` before the handler runs; messages
   pushed during the pipeline are written back after the pipeline completes.
   Thus removals and new messages are saved through the existing lazy session
   dirty tracking.

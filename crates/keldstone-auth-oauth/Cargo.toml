@@ -1,0 +1,27 @@
+[package]
+name = "keldstone-auth-oauth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "OAuth2/OIDC login client flows for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-auth-oauth"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+openidconnect = { version = "4.1", features = ["reqwest", "rustls-tls"] }
+keldstone = { version = "1.0.0", path = "../keldstone", default-features = false, features = ["sessions"] }
+keldstone-auth-session = { version = "1.0.0", path = "../keldstone-auth-session" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+keldstone = { version = "1.0.0", path = "../keldstone", features = ["sessions", "cookies", "testing"] }
+keldstone-auth-session = { version = "1.0.0", path = "../keldstone-auth-session" }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "net", "time"] }
+
+[lints]
+workspace = true

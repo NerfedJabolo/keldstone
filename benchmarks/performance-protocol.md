@@ -41,7 +41,7 @@ hyper / Fastify versions:
 
 ### Rust HTTP engine (primary gate)
 
-- Contenders: `SERVERS="hyper rustify"`.
+- Contenders: `SERVERS="hyper keldstone"`.
 - Workloads: all six reference workloads (`static`, `static-close`, `param`,
   `json`, `echo-1k`, `echo-64k`).
 - Trials: 7 paired trials, 5 s duration, 64 connections, per-workload 5 s
@@ -65,8 +65,8 @@ hyper / Fastify versions:
 
 ### Typed Rust framework (diagnostic, adoption decision pending)
 
-- Server: `SERVERS="framework hyper rustify"` (the framework baseline is
-  `rustify-framework-baseline`).
+- Server: `SERVERS="framework hyper keldstone"` (the framework baseline is
+  `keldstone-baseline`).
 - Same protocol, worker counts, and placement as the engine gate.
 - The framework baseline uses typed routing/context for static, JSON, and
   parameterized routes; the echo route is raw because the workload sends
@@ -94,13 +94,13 @@ hyper / Fastify versions:
 These are diagnostic configurations, not the gate result. Run them only after
 the default gate if the engine shows a reproducible miss:
 
-1. Rustify production defaults vs hyper.
-2. `RUSTIFY_BENCH_TIMEOUTS=relaxed` vs hyper (header/body/idle/write deadlines
+1. Keldstone production defaults vs hyper.
+2. `KELDSTONE_BENCH_TIMEOUTS=relaxed` vs hyper (header/body/idle/write deadlines
    relaxed to one hour; connection drain and shutdown grace unchanged).
-3. `RUSTIFY_BENCH_MAX_CONNECTIONS` high vs hyper.
+3. `KELDSTONE_BENCH_MAX_CONNECTIONS` high vs hyper.
 4. Both relaxations vs hyper.
 
-Hyper 1.13 does not expose equivalent Rustify timeout controls. Record that
+Hyper 1.13 does not expose equivalent Keldstone timeout controls. Record that
 limitation; do not treat relaxed runs as the production gate.
 
 ## Authorized engine optimization pass
@@ -174,8 +174,8 @@ The harness now supports:
 - optional per-server resource sampling via `SERVER_RESOURCE_SAMPLE=1`,
   producing `.resources.json` sidecars and a `CPU µs/req` summary column;
 - typed-framework baseline (`framework` server label);
-- engine attribution controls `RUSTIFY_BENCH_TIMEOUTS` and
-  `RUSTIFY_BENCH_MAX_CONNECTIONS`;
+- engine attribution controls `KELDSTONE_BENCH_TIMEOUTS` and
+  `KELDSTONE_BENCH_MAX_CONNECTIONS`;
 - optional systemd user-scope CPU/memory ceilings and their metadata.
 
 ## Run records

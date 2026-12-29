@@ -1,0 +1,36 @@
+[package]
+name = "keldstone-auth-totp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "TOTP and recovery-code authentication for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-auth-totp"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+sqlx = ["dep:sqlx"]
+sqlite = ["sqlx", "sqlx/sqlite"]
+postgres = ["sqlx", "sqlx/postgres"]
+mysql = ["sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
+
+[dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+base64.workspace = true
+hmac = "0.12"
+keldstone-clock = { version = "1.0.0", path = "../keldstone-clock" }
+sha1 = "0.10"
+sha2.workspace = true
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"], optional = true }
+subtle.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+
+[lints]
+workspace = true

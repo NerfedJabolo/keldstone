@@ -1,11 +1,11 @@
-# Supply-chain policy for Rustify. Run with `cargo deny check`.
+# Supply-chain policy for Keldstone. Run with `cargo deny check`.
 [graph]
 all-features = true
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 private-key timing side channel is inherited from openidconnect; Rustify verifies provider tokens/public keys and does not perform RSA private-key operations. Upgrade is tracked with openidconnect/rsa 0.10." },
-    { id = "RUSTSEC-2026-0543", reason = "chrono is inherited from cron/oauth2; Rustify only uses UTC scheduling/time operations and no replacement is available in those upstream crates yet. Migration is tracked." },
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 private-key timing side channel is inherited from openidconnect; Keldstone verifies provider tokens/public keys and does not perform RSA private-key operations. Upgrade is tracked with openidconnect/rsa 0.10." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is inherited from cron/oauth2; Keldstone only uses UTC scheduling/time operations and no replacement is available in those upstream crates yet. Migration is tracked." },
 ]
 
 [licenses]

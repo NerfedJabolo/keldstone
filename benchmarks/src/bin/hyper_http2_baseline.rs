@@ -1,7 +1,7 @@
 //! Minimal hyper HTTP/2-over-TLS server used as the HTTP/2 engine baseline.
 //!
 //! The server mirrors the routes and bytes of `hyper_baseline.rs` but serves
-//! ALPN `h2` over TLS. Rustify's HTTP/2 engine is compared against this server
+//! ALPN `h2` over TLS. Keldstone's HTTP/2 engine is compared against this server
 //! with the same advertised stream/header limits.
 
 use std::convert::Infallible;
@@ -16,7 +16,7 @@ use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use rustify_benchmarks::{
+use keldstone_benchmarks::{
     ECHO_CONTENT_TYPE, JSON_BODY, JSON_CONTENT_TYPE, STATIC_BODY, STATIC_CONTENT_TYPE,
 };
 use rustls::ServerConfig as RustlsServerConfig;
@@ -103,10 +103,10 @@ fn parse_addr() -> Result<SocketAddr, Box<dyn Error>> {
 }
 
 fn tls_acceptor() -> Result<TlsAcceptor, Box<dyn Error>> {
-    let cert_path = std::env::var("RUSTIFY_BENCH_TLS_CERT")
-        .map_err(|_| "RUSTIFY_BENCH_TLS_CERT must name the benchmark certificate PEM")?;
-    let key_path = std::env::var("RUSTIFY_BENCH_TLS_KEY")
-        .map_err(|_| "RUSTIFY_BENCH_TLS_KEY must name the benchmark private-key PEM")?;
+    let cert_path = std::env::var("KELDSTONE_BENCH_TLS_CERT")
+        .map_err(|_| "KELDSTONE_BENCH_TLS_CERT must name the benchmark certificate PEM")?;
+    let key_path = std::env::var("KELDSTONE_BENCH_TLS_KEY")
+        .map_err(|_| "KELDSTONE_BENCH_TLS_KEY must name the benchmark private-key PEM")?;
     let certs = CertificateDer::pem_slice_iter(std::fs::read(cert_path)?.as_slice())
         .collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_slice(std::fs::read(key_path)?.as_slice())?;

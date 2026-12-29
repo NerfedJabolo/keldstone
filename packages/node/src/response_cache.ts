@@ -15,7 +15,7 @@ import type {
   MiddlewareContext,
 } from "./types.js";
 
-const CACHE_KEY_PREFIX = "rustify-response-cache-v1:";
+const CACHE_KEY_PREFIX = "keldstone-response-cache-v1:";
 const DEFAULT_MAX_ENTRIES = 1024;
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;

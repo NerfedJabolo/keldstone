@@ -1,7 +1,7 @@
 // Compare valid-traffic semantics between hyper and the in-house engine.
 //
 // Start from the repository root after building the benchmark binaries:
-//   cargo build --release -p rustify-benchmarks
+//   cargo build --release -p keldstone-benchmarks
 //   node benchmarks/scripts/differential.mjs
 //
 // Both servers expose the same fixture routes. Date and connection-management
@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const hyperAddr = process.env.DIFF_HYPER_ADDR ?? "127.0.0.1:3031";
-const rustifyAddr = process.env.DIFF_RUSTIFY_ADDR ?? "127.0.0.1:3032";
+const keldstoneAddr = process.env.DIFF_KELDSTONE_ADDR ?? "127.0.0.1:3032";
 
 function portOf(addr) {
   return Number(addr.slice(addr.lastIndexOf(":") + 1));
@@ -152,24 +152,24 @@ const cases = [
 
 try {
   start("hyper-baseline", hyperAddr);
-  start("rustify-engine-baseline", rustifyAddr);
-  await Promise.all([waitReady(portOf(hyperAddr)), waitReady(portOf(rustifyAddr))]);
+  start("keldstone-engine-baseline", keldstoneAddr);
+  await Promise.all([waitReady(portOf(hyperAddr)), waitReady(portOf(keldstoneAddr))]);
 
   let failures = 0;
   for (const testCase of cases) {
-    const [hyper, rustify] = await Promise.all([
+    const [hyper, keldstone] = await Promise.all([
       request(portOf(hyperAddr), testCase.options),
-      request(portOf(rustifyAddr), testCase.options),
+      request(portOf(keldstoneAddr), testCase.options),
     ]);
     const left = normalize(hyper);
-    const right = normalize(rustify);
+    const right = normalize(keldstone);
     if (JSON.stringify(left) === JSON.stringify(right)) {
       console.log(`ok   ${testCase.name}`);
     } else {
       failures += 1;
       console.log(`FAIL ${testCase.name}`);
       console.log("  hyper:  ", JSON.stringify(left));
-      console.log("  rustify:", JSON.stringify(right));
+      console.log("  keldstone:", JSON.stringify(right));
     }
   }
 

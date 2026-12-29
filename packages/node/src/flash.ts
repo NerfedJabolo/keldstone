@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import type { Session } from "./sessions.js";
 
 /** Reserved session key for pending flash messages. */
-export const FLASH_SESSION_KEY = "__rustify_flash";
+export const FLASH_SESSION_KEY = "__keldstone_flash";
 
 /** Flash message bounds. */
 export interface FlashOptions {

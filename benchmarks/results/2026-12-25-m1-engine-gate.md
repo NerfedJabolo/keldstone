@@ -8,7 +8,7 @@ quiet Linux host.
 
 ## What was measured
 
-The benchmark harness started the hyper 1.13.1 baseline and the Rustify engine
+The benchmark harness started the hyper 1.13.1 baseline and the Keldstone engine
 baseline in alternating trial order. Each trial runs six workloads:
 `static`, `static-close` (keep-alive disabled), `param`, `json`, `echo-1k`, and
 `echo-64k`. Settings were 64 connections, 5 s per workload, three trials,
@@ -32,12 +32,12 @@ Before the gate, one bounded optimization pass changed two things:
 | hyper | json | 3 | 279774 | 0.192 | 0.728 | 100.00% |
 | hyper | echo-1k | 3 | 224619 | 0.233 | 1.006 | 100.00% |
 | hyper | echo-64k | 3 | 49250 | 1.111 | 4.122 | 100.00% |
-| rustify | static | 3 | 201393 | 0.270 | 0.991 | 100.00% |
-| rustify | static-close | 3 | 60027 | 0.916 | 3.133 | 100.00% |
-| rustify | param | 3 | 215858 | 0.249 | 0.946 | 100.00% |
-| rustify | json | 3 | 271937 | 0.199 | 0.726 | 100.00% |
-| rustify | echo-1k | 3 | 252604 | 0.214 | 0.816 | 100.00% |
-| rustify | echo-64k | 3 | 59294 | 0.928 | 3.512 | 100.00% |
+| keldstone | static | 3 | 201393 | 0.270 | 0.991 | 100.00% |
+| keldstone | static-close | 3 | 60027 | 0.916 | 3.133 | 100.00% |
+| keldstone | param | 3 | 215858 | 0.249 | 0.946 | 100.00% |
+| keldstone | json | 3 | 271937 | 0.199 | 0.726 | 100.00% |
+| keldstone | echo-1k | 3 | 252604 | 0.214 | 0.816 | 100.00% |
+| keldstone | echo-64k | 3 | 59294 | 0.928 | 3.512 | 100.00% |
 
 The run is not a reliable parity decision. On the same host, hyper's own
 `static` result is lower than hyper's own `json` result despite the static
@@ -56,11 +56,11 @@ gate.
 
 - **Server on CPUs 0-5, load generator on 6-13, 4 Tokio workers.**
   Hyper's steady trials were roughly 384k-401k requests/sec (an initial
-  boosted pair was 596k and 497k); Rustify was 360k-379k across all six
+  boosted pair was 596k and 497k); Keldstone was 360k-379k across all six
   trials. This configuration suggests a possible ~5-6% static deficit.
 - **Server on CPUs 0-3, load generator on 4-13, 4 Tokio workers.**
   The retained hyper trials were 270k, 270k, and 349k requests/sec; the
-  retained Rustify trials were 345k, 348k, and 334k. This configuration shows
+  retained Keldstone trials were 345k, 348k, and 334k. This configuration shows
   approximate parity, with hyper varying much more across trials.
 
 Pinning changed the ordering, which means the laptop cannot establish the
@@ -87,7 +87,7 @@ meantime.
 Official run:
 
 ```sh
-OHA=/path/to/oha SERVERS="hyper rustify" TRIALS=3 DURATION=5s \
+OHA=/path/to/oha SERVERS="hyper keldstone" TRIALS=3 DURATION=5s \
   benchmarks/scripts/run-baselines.sh
 ```
 

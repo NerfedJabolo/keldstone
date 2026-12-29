@@ -1,16 +1,16 @@
 {
-  "name": "rustify-node-native",
+  "name": "keldstone-node-native",
   "version": "0.5.0-preview.0",
-  "description": "Optional prebuilt native transport for rustify-node",
+  "description": "Optional prebuilt native transport for keldstone-node",
   "license": "MIT OR Apache-2.0",
-  "homepage": "https://github.com/NerfedJabolo/rustify",
+  "homepage": "https://github.com/NerfedJabolo/keldstone",
   "repository": {
     "type": "git",
-    "url": "https://github.com/NerfedJabolo/rustify.git",
+    "url": "https://github.com/NerfedJabolo/keldstone.git",
     "directory": "packages/node-native"
   },
   "keywords": [
-    "rustify",
+    "keldstone",
     "native",
     "node",
     "transport"
@@ -19,7 +19,7 @@
   "files": [
     "index.js",
     "index.d.ts",
-    "rustify_node_native.node",
+    "keldstone_node_native.node",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE"

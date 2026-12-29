@@ -484,7 +484,7 @@ function parseRange(value: string, length: number): ByteRange {
 function multipartBoundary(): string {
   const counter = nextBoundary;
   nextBoundary += 1n;
-  return `rustify-${process.hrtime.bigint().toString(16)}-${counter.toString(16)}`;
+  return `keldstone-${process.hrtime.bigint().toString(16)}-${counter.toString(16)}`;
 }
 
 function multipartPartHeader(

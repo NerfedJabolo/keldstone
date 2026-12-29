@@ -21,8 +21,8 @@ if [[ ! -x "$bin" ]]; then
 fi
 
 port="${H2SPEC_PORT:-0}"
-log="${TMPDIR:-/tmp}/rustify-h2spec-server-$$.log"
-cargo build --quiet -p rustify-http --example h2c_conformance --features http2
+log="${TMPDIR:-/tmp}/keldstone-h2spec-server-$$.log"
+cargo build --quiet -p keldstone-http --example h2c_conformance --features http2
 binary="${CARGO_TARGET_DIR:-target}/debug/examples/h2c_conformance"
 H2SPEC_PORT="$port" "$binary" >"$log" 2>&1 &
 server_pid=$!

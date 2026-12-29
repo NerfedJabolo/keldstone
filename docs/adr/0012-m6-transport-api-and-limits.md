@@ -10,7 +10,7 @@
 M6 adds TLS and HTTP/2 to a framework that already exposes:
 
 - `App::bind(addr, ServerConfig)` and `Server::bind` for plain HTTP/1.1;
-- the lower-level `rustify_http::serve(listener, service, config, shutdown)`;
+- the lower-level `keldstone_http::serve(listener, service, config, shutdown)`;
 - public `ServerConfig` fields for limits and timeouts; and
 - public semantic request/response types shared by the engine and framework.
 
@@ -35,7 +35,7 @@ for the transport pairing type itself:
   HTTP/1.1.
 - `Server::bind_transport(addr, App, ServerConfig, TransportConfig)` — the
   corresponding `Server` constructor.
-- `rustify_http::serve_transport(listener, service, config, transport,
+- `keldstone_http::serve_transport(listener, service, config, transport,
   shutdown)` — the lower-level equivalent of `serve` for transport-aware
   callers.
 - `TransportConfig::new()`/`Default` means plain HTTP/1.1.
@@ -135,7 +135,7 @@ The semantic seam is unchanged:
 ### Compatibility and release policy
 
 - `tls` and `http2` are optional features, disabled by default in
-  `rustify-http` and forwarded by `rustify`.
+  `keldstone-http` and forwarded by `keldstone`.
 - The default Rust build keeps its HTTP/1.1 API, limits, timeout behavior, and
   allocation budgets. M6 does not propose a Rust major release.
 - Enabling `http2` exposes `Version::Http2`; this is the recorded opt-in

@@ -1,6 +1,6 @@
-# Rustify
+# Keldstone
 
-Rustify is a Rust-first backend HTTP framework. It is being built around a
+Keldstone is a Rust-first backend HTTP framework. It is being built around a
 custom HTTP/1.1 engine on Tokio, typed route contracts for Rust handlers, and
 an optional TypeScript path: generated typed clients, followed by a Node.js
 adapter for TypeScript-only servers.
@@ -8,19 +8,19 @@ adapter for TypeScript-only servers.
 The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
 the M3 generated TypeScript client, the M4 Rust v1 hardening, and the M5 Node
 adapter are implemented, followed by the M6 native TLS/HTTP2 work and the
-Node adapter TLS/HTTP2 follow-up. The Rust crates and `rustify-client` package
-are at **1.0.0**; `rustify-node` is **0.3.0-experimental.0** on the
+Node adapter TLS/HTTP2 follow-up. The Rust crates and `keldstone-client` package
+are at **1.0.0**; `keldstone-node` is **0.3.0-experimental.0** on the
 experimental npm channel.
 
-The public core package is **`rustify-framework`** on crates.io; its library
-crate remains `rustify`, so imports stay `use rustify::...`. Depend on it as:
+The public core package and library crate are both **`keldstone`**, so
+imports are `use keldstone::...`:
 
 ```toml
-rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }
+keldstone = { version = "1.0.0", features = ["batteries"] }
 ```
 
-The proc-macro package is `rustify-framework-derive` and the CLI package is
-`rustify-framework-cli`; the installed command remains `rustify`.
+The proc-macro package is `keldstone-derive` and the CLI package is
+`keldstone-cli`; the installed command is `keldstone`.
 The in-house engine was retained after the bounded optimization pass: pinned
 CPU-cost probes did not establish a reliable performance miss, but the
 dedicated-host throughput/p99 parity gate could not be certified on this shared
@@ -93,8 +93,8 @@ path remains buffered. See
 [ADR 0017](docs/adr/0017-wave4-streaming-uploads-and-websockets.md).
 
 Post-M6 Wave 5 completes the roadmap with the opt-in `batteries` meta-feature,
-the `rustify` CLI (project scaffolding, dev runner, routes, OpenAPI, and client
-generation), official `rustify-sqlx` and `rustify-templates` crates, and a
+the `keldstone` CLI (project scaffolding, dev runner, routes, OpenAPI, and client
+generation), official `keldstone-sqlx` and `keldstone-templates` crates, and a
 cookbook/deployment guide. See
 [ADR 0018](docs/adr/0018-wave5-batteries-cli-and-integrations.md).
 
@@ -102,7 +102,7 @@ The Wave 5 follow-up closes the remaining integration gaps: CI compiles the
 starter templates and exercises the CLI, the TypeScript generator and CLI
 consume manifest v2, OpenAPI infers security schemes from canonical auth
 extractors and inherits group tags, a full-stack SQLx/Askama starter ships, and
-the opt-in `rustify-redis` crate adds shared session/rate-limit stores.
+the opt-in `keldstone-redis` crate adds shared session/rate-limit stores.
 Tracing now emits request spans with request-id correlation, and managed
 WebSocket/multipart helpers cover subprotocols, idle heartbeats, and async
 upload reads. See
@@ -122,8 +122,8 @@ decompression, typed URL-encoded/multipart form bodies, weak-ETag conditional
 responses and a bounded response cache, idempotency keys, sliding sessions
 with signing-key rotation, proxy CIDR/RFC 7239 trust, SSE replay, and
 sliding-window/token-bucket rate limits. Auth is provided through the core
-`authorization` feature plus the opt-in `rustify-auth-jwt`,
-`rustify-auth-password`, and `rustify-authz-casbin` crates, and OpenAPI now
+`authorization` feature plus the opt-in `keldstone-auth-jwt`,
+`keldstone-auth-password`, and `keldstone-authz-casbin` crates, and OpenAPI now
 accepts explicit security-scheme metadata. The JWT crate also has an optional
 `oidc` feature for discovery and ID-token validation. The Redis companion also provides
 idempotency and response-cache stores. WebSocket permessage-deflate is
@@ -140,27 +140,27 @@ features, and an ACME custom-root/Pebble harness. See
 [ADR 0034](docs/adr/0034-release-followup-hardening.md).
 
 The application capability expansion adds opt-in companion crates without
-adding dependencies to the default `rustify` build: `rustify-jobs`/
-`rustify-mail`/`rustify-notify` (jobs, mail, notifications), interactive auth
-and OAuth/passkeys (`rustify-auth-*`), `rustify-pubsub` (pub/sub, presence,
-SSE/WebSocket bridges), `rustify-storage` (local/memory/OpenDAL providers,
-signed direct upload/download, streaming, presign), and `rustify-config`
+adding dependencies to the default `keldstone` build: `keldstone-jobs`/
+`keldstone-mail`/`keldstone-notify` (jobs, mail, notifications), interactive auth
+and OAuth/passkeys (`keldstone-auth-*`), `keldstone-pubsub` (pub/sub, presence,
+SSE/WebSocket bridges), `keldstone-storage` (local/memory/OpenDAL providers,
+signed direct upload/download, streaming, presign), and `keldstone-config`
 plus an extended CLI `doctor` command and manifest v4/v5 streaming clients.
 Core additions include a safe route catalog, named-route URL generation,
 metrics/tracing conveniences, typed WebSocket routes, typed NDJSON streaming
 request bodies, and CSRF form tokens (ADRs 0043–0046).
-The optional `rustify-panel` companion crate adds an embedded route catalog,
+The optional `keldstone-panel` companion crate adds an embedded route catalog,
 same-origin HTTP request tester, streaming response viewer, and manifest
 v5/OpenAPI downloads (ADR 0047).
 Developer workflow updates add catalog-aware CLI/exporters, opt-in starter
-panel generation, automatic `rustify dev` rebuilding, and generated-client
+panel generation, automatic `keldstone dev` rebuilding, and generated-client
 drift checks (ADR 0048).
 The next developer workflow expansion adds typed error contracts/manifest v6,
-dev diagnostics and `rustify explain`, contract diff/check commands, app-owned
-route/job/mailer/resource/deployment generators, optional `rustify-stack` and
-`rustify-testkit`, an embedded auth account UI, Vite asset helpers, webhook
+dev diagnostics and `keldstone explain`, contract diff/check commands, app-owned
+route/job/mailer/resource/deployment generators, optional `keldstone-stack` and
+`keldstone-testkit`, an embedded auth account UI, Vite asset helpers, webhook
 verification, tenancy/flags/telemetry companions, a bounded panel request
-history, and `rustify upgrade` diagnostics (ADR 0049). Some follow-ups remain
+history, and `keldstone upgrade` diagnostics (ADR 0049). Some follow-ups remain
 explicitly deferred; see the [limitations](docs/limitations.md).
 Follow-through adds route source/deprecation metadata, `stack` and `fullstack`
 starters, SQLx/testkit fixtures, panel WebSocket testing and browser-saved
@@ -171,7 +171,7 @@ sidecar, panel request logging/saved environments/read-only jobs view,
 OAuth/passkey auth flows, OTLP metrics/logs, job/mail spans, reloadable config,
 request-scoped stack services, and CRUD/admin scaffolding (ADR 0051).
 Platform-layer foundations add SQLx migration status/verify/rollback and DB
-admin binaries, `rustify-seaorm`, ordered stack lifecycle hooks, API keys/PATs,
+admin binaries, `keldstone-seaorm`, ordered stack lifecycle hooks, API keys/PATs,
 append-only audit events, an optional outbound HTTP client, and typed
 transactional outbox events over jobs (ADR 0052).
 See the [application capability roadmap](docs/application-capabilities-roadmap.md),
@@ -184,7 +184,7 @@ the [batteries and feature reference](docs/batteries.md), the
 Node adapter manifest v4/v5 export remains on a separate track; nested
 multipart file fields are deferred.
 
-Node adapter full parity is now a committed program targeting `rustify-node`
+Node adapter full parity is now a committed program targeting `keldstone-node`
 1.0, with the current `0.3.0-experimental.0` package versioned for the
 explicit experimental npm channel. The architecture was approved in
 [ADR 0035](docs/adr/0035-node-adapter-full-parity-architecture.md). The 0.5
@@ -293,65 +293,65 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 
 | Path | Purpose |
 |---|---|
-| `crates/rustify` | Public facade (`rustify-framework` package, `rustify` library): context, guards/layers, handlers, and server lifecycle |
-| `crates/rustify-core` | Router, typed input contracts, validation, and Problem Details |
-| `crates/rustify-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS/HTTP2/HTTP3 transports |
-| `crates/rustify-derive` | Input contract decode and schema metadata derive (`rustify-framework-derive` package) |
-| `crates/rustify-cli` | `rustify-framework-cli` package / `rustify` command: project creation, dev loop, route/contract export, generators, DB/worker admin delegation, and upgrade diagnostics |
-| `crates/rustify-jobs` | Durable background jobs, retries, scheduling, SQL/Redis backends, worker handles, and outbox events |
-| `crates/rustify-mail` | Validated messages, SMTP/HTTP transports, queued delivery, and bounded activity summaries |
-| `crates/rustify-notify` | Channel-neutral notification fan-out to email, signed webhooks, and Slack |
-| `crates/rustify-auth-session` | Account sessions, verification/reset/magic-link flows, remember-me, and optional audit hooks |
-| `crates/rustify-auth-sqlx` | Fixed-schema SQLx stores for auth sessions, API keys, and supporting tables |
-| `crates/rustify-auth-oauth` | Authorization-code + PKCE OAuth/OIDC clients |
-| `crates/rustify-auth-passkey` | Passkey registration/authentication ceremonies over webauthn-rs |
-| `crates/rustify-auth-jwt` | JWT/JWKS verification and authentication middleware |
-| `crates/rustify-auth-password` | Argon2id password hashing |
-| `crates/rustify-authz-casbin` | Optional Apache Casbin authorization adapter |
-| `crates/rustify-auth-api-key` | API keys/PATs, scope guards, middleware, and current-user management routes |
-| `crates/rustify-auth-totp` | TOTP enrollment/verification, encrypted secrets, and recovery codes |
-| `crates/rustify-auth-sso` | Enterprise per-organization OIDC SSO connections, domain discovery, JIT provisioning, and admin routes |
-| `crates/rustify-scim` | SCIM 2.0 user/group provisioning with per-organization bearer tokens |
-| `crates/rustify-auth-ui` | Embedded login/account UI for the JSON auth routes |
-| `crates/rustify-audit` | Append-only audit events with bounded memory and optional SQLx storage |
-| `crates/rustify-pubsub` | Local/Redis/Postgres pub/sub, presence, and SSE/WebSocket bridges |
-| `crates/rustify-storage` | Local/memory/OpenDAL object storage, signed upload/download helpers, and streaming |
-| `crates/rustify-config` | Layered typed configuration, environment overrides, redacted secrets, and reload support |
-| `crates/rustify-sqlx` | SQLx pool wrapper, migrations/reporting, pagination, and session store |
-| `crates/rustify-seaorm` | Optional SeaORM adapter over the application's SQLx database |
-| `crates/rustify-stack` | Typed `AppContext`, service registry, lifecycle hooks, scopes, and companion wiring |
-| `crates/rustify-testkit` | Temporary directories, service overrides, fixtures, redaction, and mock HTTP upstreams |
-| `crates/rustify-webhook` | Inbound signed webhook verification middleware |
-| `crates/rustify-webhooks` | Reliable outbound customer webhook subscriptions, rotation, retries, and dead-lettering |
-| `crates/rustify-telemetry` | Optional tracing/OpenTelemetry setup, OTLP exporters, and shutdown guards |
-| `crates/rustify-tenancy` | Optional tenant resolution middleware |
-| `crates/rustify-flags` | Static and runtime-reloadable feature flags with allow/deny and percentage rollouts |
-| `crates/rustify-tower` | Optional buffered Tower service bridge for Rustify raw routes |
-| `crates/rustify-cache` | Typed TTL cache with tags, stale-while-revalidate, singleflight, and optional Redis |
-| `crates/rustify-lease` | Fenced coordination leases with memory, PostgreSQL, and Redis backends |
-| `crates/rustify-i18n` | Locale negotiation, JSON/TOML catalogs, and localized Problem Details/auth/template hooks |
-| `crates/rustify-lambda` | Buffered AWS Lambda/API Gateway adapter over in-process app invocation |
-| `crates/rustify-orgs` | Organizations, memberships, invitations, role guards, lifecycle operations, and SQLx/memory stores |
-| `crates/rustify-client-gen` | Rust and Python generated clients from manifest v6/OpenAPI 3.1 |
-| `crates/rustify-docs-examples` | Compile-tested/runnable examples backing the documentation |
-| `crates/rustify-templates` | Askama/MiniJinja response helpers and Vite asset integration |
-| `crates/rustify-panel` | Optional embedded developer panel for route exploration and request testing |
-| `crates/rustify-acme` | Optional experimental HTTP-01 ACME provisioning for the native TLS reloader |
-| `crates/rustify-redis` | Official opt-in Redis stores for sessions, rate limits, idempotency, and response caching |
-| `crates/rustify-http-client` | Optional outbound HTTP client with bounded responses, retries, and safe errors |
-| `crates/rustify-trace` | Small W3C Trace Context helpers shared across Rustify crates |
-| `crates/rustify-clock` | Injectable system/manual clock for deterministic expiry and throttle tests |
-| `crates/rustify-node` | Experimental N-API bridge from the M5 Node adapter spike |
-| `crates/rustify-node-native` | Experimental native Node transport addon for the Node adapter |
-| `packages/client` | `rustify-client` fetch runtime and `rustify-client-gen` TypeScript generator |
-| `packages/node` | `rustify-node` Node-native TypeScript adapter (HTTP/HTTPS/HTTP2) and Standard Schema validation |
+| `crates/keldstone` | Public facade (`keldstone` package, `keldstone` library): context, guards/layers, handlers, and server lifecycle |
+| `crates/keldstone-core` | Router, typed input contracts, validation, and Problem Details |
+| `crates/keldstone-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS/HTTP2/HTTP3 transports |
+| `crates/keldstone-derive` | Input contract decode and schema metadata derive (`keldstone-derive` package) |
+| `crates/keldstone-cli` | `keldstone-cli` package / `keldstone` command: project creation, dev loop, route/contract export, generators, DB/worker admin delegation, and upgrade diagnostics |
+| `crates/keldstone-jobs` | Durable background jobs, retries, scheduling, SQL/Redis backends, worker handles, and outbox events |
+| `crates/keldstone-mail` | Validated messages, SMTP/HTTP transports, queued delivery, and bounded activity summaries |
+| `crates/keldstone-notify` | Channel-neutral notification fan-out to email, signed webhooks, and Slack |
+| `crates/keldstone-auth-session` | Account sessions, verification/reset/magic-link flows, remember-me, and optional audit hooks |
+| `crates/keldstone-auth-sqlx` | Fixed-schema SQLx stores for auth sessions, API keys, and supporting tables |
+| `crates/keldstone-auth-oauth` | Authorization-code + PKCE OAuth/OIDC clients |
+| `crates/keldstone-auth-passkey` | Passkey registration/authentication ceremonies over webauthn-rs |
+| `crates/keldstone-auth-jwt` | JWT/JWKS verification and authentication middleware |
+| `crates/keldstone-auth-password` | Argon2id password hashing |
+| `crates/keldstone-authz-casbin` | Optional Apache Casbin authorization adapter |
+| `crates/keldstone-auth-api-key` | API keys/PATs, scope guards, middleware, and current-user management routes |
+| `crates/keldstone-auth-totp` | TOTP enrollment/verification, encrypted secrets, and recovery codes |
+| `crates/keldstone-auth-sso` | Enterprise per-organization OIDC SSO connections, domain discovery, JIT provisioning, and admin routes |
+| `crates/keldstone-scim` | SCIM 2.0 user/group provisioning with per-organization bearer tokens |
+| `crates/keldstone-auth-ui` | Embedded login/account UI for the JSON auth routes |
+| `crates/keldstone-audit` | Append-only audit events with bounded memory and optional SQLx storage |
+| `crates/keldstone-pubsub` | Local/Redis/Postgres pub/sub, presence, and SSE/WebSocket bridges |
+| `crates/keldstone-storage` | Local/memory/OpenDAL object storage, signed upload/download helpers, and streaming |
+| `crates/keldstone-config` | Layered typed configuration, environment overrides, redacted secrets, and reload support |
+| `crates/keldstone-sqlx` | SQLx pool wrapper, migrations/reporting, pagination, and session store |
+| `crates/keldstone-seaorm` | Optional SeaORM adapter over the application's SQLx database |
+| `crates/keldstone-stack` | Typed `AppContext`, service registry, lifecycle hooks, scopes, and companion wiring |
+| `crates/keldstone-testkit` | Temporary directories, service overrides, fixtures, redaction, and mock HTTP upstreams |
+| `crates/keldstone-webhook` | Inbound signed webhook verification middleware |
+| `crates/keldstone-webhooks` | Reliable outbound customer webhook subscriptions, rotation, retries, and dead-lettering |
+| `crates/keldstone-telemetry` | Optional tracing/OpenTelemetry setup, OTLP exporters, and shutdown guards |
+| `crates/keldstone-tenancy` | Optional tenant resolution middleware |
+| `crates/keldstone-flags` | Static and runtime-reloadable feature flags with allow/deny and percentage rollouts |
+| `crates/keldstone-tower` | Optional buffered Tower service bridge for Keldstone raw routes |
+| `crates/keldstone-cache` | Typed TTL cache with tags, stale-while-revalidate, singleflight, and optional Redis |
+| `crates/keldstone-lease` | Fenced coordination leases with memory, PostgreSQL, and Redis backends |
+| `crates/keldstone-i18n` | Locale negotiation, JSON/TOML catalogs, and localized Problem Details/auth/template hooks |
+| `crates/keldstone-lambda` | Buffered AWS Lambda/API Gateway adapter over in-process app invocation |
+| `crates/keldstone-orgs` | Organizations, memberships, invitations, role guards, lifecycle operations, and SQLx/memory stores |
+| `crates/keldstone-client-gen` | Rust and Python generated clients from manifest v6/OpenAPI 3.1 |
+| `crates/keldstone-docs-examples` | Compile-tested/runnable examples backing the documentation |
+| `crates/keldstone-templates` | Askama/MiniJinja response helpers and Vite asset integration |
+| `crates/keldstone-panel` | Optional embedded developer panel for route exploration and request testing |
+| `crates/keldstone-acme` | Optional experimental HTTP-01 ACME provisioning for the native TLS reloader |
+| `crates/keldstone-redis` | Official opt-in Redis stores for sessions, rate limits, idempotency, and response caching |
+| `crates/keldstone-http-client` | Optional outbound HTTP client with bounded responses, retries, and safe errors |
+| `crates/keldstone-trace` | Small W3C Trace Context helpers shared across Keldstone crates |
+| `crates/keldstone-clock` | Injectable system/manual clock for deterministic expiry and throttle tests |
+| `crates/keldstone-node` | Experimental N-API bridge from the M5 Node adapter spike |
+| `crates/keldstone-node-native` | Experimental native Node transport addon for the Node adapter |
+| `packages/client` | `keldstone-client` fetch runtime and `keldstone-client-gen` TypeScript generator |
+| `packages/node` | `keldstone-node` Node-native TypeScript adapter (HTTP/HTTPS/HTTP2) and Standard Schema validation |
 | `benchmarks` | Baseline servers and benchmark tooling |
 | `fuzz` | Coverage-guided targets for H1 parsing, bodies, queries/routes, H2 semantics, and WebSocket handshakes |
 | `docs` | ADRs, protocol scope, and recorded results |
 
 ## License
 
-Rustify is licensed under either of
+Keldstone is licensed under either of
 
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -369,25 +369,25 @@ versions used for recorded checks and benchmarks.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo check -p rustify-http --features fuzz
-cargo check -p rustify-http --features fuzz,http2
+cargo check -p keldstone-http --features fuzz
+cargo check -p keldstone-http --features fuzz,http2
 cargo check --manifest-path fuzz/Cargo.toml --bins
-cargo test -p rustify-http --features tls,http2
-cargo test -p rustify-framework --features tls,http2
-cargo test -p rustify-framework --test http3 --features http3
-cargo test -p rustify-redis --all-features
+cargo test -p keldstone-http --features tls,http2
+cargo test -p keldstone --features tls,http2
+cargo test -p keldstone --test http3 --features http3
+cargo test -p keldstone-redis --all-features
 bash scripts/test-starters.sh
 bash scripts/h2spec.sh
 
 pnpm install
-pnpm --filter rustify-client test
-pnpm --filter rustify-client test:e2e
-pnpm --filter rustify-node test
+pnpm --filter keldstone-client test
+pnpm --filter keldstone-client test:e2e
+pnpm --filter keldstone-node test
 ```
 
 `scripts/h2spec.sh` downloads the checksum-pinned h2spec 2.6.0 Linux binary
 and runs strict HTTP/2 conformance against the h2c example server.
-The Redis store tests exercise a live server when `RUSTIFY_REDIS_URL` is set
+The Redis store tests exercise a live server when `KELDSTONE_REDIS_URL` is set
 and otherwise skip those integration assertions.
 
 Coverage-guided fuzzing uses the standalone `fuzz/` crate; see

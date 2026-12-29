@@ -7,7 +7,7 @@
 
 ## Context
 
-Rustify had plain and signed cookies, but no encrypted cookie helper. Applications
+Keldstone had plain and signed cookies, but no encrypted cookie helper. Applications
 that keep sensitive values in cookies needed either server-side sessions or an
 external encryption layer. The maintained `cookie` crate already implements
 authenticated encrypted cookies (`private`) on top of AES-256-GCM, so the

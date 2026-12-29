@@ -2,7 +2,7 @@
 # Build and run the reference HTTP/1.1 baselines with oha.
 #
 # Requirements:
-#   - cargo/rustc (to build the hyper and Rustify engine baselines)
+#   - cargo/rustc (to build the hyper and Keldstone engine baselines)
 #   - pnpm and Node.js (to run the Fastify baseline; its dependency is local)
 #   - oha 1.x on PATH, or set OHA=/path/to/oha
 #   - systemd-run with a user manager and cgroup v2 when the optional CPU or
@@ -22,11 +22,11 @@ TRIALS="${TRIALS:-3}"
 REQUEST_TIMEOUT="${REQUEST_TIMEOUT:-30s}"
 HYPER_ADDR="${HYPER_ADDR:-127.0.0.1:3001}"
 FASTIFY_ADDR="${FASTIFY_ADDR:-127.0.0.1:3002}"
-RUSTIFY_ADDR="${RUSTIFY_ADDR:-127.0.0.1:3003}"
+KELDSTONE_ADDR="${KELDSTONE_ADDR:-127.0.0.1:3003}"
 ADAPTER_ADDR="${ADAPTER_ADDR:-127.0.0.1:3004}"
 BRIDGE_ADDR="${BRIDGE_ADDR:-127.0.0.1:3005}"
 FRAMEWORK_ADDR="${FRAMEWORK_ADDR:-127.0.0.1:3006}"
-SERVERS="${SERVERS:-hyper rustify fastify}"
+SERVERS="${SERVERS:-hyper keldstone fastify}"
 WORKLOADS="${WORKLOADS:-static static-close param json echo-1k echo-64k}"
 WARMUP="${WARMUP:-0s}"
 WARMUP_WORKLOADS="${WARMUP_WORKLOADS:-}"
@@ -51,7 +51,7 @@ has_server() {
 
 for server in $SERVERS; do
     case "$server" in
-        hyper | rustify | framework | fastify | bridge | adapter) ;;
+        hyper | keldstone | framework | fastify | bridge | adapter) ;;
         *)
             echo "error: unknown server '$server' in SERVERS" >&2
             exit 1
@@ -245,18 +245,18 @@ start_fastify() {
     wait_for_server "http://$FASTIFY_ADDR/static"
 }
 
-start_rustify() {
+start_keldstone() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
     if [[ -n "$SERVER_WORKERS" ]]; then
         TOKIO_WORKER_THREADS="$SERVER_WORKERS" "${SERVER_SCOPE[@]}" "${prefix[@]}" \
-            "$ROOT/target/release/rustify-engine-baseline" "$RUSTIFY_ADDR" >"$LOG_DIR/rustify.log" 2>&1 &
+            "$ROOT/target/release/keldstone-engine-baseline" "$KELDSTONE_ADDR" >"$LOG_DIR/keldstone.log" 2>&1 &
     else
         "${SERVER_SCOPE[@]}" "${prefix[@]}" \
-            "$ROOT/target/release/rustify-engine-baseline" "$RUSTIFY_ADDR" >"$LOG_DIR/rustify.log" 2>&1 &
+            "$ROOT/target/release/keldstone-engine-baseline" "$KELDSTONE_ADDR" >"$LOG_DIR/keldstone.log" 2>&1 &
     fi
     SERVER_PID=$!
-    wait_for_server "http://$RUSTIFY_ADDR/static"
+    wait_for_server "http://$KELDSTONE_ADDR/static"
 }
 
 start_framework() {
@@ -264,10 +264,10 @@ start_framework() {
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
     if [[ -n "$SERVER_WORKERS" ]]; then
         TOKIO_WORKER_THREADS="$SERVER_WORKERS" "${SERVER_SCOPE[@]}" "${prefix[@]}" \
-            "$ROOT/target/release/rustify-framework-baseline" "$FRAMEWORK_ADDR" >"$LOG_DIR/framework.log" 2>&1 &
+            "$ROOT/target/release/keldstone-baseline" "$FRAMEWORK_ADDR" >"$LOG_DIR/framework.log" 2>&1 &
     else
         "${SERVER_SCOPE[@]}" "${prefix[@]}" \
-            "$ROOT/target/release/rustify-framework-baseline" "$FRAMEWORK_ADDR" >"$LOG_DIR/framework.log" 2>&1 &
+            "$ROOT/target/release/keldstone-baseline" "$FRAMEWORK_ADDR" >"$LOG_DIR/framework.log" 2>&1 &
     fi
     SERVER_PID=$!
     wait_for_server "http://$FRAMEWORK_ADDR/static"
@@ -277,7 +277,7 @@ start_bridge() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
     "${SERVER_SCOPE[@]}" "${prefix[@]}" node \
-        "$ROOT/benchmarks/node/rustify_node_baseline.mjs" "$BRIDGE_ADDR" >"$LOG_DIR/bridge.log" 2>&1 &
+        "$ROOT/benchmarks/node/keldstone_node_baseline.mjs" "$BRIDGE_ADDR" >"$LOG_DIR/bridge.log" 2>&1 &
     SERVER_PID=$!
     wait_for_server "http://$BRIDGE_ADDR/static"
 }
@@ -286,7 +286,7 @@ start_adapter() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
     "${SERVER_SCOPE[@]}" "${prefix[@]}" node \
-        "$ROOT/benchmarks/node/rustify_adapter_baseline.mjs" "$ADAPTER_ADDR" >"$LOG_DIR/adapter.log" 2>&1 &
+        "$ROOT/benchmarks/node/keldstone_adapter_baseline.mjs" "$ADAPTER_ADDR" >"$LOG_DIR/adapter.log" 2>&1 &
     SERVER_PID=$!
     wait_for_server "http://$ADAPTER_ADDR/static"
 }
@@ -491,9 +491,9 @@ head -c 1024 /dev/zero | tr '\0' 'a' >"$PAYLOAD_DIR/echo-1k.bin"
 head -c 65536 /dev/zero | tr '\0' 'a' >"$PAYLOAD_DIR/echo-64k.bin"
 
 echo "Building benchmark servers..."
-cargo build --manifest-path "$ROOT/Cargo.toml" --release -p rustify-benchmarks \
-    --bin hyper-baseline --bin rustify-engine-baseline \
-    --bin rustify-framework-baseline >/dev/null
+cargo build --manifest-path "$ROOT/Cargo.toml" --release -p keldstone-benchmarks \
+    --bin hyper-baseline --bin keldstone-engine-baseline \
+    --bin keldstone-baseline >/dev/null
 
 if has_server fastify || has_server bridge || has_server adapter; then
     echo "Installing JavaScript dependencies..."
@@ -501,13 +501,13 @@ if has_server fastify || has_server bridge || has_server adapter; then
 fi
 
 if has_server bridge; then
-    echo "Building experimental Rustify N-API bridge..."
+    echo "Building experimental Keldstone N-API bridge..."
     (cd "$ROOT" && node benchmarks/node/build-bridge-addon.mjs >/dev/null)
 fi
 
 if has_server adapter; then
-    echo "Building Rustify Node adapter..."
-    (cd "$ROOT" && pnpm --filter rustify-node build >/dev/null)
+    echo "Building Keldstone Node adapter..."
+    (cd "$ROOT" && pnpm --filter keldstone-node build >/dev/null)
 fi
 
 if ((${#SERVER_SCOPE[@]} + ${#LOADGEN_SCOPE[@]})); then
@@ -529,12 +529,12 @@ fi
     echo "pnpm: $(pnpm --version)"
     echo "oha: $("$OHA" --version)"
     echo "hyper: 1.13.1"
-    echo "rustify: engine baseline from the current workspace"
+    echo "keldstone: engine baseline from the current workspace"
     echo "framework: typed Rust framework baseline from the current workspace"
     echo "bridge: experimental raw N-API bridge baseline (prebuilt responses)"
     echo "adapter: Node-native TypeScript adapter public API baseline"
-    echo "node_handlers: ${RUSTIFY_NODE_ASYNC_HANDLERS:-async}"
-    echo "node_bridge_handoff: ${RUSTIFY_NODE_ASYNC_HANDOFF:-sync}"
+    echo "node_handlers: ${KELDSTONE_NODE_ASYNC_HANDLERS:-async}"
+    echo "node_bridge_handoff: ${KELDSTONE_NODE_ASYNC_HANDOFF:-sync}"
     echo "fastify: $(node -p "require('$ROOT/benchmarks/node/node_modules/fastify/package.json').version" 2>/dev/null || echo unknown)"
     echo "servers: $SERVERS"
     echo "workloads: $WORKLOADS"
@@ -548,8 +548,8 @@ fi
     echo "loadgen_memory_max: ${LOADGEN_MEMORY_MAX:-unbounded}"
     echo "resource_scope_mechanism: $RESOURCE_SCOPE_MECHANISM"
     echo "server_resource_sample: ${SERVER_RESOURCE_SAMPLE}"
-    echo "rustify_engine_timeouts: ${RUSTIFY_BENCH_TIMEOUTS:-default}"
-    echo "rustify_engine_max_connections: ${RUSTIFY_BENCH_MAX_CONNECTIONS:-default}"
+    echo "keldstone_engine_timeouts: ${KELDSTONE_BENCH_TIMEOUTS:-default}"
+    echo "keldstone_engine_max_connections: ${KELDSTONE_BENCH_MAX_CONNECTIONS:-default}"
     echo "server_workers: ${SERVER_WORKERS:-runtime default}"
     echo "oha_workers: ${OHA_WORKERS:-oha default}"
     echo "schedule: interleaved by trial, direction alternates"
@@ -578,10 +578,10 @@ for trial in $(seq 1 "$TRIALS"); do
                 warmup_server hyper "http://$HYPER_ADDR"
                 measure_trial hyper "http://$HYPER_ADDR" "$trial"
                 ;;
-            rustify)
-                start_rustify
-                warmup_server rustify "http://$RUSTIFY_ADDR"
-                measure_trial rustify "http://$RUSTIFY_ADDR" "$trial"
+            keldstone)
+                start_keldstone
+                warmup_server keldstone "http://$KELDSTONE_ADDR"
+                measure_trial keldstone "http://$KELDSTONE_ADDR" "$trial"
                 ;;
             framework)
                 start_framework

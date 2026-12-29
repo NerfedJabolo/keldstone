@@ -1,4 +1,4 @@
-# Rustify application capability roadmap
+# Keldstone application capability roadmap
 
 - Status: Waves A–E complete for the approved Rust-first scope
 - Scope: Rust-first optional companion capabilities; the Node adapter parity
@@ -13,22 +13,22 @@ MCP/agent gateway work is deferred and is not part of this roadmap.
 
 | Wave | Capability | Status | Primary crate(s) |
 | --- | --- | --- | --- |
-| A | Background jobs, scheduler, mail, notifications | Complete | `rustify-jobs`, `rustify-mail`, `rustify-notify` |
-| B | Interactive auth: sessions, email flows, OAuth/OIDC, passkeys | Complete | `rustify-auth-session`, `rustify-auth-oauth`, `rustify-auth-passkey`, `rustify-auth-sqlx` |
-| C | Cross-node pub/sub and presence | Complete | `rustify-pubsub` |
-| D | Object storage and direct uploads | Complete | `rustify-storage` |
-| E | Typed config, diagnostics, docs, streaming clients | Complete | `rustify-config`, `rustify-framework-cli`, `rustify` contract metadata, generated clients |
+| A | Background jobs, scheduler, mail, notifications | Complete | `keldstone-jobs`, `keldstone-mail`, `keldstone-notify` |
+| B | Interactive auth: sessions, email flows, OAuth/OIDC, passkeys | Complete | `keldstone-auth-session`, `keldstone-auth-oauth`, `keldstone-auth-passkey`, `keldstone-auth-sqlx` |
+| C | Cross-node pub/sub and presence | Complete | `keldstone-pubsub` |
+| D | Object storage and direct uploads | Complete | `keldstone-storage` |
+| E | Typed config, diagnostics, docs, streaming clients | Complete | `keldstone-config`, `keldstone-cli`, `keldstone` contract metadata, generated clients |
 
 ## Wave A — complete
 
-- `rustify-jobs`: memory, SQLite, PostgreSQL, MySQL, and Redis backends; typed
+- `keldstone-jobs`: memory, SQLite, PostgreSQL, MySQL, and Redis backends; typed
   handlers; at-least-once worker loop with leases/heartbeats; retries/backoff;
   delayed/priority/unique jobs; bounded payloads; timeout cancellation; admin
   get/list/retry/cancel/purge; SQL transactional enqueue helpers; and an opt-in
   `cron` UTC scheduler with slot-key deduplication.
-- `rustify-mail`: validated messages/attachments, capture/SMTP/HTTP transports,
-  template rendering, and queued delivery through `rustify-jobs`.
-- `rustify-notify`: email, signed webhook, and Slack fan-out with queued
+- `keldstone-mail`: validated messages/attachments, capture/SMTP/HTTP transports,
+  template rendering, and queued delivery through `keldstone-jobs`.
+- `keldstone-notify`: email, signed webhook, and Slack fan-out with queued
   delivery and HMAC-SHA256 signature verification helpers.
 - CLI `jobs` wrapper, full-starter worker/jobs binaries, CI Redis/database
   driver tests, cookbook/deployment coverage, ADR 0037, and the build-footprint
@@ -37,13 +37,13 @@ MCP/agent gateway work is deferred and is not part of this roadmap.
 
 ## Wave B — complete
 
-- Implemented and tested: core `Session::regenerate()`; `rustify-auth-session`
+- Implemented and tested: core `Session::regenerate()`; `keldstone-auth-session`
   (accounts, password login, email verification, password reset, magic links,
   remember-me, logout-everywhere, session index, `AuthLayer`, JSON `AuthRouter`)
-  and `rustify-auth-sqlx` (fixed schema plus SQLite store tests); the full
+  and `keldstone-auth-sqlx` (fixed schema plus SQLite store tests); the full
   starter mounts the auth routes and fixed SQLx store.
 - OAuth/OIDC login client and passkey/WebAuthn service APIs are implemented in
-  `rustify-auth-oauth` and `rustify-auth-passkey`; OAuth login/account-linking
+  `keldstone-auth-oauth` and `keldstone-auth-passkey`; OAuth login/account-linking
   routes, `AuthService::external_login`, passkey registration/login HTTP
   routes, PostgreSQL/MySQL auth-store driver tests, and a soft-authenticator
   registration/authentication fixture are present.
@@ -54,7 +54,7 @@ The following are verified as of the final implementation round:
 
 | Gate | Status | Evidence |
 | --- | --- | --- |
-| Core stays lean / optional companion crates | Passing | No new default `rustify` dependencies; all capabilities are opt-in crates/features |
+| Core stays lean / optional companion crates | Passing | No new default `keldstone` dependencies; all capabilities are opt-in crates/features |
 | Wave A driver coverage | Passing | Jobs tests passed against Redis 7, PostgreSQL 17, MariaDB |
 | Wave B coverage | Passing | OAuth mock exchange, OAuth route/account linking, passkey routes, auth-session routes, SQLite + PostgreSQL + MySQL store tests, and a successful soft-authenticator fixture pass |
 | Wave C coverage | Passing | Local, Redis, and PostgreSQL pub/sub tests pass; SSE/WebSocket bridges, Redis/PostgreSQL multi-node presence, and reconnect/degraded status implemented |
@@ -76,21 +76,21 @@ export remains an explicit follow-up on the separate Node parity track.
 
 ## Wave C/D — complete
 
-- `rustify-pubsub`: local bounded broker, Redis Pub/Sub backend, local presence
+- `keldstone-pubsub`: local bounded broker, Redis Pub/Sub backend, local presence
   with TTL/join-leave diffs/drop guards, PostgreSQL LISTEN/NOTIFY backend, and
   local/Redis/Postgres tests; optional SSE/WebSocket bridges with an explicit
   WebSocket authorizer callback; Redis multi-node presence (`RedisPresence`)
   and PostgreSQL multi-node presence (`PostgresPresence`) with two-instance
   tests; Redis/PostgreSQL reconnect with backoff and `SubscriptionStatus`
   reporting, verified by a Redis listener-kill test.
-- `rustify-storage`: local/memory drivers, key safety, signed-upload token
+- `keldstone-storage`: local/memory drivers, key safety, signed-upload token
   helper, signed direct upload raw handler, streaming put/get, and tests.
   Optional OpenDAL S3/GCS/Azure drivers with presigned read/write; signed
   download handler with single-range responses; async post-upload hook.
 
 ## Wave E — complete
 
-- `rustify-config` TOML/env loader, redacted `SecretString`, and tests.
+- `keldstone-config` TOML/env loader, redacted `SecretString`, and tests.
 - CLI `doctor [--json]` project-delegation/fallback checks; root and starter
   `AGENTS.md`; full-starter doctor binary and `config/default.toml`.
 - Streaming response contract metadata/manifest v4 and generated SSE/NDJSON
@@ -98,7 +98,7 @@ export remains an explicit follow-up on the separate Node parity track.
   routes and generated clients were later completed in the core expansion
   (ADR 0044); Node adapter manifest v4/v5 export remains a separate parity
   follow-up.
-- No new default dependencies in `rustify`; every capability is an opt-in
+- No new default dependencies in `keldstone`; every capability is an opt-in
   companion crate or additive feature.
 - Each wave adds a focused CI feature matrix, tests that do not require
   external accounts or production email, examples/cookbook updates, and an ADR.
@@ -120,7 +120,7 @@ export remains an explicit follow-up on the separate Node parity track.
 
 ## Developer panel — phase 1 complete
 
-- Optional `rustify-panel` companion crate with an embedded, loopback-only
+- Optional `keldstone-panel` companion crate with an embedded, loopback-only
   dashboard for the safe route catalog, schema metadata, same-origin HTTP
   request testing, streaming response inspection, and manifest v5/OpenAPI
   downloads (ADR 0047).
@@ -128,32 +128,32 @@ export remains an explicit follow-up on the separate Node parity track.
   schema-derived input controls, file inputs, and best-effort NDJSON request
   streaming; SSE, NDJSON, and byte responses stream incrementally with bounded
   display and cancellation.
-- No new dependencies or default features in core `rustify`.
+- No new dependencies or default features in core `keldstone`.
 - Follow-through added WebSocket request testing, bounded in-memory request
   history, and browser-saved requests (ADR 0050). Request-log and
   metrics/trace views, background-job/storage/pubsub views, and standalone
-  `rustify panel` CLI hosting remain follow-ups.
+  `keldstone panel` CLI hosting remain follow-ups.
 
 ## Developer workflow — complete
 
-- Catalog-aware `rustify routes --catalog` and starter exporter `--catalog`
+- Catalog-aware `keldstone routes --catalog` and starter exporter `--catalog`
   output with route kind, request streaming, and contract errors (ADR 0048).
-- `rustify new --with-panel` generates an opt-in debug-only panel mount in the
+- `keldstone new --with-panel` generates an opt-in debug-only panel mount in the
   starter `main`, keeping exporter/test catalogs free of panel routes.
-- `rustify dev` watches project inputs and rebuilds/restarts by default;
+- `keldstone dev` watches project inputs and rebuilds/restarts by default;
   `--no-watch` retains one-shot behavior.
-- `rustify client --check` detects missing or stale generated clients without
+- `keldstone client --check` detects missing or stale generated clients without
   modifying checked-in files.
 
 ## Developer workflow expansion — first slices complete
 
 - Typed `ApiError` contracts and manifest v6; loopback-first `dev-errors`
-  diagnostics; `rustify explain`, `rustify doctor --production`, and
-  `rustify check`; conservative `rustify contract diff` and AsyncAPI export.
+  diagnostics; `keldstone explain`, `keldstone doctor --production`, and
+  `keldstone check`; conservative `keldstone contract diff` and AsyncAPI export.
 - App-owned generators, SQLx migration/db binary workflow, optional
-  `rustify-stack`/`rustify-testkit`, embedded `rustify-auth-ui`, Vite asset
-  helpers in `rustify-templates`, inbound `rustify-webhook`, and optional
-  `rustify-tenancy`/`rustify-flags`/`rustify-telemetry` crates.
+  `keldstone-stack`/`keldstone-testkit`, embedded `keldstone-auth-ui`, Vite asset
+  helpers in `keldstone-templates`, inbound `keldstone-webhook`, and optional
+  `keldstone-tenancy`/`keldstone-flags`/`keldstone-telemetry` crates.
 - Follow-through (ADR 0050) added loopback/custom-handler-aware dev pages,
   source locations, deprecation/sunset metadata and headers, `stack` and
   `fullstack` starters, SQLx/testkit fixtures, panel WebSocket testing and
@@ -166,23 +166,23 @@ export remains an explicit follow-up on the separate Node parity track.
 
 ## Platform layer — first tranche complete
 
-- `rustify-sqlx` migration status/verify/rollback reporting and generated DB
-  admin binaries; `rustify-seaorm` SeaORM adapter (SQLx remains the canonical
+- `keldstone-sqlx` migration status/verify/rollback reporting and generated DB
+  admin binaries; `keldstone-seaorm` SeaORM adapter (SQLx remains the canonical
   migration layer).
-- `rustify-stack` lifecycle hooks/modules, readiness integration, the
-  `lifecycle` starter battery, and `rustify-jobs` worker shutdown handles.
-- API keys/PATs in `rustify-auth-api-key` (memory + SQLx storage, middleware,
+- `keldstone-stack` lifecycle hooks/modules, readiness integration, the
+  `lifecycle` starter battery, and `keldstone-jobs` worker shutdown handles.
+- API keys/PATs in `keldstone-auth-api-key` (memory + SQLx storage, middleware,
   scope guard, current-user management routes) and safe append-only audit
-  events in `rustify-audit` with auth-session/key hooks.
-- `rustify-http-client` buffered outbound client with bounded responses,
+  events in `keldstone-audit` with auth-session/key hooks.
+- `keldstone-http-client` buffered outbound client with bounded responses,
   opt-in idempotent retries, tracing feature, and safe errors.
-- `rustify-jobs` `outbox` feature: typed `OutboxEvent`/`OutboxRegistry` and
+- `keldstone-jobs` `outbox` feature: typed `OutboxEvent`/`OutboxRegistry` and
   transaction enqueue helpers over the existing durable jobs table (no separate
   relay or workflow engine).
 
 ## Battery composition and full-stack expansion — first tranche complete
 
-- `rustify new --with <battery>` composition with explicit template support,
+- `keldstone new --with <battery>` composition with explicit template support,
   fullstack Vite dev sidecar, and generated-route/CRUD registration.
 - Panel metadata request log/aggregates, saved header environments, and
   optional read-only jobs view.

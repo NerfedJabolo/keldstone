@@ -5,7 +5,7 @@
 
 ## Decisions
 
-- Add `ssrf` and `resilience` features to `rustify-http-client`; default
+- Add `ssrf` and `resilience` features to `keldstone-http-client`; default
   behavior is unchanged.
 - `UrlPolicy::public_only()` rejects non-HTTP(S) schemes and loopback, private,
   link-local, multicast, unspecified, broadcast, CGNAT, unique-local, and

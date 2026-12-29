@@ -18,14 +18,14 @@ import {
 } from "../index.js";
 
 test("resolves explicit and environment addon paths", () => {
-  const directory = mkdtempSync(join(tmpdir(), "rustify-native-resolver-"));
+  const directory = mkdtempSync(join(tmpdir(), "keldstone-native-resolver-"));
   const addon = join(directory, "custom.node");
   writeFileSync(addon, "placeholder");
   try {
     assert.equal(resolveNativeAddonPath({ path: addon }), addon);
     assert.equal(resolveNativeAddonPath(addon), addon);
     assert.equal(
-      resolveNativeAddonPath({ env: { RUSTIFY_NODE_NATIVE_ADDON: addon } }),
+      resolveNativeAddonPath({ env: { KELDSTONE_NODE_NATIVE_ADDON: addon } }),
       addon,
     );
   } finally {
@@ -37,7 +37,7 @@ test("reports a helpful error when no addon is available", () => {
   const missing = join(nativePackageRoot, "does-not-exist.node");
   assert.throws(
     () => resolveNativeAddonPath({ path: missing }),
-    /Rustify native-engine addon was not found/,
+    /Keldstone native-engine addon was not found/,
   );
 });
 
@@ -56,14 +56,14 @@ test("loads a locally built addon when one is present", (context) => {
     "..",
     "target",
     "debug",
-    `${prefix}rustify_node_native.${extension}`,
+    `${prefix}keldstone_node_native.${extension}`,
   );
   if (!existsSync(candidate)) {
     context.skip("native addon debug build is not present");
     return;
   }
-  const directory = mkdtempSync(join(tmpdir(), "rustify-native-load-"));
-  const copy = join(directory, "rustify_node_native.node");
+  const directory = mkdtempSync(join(tmpdir(), "keldstone-native-load-"));
+  const copy = join(directory, "keldstone_node_native.node");
   copyFileSync(candidate, copy);
   try {
     const addon = loadNativeAddon(copy);

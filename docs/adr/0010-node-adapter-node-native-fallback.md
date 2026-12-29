@@ -54,7 +54,7 @@ certification.
 
 The shipped Node adapter uses Node's built-in HTTP server (`node:http`) behind
 the same TypeScript API. The N-API bridge and its Rust HTTP path are retained
-only as experimental benchmark evidence; the `rustify-node` package does not
+only as experimental benchmark evidence; the `keldstone-node` package does not
 load or depend on a native addon.
 
 1. **Transport:** `node:http` owns listeners, HTTP/1.1 parsing, connection
@@ -99,7 +99,7 @@ load or depend on a native addon.
   HTTP behavior, header limits, parser errors, and connection semantics are
   Node's, not the Rust engine's. The Rust framework and its engine are
   unchanged.
-- The N-API bridge in `crates/rustify-node` is an experimental benchmark
+- The N-API bridge in `crates/keldstone-node` is an experimental benchmark
   artifact, not a shipping surface. Its platform packaging requirement is not
   part of the adapter release.
 - Routing and input-decoding parity now depends on TypeScript code. The adapter
@@ -120,7 +120,7 @@ The adapter test suite includes Node-native routing, validation, response,
 timeout, saturation, and disconnect cases:
 
 ```sh
-pnpm --filter rustify-node test
+pnpm --filter keldstone-node test
 ```
 
 CI runs that suite on Node 22 and 24 without requiring a Rust toolchain.

@@ -9,7 +9,7 @@
 
 ## Purpose
 
-This is the pre-registered measurement protocol for Rustify's TLS and HTTP/2
+This is the pre-registered measurement protocol for Keldstone's TLS and HTTP/2
 transports and the Node adapter's TLS/HTTP2 follow-up. It is deliberately
 separate from the H1 cleartext protocol: HTTP/2 multiplexing changes
 connection concurrency, `static-close` is not a valid HTTP/2 workload, and TLS
@@ -68,28 +68,28 @@ both contenders in a comparison.
 
 ## Rust HTTP/2 engine gate
 
-- Contenders: `SERVERS="hyper-h2 rustify-h2"`.
+- Contenders: `SERVERS="hyper-h2 keldstone-h2"`.
 - Workloads: `static param json echo-1k echo-64k`.
 - Concurrency: **8 connections × 8 parallel HTTP/2 streams per connection**
   (64 concurrent streams), selected so multiplexing is measured while staying
-  inside Rustify's 32-stream-per-connection limit.
+  inside Keldstone's 32-stream-per-connection limit.
 - Primary row: 4 Tokio worker threads. Supporting row: 1 Tokio worker thread.
 - Server settings:
   - `hyper-h2`: hyper 1.13 HTTP/2 over rustls, ALPN `h2`, maximum concurrent
     streams 32, header-list limit 32 KiB.
-  - `rustify-h2`: `rustify-http` over rustls, HTTP/2 production defaults
+  - `keldstone-h2`: `keldstone-http` over rustls, HTTP/2 production defaults
     (32 concurrent streams, 256 in-flight requests per listener, 32 KiB
     header-list limit), ALPN `h2` with `http/1.1` fallback advertised.
 - Gate rule, per workload, on the same run:
-  - Rustify median requests/sec >= hyper median requests/sec;
-  - Rustify median p99 <= hyper median p99.
+  - Keldstone median requests/sec >= hyper median requests/sec;
+  - Keldstone median p99 <= hyper median p99.
 - A miss is actionable only after reproduction in a second independent run
   under this protocol. A single shared-host or noisy run is diagnostic only.
 
 Command shape:
 
 ```sh
-PROTOCOL=h2 SERVERS="hyper-h2 rustify-h2" \
+PROTOCOL=h2 SERVERS="hyper-h2 keldstone-h2" \
 WARMUP=5s WARMUP_WORKLOADS=all TRIALS=7 DURATION=5s \
 SERVER_CPUS=... SERVER_WORKERS=4 LOADGEN_CPUS=... OHA_WORKERS=... \
 OHA=/path/to/oha benchmarks/scripts/run-tls-http2-baselines.sh
@@ -99,13 +99,13 @@ The typed-framework reference server (`framework-h2`) is a diagnostic
 contender using the same protocol and parameters:
 
 ```sh
-PROTOCOL=h2 SERVERS="framework-h2 hyper-h2 rustify-h2" ...
+PROTOCOL=h2 SERVERS="framework-h2 hyper-h2 keldstone-h2" ...
 ```
 
 ## Node adapter TLS/HTTP2 gates
 
 The Node adapter has two separate transport gates. Both use the public
-`rustify-node` package and the same reference bytes as the Node adapter gate
+`keldstone-node` package and the same reference bytes as the Node adapter gate
 in the H1 protocol.
 
 ### HTTPS HTTP/1.1 gate
@@ -153,9 +153,9 @@ certificate metadata, and summaries under
 `benchmarks/results/raw/<timestamp>-*-baselines/` (gitignored).
 
 The Rust HTTP/2 engine/framework baselines are
-`hyper-http2-baseline`, `rustify-http2-engine-baseline`, and
-`rustify-http2-framework-baseline`. The Node baselines are
-`rustify_adapter_baseline.mjs` and `fastify_baseline.mjs` with their transport
+`hyper-http2-baseline`, `keldstone-http2-engine-baseline`, and
+`keldstone-http2-framework-baseline`. The Node baselines are
+`keldstone_adapter_baseline.mjs` and `fastify_baseline.mjs` with their transport
 environment variables set by the runner.
 
 No dedicated-host run has been recorded yet. Shared-host smoke runs validate

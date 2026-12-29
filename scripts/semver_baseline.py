@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List publishable Rustify crates that have a crates.io SemVer baseline.
+"""List publishable Keldstone crates that have a crates.io SemVer baseline.
 
 This is the pre-publication guard for the SemVer gate. A crate that has never
 been published has nothing to compare against, and asking

@@ -15,7 +15,7 @@ import urllib.request
 from typing import Any
 
 INDEX_BASE = "https://index.crates.io"
-USER_AGENT = "rustify-release-tooling (https://github.com/NerfedJabolo/rustify)"
+USER_AGENT = "keldstone-release-tooling (https://github.com/NerfedJabolo/keldstone)"
 _RETRYABLE_HTTP = {429, 500, 502, 503, 504}
 
 

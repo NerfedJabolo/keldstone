@@ -1,6 +1,6 @@
 # Limitations and non-goals
 
-This page records the known limitations of the M6 Rustify release, the Node
+This page records the known limitations of the M6 Keldstone release, the Node
 adapter TLS/HTTP2 follow-up, post-M6 Waves 1–5, and the follow-up transports.
 The [M6 plan](m6-tls-http2-plan.md),
 [framework guide](framework.md), [Node adapter guide](node-adapter.md), and
@@ -123,7 +123,7 @@ follow-up is covered by
   ring that re-signs old cookies with the current key. `MemorySessionStore` is
   in-process and bounded by entry count; Node also offers a generic
   `SqlSessionStore` for the Rust SQLx session table, while both the opt-in
-  `rustify-redis` crate and Node `Redis*Store` adapters provide Redis-backed
+  `keldstone-redis` crate and Node `Redis*Store` adapters provide Redis-backed
   shared stores. Each store uses one
   `ConnectionManager`; Redis Cluster and Sentinel discovery are not provided.
   CSRF is session-backed: the configured header is always accepted, and an
@@ -149,7 +149,7 @@ follow-up is covered by
 - Authorization adds verified `Principal` guards, JWT/JWKS verification,
   Argon2id password hashing, and an optional Casbin adapter in separate
   crates. Generic JWT validation supports issuer/audience/expiry checks and
-  static or remote JWKS. The optional `rustify-auth-jwt` `oidc` feature adds
+  static or remote JWKS. The optional `keldstone-auth-jwt` `oidc` feature adds
   provider discovery and ID-token validation through `openidconnect`, with
   explicit nonce verification and safe asymmetric-algorithm filtering.
   Interactive OAuth/OIDC login flows and an authorization server are not
@@ -159,7 +159,7 @@ follow-up is covered by
   or SQLx stores; stored responses are not encrypted at rest, streaming
   responses and oversized responses are rejected rather than silently
   replayed, and the SQLx store uses wall-clock expiry plus manual/lazy purge.
-- `rustify-acme` is an optional experimental HTTP-01 provisioner. It uses
+- `keldstone-acme` is an optional experimental HTTP-01 provisioner. It uses
   `instant-acme` and a `CertificateReloader` and accepts a custom root CA PEM for
   private/Pebble directories; an env-gated Pebble integration test is provided.
   It does not automate renewal scheduling, account storage, port-80 serving,
@@ -190,8 +190,8 @@ follow-up is covered by
   `Vary: Accept`, and route-scoped `Accepted`; handlers remain responsible for
   selecting among multiple response representations.
 - Manifest v1–v4 remain supported; manifest v5 adds WebSocket and typed
-  streaming-request metadata and is consumed by `rustify-client` and
-  `rustify-client-gen`. Version 2 adds
+  streaming-request metadata and is consumed by `keldstone-client` and
+  `keldstone-client-gen`. Version 2 adds
   header/cookie fields, constraints, and route summary/description/tags. File
   fields require manifest v3; v1/v2 export rejects file-bearing routes. Manifest
   v4 adds response framing/media metadata; v5 adds `kind`, `requestStream`, and
@@ -202,7 +202,7 @@ follow-up is covered by
 - Metrics are route-template Prometheus metrics held in-process; they are not a
   multi-process aggregation store. Health checks are synchronous. OpenTelemetry
   metrics require the application to configure a global meter provider; no SDK
-  or exporter is bundled. Tracing emits optional `rustify.request` spans and
+  or exporter is bundled. Tracing emits optional `keldstone.request` spans and
   completion events with method, raw path, matched route template, request-id,
   status, and latency fields; OpenTelemetry tracing requires a subscriber layer
   such as `tracing-opentelemetry`. `App::serve_metrics` mounts the Prometheus
@@ -212,7 +212,7 @@ follow-up is covered by
   (`--no-watch` keeps one-shot `cargo run` behavior). `new`
   supports the `api`, `web`, `full`, `stack`, and `fullstack` starters; the full
   starter runs its demo migration at startup.
-- The optional `rustify-panel` crate is embedded-only and snapshots the catalog
+- The optional `keldstone-panel` crate is embedded-only and snapshots the catalog
   and exports when mounted; mount it after application routes. Request history,
   WebSocket testing, saved requests/environments, and optional read-only jobs
   and mail views are available; there is no server-side log persistence, trace
@@ -223,16 +223,16 @@ follow-up is covered by
   cookie fields are informational and CSRF remains an application
   responsibility. Global `SecurityHeaders` users must allow the panel CSP with
   `RECOMMENDED_CSP`.
-- `rustify routes`/`openapi`/`client` rely on an explicit file or the starter
+- `keldstone routes`/`openapi`/`client` rely on an explicit file or the starter
   `src/bin/export.rs` convention. Client generation requires Node.js and the
-  `rustify-client` CLI; starters export manifest v2 by default and v3/v4/v5
+  `keldstone-client` CLI; starters export manifest v2 by default and v3/v4/v5
   through their flags, while v1-v5 manifests remain accepted.
-- `rustify dev` watches the documented project inputs by polling and restarts
+- `keldstone dev` watches the documented project inputs by polling and restarts
   the selected binary; it does not watch arbitrary sibling crates or
-  environment values. `rustify new --with-panel` mounts the panel only in
-  debug builds. `rustify client --check` still requires the Node generator.
-- `rustify-sqlx` is a pool/migration helper with an optional SQL-backed
-  session store (`sessions` feature, fixed `rustify_sessions` table, and
+  environment values. `keldstone new --with-panel` mounts the panel only in
+  debug builds. `keldstone client --check` still requires the Node generator.
+- `keldstone-sqlx` is a pool/migration helper with an optional SQL-backed
+  session store (`sessions` feature, fixed `keldstone_sessions` table, and
   `purge_expired()` cleanup); transaction policy remains application-owned.
   The `migrate` feature adds status/verify/rollback reporting plus a read-only
   startup drift guard; it never auto-applies migrations, inspects only the
@@ -242,9 +242,9 @@ follow-up is covered by
   inject query spans, install a logger, or change query execution.
   Generated starters include DB admin binaries. Drivers still require application-owned
   database setup. Optional `postgres`/`mysql` Cargo features enable env-gated
-  driver integration tests. `rustify-seaorm` is an optional SeaORM adapter;
+  driver integration tests. `keldstone-seaorm` is an optional SeaORM adapter;
   Diesel is not an official adapter.
-  `rustify-templates` is a thin response layer; template loading/reloading and
+  `keldstone-templates` is a thin response layer; template loading/reloading and
   asset pipelines remain application or reverse-proxy concerns.
 - Peer-FIN cancellation of an already-running handler is not implemented;
   when cooperative cancellation is enabled, handler timeout/panic and streaming
@@ -253,18 +253,18 @@ follow-up is covered by
   see the [client guide](client.md) for the supported schema subset.
 - `ApiError` derive supports unit error variants/structs with static Problem
   Details metadata; dynamic details implement the trait manually. Manifest v6
-  carries declared errors, and `rustify contract diff` covers a conservative
+  carries declared errors, and `keldstone contract diff` covers a conservative
   structural subset rather than every OpenAPI/JSON Schema change.
 - `dev-errors` runs as a final App response stage, preserves custom status
   handlers that return `text/html`, and is loopback-first; it shows no request
   bodies, secrets, or stack traces. Source locations cover route registration
   (typed/raw routes), not handler body internals.
-- `rustify-stack` stores services by type without reflection; the optional
+- `keldstone-stack` stores services by type without reflection; the optional
   `scope` feature adds explicit request-scoped extensions and the `lifecycle`
   feature adds ordered hooks/modules but no reflection-based global DI.
-  `rustify-testkit` provides temp directories, service
+  `keldstone-testkit` provides temp directories, service
   replacement, SQLite/migration fixtures, mail capture, redaction patterns, and
-  an explicit scripted `MockUpstream`; `rustify-clock` supplies deterministic
+  an explicit scripted `MockUpstream`; `keldstone-clock` supplies deterministic
   clocks, while transparent external HTTP interception remains a follow-up.
 - Wave-one trace propagation covers inbound requests, outbound HTTP, jobs
   (persisted `trace_parent`/`trace_state` fields and existing-schema ALTER
@@ -272,7 +272,7 @@ follow-up is covered by
   keys, webhooks, auth-session, rate-limit, and jobs clients/backends; the
   standalone SQL transaction enqueue helpers still use system time.
   Generic `Input` derive has compile-pass/fail trybuild coverage.
-- The opt-in `rustify-http-client` SSRF policy validates resolved addresses and
+- The opt-in `keldstone-http-client` SSRF policy validates resolved addresses and
   disables redirects when enabled, but does not pin DNS results against
   rebinding; the optional circuit breaker is per URL origin. Neither is enabled
   by default.
@@ -281,7 +281,7 @@ follow-up is covered by
   server-side session; passwordless accounts can use email step-up, which
   requires the built-in service/routes (or equivalent prefix checks) and
   reuses magic-link tokens, mail delivery, and rate-limit guidance.
-- `rustify-auth-totp` and `rustify-webhooks` ship in-memory stores plus optional
+- `keldstone-auth-totp` and `keldstone-webhooks` ship in-memory stores plus optional
   SQLx stores; SQLite is covered by automated tests, while PostgreSQL/MySQL are
   compile/link checked and env-gated. TOTP secrets use a caller-managed
   32-byte key ring with key IDs, rotation/activation, and rewrap/retire grace
@@ -294,33 +294,33 @@ follow-up is covered by
   explicit service APIs, not a background scheduler, and retention remains
   subject to concurrent-writer semantics. Admin routes and authorization are
   application-owned.
-- `rustify-tower` is buffered-only and does not bridge streaming, WebSockets,
-  gRPC, or trailers. `rustify-flags` runtime reloads are in-process with no
-  hosted control plane. `rustify-cache` singleflight is process-local, Redis
+- `keldstone-tower` is buffered-only and does not bridge streaming, WebSockets,
+  gRPC, or trailers. `keldstone-flags` runtime reloads are in-process with no
+  hosted control plane. `keldstone-cache` singleflight is process-local, Redis
   cache targets standalone deployments, and invalidation does not fence
-  in-flight loads. `rustify-lease` is not a workflow/queue and only protects
-  consumers that enforce fencing tokens. `rustify-i18n` has no ICU/plural/
+  in-flight loads. `keldstone-lease` is not a workflow/queue and only protects
+  consumers that enforce fencing tokens. `keldstone-i18n` has no ICU/plural/
   date engine and does not auto-localize framework-generated errors.
 - systemd activation supports stream listeners only (no UDP/HTTP3); direct UDS
   binding does not remove stale paths. The Lambda adapter is buffered
   API Gateway v2/REST v1 only and provides no Lambda runtime loop. Organizations
   omit billing and automatic RLS claims; OIDC SSO and SCIM provisioning are
-  provided by `rustify-auth-sso` and `rustify-scim`, with SAML still deferred;
+  provided by `keldstone-auth-sso` and `keldstone-scim`, with SAML still deferred;
   organization rename, deletion, and ownership transfer are supported, but
-  deletion only cleans `rustify-orgs` tables, so applications must remove SSO or
+  deletion only cleans `keldstone-orgs` tables, so applications must remove SSO or
   SCIM state and register a deletion guard to fail closed while it remains; last
   owner checks are service-level snapshots. Binary WebSocket codec routes use
   uncompressed managed sessions, and generated TypeScript clients stay
   JSON-only. The Rust
   client generator covers buffered JSON operations only.
-- `rustify-auth-ui` covers email/password, verification, reset, magic-link,
+- `keldstone-auth-ui` covers email/password, verification, reset, magic-link,
   OAuth provider links, and passkey ceremonies against the auth routers;
   application-specific mail template wrappers remain follow-ups. The auth
   session companion sends a small generated HTML body alongside text. Browser
   WebAuthn and OAuth redirects are manual/operator-verified surfaces.
-- `rustify-tenancy` resolves and exposes tenant context but does not enforce
-  SQLx row scoping. `rustify-flags` supports static and runtime-reloaded
-  in-process rules but has no hosted control plane. `rustify-telemetry`
+- `keldstone-tenancy` resolves and exposes tenant context but does not enforce
+  SQLx row scoping. `keldstone-flags` supports static and runtime-reloaded
+  in-process rules but has no hosted control plane. `keldstone-telemetry`
   configures tracing, an OTel tracer provider,
   OTLP/HTTP traces, OTLP/HTTP metrics, and OTLP/HTTP logs (trace/log batch
   processors run off the Tokio worker threads; `reqwest-blocking-client` is
@@ -332,18 +332,18 @@ follow-up is covered by
   WebSocket testing, a read-only jobs view, a metadata-only mail activity
   view, and the optional Metrics view are included; a distributed trace/span
   store and historical/multi-process dashboards are not.
-- `rustify-auth-api-key` stores only secret digests and exposes current-user
-  management routes; no admin key-issuance UI is included. `rustify-audit`
+- `keldstone-auth-api-key` stores only secret digests and exposes current-user
+  management routes; no admin key-issuance UI is included. `keldstone-audit`
   records safe application/auth events, not request bodies or secrets, and has
   additive query/retention/JSONL/CSV export APIs, but no built-in admin HTTP
-  routes, tenant column, tamper-evidence, or legal-hold engine. `rustify-http-client` is buffered-first and does not
-  transparently intercept other clients. `rustify-jobs` wakeups are hints for
+  routes, tenant column, tamper-evidence, or legal-hold engine. `keldstone-http-client` is buffered-first and does not
+  transparently intercept other clients. `keldstone-jobs` wakeups are hints for
   new enqueues on memory and PostgreSQL only; delayed/retry/lease-recovery work
   remains polling-bounded, and the PostgreSQL listener uses one dedicated
   connection per client. Outbox events use the jobs table with at-least-once
   delivery; no exactly-once or workflow engine is
   provided.
-- `rustify generate` auto-registers routes in starter marker files;
+- `keldstone generate` auto-registers routes in starter marker files;
   `--crud`/`--admin` require a stack/fullstack project with SQLite, and the
   generated admin page has no auth of its own. The asyncapi export is
   structural JSON, not a full AsyncAPI conformance validator.
@@ -353,7 +353,7 @@ follow-up is covered by
 Full parity is now a committed program; the
 [parity roadmap](node-parity-roadmap.md) and [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md)
 define the architecture and release gates. The items below are current
-`rustify-node` 0.2.0 limitations, not the final target.
+`keldstone-node` 0.2.0 limitations, not the final target.
 
 - Request bodies are buffered by default; raw routes can opt into streaming
   request bodies (`bodyStream`) and multipart forms stream when they are not
@@ -379,14 +379,14 @@ define the architecture and release gates. The items below are current
   separate, intentionally narrower surface and does not automatically gain new
   Rust-server features.
 - Node routes export contract manifests explicitly; client generation remains in
-  `rustify-client-gen`. The Node e2e test runs generated TypeScript clients
+  `keldstone-client-gen`. The Node e2e test runs generated TypeScript clients
   against the Node contract fixture using the shared Rust/Node manifest fixture.
 - Validator-specific issue codes and formats are normalized to `missing`,
   `duplicate`, `invalid`, `invalid_value`, `invalid_encoding`, `invalid_json`,
   or `invalid_body`, with messages and pointers preserved.
-- The experimental N-API bridge under `crates/rustify-node` is not a supported
+- The experimental N-API bridge under `crates/keldstone-node` is not a supported
   shipping surface. The fresh 0.5 native-engine spike lives in
-  `crates/rustify-node-native`; it is an opt-in prototype, not a shipped or
+  `crates/keldstone-node-native`; it is an opt-in prototype, not a shipped or
   prebuilt package. Its pinned `/json` gate missed the Node-native and Fastify
   baselines; [ADR 0036](adr/0036-node-adapter-native-transport-exception.md)
   keeps the native transport as an optional preview. Native HTTP/3 options are
@@ -416,10 +416,10 @@ define the architecture and release gates. The items below are current
   require a custom factory for custom handshake headers or cookies in browsers.
 - No schema references or recursive types; schemas are inlined.
 - No runtime validation of response bodies.
-- No incremental generation; `rustify client --watch` polls a manifest or
+- No incremental generation; `keldstone client --watch` polls a manifest or
   project exporter inputs and regenerates on change. Per-error response schemas
   are not generated (the shared `ProblemDetails` shape is used).
-- `rustify-client-gen` covers buffered JSON operations for Rust and, as a first
+- `keldstone-client-gen` covers buffered JSON operations for Rust and, as a first
   multi-language slice, a standalone stdlib-only Python module. It is
   synchronous, ships no Python package/wheel, and excludes streaming,
   WebSockets, multipart, and cookies; the built-in self-contained OpenAPI docs
@@ -429,4 +429,4 @@ define the architecture and release gates. The items below are current
   prefixes and middleware behavior are not part of the generated client
   contract.
 - Any HTTPS, HTTP/2, or HTTP/3 behavior comes from the JavaScript runtime's
-  `fetch` implementation, not a Rustify-specific client transport layer.
+  `fetch` implementation, not a Keldstone-specific client transport layer.

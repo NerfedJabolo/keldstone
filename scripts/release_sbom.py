@@ -174,10 +174,10 @@ def _component(
 
     properties = []
     if workspace_member:
-        properties.append({"name": "rustify:workspace", "value": "true"})
+        properties.append({"name": "keldstone:workspace", "value": "true"})
         properties.append(
             {
-                "name": "rustify:publishable",
+                "name": "keldstone:publishable",
                 "value": "true" if is_publishable(package) else "false",
             }
         )
@@ -245,14 +245,14 @@ def build_sbom(
         if value:
             properties.append({"name": name, "value": str(value)})
 
-    add_property("rustify:release_tag", tag)
-    add_property("rustify:git_commit", commit)
-    add_property("rustify:workspace_version", workspace_version)
+    add_property("keldstone:release_tag", tag)
+    add_property("keldstone:git_commit", commit)
+    add_property("keldstone:workspace_version", workspace_version)
     for environment_name, property_name in (
-        ("GITHUB_REPOSITORY", "rustify:github_repository"),
-        ("GITHUB_WORKFLOW", "rustify:github_workflow"),
-        ("GITHUB_RUN_ID", "rustify:github_run_id"),
-        ("GITHUB_RUN_ATTEMPT", "rustify:github_run_attempt"),
+        ("GITHUB_REPOSITORY", "keldstone:github_repository"),
+        ("GITHUB_WORKFLOW", "keldstone:github_workflow"),
+        ("GITHUB_RUN_ID", "keldstone:github_run_id"),
+        ("GITHUB_RUN_ATTEMPT", "keldstone:github_run_attempt"),
     ):
         add_property(property_name, os.environ.get(environment_name))
     server = os.environ.get("GITHUB_SERVER_URL")
@@ -260,14 +260,14 @@ def build_sbom(
     run_id = os.environ.get("GITHUB_RUN_ID")
     if server and repository and run_id:
         add_property(
-            "rustify:github_run_url",
+            "keldstone:github_run_url",
             f"{server.rstrip('/')}/{repository}/actions/runs/{run_id}",
         )
 
     project_component: dict[str, Any] = {
         "type": "application",
-        "bom-ref": "rustify",
-        "name": "rustify",
+        "bom-ref": "keldstone",
+        "name": "keldstone",
         "description": "Rust-first backend HTTP framework workspace",
     }
     if workspace_version:
@@ -281,8 +281,8 @@ def build_sbom(
             "timestamp": _timestamp(),
             "tools": [
                 {
-                    "vendor": "Rustify",
-                    "name": "rustify-release-sbom",
+                    "vendor": "Keldstone",
+                    "name": "keldstone-release-sbom",
                     "version": "1",
                 }
             ],
@@ -298,7 +298,7 @@ def build_sbom(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate a CycloneDX 1.5 SBOM for the Rustify workspace."
+        description="Generate a CycloneDX 1.5 SBOM for the Keldstone workspace."
     )
     parser.add_argument(
         "--manifest-path",

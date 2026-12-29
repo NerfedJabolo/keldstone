@@ -21,8 +21,8 @@ Post-M6 Wave 4 adds opt-in streaming request bodies and streaming gzip
 compression through server/compression configuration, plus the optional
 `multipart` and `websocket` features and cooperative cancellation tokens.
 
-Post-M6 Wave 5 adds the opt-in `batteries` meta-feature, the `rustify` CLI and
-starter templates, and the `rustify-sqlx`/`rustify-templates` integration
+Post-M6 Wave 5 adds the opt-in `batteries` meta-feature, the `keldstone` CLI and
+starter templates, and the `keldstone-sqlx`/`keldstone-templates` integration
 crates. The follow-up adds manifest-v2 client consumption, OpenAPI auth/group
 metadata, a full-stack starter, Redis stores, request tracing spans, and
 managed WebSocket/multipart helpers; see
@@ -40,7 +40,7 @@ tester on that catalog without joining the core dependency graph.
 ## Quick start
 
 ```rust
-use rustify::{App, Ctx, Json, Input, JsonSchema, ProblemDetails};
+use keldstone::{App, Ctx, Json, Input, JsonSchema, ProblemDetails};
 use serde::Serialize;
 
 #[derive(Input)]
@@ -58,7 +58,7 @@ async fn get_user(ctx: Ctx<GetUser, ()>) -> Result<Json<User>, ProblemDetails> {
     Ok(Json(User { id: ctx.id }))
 }
 
-# async fn build() -> Result<(), rustify::RouteError> {
+# async fn build() -> Result<(), keldstone::RouteError> {
 let mut app = App::new(());
 app.get("/users/{id}").input::<GetUser>().handle(get_user)?;
 # Ok(())
@@ -139,7 +139,7 @@ structs are not supported. Field names are wire names. Use `rename = "..."`
 on path, query, body, header, or cookie fields to override the wire name:
 
 ```rust
-# use rustify::Input;
+# use keldstone::Input;
 #[derive(Input)]
 struct RequestInput {
     #[input(path, rename = "id")]
@@ -160,7 +160,7 @@ as query fields. Missing, duplicate, and invalid values point at
 Path, query, header, and cookie attributes can carry scalar constraints:
 
 ```rust
-# use rustify::Input;
+# use keldstone::Input;
 #[derive(Input)]
 struct Search {
     #[input(path, min = 1, max = 9999)]
@@ -188,7 +188,7 @@ struct Search {
 - With the optional `validation` feature, `pattern = "..."` (regular
   expression), `format = "email" | "uuid" | "ip" | "ipv4" | "ipv6"`, and
   `#[input(body, validate)]` for `garde` validation of the body type are
-  available. `garde` is re-exported as `rustify::validation::garde`.
+  available. `garde` is re-exported as `keldstone::validation::garde`.
 - Unsupported type/constraint combinations fail at compile time. Body fields
   do not accept scalar constraint attributes; shape and conversion rules for
   JSON bodies come from `serde` and the `JsonSchema` contract, with optional
@@ -237,7 +237,7 @@ pointers below `#/body`.
 Three independent opt-in features extend typed bodies beyond JSON and forms:
 
 ```toml
-rustify = { package = "rustify-framework", version = "1.0.0", features = ["xml", "yaml", "messagepack"] }
+keldstone = { version = "1.0.0", features = ["xml", "yaml", "messagepack"] }
 ```
 
 ```rust
@@ -279,7 +279,7 @@ of `batteries`.
 Response wrappers mirror the request formats:
 
 ```rust
-use rustify::{MessagePack, Xml, Yaml};
+use keldstone::{MessagePack, Xml, Yaml};
 
 async fn xml_response(ctx: Ctx<XmlInput, ()>) -> Xml<Payload> {
     Xml(ctx.payload.clone())
@@ -305,7 +305,7 @@ wrappers.
 Typed multipart forms can combine a serde-decoded text body with file fields:
 
 ```rust
-use rustify::{Ctx, Input, Upload};
+use keldstone::{Ctx, Input, Upload};
 
 #[derive(Input)]
 struct UploadInput {
@@ -393,8 +393,8 @@ the framework preserves the computed `Allow` header on 405 responses. The
 method list is available through the `AllowedMethods` request extension:
 
 ```rust
-use rustify::http::StatusCode;
-use rustify::{AllowedMethods, App, RawCtx, Response};
+use keldstone::http::StatusCode;
+use keldstone::{AllowedMethods, App, RawCtx, Response};
 
 let app = App::new(())
     .fallback(|_ctx: RawCtx<()>| async move {
@@ -422,7 +422,7 @@ and status handlers are not provided.
 
 ### Typed error contracts and development diagnostics
 
-Error types can declare Problem Details metadata with `#[derive(rustify::ApiError)]`
+Error types can declare Problem Details metadata with `#[derive(keldstone::ApiError)]`
 and attach it explicitly with `.errors::<E>()` on a typed route. The metadata
 appears in the route catalog, OpenAPI per-status responses, and manifest v6.
 The derive covers unit variants/structs with static metadata; implement
@@ -432,7 +432,7 @@ The optional `dev-errors` feature installs loopback-first HTML diagnostics for
 common 4xx/5xx responses via `App::with_dev_error_page(DevErrorPage::new())`
 (call after routes). JSON requests, non-loopback peers, and production responses
 keep the normal Problem Details body. Custom status handlers run first; a
-handler returning `text/html` is preserved instead of being wrapped. `Rustify`
+handler returning `text/html` is preserved instead of being wrapped. `Keldstone`
 never includes request bodies, secrets, or stack traces in the development page.
 
 Route builders record source locations for the route catalog and `explain`.
@@ -441,13 +441,13 @@ receive `Deprecation: true` and `Sunset` headers, and OpenAPI/manifest v6 carry
 the metadata. The guard/layer names attached through `.guard_named()` and
 `.layer_named()` are diagnostic labels only.
 
-`rustify explain METHOD PATH` reads the route catalog and prints contract,
-error, guard/layer, and matching diagnostics. `rustify contract diff` compares
-OpenAPI/manifest pairs, and `rustify check` composes common local and CI checks.
+`keldstone explain METHOD PATH` reads the route catalog and prints contract,
+error, guard/layer, and matching diagnostics. `keldstone contract diff` compares
+OpenAPI/manifest pairs, and `keldstone check` composes common local and CI checks.
 
 ### Testing
 
-The optional `testing` feature adds `rustify::testing::TestClient` and
+The optional `testing` feature adds `keldstone::testing::TestClient` and
 `TestServer`. `TestClient` runs requests through the full application pipeline
 in-process and collects buffered or streaming response bodies. `TestServer`
 binds `127.0.0.1:0`, starts the real server, exposes its address/base URL, and
@@ -523,13 +523,13 @@ Query strings remain caller-owned.
 
 #### Developer panel
 
-The optional `rustify-panel` companion crate mounts an embedded development
+The optional `keldstone-panel` companion crate mounts an embedded development
 dashboard after route registration:
 
 ```rust
-use rustify_panel::Panel;
+use keldstone_panel::Panel;
 
-Panel::new().mount(&mut app, "/_rustify")?;
+Panel::new().mount(&mut app, "/_keldstone")?;
 ```
 
 It lists routes and schemas from `App::route_catalog()`, sends test requests
@@ -556,7 +556,7 @@ A guard is an async function `Ctx<C, S> -> Result<Ctx<C, S>, ProblemDetails>`.
 It returns the context to continue and can insert typed extensions:
 
 ```rust
-# use rustify::{Ctx, ProblemDetails};
+# use keldstone::{Ctx, ProblemDetails};
 # use http::StatusCode;
 # struct User(&'static str);
 # async fn require_auth(mut ctx: Ctx<(), ()>) -> Result<Ctx<(), ()>, ProblemDetails> {
@@ -583,7 +583,7 @@ There are two middleware tiers:
 ### Route-agnostic middleware
 
 ```rust
-use rustify::{Middleware, NextHttp, RequestContext, ResponseFuture};
+use keldstone::{Middleware, NextHttp, RequestContext, ResponseFuture};
 
 struct Marker;
 
@@ -656,7 +656,7 @@ Built-ins are configured on the app before serving. Each configuration
 consumes and returns the app:
 
 ```rust
-use rustify::{
+use keldstone::{
     App, CompressionConfig, CorsConfig, RequestIdConfig, TracingConfig,
 };
 
@@ -691,7 +691,7 @@ let app = App::new(())
   `Accept-Encoding` value that accepts gzip. `Vary: Accept-Encoding` is added
   to eligible responses. Streaming bodies pass through unchanged. Compression
   runs synchronously on the request task.
-- **Tracing:** opens a `rustify.request` span with `method`, `path`, optional
+- **Tracing:** opens a `keldstone.request` span with `method`, `path`, optional
   `request_id`, and records `status` and `latency_ms`; it also emits one
   `tracing` info completion event with the same fields. Install a subscriber
   to collect spans/events. A `tracing-opentelemetry` layer can bridge the
@@ -722,7 +722,7 @@ Enable `request-limits` to use the opt-in load-shedding wrappers:
 
 ```rust
 use std::time::Duration;
-use rustify::{App, BodyLimit, ConcurrencyLimit, Timeout};
+use keldstone::{App, BodyLimit, ConcurrencyLimit, Timeout};
 
 let mut app = App::new(())
     .layer(ConcurrencyLimit::new(64).queue_timeout(Duration::from_millis(50)))
@@ -759,7 +759,7 @@ Enable `static-files` and mount a canonicalized directory through the app or a
 route group:
 
 ```rust
-use rustify::{App, StaticFiles};
+use keldstone::{App, StaticFiles};
 
 let mut app = App::new(());
 app.serve_static(
@@ -796,11 +796,11 @@ only.
 Enable `cookies` for a request-scoped jar:
 
 ```rust
-use rustify::cookies::{Cookie, CookieManager};
-use rustify::{App, Ctx, Text};
+use keldstone::cookies::{Cookie, CookieManager};
+use keldstone::{App, Ctx, Text};
 
 async fn handler(ctx: Ctx<(), ()>) -> Text<String> {
-    let jar = ctx.extensions().get::<rustify::cookies::CookieJar>().unwrap();
+    let jar = ctx.extensions().get::<keldstone::cookies::CookieJar>().unwrap();
     jar.add(Cookie::new("theme", "dark"));
     Text(jar.get("theme").unwrap().value().to_owned())
 }
@@ -811,7 +811,7 @@ let app = App::new(()).layer(CookieManager::new());
 `CookieJar` reads incoming cookies and records outgoing changes as
 `Set-Cookie` response headers. Add a signing key with
 `CookieManager::new().with_signing_key(key)` and use `add_signed`/`get_signed`
-for signed cookies. `rustify::cookies` re-exports `Cookie`, `Key`, and
+for signed cookies. `keldstone::cookies` re-exports `Cookie`, `Key`, and
 `SameSite`.
 
 Enable `private-cookies` for authenticated encryption through the maintained
@@ -826,8 +826,8 @@ independently.
 Enable `sessions` (which implies `cookies`) for server-side sessions:
 
 ```rust
-use rustify::sessions::{Key, MemorySessionStore, Sessions};
-use rustify::{App, Ctx, NoContent};
+use keldstone::sessions::{Key, MemorySessionStore, Sessions};
+use keldstone::{App, Ctx, NoContent};
 
 let key = Key::from(&[9u8; 64]); // provide a real secret in production
 let mut app = App::new(()).layer(
@@ -842,15 +842,15 @@ Handlers read the request-scoped `Session` extension and use typed `get`/`set`,
 `remove`, `clear`, or `destroy`. Sessions are lazy: a new cookie and store
 record are written only when data is changed. The memory store is bounded and
 evicts expired/oldest entries; implement `SessionStore` for shared stores or
-use the opt-in `rustify-redis` crate's `RedisSessionStore` or `rustify-sqlx`'s
-`SqlxSessionStore` (fixed `rustify_sessions` table, transactional save).
+use the opt-in `keldstone-redis` crate's `RedisSessionStore` or `keldstone-sqlx`'s
+`SqlxSessionStore` (fixed `keldstone_sessions` table, transactional save).
 Session cookies default to `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure`, and
 a 24-hour absolute TTL, all configurable on `Sessions`.
 
 Enable `csrf` and register `Sessions` outside `Csrf`:
 
 ```rust
-let app = App::new(()).layer(sessions).layer(rustify::Csrf::new());
+let app = App::new(()).layer(sessions).layer(keldstone::Csrf::new());
 ```
 
 Safe methods expose `CsrfToken` in extensions. Unsafe methods require the
@@ -863,7 +863,7 @@ buffered `application/x-www-form-urlencoded` body:
 ```rust
 let app = App::new(())
     .layer(sessions)
-    .layer(rustify::Csrf::new().form_field("_csrf").max_form_bytes(64 * 1024));
+    .layer(keldstone::Csrf::new().form_field("_csrf").max_form_bytes(64 * 1024));
 ```
 
 The form body is parsed without being consumed. If the configured header is
@@ -875,25 +875,25 @@ Enable `flash` and register `Sessions` outside `Flash`:
 ```rust
 let app = App::new(())
     .layer(sessions)
-    .layer(rustify::Flash::new().max_messages(8).max_message_bytes(4096));
+    .layer(keldstone::Flash::new().max_messages(8).max_message_bytes(4096));
 ```
 
 Handlers read incoming messages from the request-scoped `FlashMessages`
 extension and queue outgoing messages with `push`:
 
 ```rust
-async fn save(ctx: rustify::Ctx<(), ()>) -> rustify::NoContent {
+async fn save(ctx: keldstone::Ctx<(), ()>) -> keldstone::NoContent {
     ctx.extensions()
-        .get::<rustify::FlashMessages>()
+        .get::<keldstone::FlashMessages>()
         .unwrap()
         .push("saved")
         .unwrap();
-    rustify::NoContent
+    keldstone::NoContent
 }
 ```
 
 Flash messages are strings stored under the reserved session key
-`__rustify_flash`. Incoming messages are removed from the session before the
+`__keldstone_flash`. Incoming messages are removed from the session before the
 handler runs, so the next request sees them once; messages pushed during the
 request are written back after the inner pipeline completes. Defaults are 8
 messages and 4096 bytes per message per direction; pushes beyond the bounds
@@ -907,8 +907,8 @@ Enable `auth` to use `BearerToken`, `BasicCredentials`, or `ApiKey` as typed
 header/query fields:
 
 ```rust
-use rustify::{Ctx, Input};
-use rustify::auth::BearerToken;
+use keldstone::{Ctx, Input};
+use keldstone::auth::BearerToken;
 
 #[derive(Input)]
 struct Auth {
@@ -916,8 +916,8 @@ struct Auth {
     token: BearerToken,
 }
 
-async fn me(ctx: Ctx<Auth, ()>) -> rustify::Text<String> {
-    rustify::Text(ctx.token.token().to_owned())
+async fn me(ctx: Ctx<Auth, ()>) -> keldstone::Text<String> {
+    keldstone::Text(ctx.token.token().to_owned())
 }
 ```
 
@@ -934,8 +934,8 @@ Enable `security` and attach the middleware:
 
 ```rust
 let app = App::new(())
-    .layer(rustify::TrustedProxies::loopback())
-    .layer(rustify::SecurityHeaders::new());
+    .layer(keldstone::TrustedProxies::loopback())
+    .layer(keldstone::SecurityHeaders::new());
 ```
 
 `SecurityHeaders` sets a restrictive CSP, HSTS (only for HTTPS or a trusted
@@ -953,8 +953,8 @@ Enable `rate-limit` and add the middleware after trusted-proxy processing:
 
 ```rust
 let app = App::new(())
-    .layer(rustify::TrustedProxies::loopback())
-    .layer(rustify::RateLimit::new(100, std::time::Duration::from_secs(60)));
+    .layer(keldstone::TrustedProxies::loopback())
+    .layer(keldstone::RateLimit::new(100, std::time::Duration::from_secs(60)));
 ```
 
 The default limiter is fixed-window and in-memory, with a bounded key map.
@@ -964,17 +964,17 @@ rejected requests return 429 Problem Details with `Retry-After`. Use
 `key_header` for a per-API-key limit and `max_entries` (default memory store
 only) to bound remembered keys.
 `with_store` accepts an async `RateLimitStore` (for example
-`rustify_redis::RedisRateLimitStore`); store errors fail open.
+`keldstone_redis::RedisRateLimitStore`); store errors fail open.
 
 ### Server-Sent Events
 
 Enable `sse` and return `Sse` from a handler:
 
 ```rust
-use rustify::{Sse, SseEvent};
+use keldstone::{Sse, SseEvent};
 use futures_util::stream;
 
-async fn events(_ctx: rustify::Ctx<(), ()>) -> Sse {
+async fn events(_ctx: keldstone::Ctx<(), ()>) -> Sse {
     Sse::new(stream::iter([
         Ok(SseEvent::data("hello").event("message")),
     ]))
@@ -993,9 +993,9 @@ For custom streaming responses with a known size, use
 `Response::with_content_length`:
 
 ```rust
-let response = rustify::Response::new(
+let response = keldstone::Response::new(
     http::StatusCode::OK,
-    rustify::ResponseBody::stream(my_stream),
+    keldstone::ResponseBody::stream(my_stream),
 )
 .with_content_length(1234);
 ```
@@ -1009,7 +1009,7 @@ keeping the stream.
 Enable `openapi` and build a document from the schema-bearing contract routes:
 
 ```rust
-use rustify::{OpenApiDocs, OpenApiInfo};
+use keldstone::{OpenApiDocs, OpenApiInfo};
 
 let api = app.openapi_with(
     OpenApiInfo::new("Users API", "1.0.0").description("Example API"),
@@ -1036,7 +1036,7 @@ generation.
 `OpenApiDocs` also offers Scalar, ReDoc, and Swagger UI presets:
 
 ```rust
-use rustify::{OpenApiDocs, OpenApiUi};
+use keldstone::{OpenApiDocs, OpenApiUi};
 
 app.get("/docs").handle_raw(OpenApiDocs::new("/openapi.json"))?;
 app.get("/scalar").handle_raw(OpenApiDocs::scalar("/openapi.json"))?;
@@ -1085,9 +1085,9 @@ The additive contract manifest v2 is available through
 `App::contract_manifest_v2()` / `contract_manifest_v2_json()`. Version 2 adds
 header/cookie fields, field constraints, and route summary/description/tags.
 `App::contract_manifest()` remains manifest version 1 for compatibility.
-`rustify-client`/`rustify-client-gen` consume versions 1, 2, and 3, and current
+`keldstone-client`/`keldstone-client-gen` consume versions 1, 2, and 3, and current
 starters export v2 by default (`--manifest`); their `--manifest-v3` flag exports
-version 3, and `rustify client --manifest-v3` requests it. `App::contract_manifest_v3()`
+version 3, and `keldstone client --manifest-v3` requests it. `App::contract_manifest_v3()`
 adds multipart file field metadata; version 2 export rejects file-bearing routes
 rather than dropping them.
 
@@ -1097,7 +1097,7 @@ Enable `metrics`, create a registry, attach it to the app, and expose the
 Prometheus text handler:
 
 ```rust
-use rustify::Metrics;
+use keldstone::Metrics;
 
 let metrics = Metrics::new();
 let mut app = App::new(()).with_metrics(metrics.clone());
@@ -1113,9 +1113,9 @@ returns Prometheus text exposition format; the registry is in-process.
 Enable `otel` (which implies `metrics`) to also record the OpenTelemetry
 `http.server.request.count` counter and `http.server.request.duration`
 histogram with method, route, and status attributes. Initialize your own
-OpenTelemetry global meter provider and exporter. Rustify does not bundle an
+OpenTelemetry global meter provider and exporter. Keldstone does not bundle an
 SDK, exporter, or provider lifecycle. `with_tracing(TracingConfig::new())`
-additionally emits `rustify.request` spans and completion events with method,
+additionally emits `keldstone.request` spans and completion events with method,
 raw path, matched route template (`route`), status, latency, and request-id
 fields; bridge those with a `tracing-opentelemetry` subscriber when
 OpenTelemetry traces are needed.
@@ -1123,7 +1123,7 @@ OpenTelemetry traces are needed.
 Enable `health` for liveness and readiness routes:
 
 ```rust
-use rustify::Health;
+use keldstone::Health;
 
 app.serve_liveness("/health/live")?;
 app.serve_readiness(
@@ -1144,21 +1144,21 @@ set `Cache-Control: no-store`.
 Request bodies remain buffered by default. Opt in at the server:
 
 ```rust
-let config = rustify::ServerConfig::default().with_streaming_request_bodies();
+let config = keldstone::ServerConfig::default().with_streaming_request_bodies();
 let (server, handle) = app.bind("127.0.0.1:8080", config).await?;
 ```
 
 Mark a raw route as accepting a streamed body:
 
 ```rust
-use rustify::{RawCtx, Text};
+use keldstone::{RawCtx, Text};
 
-async fn upload(ctx: RawCtx<()>) -> Result<Text<String>, rustify::RequestBodyError> {
+async fn upload(ctx: RawCtx<()>) -> Result<Text<String>, keldstone::RequestBodyError> {
     let body = ctx
         .request
         .body_stream
         .clone()
-        .ok_or(rustify::RequestBodyError::Malformed)?;
+        .ok_or(keldstone::RequestBodyError::Malformed)?;
     let bytes = body.read_to_end().await?;
     Ok(Text(format!("{} bytes", bytes.len())))
 }
@@ -1186,9 +1186,9 @@ The route requires the server's `with_streaming_request_bodies()` opt-in and
 Details. The handler receives an `NdjsonStream<T>`:
 
 ```rust
-use rustify::{Ctx, Json, NdjsonStream, StreamingBodyError};
+use keldstone::{Ctx, Json, NdjsonStream, StreamingBodyError};
 
-#[derive(serde::Deserialize, rustify::JsonSchema)]
+#[derive(serde::Deserialize, keldstone::JsonSchema)]
 struct Event { n: u32 }
 
 async fn ingest(
@@ -1225,7 +1225,7 @@ trailers because the body is still in flight when the handler starts.
 
 ```rust
 use http::header::{HeaderName, HeaderValue};
-use rustify::{RawCtx, Response};
+use keldstone::{RawCtx, Response};
 
 async fn checksum(ctx: RawCtx<()>) -> Response {
     let received = ctx
@@ -1253,9 +1253,9 @@ Enable `multipart` and parse a streaming or buffered request with explicit
 limits:
 
 ```rust
-use rustify::multipart::{MultipartError, MultipartForm, MultipartLimits};
+use keldstone::multipart::{MultipartError, MultipartForm, MultipartLimits};
 
-async fn upload(ctx: rustify::RawCtx<()>) -> Result<rustify::Text<String>, MultipartError> {
+async fn upload(ctx: keldstone::RawCtx<()>) -> Result<keldstone::Text<String>, MultipartError> {
     let form = MultipartForm::from_request(
         &ctx.request,
         MultipartLimits::default()
@@ -1266,7 +1266,7 @@ async fn upload(ctx: rustify::RawCtx<()>) -> Result<rustify::Text<String>, Multi
     let file = form.file("file").ok_or(MultipartError::Malformed)?;
     let note = form.text("note").unwrap_or("none");
     let bytes = file.read_all().await.map_err(MultipartError::Io)?;
-    Ok(rustify::Text(format!("note={note}; {} bytes", bytes.len())))
+    Ok(keldstone::Text(format!("note={note}; {} bytes", bytes.len())))
 }
 ```
 
@@ -1285,7 +1285,7 @@ Buffered compression remains the default. Enable streaming gzip with:
 
 ```rust
 let app = app.with_compression(
-    rustify::CompressionConfig::new()
+    keldstone::CompressionConfig::new()
         .streaming(true),
 );
 ```
@@ -1300,10 +1300,10 @@ Enable `websocket` and return an accepted upgrade from a raw route:
 
 ```rust
 use futures_util::{SinkExt, StreamExt};
-use rustify::{Message, RawCtx, Response, WebSocket, WebSocketError};
+use keldstone::{Message, RawCtx, Response, WebSocket, WebSocketError};
 
 async fn echo(ctx: RawCtx<()>) -> Result<Response, WebSocketError> {
-    rustify::websocket::accept(&ctx.request, |mut socket: WebSocket| async move {
+    keldstone::websocket::accept(&ctx.request, |mut socket: WebSocket| async move {
         while let Some(Ok(message)) = socket.next().await {
             if let Message::Text(text) = message {
                 let _ = socket.send(Message::Text(format!("echo:{text}").into())).await;
@@ -1320,14 +1320,14 @@ app.get("/ws").handle_raw(echo)?;
 Enable `websocket` to declare typed handshake input and JSON message types:
 
 ```rust
-use rustify::WebSocketSession;
+use keldstone::WebSocketSession;
 use serde::{Deserialize, Serialize};
 
-#[derive(rustify::Input)]
+#[derive(keldstone::Input)]
 struct Room { #[input(path)] room: String }
-#[derive(Deserialize, rustify::JsonSchema)]
+#[derive(Deserialize, keldstone::JsonSchema)]
 struct ClientMessage { text: String }
-#[derive(Serialize, rustify::JsonSchema)]
+#[derive(Serialize, keldstone::JsonSchema)]
 struct ServerMessage { room: String, text: String }
 
 async fn chat(mut session: WebSocketSession<Room, (), ClientMessage, ServerMessage>) {
@@ -1372,10 +1372,10 @@ For subprotocol selection, heartbeats, or idle timeouts, use the managed
 session API:
 
 ```rust
-use rustify::websocket::{WebSocketOptions, accept_with_options};
-use rustify::{ManagedWebSocket, Message, Response, WebSocketError};
+use keldstone::websocket::{WebSocketOptions, accept_with_options};
+use keldstone::{ManagedWebSocket, Message, Response, WebSocketError};
 
-async fn managed(ctx: rustify::RawCtx<()>) -> Result<Response, WebSocketError> {
+async fn managed(ctx: keldstone::RawCtx<()>) -> Result<Response, WebSocketError> {
     accept_with_options(
         &ctx.request,
         WebSocketOptions::new()
@@ -1408,22 +1408,22 @@ HTTP/2. Register the WebSocket handler for CONNECT (and GET as well if the same
 endpoint must serve HTTP/1.1):
 
 ```rust
-use rustify::{Method, RawCtx, Response, WebSocketError};
+use keldstone::{Method, RawCtx, Response, WebSocketError};
 
 async fn websocket(ctx: RawCtx<()>) -> Result<Response, WebSocketError> {
-    rustify::websocket::accept(&ctx.request, |mut socket| async move {
+    keldstone::websocket::accept(&ctx.request, |mut socket| async move {
         while let Some(Ok(message)) = futures_util::StreamExt::next(&mut socket).await {
-            if let rustify::Message::Text(text) = message {
+            if let keldstone::Message::Text(text) = message {
                 let _ = futures_util::SinkExt::send(
                     &mut socket,
-                    rustify::Message::text(text),
+                    keldstone::Message::text(text),
                 ).await;
             }
         }
     })
 }
 
-let mut app = rustify::App::new(());
+let mut app = keldstone::App::new(());
 app.connect("/ws").handle_raw(websocket)?;
 app.get("/ws").handle_raw(websocket)?;
 ```
@@ -1442,7 +1442,7 @@ timeout expires, when a handler panics, or when a streaming response body is
 dropped (including after the stream completes).
 
 ```rust
-use rustify::{CancellationToken, Ctx, NoContent};
+use keldstone::{CancellationToken, Ctx, NoContent};
 
 async fn work(ctx: Ctx<(), ()>) -> NoContent {
     let token = ctx.extensions().get::<CancellationToken>().unwrap().clone();
@@ -1462,13 +1462,13 @@ continues to use graceful drain/abort behavior.
 ## Raw routes
 
 ```rust
-use rustify::{RawCtx, Response};
+use keldstone::{RawCtx, Response};
 
 async fn raw(ctx: RawCtx<()>) -> Response {
     Response::new(http::StatusCode::OK, "plain text")
 }
 
-let mut app = rustify::App::new(());
+let mut app = keldstone::App::new(());
 app.get("/raw").handle_raw(raw).unwrap();
 ```
 
@@ -1507,11 +1507,11 @@ dropping a streaming response cancels it as well (see ADR 0006).
 ### TLS transport
 
 Native HTTP/1.1 over TLS is available behind the optional `tls` feature
-(`rustify = { features = ["tls"] }`):
+(`keldstone = { features = ["tls"] }`):
 
 ```rust
 use std::time::Duration;
-use rustify::{ServerConfig, TlsConfig, TransportConfig};
+use keldstone::{ServerConfig, TlsConfig, TransportConfig};
 
 let tls = TlsConfig::from_pem_files("cert.pem", "key.pem")?;
 let transport = TransportConfig::new()
@@ -1530,19 +1530,19 @@ also configured. `TlsConfig::from_pem` accepts PEM bytes, and
 certificates signed by a supplied CA bundle. `TlsConfig::from_reloader_with_client_ca`
 combines mTLS with certificate rotation. `from_rustls` remains the escape hatch
 for an already-built `rustls::ServerConfig` with other policy. Low-level engine
-callers can use `rustify_http::serve_transport` with the same `TransportConfig`.
+callers can use `keldstone_http::serve_transport` with the same `TransportConfig`.
 
 For SNI, wildcard certificates, and certificate rotation, build a
 `CertificateReloader` and attach it with `TlsConfig::from_reloader`:
 
 ```rust
-use rustify::{CertificateReloader, TlsConfig};
+use keldstone::{CertificateReloader, TlsConfig};
 
 let reloader = CertificateReloader::new()
     .with_default_pem_files("cert.pem", "key.pem")?
     .with_sni_pem_files("api.example.com", "api-cert.pem", "api-key.pem")?
     .with_sni_pem_files("*.example.org", "wild-cert.pem", "wild-key.pem")?;
-let transport = rustify::TransportConfig::new()
+let transport = keldstone::TransportConfig::new()
     .tls(TlsConfig::from_reloader(reloader.clone())?);
 
 // Later, for example from a file watcher:
@@ -1561,18 +1561,18 @@ remain outside the convenience API; use `CertificateReloader::set_default_ocsp`
 or `reload_default_pem_with_ocsp` with a DER response obtained by your
 deployment tooling, and schedule `reload_*_pem_files` as needed. Other TLS
 policy uses `TlsConfig::from_rustls`. The separate
-experimental [`rustify-acme`](integrations.md#acme-certificates) crate can
+experimental [`keldstone-acme`](integrations.md#acme-certificates) crate can
 provision HTTP-01 certificates into a `CertificateReloader`.
 
 ### HTTP/2 transport
 
 HTTP/2 is available behind the optional `http2` feature
-(`rustify = { features = ["tls", "http2"] }`, or `["http2"]` for h2c only).
+(`keldstone = { features = ["tls", "http2"] }`, or `["http2"]` for h2c only).
 It can run over TLS with ALPN, or as a prior-knowledge h2c listener without
 TLS:
 
 ```rust
-use rustify::{Http2Config, TlsConfig, TransportConfig};
+use keldstone::{Http2Config, TlsConfig, TransportConfig};
 
 let h2 = Http2Config::new()
     .max_concurrent_streams(64)?
@@ -1610,7 +1610,7 @@ HTTP/3 over QUIC is available behind the optional `http3` feature (which
 implies `tls` and `http2` for shared HTTP semantics):
 
 ```rust
-use rustify::{Http3Config, TlsConfig, TransportConfig};
+use keldstone::{Http3Config, TlsConfig, TransportConfig};
 
 let h3 = Http3Config::new()
     .max_concurrent_streams(100)?
@@ -1651,13 +1651,13 @@ middleware rather than host/UDP discovery; expose both TCP and UDP 443 and
 configure the public routing contract.
 
 Runnable framework examples are
-[tls_http2.rs](../crates/rustify/examples/tls_http2.rs) and
-[h2c.rs](../crates/rustify/examples/h2c.rs); the HTTP/3 example is
-[http3.rs](../crates/rustify/examples/http3.rs).
+[tls_http2.rs](../crates/keldstone/examples/tls_http2.rs) and
+[h2c.rs](../crates/keldstone/examples/h2c.rs); the HTTP/3 example is
+[http3.rs](../crates/keldstone/examples/http3.rs).
 
 ## Allocation evidence
 
-`crates/rustify/tests/allocation.rs` runs the typed framework on a
+`crates/keldstone/tests/allocation.rs` runs the typed framework on a
 current-thread server thread with a counting allocator. Across 10 steady-state
 keep-alive static GETs after warmup it observes exactly 10 server-thread
 allocations: one erased endpoint future per request. Routing, path/query
@@ -1677,37 +1677,37 @@ web surface:
 
 ```toml
 [dependencies]
-rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }
+keldstone = { version = "1.0.0", features = ["batteries"] }
 ```
 
 It enables the Wave 2–4 web features plus TLS, HTTP/2, HTTP/3, validation, and
-testing helpers. The default `rustify` dependency graph remains lean;
+testing helpers. The default `keldstone` dependency graph remains lean;
 production applications can enable individual features instead.
 
-The `rustify` CLI creates and drives projects:
+The `keldstone` CLI creates and drives projects:
 
 ```sh
-rustify new my-api
-rustify dev
-rustify routes
-rustify openapi
-rustify client client.ts
+keldstone new my-api
+keldstone dev
+keldstone routes
+keldstone openapi
+keldstone client client.ts
 ```
 
 Starters include an exporter at `src/bin/export.rs` supporting `--manifest`,
 `--manifest-v3`, `--manifest-v4`, `--manifest-v5`, and `--openapi`; the CLI
 uses that convention when no explicit file is passed. Use
-`rustify client --manifest-v3` for multipart file fields and
-`rustify client --manifest-v5` for WebSocket and typed streaming-request
+`keldstone client --manifest-v3` for multipart file fields and
+`keldstone client --manifest-v5` for WebSocket and typed streaming-request
 contracts.
 See the [CLI guide](cli.md) and the [cookbook](cookbook.md).
 
 Official integration crates:
 
-- `rustify-sqlx` provides a generic `Database<DB>` pool wrapper and safe
+- `keldstone-sqlx` provides a generic `Database<DB>` pool wrapper and safe
   `DbError` Problem Details mapping. See the
   [SQLx recipe](integrations.md#sqlx).
-- `rustify-templates` provides optional Askama and MiniJinja response helpers.
+- `keldstone-templates` provides optional Askama and MiniJinja response helpers.
   See the [template recipes](integrations.md#templates).
 
 Deployment guidance is in the [deployment guide](deployment.md). The roadmap
@@ -1731,7 +1731,7 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 - Static files support single and multipart byte ranges and `If-Range`; at most
   16 ranges are honored, and directory listings are opt-in.
 - Sessions support absolute or sliding TTLs and previous-key rotation; the
-  bundled store is in-process and bounded by entry count. `rustify-redis`
+  bundled store is in-process and bounded by entry count. `keldstone-redis`
   provides opt-in shared session, rate-limit, idempotency, and response-cache
   stores over one `ConnectionManager` (not Cluster/Sentinel discovery). CSRF
   uses a session token via the configured request header or an optional
@@ -1750,7 +1750,7 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   docs viewer is self-contained; Scalar, ReDoc, and Swagger UI presets load
   configurable external assets and require matching CSP allowances.
 - Manifest v1-v4 remain supported, and manifest v5 adds WebSocket and typed
-  streaming-request metadata; `rustify-client`/`rustify-client-gen` consume
+  streaming-request metadata; `keldstone-client`/`keldstone-client-gen` consume
   v1-v5. Starters export v2 by default and v3/v4/v5 through their explicit
   flags. XML/YAML/MessagePack clients and non-JSON buffered response wrappers
   remain a documented boundary.
@@ -1765,12 +1765,12 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   `dev` command runs `cargo run` rather than watching files; export commands
   use an explicit file or the starter `src/bin/export.rs` convention. Client
   generation requires Node.js and accepts manifest v1-v5.
-- `rustify-sqlx` is a pool/migration helper (drivers and transaction policy
+- `keldstone-sqlx` is a pool/migration helper (drivers and transaction policy
   remain application-owned; the `migrate` feature adds status/verify/rollback
-  reporting and generated starters include DB admin binaries). `rustify-seaorm`
-  is an optional adapter; `rustify-stack` lifecycle hooks and the jobs outbox
+  reporting and generated starters include DB admin binaries). `keldstone-seaorm`
+  is an optional adapter; `keldstone-stack` lifecycle hooks and the jobs outbox
   helper are documented in the integration guide.
-  `rustify-templates` wraps Askama/MiniJinja rendering; loading/reloading and
+  `keldstone-templates` wraps Askama/MiniJinja rendering; loading/reloading and
   asset pipelines remain application concerns.
 - No borrowed zero-copy raw route handler; raw request snapshots are owned.
 - Request bodies are buffered by default. Streaming bodies require the server

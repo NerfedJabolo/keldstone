@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compute the safe publish order for Rustify's publishable crates.
+"""Compute the safe publish order for Keldstone's publishable crates.
 
 The order comes from ``cargo metadata`` so it cannot drift from the manifests.
 Every publishable workspace member (one that is not marked ``publish = false``)
@@ -277,7 +277,7 @@ def check_release_order_doc(path: Path, order: list[str]) -> None:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Print Rustify's publishable workspace crates in dependency order. "
+            "Print Keldstone's publishable workspace crates in dependency order. "
             "Names are emitted one per line."
         )
     )

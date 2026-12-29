@@ -1,0 +1,28 @@
+[package]
+name = "keldstone-lambda"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "AWS Lambda / API Gateway adapter for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-lambda"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+form_urlencoded = { workspace = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http = { workspace = true }
+keldstone = { version = "1.0.0", path = "../keldstone", default-features = false, features = ["in-process"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+bytes = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

@@ -24,7 +24,7 @@ function normalizeOptions(options) {
 
 function platformPackageNames() {
   const tag = `${process.platform}-${process.arch}`;
-  const names = [`rustify-node-native-${tag}`];
+  const names = [`keldstone-node-native-${tag}`];
   if (process.platform === "linux") {
     names.push(`${names[0]}-gnu`, `${names[0]}-musl`);
   }
@@ -34,7 +34,7 @@ function platformPackageNames() {
 function platformPackageBinary(name) {
   try {
     const entry = require.resolve(name);
-    return join(dirname(entry), "rustify_node_native.node");
+    return join(dirname(entry), "keldstone_node_native.node");
   } catch {
     return undefined;
   }
@@ -43,7 +43,7 @@ function platformPackageBinary(name) {
 /**
  * Resolve the native addon binary without loading it.
  *
- * Resolution order: explicit path, `RUSTIFY_NODE_NATIVE_ADDON`, a binary
+ * Resolution order: explicit path, `KELDSTONE_NODE_NATIVE_ADDON`, a binary
  * bundled next to this package, then an installed platform package.
  */
 export function resolveNativeAddonPath(options = {}) {
@@ -54,10 +54,10 @@ export function resolveNativeAddonPath(options = {}) {
   }
   const environment =
     normalized.env === undefined ? process.env : normalized.env;
-  if (environment.RUSTIFY_NODE_NATIVE_ADDON) {
-    candidates.push(resolve(environment.RUSTIFY_NODE_NATIVE_ADDON));
+  if (environment.KELDSTONE_NODE_NATIVE_ADDON) {
+    candidates.push(resolve(environment.KELDSTONE_NODE_NATIVE_ADDON));
   }
-  candidates.push(join(packageRoot, "rustify_node_native.node"));
+  candidates.push(join(packageRoot, "keldstone_node_native.node"));
   for (const name of platformPackageNames()) {
     const binary = platformPackageBinary(name);
     if (binary !== undefined) {
@@ -70,9 +70,9 @@ export function resolveNativeAddonPath(options = {}) {
     }
   }
   throw new Error(
-    "Rustify native-engine addon was not found. Install a matching " +
-      "rustify-node-native platform package, set RUSTIFY_NODE_NATIVE_ADDON, " +
-      "or build it with `pnpm --filter rustify-node-native build:addon`.",
+    "Keldstone native-engine addon was not found. Install a matching " +
+      "keldstone-node-native platform package, set KELDSTONE_NODE_NATIVE_ADDON, " +
+      "or build it with `pnpm --filter keldstone-node-native build:addon`.",
   );
 }
 

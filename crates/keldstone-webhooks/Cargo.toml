@@ -1,0 +1,43 @@
+[package]
+name = "keldstone-webhooks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Reliable outbound customer webhooks for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-webhooks"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+sqlx = ["dep:sqlx"]
+sqlite = ["sqlx", "sqlx/sqlite"]
+postgres = ["sqlx", "sqlx/postgres"]
+mysql = ["sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
+audit = ["dep:keldstone-audit"]
+
+[dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+base64.workspace = true
+keldstone-clock = { version = "1.0.0", path = "../keldstone-clock" }
+keldstone-audit = { version = "1.0.0", path = "../keldstone-audit", optional = true }
+# `resilience` keeps the shared http-client build warning-free; this crate
+# always configures the client without a circuit breaker.
+keldstone-http-client = { version = "1.0.0", path = "../keldstone-http-client", features = ["ssrf", "resilience"] }
+keldstone-jobs = { version = "1.0.0", path = "../keldstone-jobs" }
+keldstone-webhook = { version = "1.0.0", path = "../keldstone-webhook" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio"] }
+uuid = { workspace = true }
+
+[dev-dependencies]
+http = { workspace = true }
+keldstone-testkit = { version = "1.0.0", path = "../keldstone-testkit", features = ["http"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[lints]
+workspace = true

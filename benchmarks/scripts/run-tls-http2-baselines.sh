@@ -25,7 +25,7 @@ SERVER_RESOURCE_SAMPLE="${SERVER_RESOURCE_SAMPLE:-1}"
 
 case "$PROTOCOL" in
     h2)
-        SERVERS="${SERVERS:-hyper-h2 rustify-h2}"
+        SERVERS="${SERVERS:-hyper-h2 keldstone-h2}"
         CONNECTIONS="${CONNECTIONS:-8}"
         PARALLEL_STREAMS="${PARALLEL_STREAMS:-8}"
         WORKLOADS="${WORKLOADS:-static param json echo-1k echo-64k}"
@@ -53,7 +53,7 @@ TLS_DIR="$RESULTS_DIR/tls"
 mkdir -p "$RAW_DIR" "$LOG_DIR" "$PAYLOAD_DIR" "$TLS_DIR"
 
 HYPER_H2_ADDR="${HYPER_H2_ADDR:-127.0.0.1:3101}"
-RUSTIFY_H2_ADDR="${RUSTIFY_H2_ADDR:-127.0.0.1:3102}"
+KELDSTONE_H2_ADDR="${KELDSTONE_H2_ADDR:-127.0.0.1:3102}"
 FRAMEWORK_H2_ADDR="${FRAMEWORK_H2_ADDR:-127.0.0.1:3103}"
 ADAPTER_TLS_ADDR="${ADAPTER_TLS_ADDR:-127.0.0.1:3104}"
 FASTIFY_TLS_ADDR="${FASTIFY_TLS_ADDR:-127.0.0.1:3105}"
@@ -78,7 +78,7 @@ label_mode() {
 label_addr() {
     case "$1" in
         hyper-h2) echo "$HYPER_H2_ADDR" ;;
-        rustify-h2) echo "$RUSTIFY_H2_ADDR" ;;
+        keldstone-h2) echo "$KELDSTONE_H2_ADDR" ;;
         framework-h2) echo "$FRAMEWORK_H2_ADDR" ;;
         adapter-tls) echo "$ADAPTER_TLS_ADDR" ;;
         fastify-tls) echo "$FASTIFY_TLS_ADDR" ;;
@@ -90,7 +90,7 @@ label_addr() {
 
 for server in $SERVERS; do
     case "$server" in
-        hyper-h2 | rustify-h2 | framework-h2)
+        hyper-h2 | keldstone-h2 | framework-h2)
             [[ "$PROTOCOL" == "h2" ]] || {
                 echo "error: $server requires PROTOCOL=h2" >&2
                 exit 1
@@ -169,13 +169,13 @@ case "$SERVER_RESOURCE_SAMPLE" in
 esac
 CLK_TCK="$(getconf CLK_TCK 2>/dev/null || echo 100)"
 
-if [[ -n "${RUSTIFY_BENCH_TLS_CERT:-}" || -n "${RUSTIFY_BENCH_TLS_KEY:-}" ]]; then
-    if [[ -z "${RUSTIFY_BENCH_TLS_CERT:-}" || -z "${RUSTIFY_BENCH_TLS_KEY:-}" ]]; then
-        echo "error: set both RUSTIFY_BENCH_TLS_CERT and RUSTIFY_BENCH_TLS_KEY, or neither" >&2
+if [[ -n "${KELDSTONE_BENCH_TLS_CERT:-}" || -n "${KELDSTONE_BENCH_TLS_KEY:-}" ]]; then
+    if [[ -z "${KELDSTONE_BENCH_TLS_CERT:-}" || -z "${KELDSTONE_BENCH_TLS_KEY:-}" ]]; then
+        echo "error: set both KELDSTONE_BENCH_TLS_CERT and KELDSTONE_BENCH_TLS_KEY, or neither" >&2
         exit 1
     fi
-    TLS_CERT="$RUSTIFY_BENCH_TLS_CERT"
-    TLS_KEY="$RUSTIFY_BENCH_TLS_KEY"
+    TLS_CERT="$KELDSTONE_BENCH_TLS_CERT"
+    TLS_KEY="$KELDSTONE_BENCH_TLS_KEY"
 else
     TLS_CERT="$TLS_DIR/localhost-cert.pem"
     TLS_KEY="$TLS_DIR/localhost-key.pem"
@@ -185,19 +185,19 @@ else
         -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
         >/dev/null 2>&1
 fi
-export RUSTIFY_BENCH_TLS_CERT="$TLS_CERT"
-export RUSTIFY_BENCH_TLS_KEY="$TLS_KEY"
+export KELDSTONE_BENCH_TLS_CERT="$TLS_CERT"
+export KELDSTONE_BENCH_TLS_KEY="$TLS_KEY"
 
 head -c 1024 /dev/zero | tr '\0' 'a' >"$PAYLOAD_DIR/echo-1k.bin"
 head -c 65536 /dev/zero | tr '\0' 'a' >"$PAYLOAD_DIR/echo-64k.bin"
 
-if has_server hyper-h2 || has_server rustify-h2 || has_server framework-h2; then
+if has_server hyper-h2 || has_server keldstone-h2 || has_server framework-h2; then
     echo "Building Rust TLS/HTTP2 benchmark servers..."
-    cargo build --manifest-path "$ROOT/Cargo.toml" --release -p rustify-benchmarks \
+    cargo build --manifest-path "$ROOT/Cargo.toml" --release -p keldstone-benchmarks \
         --features tls-http2 \
         --bin hyper-http2-baseline \
-        --bin rustify-http2-engine-baseline \
-        --bin rustify-http2-framework-baseline >/dev/null
+        --bin keldstone-http2-engine-baseline \
+        --bin keldstone-http2-framework-baseline >/dev/null
 fi
 
 if has_server adapter-tls || has_server fastify-tls ||
@@ -205,7 +205,7 @@ if has_server adapter-tls || has_server fastify-tls ||
     echo "Installing JavaScript dependencies and building the adapter..."
     (cd "$ROOT" && pnpm install --frozen-lockfile --reporter=silent)
     if has_server adapter-tls || has_server adapter-h2; then
-        (cd "$ROOT" && pnpm --filter rustify-node build >/dev/null)
+        (cd "$ROOT" && pnpm --filter keldstone-node build >/dev/null)
     fi
 fi
 
@@ -264,28 +264,28 @@ wait_for_server() {
 start_hyper_h2() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
-    env RUSTIFY_BENCH_TLS_CERT="$TLS_CERT" RUSTIFY_BENCH_TLS_KEY="$TLS_KEY" \
+    env KELDSTONE_BENCH_TLS_CERT="$TLS_CERT" KELDSTONE_BENCH_TLS_KEY="$TLS_KEY" \
         "${prefix[@]}" "$ROOT/target/release/hyper-http2-baseline" \
         "$HYPER_H2_ADDR" >"$LOG_DIR/hyper-h2.log" 2>&1 &
     SERVER_PID=$!
     wait_for_server hyper-h2
 }
 
-start_rustify_h2() {
+start_keldstone_h2() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
     if [[ -n "$SERVER_WORKERS" ]]; then
         env TOKIO_WORKER_THREADS="$SERVER_WORKERS" \
-            RUSTIFY_BENCH_TLS_CERT="$TLS_CERT" RUSTIFY_BENCH_TLS_KEY="$TLS_KEY" \
-            "${prefix[@]}" "$ROOT/target/release/rustify-http2-engine-baseline" \
-            "$RUSTIFY_H2_ADDR" >"$LOG_DIR/rustify-h2.log" 2>&1 &
+            KELDSTONE_BENCH_TLS_CERT="$TLS_CERT" KELDSTONE_BENCH_TLS_KEY="$TLS_KEY" \
+            "${prefix[@]}" "$ROOT/target/release/keldstone-http2-engine-baseline" \
+            "$KELDSTONE_H2_ADDR" >"$LOG_DIR/keldstone-h2.log" 2>&1 &
     else
-        env RUSTIFY_BENCH_TLS_CERT="$TLS_CERT" RUSTIFY_BENCH_TLS_KEY="$TLS_KEY" \
-            "${prefix[@]}" "$ROOT/target/release/rustify-http2-engine-baseline" \
-            "$RUSTIFY_H2_ADDR" >"$LOG_DIR/rustify-h2.log" 2>&1 &
+        env KELDSTONE_BENCH_TLS_CERT="$TLS_CERT" KELDSTONE_BENCH_TLS_KEY="$TLS_KEY" \
+            "${prefix[@]}" "$ROOT/target/release/keldstone-http2-engine-baseline" \
+            "$KELDSTONE_H2_ADDR" >"$LOG_DIR/keldstone-h2.log" 2>&1 &
     fi
     SERVER_PID=$!
-    wait_for_server rustify-h2
+    wait_for_server keldstone-h2
 }
 
 start_framework_h2() {
@@ -293,12 +293,12 @@ start_framework_h2() {
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
     if [[ -n "$SERVER_WORKERS" ]]; then
         env TOKIO_WORKER_THREADS="$SERVER_WORKERS" \
-            RUSTIFY_BENCH_TLS_CERT="$TLS_CERT" RUSTIFY_BENCH_TLS_KEY="$TLS_KEY" \
-            "${prefix[@]}" "$ROOT/target/release/rustify-http2-framework-baseline" \
+            KELDSTONE_BENCH_TLS_CERT="$TLS_CERT" KELDSTONE_BENCH_TLS_KEY="$TLS_KEY" \
+            "${prefix[@]}" "$ROOT/target/release/keldstone-http2-framework-baseline" \
             "$FRAMEWORK_H2_ADDR" >"$LOG_DIR/framework-h2.log" 2>&1 &
     else
-        env RUSTIFY_BENCH_TLS_CERT="$TLS_CERT" RUSTIFY_BENCH_TLS_KEY="$TLS_KEY" \
-            "${prefix[@]}" "$ROOT/target/release/rustify-http2-framework-baseline" \
+        env KELDSTONE_BENCH_TLS_CERT="$TLS_CERT" KELDSTONE_BENCH_TLS_KEY="$TLS_KEY" \
+            "${prefix[@]}" "$ROOT/target/release/keldstone-http2-framework-baseline" \
             "$FRAMEWORK_H2_ADDR" >"$LOG_DIR/framework-h2.log" 2>&1 &
     fi
     SERVER_PID=$!
@@ -316,9 +316,9 @@ start_adapter() {
     esac
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
-    env RUSTIFY_NODE_TRANSPORT="$transport" \
-        RUSTIFY_BENCH_TLS_CERT="$TLS_CERT" RUSTIFY_BENCH_TLS_KEY="$TLS_KEY" \
-        "${prefix[@]}" node "$ROOT/benchmarks/node/rustify_adapter_baseline.mjs" "$addr" \
+    env KELDSTONE_NODE_TRANSPORT="$transport" \
+        KELDSTONE_BENCH_TLS_CERT="$TLS_CERT" KELDSTONE_BENCH_TLS_KEY="$TLS_KEY" \
+        "${prefix[@]}" node "$ROOT/benchmarks/node/keldstone_adapter_baseline.mjs" "$addr" \
         >"$LOG_DIR/$label.log" 2>&1 &
     SERVER_PID=$!
     wait_for_server "$label"
@@ -336,7 +336,7 @@ start_fastify() {
     local -a prefix=()
     if [[ -n "$SERVER_CPUS" ]]; then prefix=(taskset -c "$SERVER_CPUS"); fi
     env FASTIFY_TRANSPORT="$transport" \
-        RUSTIFY_BENCH_TLS_CERT="$TLS_CERT" RUSTIFY_BENCH_TLS_KEY="$TLS_KEY" \
+        KELDSTONE_BENCH_TLS_CERT="$TLS_CERT" KELDSTONE_BENCH_TLS_KEY="$TLS_KEY" \
         "${prefix[@]}" node "$ROOT/benchmarks/node/fastify_baseline.mjs" "$addr" \
         >"$LOG_DIR/$label.log" 2>&1 &
     SERVER_PID=$!
@@ -535,7 +535,7 @@ for trial in $(seq 1 "$TRIALS"); do
         echo "Trial $trial: $server"
         case "$server" in
             hyper-h2) start_hyper_h2 ;;
-            rustify-h2) start_rustify_h2 ;;
+            keldstone-h2) start_keldstone_h2 ;;
             framework-h2) start_framework_h2 ;;
             adapter-tls | adapter-h2) start_adapter "$server" ;;
             fastify-tls | fastify-h2) start_fastify "$server" ;;

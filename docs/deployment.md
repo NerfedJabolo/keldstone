@@ -8,18 +8,18 @@ recipes](providers.md).
 
 ```sh
 cargo build --release
-RUSTIFY_ADDR=0.0.0.0:3000 ./target/release/my-api
+KELDSTONE_ADDR=0.0.0.0:3000 ./target/release/my-api
 ```
 
 Use individual features when the full `batteries` surface is not needed:
 
 ```toml
-rustify = { package = "rustify-framework", version = "1.0.0", features = ["tls", "http2", "security", "health", "metrics"] }
+keldstone = { version = "1.0.0", features = ["tls", "http2", "security", "health", "metrics"] }
 ```
 
 ## Container image
 
-The `rustify new` starters include a multi-stage Dockerfile:
+The `keldstone new` starters include a multi-stage Dockerfile:
 
 ```dockerfile
 FROM rust:1 AS build
@@ -29,7 +29,7 @@ RUN cargo build --release
 
 FROM debian:bookworm-slim
 COPY --from=build /app/target/release/my-api /usr/local/bin/app
-ENV RUSTIFY_ADDR=0.0.0.0:3000
+ENV KELDSTONE_ADDR=0.0.0.0:3000
 EXPOSE 3000
 CMD ["app"]
 ```
@@ -43,7 +43,7 @@ FROM debian:bookworm-slim
 RUN useradd --system --uid 10001 app
 COPY --from=build /app/target/release/my-api /usr/local/bin/app
 USER 10001:10001
-ENV RUSTIFY_ADDR=0.0.0.0:3000
+ENV KELDSTONE_ADDR=0.0.0.0:3000
 EXPOSE 3000
 CMD ["app"]
 ```
@@ -62,7 +62,7 @@ small single-host deployment.
 app.serve_liveness("/health/live")?;
 app.serve_readiness(
     "/health/ready",
-    rustify::Health::new().check("dependencies", || {
+    keldstone::Health::new().check("dependencies", || {
         app_ready_flag.load(std::sync::atomic::Ordering::Relaxed)
     }),
 )?;
@@ -76,7 +76,7 @@ readiness for load-balancer membership.
 ## Shared state
 
 In-process sessions and rate-limit buckets are appropriate for a single
-instance. For multiple replicas, use the opt-in `rustify-redis` crate:
+instance. For multiple replicas, use the opt-in `keldstone-redis` crate:
 
 - `RedisSessionStore` for shared sessions;
 - `RedisRateLimitStore` for a shared fixed-window limiter.
@@ -93,8 +93,8 @@ Terminate TLS at a trusted reverse proxy when appropriate and configure
 
 ```rust
 let app = App::new(())
-    .layer(rustify::TrustedProxies::loopback())
-    .layer(rustify::SecurityHeaders::new());
+    .layer(keldstone::TrustedProxies::loopback())
+    .layer(keldstone::SecurityHeaders::new());
 ```
 
 `X-Forwarded-For` and `X-Forwarded-Proto` are ignored unless the immediate peer
@@ -118,7 +118,7 @@ example from the reverse proxy) or configure your load balancer to advertise
 HTTP/3. Clients without QUIC/UDP fall back to TCP. The server does not generate
 `Alt-Svc` records or public-address discovery.
 
-HTTP/3 requires TLS 1.3. The first Rustify HTTP/3 surface disables 0-RTT and
+HTTP/3 requires TLS 1.3. The first Keldstone HTTP/3 surface disables 0-RTT and
 does not implement WebTransport, extended CONNECT, server push, or trailer
 visibility. Review the HTTP/3 notes in [the framework guide](framework.md) and
 [limitations](limitations.md).
@@ -156,15 +156,15 @@ server {
 
 ```ini
 [Unit]
-Description=Rustify API
+Description=Keldstone API
 After=network.target
 
 [Service]
 Type=simple
-User=rustify
-WorkingDirectory=/opt/rustify
-EnvironmentFile=/etc/rustify/env
-ExecStart=/opt/rustify/my-api
+User=keldstone
+WorkingDirectory=/opt/keldstone
+EnvironmentFile=/etc/keldstone/env
+ExecStart=/opt/keldstone/my-api
 Restart=on-failure
 RestartSec=2
 
@@ -188,7 +188,7 @@ stale paths are handled by your deployment unit rather than silently removed.
 ## Database migrations
 
 Run migrations as a separate deploy step with your SQLx migration runner.
-`rustify-sqlx` wraps a pool and does not schedule migrations automatically.
+`keldstone-sqlx` wraps a pool and does not schedule migrations automatically.
 Use one migrator instance per deployment rather than starting a migration from
 every replica. The `full` starter runs its bundled demo migration at startup
 only to make local development zero-config; move that step to deployment
@@ -196,15 +196,15 @@ migrations for production.
 
 ## Background workers
 
-- Run the worker as its own process (the full starter uses `rustify dev --bin
+- Run the worker as its own process (the full starter uses `keldstone dev --bin
   worker` or a release build of the worker binary) with the same database/Redis
   configuration as the HTTP server.
 - Run SQLx migrations and create the job schema with `setup_sqlite`,
   `setup_postgres`, or `setup_mysql` before starting workers. Redis uses
-  `rustify_jobs:*` keys under the configured prefix and needs no schema.
+  `keldstone_jobs:*` keys under the configured prefix and needs no schema.
 - Keep worker leases reasonable and handlers idempotent: a crashed worker's
   lease expires and the job may run again. Monitor failed jobs and use
-  `rustify jobs -- list --status failed` for triage.
+  `keldstone jobs -- list --status failed` for triage.
 - Set SMTP/webhook credentials through environment or secret management and
   verify TLS. Use capture transports only in tests.
 - Drain workers on SIGTERM; size the deployment grace period for in-flight
@@ -212,11 +212,11 @@ migrations for production.
 
 ## Operational checklist
 
-- configure `RUSTIFY_ADDR` and any secret environment variables;
+- configure `KELDSTONE_ADDR` and any secret environment variables;
 - enable `SecurityHeaders` and configure trusted proxies;
 - expose liveness/readiness endpoints;
 - choose `metrics` + your exporter/OpenTelemetry provider if needed;
-- use `rustify-redis` for shared sessions/rate limits in multi-instance
+- use `keldstone-redis` for shared sessions/rate limits in multi-instance
   deployments;
 - expose both TCP and UDP on the public HTTP/3 port and publish protocol
   discovery when HTTP/3 is enabled;
@@ -224,5 +224,5 @@ migrations for production.
 - review graceful-shutdown and body/write timeouts;
 - generate clients from the starter's manifest v2 and review client-side
   constraint failures as early validation;
-- bridge `rustify.request` tracing spans to your OpenTelemetry subscriber when
+- bridge `keldstone.request` tracing spans to your OpenTelemetry subscriber when
   distributed tracing is required.

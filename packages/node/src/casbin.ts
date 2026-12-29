@@ -7,7 +7,7 @@ export interface CasbinEnforcer {
 }
 
 /**
- * Casbin-backed Rustify authorizer.
+ * Casbin-backed Keldstone authorizer.
  *
  * Policy loading, adapters, and updates remain application-owned. The adapter
  * maps `(subject, route template or path, method)` to `enforcer.enforce` and

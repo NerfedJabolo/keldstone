@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const matrixPath = path.join(root, "docs/http11-requirements.md");
 const scanRoots = [
-  path.join(root, "crates/rustify-http/src"),
-  path.join(root, "crates/rustify-http/tests"),
+  path.join(root, "crates/keldstone-http/src"),
+  path.join(root, "crates/keldstone-http/tests"),
 ];
 
 // Rows whose state is deliberately not "Covered".

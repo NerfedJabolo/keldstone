@@ -70,7 +70,7 @@ export class Metrics {
     } else {
       const meter =
         options.openTelemetry === true
-          ? otelMetrics.getMeter("rustify")
+          ? otelMetrics.getMeter("keldstone")
           : options.openTelemetry;
       if (
         typeof meter !== "object" ||
@@ -135,12 +135,12 @@ export class Metrics {
     const methods = [...this.#routes.keys()].sort();
     let output = "";
     output +=
-      "# HELP rustify_http_requests_total Total HTTP requests handled.\n";
-    output += "# TYPE rustify_http_requests_total counter\n";
+      "# HELP keldstone_http_requests_total Total HTTP requests handled.\n";
+    output += "# TYPE keldstone_http_requests_total counter\n";
     output +=
-      "# HELP rustify_http_request_duration_seconds HTTP request latency in seconds.\n";
+      "# HELP keldstone_http_request_duration_seconds HTTP request latency in seconds.\n";
     output +=
-      "# TYPE rustify_http_request_duration_seconds histogram\n";
+      "# TYPE keldstone_http_request_duration_seconds histogram\n";
     for (const method of methods) {
       const byRoute = this.#routes.get(method);
       if (byRoute === undefined) {
@@ -159,18 +159,18 @@ export class Metrics {
         );
         for (const [status, count] of statuses) {
           output +=
-            `rustify_http_requests_total{method="${methodValue}",route="${routeValue}",status="${status}"} ${count}\n`;
+            `keldstone_http_requests_total{method="${methodValue}",route="${routeValue}",status="${status}"} ${count}\n`;
         }
         for (let index = 0; index < LATENCY_BUCKETS.length; index += 1) {
           output +=
-            `rustify_http_request_duration_seconds_bucket{method="${methodValue}",route="${routeValue}",le="${LATENCY_BUCKETS[index]}"} ${data.buckets[index]}\n`;
+            `keldstone_http_request_duration_seconds_bucket{method="${methodValue}",route="${routeValue}",le="${LATENCY_BUCKETS[index]}"} ${data.buckets[index]}\n`;
         }
         output +=
-          `rustify_http_request_duration_seconds_bucket{method="${methodValue}",route="${routeValue}",le="+Inf"} ${data.count}\n`;
+          `keldstone_http_request_duration_seconds_bucket{method="${methodValue}",route="${routeValue}",le="+Inf"} ${data.count}\n`;
         output +=
-          `rustify_http_request_duration_seconds_sum{method="${methodValue}",route="${routeValue}"} ${data.sumSeconds}\n`;
+          `keldstone_http_request_duration_seconds_sum{method="${methodValue}",route="${routeValue}"} ${data.sumSeconds}\n`;
         output +=
-          `rustify_http_request_duration_seconds_count{method="${methodValue}",route="${routeValue}"} ${data.count}\n`;
+          `keldstone_http_request_duration_seconds_count{method="${methodValue}",route="${routeValue}"} ${data.count}\n`;
       }
     }
     return output;

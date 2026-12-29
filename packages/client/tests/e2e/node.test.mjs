@@ -28,13 +28,13 @@ test(
   async () => {
     const build = spawnSync(
       "pnpm",
-      ["--filter", "rustify-node", "build"],
+      ["--filter", "keldstone-node", "build"],
       { cwd: repoRoot, encoding: "utf8" },
     );
     assert.equal(
       build.status,
       0,
-      `rustify-node build failed:\n${build.stdout}\n${build.stderr}`,
+      `keldstone-node build failed:\n${build.stdout}\n${build.stderr}`,
     );
 
     const manifestResult = spawnSync(process.execPath, [fixture, "manifest"], {
@@ -132,7 +132,7 @@ test(
         {
           email: null,
           id: 1,
-          metadata: { source: "rustify" },
+          metadata: { source: "keldstone" },
           name: "Ada",
           roles: ["Admin"],
           status: { kind: "active", since: 2020 },
@@ -157,7 +157,7 @@ test(
 
       assert.equal(await client.deleteUser({ id: 2 }), undefined);
       await assert.rejects(client.getUser({ id: 2 }), (error) => {
-        assert.ok(error instanceof generated.RustifyError);
+        assert.ok(error instanceof generated.KeldstoneError);
         assert.equal(error.status, 404);
         assert.equal(error.problem.title, "Not Found");
         assert.equal(error.problem.detail, "user does not exist");
@@ -168,7 +168,7 @@ test(
       assert.deepEqual(await clientV2.getUser({ id: 1 }), {
         email: null,
         id: 1,
-        metadata: { source: "rustify" },
+        metadata: { source: "keldstone" },
         name: "Ada",
         roles: ["Admin"],
         status: { kind: "active", since: 2020 },
@@ -176,7 +176,7 @@ test(
 
       await assert.rejects(
         client.getUser({ id: 0 }),
-        (error) => error instanceof generated.RustifyError && error.status === 404,
+        (error) => error instanceof generated.KeldstoneError && error.status === 404,
       );
       await runContractCases(baseUrl);
     } finally {

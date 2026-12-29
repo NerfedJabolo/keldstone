@@ -272,7 +272,7 @@ function words(value: string): string[] {
     .filter((word) => word.length > 0);
 }
 
-/** Derive the same deterministic operation id as Rustify route registration. */
+/** Derive the same deterministic operation id as Keldstone route registration. */
 export function autoOperationId(method: string, path: string): string {
   const methodParts = method
     .toLowerCase()

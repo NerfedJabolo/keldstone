@@ -5,21 +5,21 @@
 
 ## Context
 
-Rustify's HTTP layer is mature, but applications still need explicit answers for
+Keldstone's HTTP layer is mature, but applications still need explicit answers for
 database migrations, startup/shutdown ordering, machine auth and audit,
 outbound HTTP calls, and transactional event delivery. Adding all of these to
 the core facade would break its lean default dependency graph.
 
 ## Decisions
 
-1. **Database layer.** `rustify-sqlx` remains the canonical migration runner
+1. **Database layer.** `keldstone-sqlx` remains the canonical migration runner
    and SQL layer. Its `migrate` feature reports applied/pending/dirty/missing/
    mismatch states, verifies checksums, and performs explicit SQLx reversible
-   rollback. Generated `db` binaries wrap this API. `rustify-seaorm` is the
+   rollback. Generated `db` binaries wrap this API. `keldstone-seaorm` is the
    first official ORM adapter and shares SQLx's database; SeaORM entities and
    queries remain application-owned. Diesel is not an official adapter in this
    wave.
-2. **Lifecycle.** Lifecycle orchestration lives in `rustify-stack`, not core.
+2. **Lifecycle.** Lifecycle orchestration lives in `keldstone-stack`, not core.
    Hooks start in registration order, roll back in reverse on startup failure,
    and stop in reverse with error aggregation. Modules are explicit service and
    hook composition, not reflection or a runtime dependency graph.

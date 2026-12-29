@@ -1,0 +1,18 @@
+[package]
+name = "keldstone-tenancy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Optional tenant resolution middleware for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-tenancy"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+keldstone = { version = "1.0.0", path = "../keldstone", default-features = false, features = ["authorization"] }
+
+[lints]
+workspace = true

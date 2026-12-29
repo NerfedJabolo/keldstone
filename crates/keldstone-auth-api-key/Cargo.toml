@@ -1,0 +1,33 @@
+[package]
+name = "keldstone-auth-api-key"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "API key and personal access token issuance, verification, and management routes"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-auth-api-key"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+keldstone-audit = { version = "1.0.0", path = "../keldstone-audit", optional = true }
+keldstone-clock = { version = "1.0.0", path = "../keldstone-clock" }
+keldstone = { version = "1.0.0", path = "../keldstone", default-features = false }
+keldstone-auth-session = { version = "1.0.0", path = "../keldstone-auth-session" }
+schemars.workspace = true
+serde.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+keldstone = { version = "1.0.0", path = "../keldstone", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[features]
+audit = ["dep:keldstone-audit"]
+
+[lints]
+workspace = true

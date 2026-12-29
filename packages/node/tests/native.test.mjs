@@ -27,7 +27,7 @@ const require = createRequire(import.meta.url);
 function buildAddon() {
   const build = spawnSync(
     "cargo",
-    ["build", "-p", "rustify-node-native"],
+    ["build", "-p", "keldstone-node-native"],
     { cwd: repoRoot, encoding: "utf8" },
   );
   if (build.status !== 0) {
@@ -49,11 +49,11 @@ function buildAddon() {
   const source = join(
     targetRoot,
     "debug",
-    `${prefix}rustify_node_native.${extension}`,
+    `${prefix}keldstone_node_native.${extension}`,
   );
   const directory = join(packageRoot, ".native-test");
   mkdirSync(directory, { recursive: true });
-  const path = join(directory, "rustify_node_native.node");
+  const path = join(directory, "keldstone_node_native.node");
   copyFileSync(source, path);
   return { path, directory };
 }

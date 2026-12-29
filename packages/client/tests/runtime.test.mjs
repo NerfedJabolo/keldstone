@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 
-import { RustifyError, createTransport } from "../dist/index.js";
+import { KeldstoneError, createTransport } from "../dist/index.js";
 
 async function withServer(run) {
   const requests = [];
@@ -98,7 +98,7 @@ async function rejection(promise) {
   } catch (error) {
     caught = error;
   }
-  assert.ok(caught instanceof RustifyError, "expected a RustifyError");
+  assert.ok(caught instanceof KeldstoneError, "expected a KeldstoneError");
   return caught;
 }
 
@@ -227,7 +227,7 @@ test("transport omits empty query arrays and encodes path values", async () => {
   });
 });
 
-test("non-success responses become typed RustifyError instances", async () => {
+test("non-success responses become typed KeldstoneError instances", async () => {
   await withServer(async ({ baseUrl }) => {
     const transport = createTransport({ baseUrl });
 

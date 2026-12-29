@@ -10,7 +10,7 @@ first run's environment metadata is preserved under
 `benchmarks/results/raw/2026-12-25-m0-baselines/metadata.txt`.
 
 The purpose of this run is to establish the comparison harness and a first
-reference point, not to make a claim about Rustify (which has no server yet).
+reference point, not to make a claim about Keldstone (which has no server yet).
 
 ## Environment
 
@@ -59,7 +59,7 @@ keep-alive and pays connection setup per request for both servers.
 
 - These numbers define the initial reference point for the in-house engine's
   parity gate. The gate run must use the same harness and a quiet or dedicated
-  host, and must be re-run alongside the Rustify engine so both sides see the
+  host, and must be re-run alongside the Keldstone engine so both sides see the
   same conditions.
 - The Fastify row is the first reference point for the Node adapter's parity
   gate. The Node adapter does not exist yet.

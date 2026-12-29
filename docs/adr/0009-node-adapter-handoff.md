@@ -19,9 +19,9 @@ those constraints and the Fastify performance gate.
 
 ## Decision
 
-1. **Native shape:** `crates/rustify-node` is an N-API addon built on
-   napi-rs. It serves requests through the existing `rustify-http` engine and
-   matches routes with the same `rustify-core` router and route-pattern syntax
+1. **Native shape:** `crates/keldstone-node` is an N-API addon built on
+   napi-rs. It serves requests through the existing `keldstone-http` engine and
+   matches routes with the same `keldstone-core` router and route-pattern syntax
    as the Rust framework. Routes are passed to the native server once at
    `listen()` and cannot change after the native table is built.
 2. **Request handoff:** Each matched request produces one `DispatchRequest`

@@ -4,7 +4,7 @@ type Segment =
   | { kind: "param"; name: string }
   | { kind: "catch-all"; name: string };
 
-/** A parsed Rustify route pattern. */
+/** A parsed Keldstone route pattern. */
 export interface ParsedPattern {
   segments: Segment[];
   params: string[];
@@ -48,7 +48,7 @@ function paramName(name: string): string | undefined {
   return name;
 }
 
-/** Parse a Rustify route pattern using the Rust framework's rules. */
+/** Parse a Keldstone route pattern using the Rust framework's rules. */
 export function parsePattern(pattern: string): ParsedPattern {
   if (!pattern.startsWith("/")) {
     throw new RoutePatternError("route pattern must start with '/'");

@@ -6,7 +6,7 @@
 ## Context
 
 Most per-request cost in an HTTP framework comes from scheduling, copying,
-unnecessary buffering, and work added by middleware. Rustify's initial
+unnecessary buffering, and work added by middleware. Keldstone's initial
 HTTP/1.1 engine is expected to stay competitive with a minimal hyper server
 without making the application API unsafe or contorted. Requests need bounded
 memory and predictable behavior under slow clients and overload.
@@ -58,4 +58,4 @@ memory and predictable behavior under slow clients and overload.
   alone cannot enforce the allocation budget.
 - Fallback engines will have different internal allocation behavior, so the
   allocation budgets are re-stated against the selected engine while budgets
-  for Rustify-owned layers remain.
+  for Keldstone-owned layers remain.

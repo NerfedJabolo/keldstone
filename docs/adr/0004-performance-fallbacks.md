@@ -5,7 +5,7 @@
 
 ## Context
 
-Rustify is performance-focused, but performance is a property of the shipped
+Keldstone is performance-focused, but performance is a property of the shipped
 system, not of an architecture diagram. A custom HTTP parser, zero-copy
 layouts, box-free middleware, and a Rust-to-Node bridge are all bets that may
 be expensive to bring to their targets. Continuing to optimize a losing bet
@@ -30,7 +30,7 @@ avoid.
      before it ships.
 3. Engine fallback: if the in-house engine misses correctness or performance
    gates after its budgeted pass, replace it with hyper behind the engine seam
-   and continue building Rustify on that foundation. The fallback must pass the
+   and continue building Keldstone on that foundation. The fallback must pass the
    same externally observable conformance suite. Baselines and gates are reset
    against the best comparable framework on the new foundation before work
    resumes. A correctness or security defect that makes the in-house engine

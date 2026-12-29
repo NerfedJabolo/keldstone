@@ -16,12 +16,12 @@ on:
         type: boolean
         default: false
       publish_npm:
-        description: "Also publish rustify-client and rustify-node to npm"
+        description: "Also publish keldstone-client and keldstone-node to npm"
         required: true
         type: boolean
         default: false
       publish_node_native:
-        description: "Also publish the rustify-node-native preview (requires publish_npm)"
+        description: "Also publish the keldstone-node-native preview (requires publish_npm)"
         required: true
         type: boolean
         default: false
@@ -125,11 +125,11 @@ jobs:
           PUBLISH_NODE_NATIVE: ${{ github.event.inputs.publish_node_native }}
         run: |
           set -euo pipefail
-          pnpm --filter rustify-client test
-          pnpm --filter rustify-node test
+          pnpm --filter keldstone-client test
+          pnpm --filter keldstone-node test
           node scripts/check-node-parity.mjs
           if [[ "${PUBLISH_NODE_NATIVE:-false}" == "true" ]]; then
-            pnpm --filter rustify-node-native test
+            pnpm --filter keldstone-node-native test
           fi
 
       - name: Generate release artifact bundle
@@ -249,42 +249,42 @@ jobs:
             exit 1
           fi
 
-      - name: Publish rustify-client (latest)
+      - name: Publish keldstone-client (latest)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          tarballs=(target/release-artifacts/rustify-client-*.tgz)
+          tarballs=(target/release-artifacts/keldstone-client-*.tgz)
           if [[ ${#tarballs[@]} -ne 1 ]]; then
-            echo "expected exactly one rustify-client tarball, found ${#tarballs[@]}" >&2
+            echo "expected exactly one keldstone-client tarball, found ${#tarballs[@]}" >&2
             exit 1
           fi
           npm publish "${tarballs[0]}" --tag latest --access public
 
-      - name: Publish rustify-node (experimental)
+      - name: Publish keldstone-node (experimental)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          tarballs=(target/release-artifacts/rustify-node-*.tgz)
+          tarballs=(target/release-artifacts/keldstone-node-*.tgz)
           if [[ ${#tarballs[@]} -ne 1 ]]; then
-            echo "expected exactly one rustify-node tarball, found ${#tarballs[@]}" >&2
+            echo "expected exactly one keldstone-node tarball, found ${#tarballs[@]}" >&2
             exit 1
           fi
           npm publish "${tarballs[0]}" --tag experimental --access public
 
-      - name: Publish rustify-node-native preview (explicit opt-in)
+      - name: Publish keldstone-node-native preview (explicit opt-in)
         if: github.event.inputs.publish_node_native == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          tarballs=(target/release-artifacts/rustify-node-native-*.tgz)
+          tarballs=(target/release-artifacts/keldstone-node-native-*.tgz)
           if [[ ${#tarballs[@]} -ne 1 ]]; then
-            echo "expected exactly one rustify-node-native tarball, found ${#tarballs[@]}" >&2
+            echo "expected exactly one keldstone-node-native tarball, found ${#tarballs[@]}" >&2
             exit 1
           fi
           npm publish "${tarballs[0]}" --tag preview --access public

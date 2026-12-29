@@ -1,5 +1,5 @@
 /**
- * Fetch transport and typed error handling for generated Rustify clients.
+ * Fetch transport and typed error handling for generated Keldstone clients.
  *
  * The transport knows nothing about individual routes. Generated clients
  * interpolate paths, prepare query/body inputs, and call `request` with the
@@ -13,7 +13,7 @@ export interface ValidationIssue {
   message: string;
 }
 
-/** RFC 9457 Problem Details with Rustify's validation extension. */
+/** RFC 9457 Problem Details with Keldstone's validation extension. */
 export interface ProblemDetails {
   type: string;
   title: string;
@@ -145,7 +145,7 @@ export interface Transport {
 }
 
 /** An error response, or a response that did not match the declared contract. */
-export class RustifyError extends Error {
+export class KeldstoneError extends Error {
   readonly status: number;
   readonly problem: ProblemDetails | undefined;
   readonly body: unknown;
@@ -157,7 +157,7 @@ export class RustifyError extends Error {
     body: unknown,
   ) {
     super(message);
-    this.name = "RustifyError";
+    this.name = "KeldstoneError";
     this.status = status;
     this.problem = problem;
     this.body = body;
@@ -180,7 +180,7 @@ export class ClientValidationError extends Error {
  */
 export function createTransport(options: ClientOptions): Transport {
   if (typeof options.baseUrl !== "string") {
-    throw new TypeError("Rustify client requires a string baseUrl");
+    throw new TypeError("Keldstone client requires a string baseUrl");
   }
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
   const fetchImpl =
@@ -190,7 +190,7 @@ export function createTransport(options: ClientOptions): Transport {
       : undefined);
   if (fetchImpl === undefined) {
     throw new TypeError(
-      "Rustify client requires a fetch implementation; pass options.fetch",
+      "Keldstone client requires a fetch implementation; pass options.fetch",
     );
   }
   const defaultWebSocketFactory: WebSocketFactory | undefined =
@@ -272,7 +272,7 @@ export function createTransport(options: ClientOptions): Transport {
       throw await errorFromResponse(response);
     }
     if (response.body === null) {
-      throw new RustifyError(
+      throw new KeldstoneError(
         "expected a streaming response body, but the body was empty",
         response.status,
         undefined,
@@ -347,7 +347,7 @@ export function createTransport(options: ClientOptions): Transport {
 
       const text = await response.text();
       if (text.length === 0) {
-        throw new RustifyError(
+        throw new KeldstoneError(
           "expected a JSON response body, but the body was empty",
           response.status,
           undefined,
@@ -357,7 +357,7 @@ export function createTransport(options: ClientOptions): Transport {
       try {
         return JSON.parse(text) as T;
       } catch {
-        throw new RustifyError(
+        throw new KeldstoneError(
           "failed to parse the response body as JSON",
           response.status,
           undefined,
@@ -413,7 +413,7 @@ export function createTransport(options: ClientOptions): Transport {
       }
       if (webSocketFactory === undefined) {
         throw new TypeError(
-          "Rustify client requires a WebSocket implementation; pass options.webSocket",
+          "Keldstone client requires a WebSocket implementation; pass options.webSocket",
         );
       }
       const socket = webSocketFactory(webSocketUrl(baseUrl, spec), spec.protocols ?? [], {
@@ -490,7 +490,7 @@ class DefaultWebSocketConnection<In, Out>
       const data = (event as MessageEvent).data;
       if (typeof data !== "string") {
         this.fail(
-          new RustifyError(
+          new KeldstoneError(
             "binary WebSocket messages are not supported",
             0,
             undefined,
@@ -508,7 +508,7 @@ class DefaultWebSocketConnection<In, Out>
         this.push(JSON.parse(data) as In);
       } catch {
         this.fail(
-          new RustifyError(
+          new KeldstoneError(
             "failed to parse the WebSocket message as JSON",
             0,
             undefined,
@@ -523,7 +523,7 @@ class DefaultWebSocketConnection<In, Out>
       }
     });
     socket.addEventListener("error", () => {
-      this.fail(new RustifyError("WebSocket connection error", 0, undefined, undefined));
+      this.fail(new KeldstoneError("WebSocket connection error", 0, undefined, undefined));
     });
     socket.addEventListener("close", (event) => {
       const info: WebSocketCloseInfo = {
@@ -534,7 +534,7 @@ class DefaultWebSocketConnection<In, Out>
       this.resolveClosed(info);
       if (info.code !== 1000 && info.code !== 1001) {
         this.fail(
-          new RustifyError(
+          new KeldstoneError(
             `WebSocket closed with code ${info.code}${info.reason ? `: ${info.reason}` : ""}`,
             0,
             undefined,
@@ -998,7 +998,7 @@ function isIPv6(value: string): boolean {
   return halves.length === 2 ? groups.length < 8 : groups.length === 8;
 }
 
-async function errorFromResponse(response: Response): Promise<RustifyError> {
+async function errorFromResponse(response: Response): Promise<KeldstoneError> {
   const text = await response.text();
   let body: unknown = text;
   let problem: ProblemDetails | undefined;
@@ -1023,7 +1023,7 @@ async function errorFromResponse(response: Response): Promise<RustifyError> {
       ? text.trim()
       : `request failed with status ${response.status}`;
 
-  return new RustifyError(message, response.status, problem, body);
+  return new KeldstoneError(message, response.status, problem, body);
 }
 
 function isJsonContentType(value: string | null): boolean {

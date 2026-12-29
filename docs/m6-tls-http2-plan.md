@@ -46,7 +46,7 @@
   HTTP/2 over TLS through the existing `Service` seam:
 
   ```sh
-  cargo test -p rustify-http --features tls,http2
+  cargo test -p keldstone-http --features tls,http2
   ```
 
 - Production crypto/HTTP2 dependencies and `Version::Http2` are feature-gated;
@@ -57,7 +57,7 @@
 - Public transport API implemented: `TransportConfig` (with `tls` and
   `handshake_timeout`), `TlsConfig` (`from_pem_files`, `from_pem`,
   `from_rustls`), `App::bind_transport`, `Server::bind_transport`, and
-  `rustify_http::serve_transport`.
+  `keldstone_http::serve_transport`.
 - The TLS transport uses rustls's default AWS-LC-RS provider, TLS 1.2/1.3,
   ALPN `http/1.1`, and `Scheme::Https` through the existing HTTP/1.1 engine.
 - TLS handshake deadlines default to 10 seconds and are configurable; TLS
@@ -115,7 +115,7 @@
   combinations with tests, clippy, docs, and fuzz-feature compilation. The
   workspace all-features test, clippy, and rustdoc gates are explicit CI
   steps.
-- A new `http2_semantics` fuzz target exercises Rustify's request header/target
+- A new `http2_semantics` fuzz target exercises Keldstone's request header/target
   conversion, outer-whitespace normalization, Host/authority comparison,
   Expect parsing, and response-header sanitization. The fuzz crate and the
   `fuzz,http2` library feature compile in CI; a short local campaign completed
@@ -132,9 +132,9 @@
 
 ## M6.4 outcome (2026-12-26)
 
-- Added HTTP/2-over-TLS baselines for hyper and Rustify:
-  `hyper-http2-baseline`, `rustify-http2-engine-baseline`, and the diagnostic
-  `rustify-http2-framework-baseline`. They use the same reference routes and
+- Added HTTP/2-over-TLS baselines for hyper and Keldstone:
+  `hyper-http2-baseline`, `keldstone-http2-engine-baseline`, and the diagnostic
+  `keldstone-http2-framework-baseline`. They use the same reference routes and
   ALPN `h2`.
 - Added `benchmarks/tls-http2-performance-protocol.md`, a new pre-registered
   protocol separate from the H1 cleartext protocol. It defines the Rust
@@ -156,7 +156,7 @@ M6 adds direct HTTPS and HTTP/2 support to the Rust server without disturbing
 the cleartext HTTP/1.1 path, the typed routing/contract model, or the Node
 adapter. The recommended foundation is the `rustls` TLS implementation plus
 the low-level `h2` crate for HTTP/2 framing, HPACK, stream state, and flow
-control. Rustify keeps ownership of listener lifecycle, protocol selection,
+control. Keldstone keeps ownership of listener lifecycle, protocol selection,
 request/response translation, limits, timeouts, and graceful shutdown.
 
 The work is split into a short decision/spike phase, a TLS-over-HTTP/1.1
@@ -172,7 +172,7 @@ HTTP stack rather than the Rust engine.
 - [ADR 0003](adr/0003-connection-model.md) makes an HTTP/1.1 connection
   sequential and allocation-budgeted. HTTP/2 multiplexing needs a separate
   concurrency and memory model inside the same limits discipline.
-- Connection code in `crates/rustify-http/src/conn.rs` is already generic over
+- Connection code in `crates/keldstone-http/src/conn.rs` is already generic over
   `AsyncRead + AsyncWrite`, but the public server entry point and accept loop
   are `TcpListener`-specific.
 - `Scheme::Https` already exists; `Version` has HTTP/1.0 and HTTP/1.1
@@ -227,7 +227,7 @@ HTTP stack rather than the Rust engine.
 | Topic | Recommendation |
 |---|---|
 | TLS | `rustls` with `tokio-rustls`; no OpenSSL/native-TLS dependency |
-| HTTP/2 | `h2` crate for framing/HPACK/flow control; retain Rustify ownership of stream dispatch and limits |
+| HTTP/2 | `h2` crate for framing/HPACK/flow control; retain Keldstone ownership of stream dispatch and limits |
 | Negotiation | TLS ALPN offers `h2` then `http/1.1` when both are configured; no ALPN falls back to HTTP/1.1 |
 | Cleartext HTTP/2 | Prior-knowledge h2c via an explicit transport mode; no HTTP/1.1 Upgrade |
 | API | Additive transport configuration; no new fields on `ServerConfig` |
@@ -235,7 +235,7 @@ HTTP stack rather than the Rust engine.
 | Compatibility | HTTP/1.1 default/API unchanged; Node and TypeScript packages unchanged |
 | Node | No Node/TypeScript changes in M6; Node TLS/HTTP2 is follow-up work |
 
-Using `h2` is not a fallback to a full server stack such as hyper: Rustify
+Using `h2` is not a fallback to a full server stack such as hyper: Keldstone
 still accepts connections, dispatches streams, owns the framework seam, and
 implements limits, timeouts, and shutdown. Implementing an in-house HTTP/2
 state machine and HPACK in this milestone is not recommended.
@@ -274,8 +274,8 @@ unchanged.
 Keep the new code in the existing semantic seam rather than introducing a
 second framework layer:
 
-- `rustify-http` gains feature-gated transport/TLS/HTTP2 modules and types.
-- `rustify` exposes feature-gated public server methods and re-exports the TLS
+- `keldstone-http` gains feature-gated transport/TLS/HTTP2 modules and types.
+- `keldstone` exposes feature-gated public server methods and re-exports the TLS
   and HTTP/2 configuration types.
 - No dependency is added to the default HTTP/1.1 cleartext build.
 - The Node packages and generated client do not depend on these features.
@@ -311,7 +311,7 @@ let (server, handle) = app
 - TLS plus HTTP/2 negotiates h2 via ALPN, with HTTP/1.1 fallback.
 - `TlsConfig` has a PEM-file/PEM-content convenience constructor; an advanced
   constructor takes an `Arc<rustls::ServerConfig>` as the escape hatch for
-  advanced SNI/mTLS configuration. Rustify's convenience API remains
+  advanced SNI/mTLS configuration. Keldstone's convenience API remains
   single-certificate and does not interpret those advanced policies.
 - Certificate loading errors must fail before accepting connections.
 - `bind` and the lower-level engine `serve` remain source-compatible.
@@ -406,7 +406,7 @@ the H2 API is frozen.
 - `tls` and `http2` are opt-in features. Enabling `http2` exposes the
   `Version::Http2` variant; downstream exhaustive matches need a wildcard.
   This is the recorded opt-in compatibility exception.
-- The Node adapter, `rustify-client`, and generated client surfaces keep their
+- The Node adapter, `keldstone-client`, and generated client surfaces keep their
   existing versions and compatibility. M6 does not add Node transport or
   change TypeScript APIs.
 - A future major release can make protocol-version enums non-exhaustive and
@@ -484,7 +484,7 @@ unchanged, and no unqualified HTTPS/HTTP2 performance claim is published.
 
 ### M6.4 — Performance measurement (baselines/protocol complete; dedicated-host run pending)
 
-Add hyper+rustls/h2 and Rustify+rustls/h2 benchmark baselines and a new
+Add hyper+rustls/h2 and Keldstone+rustls/h2 benchmark baselines and a new
 pre-registered performance protocol. Do not reuse the H1 cleartext protocol
 unchanged for HTTP/2. The baselines and protocol are complete; executing the
 dedicated-host gate remains pending while the existing dedicated-host gate is
@@ -498,7 +498,7 @@ gates. The generated client already uses `fetch` and works with HTTPS/HTTP2
 without a new client transport layer. See
 [ADR 0013](adr/0013-node-adapter-tls-http2.md).
 
-Outcome: `rustify-node` 0.2.0 exposes `https` and `http2` options for HTTPS,
+Outcome: `keldstone-node` 0.2.0 exposes `https` and `http2` options for HTTPS,
 secure HTTP/2 with HTTP/1.1 fallback, and prior-knowledge h2c. Transport tests
 and HTTPS/HTTP2 benchmark baselines are in place; the dedicated-host Node
 gates are registered but not yet run.
@@ -528,14 +528,14 @@ cargo test --workspace
 cargo test --workspace --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo doc --workspace --no-deps --all-features
-cargo test -p rustify-http --features tls
-cargo test -p rustify-http --features http2
-cargo test -p rustify-http --features tls,http2
-cargo test -p rustify-framework --features tls
-cargo test -p rustify-framework --features http2
-cargo test -p rustify-framework --features tls,http2
-cargo check -p rustify-http --features fuzz
-cargo check -p rustify-http --features fuzz,http2
+cargo test -p keldstone-http --features tls
+cargo test -p keldstone-http --features http2
+cargo test -p keldstone-http --features tls,http2
+cargo test -p keldstone --features tls
+cargo test -p keldstone --features http2
+cargo test -p keldstone --features tls,http2
+cargo check -p keldstone-http --features fuzz
+cargo check -p keldstone-http --features fuzz,http2
 cargo check --manifest-path fuzz/Cargo.toml --bins
 bash scripts/h2spec.sh
 ```
@@ -577,7 +577,7 @@ unchanged. The pinned strict h2spec 2.6.0 job is part of CI.
 - CI will run the feature-enabled spike with:
 
   ```sh
-  cargo test -p rustify-http --features tls,http2
+  cargo test -p keldstone-http --features tls,http2
   ```
 
   The pinned h2spec 2.6.0 job is now part of CI and passes all in-scope tests.

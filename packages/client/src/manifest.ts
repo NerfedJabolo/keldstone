@@ -1,5 +1,5 @@
 /**
- * Versioned Rustify contract manifest types.
+ * Versioned Keldstone contract manifest types.
  *
  * These types mirror the JSON produced by `App::contract_manifest`,
  * `App::contract_manifest_v2`, `App::contract_manifest_v3`,

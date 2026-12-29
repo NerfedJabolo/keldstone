@@ -5,9 +5,9 @@ import { dirname } from "node:path";
 
 import { generateClient } from "./generate.js";
 
-const USAGE = `Usage: rustify-client-gen <manifest.json> [output.ts]
+const USAGE = `Usage: keldstone-client-gen <manifest.json> [output.ts]
 
-Reads a Rustify contract manifest and writes a typed TypeScript fetch client.
+Reads a Keldstone contract manifest and writes a typed TypeScript fetch client.
 When output.ts is omitted or "-", the client is written to stdout.`;
 
 function main(): void {
@@ -56,7 +56,7 @@ try {
   main();
 } catch (error) {
   console.error(
-    `rustify-client-gen: ${error instanceof Error ? error.message : String(error)}`,
+    `keldstone-client-gen: ${error instanceof Error ? error.message : String(error)}`,
   );
   process.exitCode = 1;
 }

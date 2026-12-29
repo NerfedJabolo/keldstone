@@ -7,7 +7,7 @@
 ## Decisions
 
 1. Pub/sub is ephemeral and at-most-once. It is not a durable message log,
-   outbox, or replacement for `rustify-jobs`; application storage remains the
+   outbox, or replacement for `keldstone-jobs`; application storage remains the
    source of truth for durable work.
 2. The local broker is single-process with bounded per-subscriber queues.
    Slow or closed subscribers are removed rather than allowing unbounded
@@ -33,7 +33,7 @@
 
 ## Current implementation
 
-- `rustify-pubsub` local broker, bounded `Subscription`, Redis Pub/Sub driver,
+- `keldstone-pubsub` local broker, bounded `Subscription`, Redis Pub/Sub driver,
   PostgreSQL LISTEN/NOTIFY driver, local `Presence` with TTL/diffs/guards, and
   local/Redis/Postgres tests; optional SSE and WebSocket bridges with SSE
   bridge test coverage.

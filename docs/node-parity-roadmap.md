@@ -2,8 +2,8 @@
 
 **Status:** Approved for implementation
 **Date:** 2026-12-26
-**Baseline:** `rustify-node` 0.3.0-experimental.0
-**Target:** `rustify-node` 1.0.0 Node-native application/contract parity; native transport deferred
+**Baseline:** `keldstone-node` 0.3.0-experimental.0
+**Target:** `keldstone-node` 1.0.0 Node-native application/contract parity; native transport deferred
 **Architecture decisions:** [ADR 0035](adr/0035-node-adapter-full-parity-architecture.md), [ADR 0036](adr/0036-node-adapter-native-transport-exception.md)
 **Supersedes:** the prior “parity deferred” planning position in [the Node adapter guide](node-adapter.md)
 
@@ -17,7 +17,7 @@ The 0.5 native-engine spike missed its performance gate; [ADR 0036](adr/0036-nod
 invokes the documented transport exception and keeps the native transport as an
 optional preview while Node-native remains the 1.0 default.
 
-The current adapter already covers Rustify’s routing, method handling, JSON
+The current adapter already covers Keldstone’s routing, method handling, JSON
 bodies, Standard Schema validation, response helpers, Problem Details, HTTP/1.1,
 HTTPS, HTTP/2, timeouts, in-flight limits, and basic cancellation. It does not
 cover most of the rest of the framework.
@@ -53,16 +53,16 @@ protocol behavior; that is the purpose of the native-engine runtime.
 
 - Rust’s `Input` derive and compile-time routes map to TypeScript types, Standard
   Schema runtime validation, and contract metadata emitted by the Node adapter.
-- Rust `rustify-sqlx`/`rustify-templates` APIs are not ported literally. Node
+- Rust `keldstone-sqlx`/`keldstone-templates` APIs are not ported literally. Node
   applications use Node database/template ecosystems; first-party optional
   adapters are handled by the ecosystem tier in section 5.
-- The native-engine runtime receives a documented Rustify TLS/transport
+- The native-engine runtime receives a documented Keldstone TLS/transport
   configuration. Node’s broad `https` options cannot be mapped one-for-one to
   rustls; this is an explicit API decision, not a hidden compatibility promise.
 
 ### Core parity versus ecosystem tier
 
-The Node 1.0 gate covers the `rustify` framework surface, the generated-client
+The Node 1.0 gate covers the `keldstone` framework surface, the generated-client
 contract path, and the platform services required by that surface (including
 session stores). Separate companion crates and their Node equivalents are
 tracked as an ecosystem tier and can be pulled into 1.0 only by a separate scope
@@ -83,7 +83,7 @@ bodies, trailers, cancellation, and backpressure cross the same boundary in
 both modes.
 
 The native transport should be a fresh N-API bridge, not a restoration of the
-old bridge in `crates/rustify-node`. The old bridge routed and dispatched in Rust
+old bridge in `crates/keldstone-node`. The old bridge routed and dispatched in Rust
 and missed the Fastify performance gate; its failure is recorded in [ADR 0010](adr/0010-node-adapter-node-native-fallback.md).
 The new bridge moves only the HTTP transport, so a new performance and protocol
 gate is required.
@@ -122,7 +122,7 @@ row.
 
 ### 0.4.0 — Contracts, security, and operations parity
 
-Goal: make Node-defined routes first-class in the Rustify contract and client
+Goal: make Node-defined routes first-class in the Keldstone contract and client
 tool pipeline, then finish the operational surface.
 
 - Contract metadata for Node routes: operation ids, names, summaries,
@@ -136,7 +136,7 @@ tool pipeline, then finish the operational surface.
   security integration points.
 - Rate limiting; response cache; idempotency; metrics; health; tracing/request
   logging.
-- Test helpers equivalent to Rustify’s testing surface.
+- Test helpers equivalent to Keldstone’s testing surface.
 - Optional Node adapters for Redis and SQL session stores.
 
 Gate: a TypeScript-only route emits a contract that the existing client
@@ -280,7 +280,7 @@ row lands in the first commit of that release.
 | OpenTelemetry integration | Yes (optional metrics bridge and Rust-compatible request span adapter; no SDK/exporter bundled) | 0.5 | Both |
 | Testing helpers | Yes (real loopback listener across all transports; no synthetic in-process dispatcher) | 0.4 | Both |
 | Redis session/rate-limit/idempotency/cache stores | Yes (generic Redis client adapter with Rust-compatible keys, Lua scripts, and idempotency/cache wire format) | 0.4 | Eco |
-| SQL session stores | Yes (generic SQL client adapter for the Rust `rustify_sessions` table with PostgreSQL/MySQL/SQLite placeholders and optional transactions) | 0.4 | Eco |
+| SQL session stores | Yes (generic SQL client adapter for the Rust `keldstone_sessions` table with PostgreSQL/MySQL/SQLite placeholders and optional transactions) | 0.4 | Eco |
 | JWT/JWKS/OIDC authentication adapter | Yes (Node crypto JWT/JWKS verifier, OIDC discovery and nonce checks, static/remote JWKS caching, bearer middleware with Principal) | Eco | Eco |
 | Argon2id password hashing adapter | Yes (PHC Argon2id with OWASP defaults, random salts, sync/async APIs, bounds, rehash detection, Node crypto or optional argon2 fallback) | Eco | Eco |
 | Casbin authorization adapter | Yes (generic `enforce` enforcer adapter using principal, matched route template or path, and method; fail closed) | Eco | Eco |
@@ -294,9 +294,9 @@ row lands in the first commit of that release.
 | Native-engine N-API transport | Partial (HTTP/1.1, native TLS with SNI/wildcard/mTLS/reload/OCSP, h2c, secure HTTP/2, streamed request handoff, bounded streamed response handoff, and HTTP/3 option through the shared TypeScript dispatcher; shared-host smoke recorded; cancellation/packaging/gates pending; documented ADR 0036 exception) | 0.5 | Native |
 | HTTPS with Node TLS options | Yes | 0.5 (native mapping) | Both / Native |
 | HTTP/2 secure and prior-knowledge h2c | Yes | — | Both |
-| HTTP/1.1 `Upgrade: h2c` | No in Rustify | N/A | N/A |
+| HTTP/1.1 `Upgrade: h2c` | No in Keldstone | N/A | N/A |
 | HTTP/3 over QUIC | Partial (native listener option wired; Node HTTP/3 client/e2e coverage pending; documented ADR 0036 exception) | 1.0 | Native |
-| WebTransport and HTTP/3 extended CONNECT | No in Rustify | N/A | N/A |
+| WebTransport and HTTP/3 extended CONNECT | No in Keldstone | N/A | N/A |
 | HTTP/1.1 WebSockets | Yes (dedicated routes with upgrade middleware, session/cookie/auth context, and handshake headers) | 0.3 | Both |
 | WebSocket `permessage-deflate` | Yes | 0.3 | Both |
 | HTTP/2 extended-CONNECT WebSockets | Yes in Node-native (RFC 8441 CONNECT on h2c and secure HTTP/2, with h2c e2e coverage and shared middleware/session/auth context); native preview remains a documented ADR 0036 exception | 0.5 | Both |
@@ -327,7 +327,7 @@ row lands in the first commit of that release.
 | Client generation parity tests against Node routes | Yes (shared manifest fixture e2e) | 0.4 | Both |
 | Test helpers for unit/integration parity | Yes | 0.4 | Both |
 | Shared Rust/Node fixture corpus in CI | Yes (shared manifest plus shared route, error, query- and path-validation, and body HTTP cases run against both real contract servers) | Continuous | Both |
-| CLI/project scaffolding | Yes (`rustify-node` CLI with api/web/full templates, routes/openapi inspection, client generator delegation, and dev script forwarding) | 1.0 | Eco |
+| CLI/project scaffolding | Yes (`keldstone-node` CLI with api/web/full templates, routes/openapi inspection, client generator delegation, and dev script forwarding) | 1.0 | Eco |
 
 ### 5.7 Performance, packaging, and support
 
@@ -386,12 +386,12 @@ transport parity. It must not silently call the Node-native runtime full parity.
 1. **Native runtime default.** At 1.0, the native-engine runtime is the default
    when its package is installed; the Node-native runtime is the portable
    fallback.
-2. **Core gate versus ecosystem tier.** The 1.0 gate covers the `rustify` core
+2. **Core gate versus ecosystem tier.** The 1.0 gate covers the `keldstone` core
    framework plus the contract/client path and the platform services those
    features need. Separate companion crates are tracked in an ecosystem tier and
    require a separate scope decision to enter the 1.0 gate. Core sessions and
    rate-limiter stores are part of the gate.
-3. **Native transport configuration.** Native mode exposes a Rustify-native TLS
+3. **Native transport configuration.** Native mode exposes a Keldstone-native TLS
    configuration (PEM, SNI, reload, ACME, mTLS, OCSP) separate from Node
    `https` options, with documented mapping guidance for common cases.
 4. **Node baseline.** Node 22+ is the 1.0 baseline; the Node 20+ declaration is

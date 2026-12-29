@@ -10,14 +10,14 @@ import type { RequestTracer } from "./tracing.js";
 
 /** Options for the OpenTelemetry request tracer adapter. */
 export interface OpenTelemetryTracingOptions {
-  /** Tracer to use. Defaults to the global provider's `rustify` tracer. */
+  /** Tracer to use. Defaults to the global provider's `keldstone` tracer. */
   tracer?: Tracer;
 }
 
 /**
- * Build a request tracer that emits one `rustify.request` span per completed
+ * Build a request tracer that emits one `keldstone.request` span per completed
  * request. The span carries the same method/path/request_id/status/latency_ms
- * fields as Rustify's tracing span.
+ * fields as Keldstone's tracing span.
  */
 export function openTelemetryTracing(
   options: OpenTelemetryTracingOptions = {},
@@ -29,7 +29,7 @@ export function openTelemetryTracing(
   ) {
     throw new TypeError("openTelemetry tracing options must be an object");
   }
-  const tracer = options.tracer ?? trace.getTracer("rustify");
+  const tracer = options.tracer ?? trace.getTracer("keldstone");
   if (
     typeof tracer !== "object" ||
     tracer === null ||
@@ -48,7 +48,7 @@ export function openTelemetryTracing(
         : { request_id: event.requestId }),
     };
     const started = Date.now() - Math.max(0, event.latencyMs);
-    const span = tracer.startSpan("rustify.request", {
+    const span = tracer.startSpan("keldstone.request", {
       kind: SpanKind.SERVER,
       attributes,
       startTime: new Date(started),

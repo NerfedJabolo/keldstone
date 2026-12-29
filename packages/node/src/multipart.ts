@@ -324,7 +324,7 @@ export async function parseMultipart(
         return;
       }
       if (tempDirectory === undefined) {
-        tempDirectory = mkdtempSync(join(tmpdir(), "rustify-multipart-"));
+        tempDirectory = mkdtempSync(join(tmpdir(), "keldstone-multipart-"));
       }
       const path = join(tempDirectory, randomUUID());
       try {
@@ -490,7 +490,7 @@ export async function parseMultipartStream(
         return;
       }
       if (tempDirectory === undefined) {
-        tempDirectory = mkdtempSync(join(tmpdir(), "rustify-multipart-"));
+        tempDirectory = mkdtempSync(join(tmpdir(), "keldstone-multipart-"));
       }
       path = join(tempDirectory, randomUUID());
       writeStream = createWriteStream(path);

@@ -6,17 +6,17 @@
 
 ## Context
 
-Rustify's core stays a lean backend framework. Teams that need more can opt
+Keldstone's core stays a lean backend framework. Teams that need more can opt
 into official batteries, and a full-stack composition is a template choice
 rather than a core dependency commitment.
 
 ## Decisions
 
-1. **Battery flags are explicit.** `rustify new --with <battery>` composes
+1. **Battery flags are explicit.** `keldstone new --with <battery>` composes
    supported batteries per template; existing `--with-panel` and
    `--with-auth-ui` flags remain aliases. Unsupported combinations fail clearly.
    `fullstack` uses `AppContext<()>` and the Vite dev server is a sidecar of
-   `rustify dev`, never a Rust request proxy.
+   `keldstone dev`, never a Rust request proxy.
 2. **Panel runtime stays local and safe.** `Panel::with_request_log(capacity)`
    records bounded metadata only; the panel exposes request aggregates, saved
    header environments, and an optional read-only jobs view. No server-side
@@ -24,7 +24,7 @@ rather than a core dependency commitment.
 3. **Auth flows use existing routers.** `AuthUi` renders configured OAuth
    provider links and calls `PasskeyRouter` ceremonies through browser WebAuthn;
    provider secrets and RP configuration remain application-owned.
-4. **Observability is feature-gated.** `rustify-telemetry` adds OTLP/HTTP
+4. **Observability is feature-gated.** `keldstone-telemetry` adds OTLP/HTTP
    metrics and logs beside traces. Jobs and optional mail instrumentation emit
    safe spans without message contents.
 5. **Runtime helpers are explicit.** `ConfigHandle` keeps the last good config

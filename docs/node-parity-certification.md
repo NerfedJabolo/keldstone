@@ -23,13 +23,13 @@ preview exceptions and are not 1.0 blockers.
   JWT/JWKS/OIDC, Argon2id, Casbin, contracts, manifests, OpenAPI, generated
   clients, CLI scaffolding, and the shared Rust/Node corpus.
 - Verification at this status:
-  - `pnpm --filter rustify-node test`: 93 tests passing.
+  - `pnpm --filter keldstone-node test`: 93 tests passing.
   - `node scripts/check-node-parity.mjs`: all remaining Partial/No rows are
     documented native-preview exceptions or pending dedicated-host gates
     (95 Yes, 8 Partial, 3 No, 4 N/A, 0 unexplained).
   - `node --test packages/node/tests/native.test.mjs`: 10 tests passing
     (optional preview).
-  - `pnpm --filter rustify-client test:e2e`: 2 tests passing (generated clients
+  - `pnpm --filter keldstone-client test:e2e`: 2 tests passing (generated clients
     against real Node and Rust contract servers with shared HTTP cases).
 - Shared-host performance evidence:
   - M5 Node-native JSON gate report and resource-capped recheck;

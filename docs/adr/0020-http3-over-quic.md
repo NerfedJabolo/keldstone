@@ -7,7 +7,7 @@
 
 ## Context
 
-Rustify has optional native TLS and HTTP/2 transports, but HTTP/3/QUIC was
+Keldstone has optional native TLS and HTTP/2 transports, but HTTP/3/QUIC was
 previously a non-goal. HTTP/3 is now feasible through the maintained `h3` and
 `h3-quinn` crates over Quinn's QUIC implementation, and a basic server-side
 addition is worthwhile because it extends the same Rust route and contract
@@ -21,10 +21,10 @@ throughput or conformance claim that has not been measured or run.
 
 ### Feature and transport selection
 
-- `rustify-http` adds a `http3` feature backed by `h3`, `h3-quinn`, and `quinn`.
+- `keldstone-http` adds a `http3` feature backed by `h3`, `h3-quinn`, and `quinn`.
   It implies `tls` and `http2`; HTTP/3 shares HTTP/2 semantic helpers and is
   only meaningful over TLS 1.3.
-- `rustify` exposes the matching `http3` feature and `Http3Config`; `batteries`
+- `keldstone` exposes the matching `http3` feature and `Http3Config`; `batteries`
   includes it. The default dependency graph and request path remain HTTP/1.1.
 - `TransportConfig::http3` requires a previously configured `TlsConfig` and
   returns an invalid-input error otherwise. QUIC ALPN is fixed to `h3`;
@@ -72,7 +72,7 @@ throughput or conformance claim that has not been measured or run.
 
 - Unit tests validate `Http3Config` defaults and limits.
 - Framework integration tests use the real `h3`/Quinn client against the
-  Rustify listener for typed/raw routes, scheme/version selection, buffered
+  Keldstone listener for typed/raw routes, scheme/version selection, buffered
   and streamed request bodies, streaming responses, and body-limit rejection,
   plus TCP TLS HTTP/1.1 fallback and graceful shutdown with an in-flight
   request.

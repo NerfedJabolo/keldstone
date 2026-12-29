@@ -1,6 +1,6 @@
 # Security and operations checklist
 
-This is the consolidated deployment checklist for Rustify's Rust server side.
+This is the consolidated deployment checklist for Keldstone's Rust server side.
 It collects the defaults, the opt-in controls, and the known operational
 boundaries that are otherwise spread across the [framework guide](framework.md),
 [integrations](integrations.md), [deployment guide](deployment.md), and
@@ -8,7 +8,7 @@ boundaries that are otherwise spread across the [framework guide](framework.md),
 recipes](providers.md); feature composition is in the [compatibility
 matrix](compatibility.md).
 
-The default `rustify` build speaks plain HTTP/1.1 and installs no security
+The default `keldstone` build speaks plain HTTP/1.1 and installs no security
 middleware. A compiled feature is not an active control. Unless a control is
 listed as a default below, treat it as opt-in and verify that it is actually
 mounted.
@@ -28,11 +28,11 @@ mounted.
 | Request body/header limits and handler timeout | On: 1 MiB body, 32 KiB headers/100 fields, 30 s handler timeout, plus engine timeouts | `ServerConfig` and `App::with_handler_timeout`; [defaults](#rate-limits-request-limits-and-resource-defaults) |
 | Request-limit middleware | Off | `request-limits` feature plus `ConcurrencyLimit`, `BodyLimit`, `Timeout` |
 | Idempotency and response cache | Off | Features plus middleware; custom Redis stores for replicas |
-| Audit log | Off | `rustify-audit` and auth/API-key/org hooks |
+| Audit log | Off | `keldstone-audit` and auth/API-key/org hooks |
 | SSRF and circuit breaker | Off | `ssrf`/`resilience` features plus `UrlPolicy`/`CircuitBreakerPolicy`. Outbound customer webhooks default to public-only URLs. |
 | Dev error pages | Off, even when `dev-errors` is compiled | Explicit `with_dev_error_page` call; keep loopback-only |
-| OTLP telemetry | Off | `rustify-telemetry` features plus `Telemetry::init` and an endpoint |
-| Panel | Not present unless mounted | `rustify-panel`; loopback-only by default |
+| OTLP telemetry | Off | `keldstone-telemetry` features plus `Telemetry::init` and an endpoint |
+| Panel | Not present unless mounted | `keldstone-panel`; loopback-only by default |
 | Migrations | Not run automatically | SQLx migrator as a deploy step |
 
 ## Transport, TLS, ACME, HTTP/2, and HTTP/3
@@ -48,7 +48,7 @@ mounted.
   connections keep their handshake certificate. File watching and automatic
   OCSP fetching are not included; schedule reloads and attach OCSP responses
   from deployment tooling. Never log private keys.
-- **ACME is separate and experimental.** `rustify-acme` provides HTTP-01
+- **ACME is separate and experimental.** `keldstone-acme` provides HTTP-01
   provisioning into a `CertificateReloader`. It requires an application-served
   HTTP-01 challenge route on port 80, explicit terms acceptance, and
   application-owned account/certificate persistence and renewal scheduling.
@@ -65,7 +65,7 @@ mounted.
   deliberately (the `AltSvc` middleware is passive). See [HTTP/3
   transport](framework.md#http3-transport) and [HTTP/3
   deployment](deployment.md#http3-and-quic).
-- **Topology:** terminating TLS at a trusted proxy means the Rustify process can
+- **Topology:** terminating TLS at a trusted proxy means the Keldstone process can
   stay plain HTTP on a private listener, but forwarded headers must only be
   honored from that proxy (next section). Direct TLS needs the `tls` feature and
   a certificate source. HSTS is emitted only for HTTPS or a trusted forwarded
@@ -108,12 +108,12 @@ and sessions](framework.md#cookies-and-sessions).
 a 24-hour absolute TTL; sliding expiry is off. Over plain local HTTP you must
 deliberately opt out of `Secure` for development. Set the session signing key
   from the same secret-management path and rotate with `previous_key`. The
-  bundled in-memory store is bounded but single-process; use `rustify-redis` or
+  bundled in-memory store is bounded but single-process; use `keldstone-redis` or
   a SQLx store for multiple replicas, and protect those stores because session
   contents can hold application state. See [shared state](deployment.md#shared-state).
 
 - Regenerate the session after login, logout, or a privilege change.
-  `rustify-auth-session` does this in its login/session flow; custom login code
+  `keldstone-auth-session` does this in its login/session flow; custom login code
   should call `Session::regenerate()` explicitly. Logout-everywhere and
   remember-me depend on the auth stores and session index, so keep their
   cleanup and expiry working.
@@ -128,7 +128,7 @@ deliberately opt out of `Secure` for development. Set the session signing key
   configuration. The full starter hardcodes a session signing key, uses the
   in-memory session store, sets `AuthConfig::secure_cookies = false` and
   `Sessions::secure(false)`, and reads its public URL from
-  `RUSTIFY_PUBLIC_URL`. Replace the key, enable secure cookies, and move to a
+  `KELDSTONE_PUBLIC_URL`. Replace the key, enable secure cookies, and move to a
   shared session store before exposing it.
 
 **CSRF.** Cookie authentication needs CSRF protection. Enable `csrf` and mount
@@ -182,7 +182,7 @@ exactly. The panel's browser tester is constrained to the panel's origin.
 
 ### Local accounts, sessions, and lockout
 
-- `rustify-auth-session` provides registration, password login, verification,
+- `keldstone-auth-session` provides registration, password login, verification,
   reset, magic links, remember-me, and logout-everywhere over server-side
   sessions. Mount `CookieManager`, `Sessions`, `AuthLayer`, and `AuthRouter` in
   the documented order. Keep `with_login_throttle` enabled for password login
@@ -194,7 +194,7 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   around it. Auth stores persist verification, reset, magic-link, and
   remember-me token hashes where applicable; the plaintext tokens must never
   be logged.
-- Argon2id is the password hashing primitive (`rustify-auth-password`), with
+- Argon2id is the password hashing primitive (`keldstone-auth-password`), with
   PHC strings and blocking-pool async helpers. Use its defaults and do not
   weaken parameters to make tests faster.
 - Step-up is opt-in per sensitive route. `AuthService::mark_step_up` records a
@@ -211,14 +211,14 @@ exactly. The panel's browser tester is constrained to the panel's origin.
 
 ### OAuth/OIDC, JWT, and passkeys
 
-- **OAuth/OIDC login (`rustify-auth-oauth`)** uses authorization-code + PKCE.
+- **OAuth/OIDC login (`keldstone-auth-oauth`)** uses authorization-code + PKCE.
   Pending state is in a bounded in-process store (10-minute default). Multi-node
   deployments must share that state or route the start and callback to the same
   replica. `AuthService::external_login` does not silently link an existing
   unverified email; keep auto-link disabled unless you have a deliberate
   verified-identity policy. Use exact redirect URIs and HTTPS endpoints. See
   [OAuth and passkeys](integrations.md#oauthoidc-and-passkeys).
-- **JWT/JWKS (`rustify-auth-jwt`)** defaults to asymmetric RS256/ES256/EdDSA,
+- **JWT/JWKS (`keldstone-auth-jwt`)** defaults to asymmetric RS256/ES256/EdDSA,
   rejects embedded `jwk`/`jku` headers, requires HTTPS for remote JWKS unless
   explicitly overridden for tests, and bounds token/JWKS size. Set issuer,
   audience, and the algorithm allowlist explicitly for your provider; do not
@@ -226,7 +226,7 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   cache/refresh and accept only keys for the intended issuer/audience. The
   optional `oidc` feature validates ID tokens; it is not an authorization
   server. See [authentication companions](integrations.md#authentication-companions).
-- **Passkeys (`rustify-auth-passkey`)** use `webauthn-rs` ceremonies with
+- **Passkeys (`keldstone-auth-passkey`)** use `webauthn-rs` ceremonies with
   application-owned credential storage. Set the exact RP ID and origin, store
   pending ceremony state server-side with a TTL, and update counters through
   your `PasskeyStore`. `MemoryPasskeyStore` is for tests; never auto-link a
@@ -235,13 +235,13 @@ exactly. The panel's browser tester is constrained to the panel's origin.
 
 ### API keys, TOTP, and step-up details
 
-- **API keys/PATs (`rustify-auth-api-key`)** use `rk_<id>.<secret>` tokens and
+- **API keys/PATs (`keldstone-auth-api-key`)** use `rk_<id>.<secret>` tokens and
   persist only a SHA-256 digest of the secret. Return the raw key once, show
   only key IDs thereafter, and check scopes with `ScopeGuard`. `ApiKeyLayer`
   accepts the key by header or bearer. Enabling `audit` records issue/revoke
   and rejected-auth events without key material. There is no admin issuance UI.
   See [API keys and audit](integrations.md#api-keys-and-audit).
-- **TOTP (`rustify-auth-totp`)** encrypts secrets with AES-256-GCM using a
+- **TOTP (`keldstone-auth-totp`)** encrypts secrets with AES-256-GCM using a
   caller-managed 32-byte key, prevents replay, and hashes single-use recovery
   codes. A key ring supports key IDs, activation and rotation; keep old keys as
   decrypt-only until every enrollment is rewrapped, and never retire a key with
@@ -249,13 +249,13 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   key material must never be logged. Callers must authorize enrollment changes
   and rate-limit verification/recovery attempts with your own policy. See [TOTP and
   webhooks](integrations.md#b2b-authentication-and-reliable-webhooks).
-- **Enterprise SSO (`rustify-auth-sso`)** stores encrypted OIDC client secrets
+- **Enterprise SSO (`keldstone-auth-sso`)** stores encrypted OIDC client secrets
   and hashed pending-state values, verifies ID-token issuer/audience/nonce/
   signature, and accepts only provider-verified email domains. Use a shared
   SQLx store and the same 32-byte cipher key across replicas. Admin-configured
   issuer URLs are fetched server-side, so apply outbound egress policy. Never
   log authorization URLs, which can contain state.
-- **SCIM (`rustify-scim`)** stores only SHA-256 token digests and scopes tokens
+- **SCIM (`keldstone-scim`)** stores only SHA-256 token digests and scopes tokens
   per organization. Issue and revoke tokens through the authenticated admin
   API, protect that route with your CSRF/policy layer, and never log raw
   tokens. SCIM can grant admin/member roles but never ownership; owner
@@ -269,21 +269,21 @@ exactly. The panel's browser tester is constrained to the panel's origin.
 - Authorization starts with a verified `Principal` and `Require`/role/scope
   guards. JWT or API-key middleware must run before the guard; an unverified
   principal produces 401, an allowed-but-insufficient one produces 403.
-- `rustify-orgs` treats browser-supplied organization IDs as candidates only
+- `keldstone-orgs` treats browser-supplied organization IDs as candidates only
   and re-checks membership and role server-side. Invitations are hashed,
   expiring, single-use tokens. Last-owner checks are service-level snapshots;
   coordinate concurrent membership changes in the application or database.
   Rename requires owner/admin membership, deletion requires an owner and
-  cleans up only the organization tables owned by `rustify-orgs`, and ownership
+  cleans up only the organization tables owned by `keldstone-orgs`, and ownership
   transfer demotes the current owner to admin while promoting an existing member
   in one transactional conditional update. Applications using
-  `rustify-auth-sso` or `rustify-scim` must remove that organization-scoped
+  `keldstone-auth-sso` or `keldstone-scim` must remove that organization-scoped
   state and register an `OrganizationDeletionGuard` so deletion fails closed
   while active connections, tokens, or mappings remain.
-- `rustify-tenancy` resolves tenant context from a header, path, subdomain, or
+- `keldstone-tenancy` resolves tenant context from a header, path, subdomain, or
   principal claim. Resolution is not authorization: authenticate the caller
   and verify that the principal belongs to the tenant. For PostgreSQL RLS, the
-  helpers in `rustify-sqlx` (`begin_tenant_transaction`) set
+  helpers in `keldstone-sqlx` (`begin_tenant_transaction`) set
   `app.tenant_id` transaction-locally via `set_config(..., true)`. The
   application must enable fail-closed RLS policies and use the helper for every
   tenant-scoped query. Do not use session-global settings, and do not expose a
@@ -295,7 +295,7 @@ exactly. The panel's browser tester is constrained to the panel's origin.
 
 ## Secrets, keys, redaction, and audit
 
-- Configuration secrets use `rustify-config::SecretString`, whose `Debug` and
+- Configuration secrets use `keldstone-config::SecretString`, whose `Debug` and
   `Display` output is redacted. Resolve `${secret:name}` placeholders through
   `EnvSecrets`, `FileSecrets`, `StaticSecrets`, or a `SecretChain`; failed
   lookups name only the secret, never its value. Call `expose_secret()` only at
@@ -350,12 +350,12 @@ exactly. The panel's browser tester is constrained to the panel's origin.
 - **Outbound customer webhooks:** deliveries are jobs and therefore
   at-least-once; retries end in dead-letter and auto-disable after configured
   consecutive failures. Each delivery signs `{timestamp}.{body}` with
-  HMAC-SHA256 (`x-rustify-timestamp`/`x-rustify-signature`, plus key IDs);
+  HMAC-SHA256 (`x-keldstone-timestamp`/`x-keldstone-signature`, plus key IDs);
   rotation can dual-sign with the previous secret. Keep both verification keys
   during the grace period, and make receiver processing idempotent. Delivery
   records retain payloads, so manage access/retention. Re-check the
   endpoint's public URL policy whenever a customer supplies a URL.
-- **Inbound webhooks:** `rustify-webhook` verifies HMAC-SHA256; configured
+- **Inbound webhooks:** `keldstone-webhook` verifies HMAC-SHA256; configured
   timestamp mode defaults to a five-minute skew window, and its replay cache is
   in-process and bounded (4,096 entries by default). In a multi-instance
   deployment, replay protection is per process; add shared deduplication for
@@ -365,7 +365,7 @@ exactly. The panel's browser tester is constrained to the panel's origin.
 
 ## Outbound HTTP, SSRF, and circuit breaking
 
-- `rustify-http-client` is explicit and buffered-first. Enable `ssrf` and
+- `keldstone-http-client` is explicit and buffered-first. Enable `ssrf` and
   configure `UrlPolicy::public_only()` or an explicit host allowlist before
   requesting user-supplied URLs. The policy blocks loopback/private/link-local
   and metadata destinations and disables automatic redirects. DNS is validated
@@ -434,18 +434,18 @@ discipline.
 
 ## Auditing, logging, and telemetry
 
-- Enable the request tracing layer (`with_tracing`) for the `rustify.request`
+- Enable the request tracing layer (`with_tracing`) for the `keldstone.request`
   span and completion event. It records method, path, request id, status, and
   latency; it does not add headers or bodies. Request ids are generated and
   incoming values are ignored unless explicitly trusted. Do not add
   authorization headers, cookies, or bodies to spans or log fields.
-- Use `rustify-telemetry` for a subscriber/OTLP export and keep its guard alive
+- Use `keldstone-telemetry` for a subscriber/OTLP export and keep its guard alive
   until shutdown. OTLP supports HTTP traces/metrics/logs; logs are derived from
   tracing and can contain application fields, so apply the same redaction rules
   as console logs. Send OTLP to a trusted collector over TLS and restrict
   access to collected data. See [OTLP endpoints](providers.md#otlp-endpoints) and
   [tracing/OpenTelemetry](integrations.md#tracing-and-opentelemetry).
-- SQLx statement logging is opt-in through `rustify-sqlx`'s `telemetry` feature.
+- SQLx statement logging is opt-in through `keldstone-sqlx`'s `telemetry` feature.
   SQLx 0.9.1 emits SQL text/summary, row counts, elapsed time, and slow
   thresholds at target `sqlx::query`; its query events omit bound argument
   values, but SQL literals, comments, and interpolated SQL remain visible. Keep
@@ -461,7 +461,7 @@ discipline.
   types (`DbError`, migration and HTTP-client errors, and other bounded error
   mappings). Do not return provider error strings, SQL text, or token material
   to clients.
-- Test redaction with `rustify-testkit` snapshots and review logs in staging.
+- Test redaction with `keldstone-testkit` snapshots and review logs in staging.
   The auth stores persist token hashes; `SecretString`, cookie keys, auth
   extractors, and SMTP configuration redact debug output, but application
   `Debug`/`Display` implementations can still defeat this.
@@ -478,17 +478,17 @@ discipline.
   `dev-errors` are compiled even though the dev error stage is inactive until
   installed.
 - Keep the application's SQLx/Redis/telemetry dependency majors aligned with the
-  companions. Rustify's SQLx and Redis dependencies enable runtime/client
+  companions. Keldstone's SQLx and Redis dependencies enable runtime/client
   features but do not add SQLx or Redis TLS features; enable the matching TLS
   features on your direct dependency and use TLS URLs/network encryption where
   the deployment requires it.
-- Review the resolved feature graph (`cargo tree -e features -i rustify` and
+- Review the resolved feature graph (`cargo tree -e features -i keldstone` and
   companion crates) and lock dependencies. Follow the [release
   checklist](release.md) and [compatibility matrix](compatibility.md).
 
 ## Migrations and rollout
 
-- `rustify-sqlx` wraps SQLx but does not schedule migrations. Run schema
+- `keldstone-sqlx` wraps SQLx but does not schedule migrations. Run schema
   migrations as a separate deploy step with one migrator, not from every
   replica. `run_migrations` runs application migrations; `migration_status` and
   `verify_migrations` detect pending, dirty, missing, and checksum-mismatched
@@ -502,7 +502,7 @@ discipline.
   exist before workers start; Redis jobs need no schema.
 - Use expand/contract migrations for rolling deploys: add compatible
   columns/tables first, deploy code, backfill, then remove old schema after the
-  rollback window. Run `rustify check --db --production`/`db verify` and review
+  rollback window. Run `keldstone check --db --production`/`db verify` and review
   [the generated DB workflow](cli.md#diagnostics-and-contract-workflow). Keep
   migration files under version control with the code.
 - RLS policies and grants belong in migrations. Never reset PostgreSQL's lease
@@ -519,7 +519,7 @@ discipline.
   Service managers such as systemd should send SIGTERM and allow enough stop
   time for `shutdown_grace` plus worker/lifecycle cleanup. For socket-activated
   services, systemd owns the listener and stop semantics.
-- `rustify-stack`'s `AppRuntime::serve_until` runs shutdown in a fixed order:
+- `keldstone-stack`'s `AppRuntime::serve_until` runs shutdown in a fixed order:
   stop accepting/new HTTP, drain in-flight HTTP, drain job workers, stop
   lifecycle hooks in reverse order, then flush telemetry. Use it when the
   application has workers and telemetry; otherwise the same ordering is a good
@@ -541,7 +541,7 @@ discipline.
 | State | Backup/restore expectation |
 | --- | --- |
 | Application SQL and fixed-schema tables | Back up the database with the application's normal encrypted, point-in-time backup. This includes auth users/tokens/sessions/remember-me, org memberships/invitations, audit events, jobs, webhook endpoint secrets/delivery records, and TOTP ciphertext. Verify restores, not just backups. |
-| PostgreSQL lease sequence and rows | Keep the lease table and `rustify_lease_token_seq` in the same backup. Never restore below a fencing token that downstream resources have already enforced. If the old sequence cannot be proven, stop writers and reconcile before resuming; resetting a sequence breaks fencing. |
+| PostgreSQL lease sequence and rows | Keep the lease table and `keldstone_lease_token_seq` in the same backup. Never restore below a fencing token that downstream resources have already enforced. If the old sequence cannot be proven, stop writers and reconcile before resuming; resetting a sequence breaks fencing. |
 | Redis | Sessions, rate-limit counters, idempotency records, response cache, Redis jobs, cache index entries, and lease/fence keys may need RDB/AOF/HA persistence. If they are lost, sessions are dropped, rate-limit state resets, idempotency protection can be bypassed, and lease tokens can regress. The official stores are standalone and do not supply Cluster/Sentinel discovery. |
 | Secrets and keys | Session/cookie keys, TOTP cipher keys, TLS private keys/certificates, ACME account credentials, webhook signing secrets, and JWT verification keys are not all stored in the app database. Back them up in the secret manager; a database restore without the matching encryption keys is not a recovery. Rotate/replace keys only with the documented overlap windows. |
 | Audit and observability data | Audit sinks, OTLP backends, and logs are separate stores. Back them up where they are compliance evidence; do not assume the SQLx audit sink or memory sink covers every event. |
@@ -618,10 +618,10 @@ accepted because an upstream compatible upgrade is not available yet; they are
 tracked for a later dependency pass:
 
 - **RUSTSEC-2023-0071 (`rsa` 0.9 via `openidconnect`)** — a private-key timing
-  side channel. Rustify verifies provider tokens and public keys and does not
+  side channel. Keldstone verifies provider tokens and public keys and does not
   perform RSA private-key operations. Upgrade tracking: openidconnect/rsa 0.10.
 - **RUSTSEC-2026-0543 (`chrono` unmaintained)** — inherited from `cron` and
-  `oauth2`; Rustify uses UTC scheduling/time operations only. Migration is
+  `oauth2`; Keldstone uses UTC scheduling/time operations only. Migration is
   tracked with those upstream crates.
 
 SQLx 0.9.1 resolves bundled SQLite through `libsqlite3-sys` 0.40.0
@@ -630,4 +630,4 @@ SQLx 0.9.1 resolves bundled SQLite through `libsqlite3-sys` 0.40.0
 upgrading from SQLx 0.8 should refresh an existing lockfile with
 `cargo update -p libsqlite3-sys` and keep it at 0.39.0 or newer. Quick-xml
 advisories reached through OpenDAL 0.57 were removed by upgrading
-`rustify-storage` to OpenDAL 0.60 during the 1.0 release pass.
+`keldstone-storage` to OpenDAL 0.60 during the 1.0 release pass.

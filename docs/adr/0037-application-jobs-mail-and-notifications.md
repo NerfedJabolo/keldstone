@@ -7,11 +7,11 @@
 
 ## Context
 
-Rustify deliberately keeps background processing out of the core framework.
+Keldstone deliberately keeps background processing out of the core framework.
 Applications currently need to choose, wire, and operate their own queue,
 scheduler, and mail delivery stack. The application capability expansion adds
 these as optional official companion crates without changing the default
-`rustify` dependency graph or the Node adapter parity program.
+`keldstone` dependency graph or the Node adapter parity program.
 
 The plan called for an Apalis compatibility spike before committing to an
 engine. The spike found that Apalis 1.5's ready-made persistence crates do not
@@ -19,9 +19,9 @@ fit the workspace's dependency policy:
 
 - `apalis-sqlite` 1.4, `apalis-postgres` 1.3, and `apalis-mysql` 1.6 require
   SQLx 0.9. SQLx 0.9 requires Rust 1.94, while the workspace MSRV is 1.89, and
-  it would duplicate the SQLx 0.8 family already used by `rustify-sqlx`.
+  it would duplicate the SQLx 0.8 family already used by `keldstone-sqlx`.
 - `apalis-redis` 1.5 requires redis 1.8, while the workspace and
-  `rustify-redis` use redis 0.32. That would introduce a second heavy Redis
+  `keldstone-redis` use redis 0.32. That would introduce a second heavy Redis
   client version.
 
 Adopting those backends would either raise the workspace MSRV and duplicate
@@ -30,8 +30,8 @@ Redis integrations. Both conflict with the approved build/disk-hygiene rule.
 
 ## Decisions
 
-1. **Use a small first-party runtime and backend layer in `rustify-jobs`.**
-   The public API is Rustify-native and owns job identity, queueing, leases,
+1. **Use a small first-party runtime and backend layer in `keldstone-jobs`.**
+   The public API is Keldstone-native and owns job identity, queueing, leases,
    retries/backoff, unique jobs, scheduling, admin operations, and bounded
    payload handling. It does not depend on Apalis. SQL backends use the
    existing SQLx 0.8 stack and Redis uses the existing redis 0.32 stack.
@@ -49,13 +49,13 @@ Redis integrations. Both conflict with the approved build/disk-hygiene rule.
    duplicating a slot when the backend supports unique jobs.
 5. **The backend matrix is an explicit gate.** Memory and SQLite backends are
    implemented first, with PostgreSQL, MySQL, and Redis feature-gated behind
-   the same Rustify backend contract. A backend is not advertised until its
+   the same Keldstone backend contract. A backend is not advertised until its
    integration tests and admin operations are covered; unsupported operations
    return a clear error rather than silently changing semantics.
-6. **Mail and notifications are separate optional crates.** `rustify-mail`
+6. **Mail and notifications are separate optional crates.** `keldstone-mail`
    owns message construction, transports, templates, and capture testing.
-   `rustify-notify` owns email, signed-webhook, and Slack channel fan-out and
-   can queue delivery through `rustify-jobs`. Neither crate is a default core
+   `keldstone-notify` owns email, signed-webhook, and Slack channel fan-out and
+   can queue delivery through `keldstone-jobs`. Neither crate is a default core
    feature, and no framework HTML page/UI is added.
 7. **Bounded by default.** Job payloads, attachments, in-flight work, retries,
    leases, and retained admin records have explicit limits. Handler errors are
@@ -67,7 +67,7 @@ Redis integrations. Both conflict with the approved build/disk-hygiene rule.
 - Applications can compose a worker binary with cloneable `JobClient` handles
   and application-owned state without a global service locator.
 - The existing SQLx/Redis integrations remain on one version each and the
-  default `rustify` build gains no dependency.
+  default `keldstone` build gains no dependency.
 - The jobs engine is smaller than a general-purpose task framework and is
   intentionally scoped to durable application jobs; durable workflows and
   distributed exactly-once execution are not promised.
@@ -78,7 +78,7 @@ Redis integrations. Both conflict with the approved build/disk-hygiene rule.
 
 - Memory and SQLite jobs backends, worker runtime, admin API, and the opt-in
   `cron` scheduler are implemented with focused tests.
-- `rustify-mail` (memory, SMTP, HTTP, jobs, templates) and `rustify-notify`
+- `keldstone-mail` (memory, SMTP, HTTP, jobs, templates) and `keldstone-notify`
   (email, signed webhook, Slack, jobs) are implemented and tested with local
   fixtures.
 - PostgreSQL and MySQL backend adapters compile against the shared SQLx 0.8

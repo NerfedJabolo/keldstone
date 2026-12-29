@@ -10,19 +10,19 @@ configuration.
 - `target/release/hyper-baseline` (`benchmarks/src/bin/hyper_baseline.rs`):
   a minimal hyper 1.x HTTP/1.1 server with no framework layer. This is the
   primary engine baseline.
-- `target/release/rustify-engine-baseline`
-  (`benchmarks/src/bin/rustify_engine_baseline.rs`): the in-house engine over
+- `target/release/keldstone-engine-baseline`
+  (`benchmarks/src/bin/keldstone_engine_baseline.rs`): the in-house engine over
   the raw `Service` seam, with the same fixture routes and no framework router
   or typed context.
-- `target/release/rustify-framework-baseline`
-  (`benchmarks/src/bin/rustify_framework_baseline.rs`): the typed `rustify`
+- `target/release/keldstone-baseline`
+  (`benchmarks/src/bin/keldstone_framework_baseline.rs`): the typed `keldstone`
   framework on the same routes, including its router, typed input decoding,
   context, timeout/panic boundary, and handler dispatch. The echo route is raw
   so it can preserve the exact octet-stream bytes; its request snapshot copies
   the body, which is part of that baseline's cost.
 - `target/release/hyper-http2-baseline`,
-  `target/release/rustify-http2-engine-baseline`, and
-  `target/release/rustify-http2-framework-baseline`: the TLS/HTTP2 baselines.
+  `target/release/keldstone-http2-engine-baseline`, and
+  `target/release/keldstone-http2-framework-baseline`: the TLS/HTTP2 baselines.
   They are built with `--features tls-http2`; the H1 baselines keep their
   default-feature build. They serve ALPN `h2` over TLS with the same reference
   routes.
@@ -30,28 +30,28 @@ configuration.
   is the baseline for the Node adapter gate. `FASTIFY_TRANSPORT=https|http2`
   selects HTTPS HTTP/1.1 or secure HTTP/2 using the shared benchmark
   certificate.
-- `benchmarks/node/rustify_node_baseline.mjs`: the experimental raw N-API
+- `benchmarks/node/keldstone_node_baseline.mjs`: the experimental raw N-API
   bridge with prebuilt response objects, retained from the M5 bridge spike.
   It is not part of the shipped adapter. Build the addon with
   `node benchmarks/node/build-bridge-addon.mjs`.
-- `benchmarks/node/rustify_adapter_baseline.mjs`: the public `rustify-node`
+- `benchmarks/node/keldstone_adapter_baseline.mjs`: the public `keldstone-node`
   TypeScript adapter on its Node-native HTTP fallback. Handlers are
   asynchronous by default to match the Fastify baseline;
-  `RUSTIFY_NODE_ASYNC_HANDLERS=0` measures the synchronous handler path.
-  `RUSTIFY_NODE_TRANSPORT=https|http2|h2c` selects the adapter transport.
+  `KELDSTONE_NODE_ASYNC_HANDLERS=0` measures the synchronous handler path.
+  `KELDSTONE_NODE_TRANSPORT=https|http2|h2c` selects the adapter transport.
 
 All server baselines expose these routes and bytes:
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/static` | `hello from rustify\n`, `text/plain; charset=utf-8` |
+| GET | `/static` | `hello from keldstone\n`, `text/plain; charset=utf-8` |
 | GET | `/json` | `{"message":"hello","items":[1,2,3]}`, `application/json` |
 | GET | `/users/42` | parameterized JSON route |
 | POST | `/echo` | request body echoed as `application/octet-stream` |
 
 The hyper baseline uses one Tokio task per connection, hyper's HTTP/1.1 server
 with keep-alive, and hand-written route matching. It does not set a body limit.
-The Rustify engine baseline uses default `ServerConfig` limits, timeouts, and
+The Keldstone engine baseline uses default `ServerConfig` limits, timeouts, and
 one task per connection over the in-house parser/writer; it performs the same
 hand-written route matching and copies echoed bodies because raw responses are
 owned.
@@ -60,7 +60,7 @@ context construction, endpoint future boxing, the handler timeout, and the
 panic boundary.
 The raw bridge exposes the route bytes through the Rust engine and a Node
 main-thread dispatch. The shipped TypeScript adapter exposes the same route
-bytes on Node's built-in HTTP server. Both use Rustify's `{id}` route syntax;
+bytes on Node's built-in HTTP server. Both use Keldstone's `{id}` route syntax;
 Fastify uses its `:id` syntax internally.
 
 Fastify uses its default HTTP/1.1 server, a `*` content-type parser for raw
@@ -75,8 +75,8 @@ Prerequisites:
 - Rust toolchain from `rust-toolchain.toml`
 - Node.js and pnpm (the workspace lockfile pins Fastify)
 - [oha](https://github.com/hatoo/oha) 1.x, for example `cargo install oha --locked`
-- OpenSSL CLI for TLS/HTTP2 runs (unless `RUSTIFY_BENCH_TLS_CERT` and
-  `RUSTIFY_BENCH_TLS_KEY` point at an existing certificate/key pair)
+- OpenSSL CLI for TLS/HTTP2 runs (unless `KELDSTONE_BENCH_TLS_CERT` and
+  `KELDSTONE_BENCH_TLS_KEY` point at an existing certificate/key pair)
 
 If `oha` is not on `PATH`, set `OHA=/path/to/oha`.
 
@@ -87,7 +87,7 @@ OHA=/path/to/oha TRIALS=3 DURATION=5s \
 
 The script:
 
-1. Builds the hyper, Rustify engine, and typed-framework baselines in release
+1. Builds the hyper, Keldstone engine, and typed-framework baselines in release
    mode.
 2. Installs the Fastify baseline from the frozen pnpm lockfile when Fastify is
    selected, builds the experimental N-API addon only when the `bridge` server
@@ -108,17 +108,17 @@ The script:
 Defaults: 5 s per trial, 64 connections, 3 trials, 30 s per-request timeout.
 Workloads run in this order: `static`, `static-close` (keep-alive disabled),
 `param`, `json`, `echo-1k`, `echo-64k`. By default the selected servers are
-`hyper rustify fastify`.
+`hyper keldstone fastify`.
 
 Useful environment overrides: `DURATION`, `CONNECTIONS`, `TRIALS`, `WARMUP`,
 `WORKLOADS` (whitespace-separated subset of the reference workloads),
 `WARMUP_WORKLOADS` (`all` or a workload subset),
 `SERVER_CPUS`, `LOADGEN_CPUS`, `SERVER_CPU_QUOTA`, `SERVER_MEMORY_MAX`,
 `LOADGEN_CPU_QUOTA`, `LOADGEN_MEMORY_MAX`, `SERVER_WORKERS`, `OHA_WORKERS`,
-`HYPER_ADDR`, `RUSTIFY_ADDR`, `FRAMEWORK_ADDR`, `FASTIFY_ADDR`,
-`SERVER_RESOURCE_SAMPLE`, `RUSTIFY_BENCH_TIMEOUTS`,
-`RUSTIFY_BENCH_MAX_CONNECTIONS`, `SERVERS`, `RESULTS_DIR`, `REQUEST_TIMEOUT`.
-For an engine-only gate, use `SERVERS="hyper rustify"`. For the M5 Node
+`HYPER_ADDR`, `KELDSTONE_ADDR`, `FRAMEWORK_ADDR`, `FASTIFY_ADDR`,
+`SERVER_RESOURCE_SAMPLE`, `KELDSTONE_BENCH_TIMEOUTS`,
+`KELDSTONE_BENCH_MAX_CONNECTIONS`, `SERVERS`, `RESULTS_DIR`, `REQUEST_TIMEOUT`.
+For an engine-only gate, use `SERVERS="hyper keldstone"`. For the M5 Node
 adapter gate, use `SERVERS="adapter fastify"` and `WORKLOADS=json`; the
 `bridge` server measures the rejected raw handoff without the public
 TypeScript wrapper.
@@ -135,15 +135,15 @@ legacy static-only behavior remains the default). Example:
 
 ```sh
 WARMUP=5s WARMUP_WORKLOADS=all TRIALS=7 DURATION=5s \
-  OHA=/path/to/oha SERVERS="framework rustify hyper" \
+  OHA=/path/to/oha SERVERS="framework keldstone hyper" \
   benchmarks/scripts/run-baselines.sh
 ```
 
-For engine attribution runs, `RUSTIFY_BENCH_TIMEOUTS=relaxed` gives the engine
+For engine attribution runs, `KELDSTONE_BENCH_TIMEOUTS=relaxed` gives the engine
 baseline one-hour header, body, idle, and write deadlines instead of its
-production defaults; `RUSTIFY_BENCH_MAX_CONNECTIONS` overrides the connection
+production defaults; `KELDSTONE_BENCH_MAX_CONNECTIONS` overrides the connection
 cap. These are benchmark-only diagnostic controls on
-`rustify-engine-baseline`, not production defaults. The minimal hyper baseline
+`keldstone-engine-baseline`, not production defaults. The minimal hyper baseline
 does not expose equivalent timeout controls; record that limitation alongside
 the results.
 
@@ -152,7 +152,7 @@ overrides set `TOKIO_WORKER_THREADS` for the Rust servers and
 `--worker-threads` for oha. A recorded pinned protocol, for example:
 
 ```sh
-OHA=/path/to/oha SERVERS="hyper rustify" TRIALS=3 DURATION=5s WARMUP=5s \
+OHA=/path/to/oha SERVERS="hyper keldstone" TRIALS=3 DURATION=5s WARMUP=5s \
   SERVER_CPUS=0-3 SERVER_WORKERS=4 LOADGEN_CPUS=4-13 OHA_WORKERS=8 \
   benchmarks/scripts/run-baselines.sh
 ```
@@ -168,7 +168,7 @@ The TLS/HTTP2 protocol is separate from the H1 cleartext protocol:
 
 ```sh
 OHA=/path/to/oha PROTOCOL=h2 \
-  SERVERS="hyper-h2 rustify-h2" \
+  SERVERS="hyper-h2 keldstone-h2" \
   WARMUP=5s WARMUP_WORKLOADS=all TRIALS=7 DURATION=5s \
   SERVER_CPUS=0-3 SERVER_WORKERS=4 LOADGEN_CPUS=4-13 OHA_WORKERS=8 \
   benchmarks/scripts/run-tls-http2-baselines.sh
@@ -178,7 +178,7 @@ The default HTTP/2 shape is 8 connections times 8 parallel streams per
 connection, using the `static`, `param`, `json`, `echo-1k`, and `echo-64k`
 workloads. The typed-framework label `framework-h2` is a diagnostic contender.
 The runner generates an ephemeral self-signed localhost certificate unless
-`RUSTIFY_BENCH_TLS_CERT` and `RUSTIFY_BENCH_TLS_KEY` are both set, builds the
+`KELDSTONE_BENCH_TLS_CERT` and `KELDSTONE_BENCH_TLS_KEY` are both set, builds the
 Rust HTTP/2 baselines with `--features tls-http2`, and records certificate
 metadata and resource samples.
 
@@ -236,8 +236,8 @@ cgroup v2. Affinity remains a separate control (`SERVER_CPUS` and
 CPUs from other host processes. The recorded M5 resource-capped recheck is in
 [the resource-capped report](results/2026-12-26-m5-node-adapter-resource-capped.md).
 
-Set `RUSTIFY_NODE_ASYNC_HANDLERS=0` to measure the synchronous handler path.
-When using the raw `bridge` server, set `RUSTIFY_NODE_ASYNC_HANDOFF=1` to
+Set `KELDSTONE_NODE_ASYNC_HANDLERS=0` to measure the synchronous handler path.
+When using the raw `bridge` server, set `KELDSTONE_NODE_ASYNC_HANDOFF=1` to
 return Promises instead of synchronous responses.
 
 ## Differential checks
@@ -246,7 +246,7 @@ After building the benchmark binaries, compare valid-traffic semantics between
 hyper and the in-house engine:
 
 ```sh
-cargo build --release -p rustify-benchmarks
+cargo build --release -p keldstone-benchmarks
 node benchmarks/scripts/differential.mjs
 ```
 

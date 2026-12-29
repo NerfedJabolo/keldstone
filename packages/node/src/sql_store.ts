@@ -1,11 +1,11 @@
 import type { SessionRecord, SessionStore } from "./sessions.js";
 
 /** The fixed SQL table expected by `SqlSessionStore`. */
-export const SQL_SESSIONS_TABLE = "rustify_sessions";
+export const SQL_SESSIONS_TABLE = "keldstone_sessions";
 
 /** Portable DDL for the sessions table (SQLite, PostgreSQL, and MySQL). */
 export const CREATE_SESSIONS_TABLE_SQL =
-  "CREATE TABLE IF NOT EXISTS rustify_sessions (" +
+  "CREATE TABLE IF NOT EXISTS keldstone_sessions (" +
   "id VARCHAR(255) PRIMARY KEY NOT NULL, " +
   "data TEXT NOT NULL, " +
   "expires_at BIGINT NOT NULL)";
@@ -48,9 +48,9 @@ interface SessionRow {
 }
 
 /**
- * SQL-backed server session storage using the fixed `rustify_sessions` table.
+ * SQL-backed server session storage using the fixed `keldstone_sessions` table.
  *
- * The store mirrors `rustify_sqlx::SqlxSessionStore`: expired rows are
+ * The store mirrors `keldstone_sqlx::SqlxSessionStore`: expired rows are
  * invisible to `load`, saving deletes the previous row and inserts the new one,
  * and `purgeExpired()` removes stale rows. Applications own migrations and
  * should run `CREATE_SESSIONS_TABLE_SQL` before serving sessions.

@@ -11,13 +11,13 @@ Waves 1–4 completed the framework surface. Wave 5 turns the opt-in features
 into a developer workflow: one meta-feature for a complete application,
 project scaffolding and export commands, and official integration crates for
 SQLx and template engines. Heavy dependencies must remain opt-in and the
-default Rustify build must stay lean.
+default Keldstone build must stay lean.
 
 ## Decisions
 
 ### `batteries` meta-feature
 
-The Rustify package adds a `batteries` feature enabling:
+The Keldstone package adds a `batteries` feature enabling:
 
 - static files, cookies, sessions, CSRF, auth, security, rate limiting, SSE;
 - OpenAPI, metrics, health, OpenTelemetry;
@@ -31,32 +31,32 @@ to enable individual features.
 
 ### CLI crate
 
-`crates/rustify-cli` builds a `rustify` binary and depends only on
+`crates/keldstone-cli` builds a `keldstone` binary and depends only on
 `serde_json` plus the standard library. Commands:
 
-- `rustify new <name> [--template api|web]` writes a starter project with a
+- `keldstone new <name> [--template api|web]` writes a starter project with a
   `src/lib.rs`, `src/main.rs`, `src/bin/export.rs`, README, `.gitignore`, and
   Dockerfile. The API starter has a typed JSON endpoint and documentation
   metadata; the web starter has a static site, health routes, and a typed
   status endpoint. Starter projects use the opt-in `batteries` feature and
   include `schemars` because the `JsonSchema` derive expands against that
   crate.
-- `rustify dev [--bin name] [-- <app args>]` runs `cargo run` and forwards
+- `keldstone dev [--bin name] [-- <app args>]` runs `cargo run` and forwards
   application arguments. It does not add a file watcher in this wave.
-- `rustify routes [manifest.json]` prints a route table from contract manifest
+- `keldstone routes [manifest.json]` prints a route table from contract manifest
   v1/v2 or an OpenAPI 3.1 document.
-- `rustify openapi [input.json] [--out openapi.json]` validates an OpenAPI 3.1
+- `keldstone openapi [input.json] [--out openapi.json]` validates an OpenAPI 3.1
   document, formats it deterministically, and writes it (or stdout with
   `--out -`).
-- `rustify client [manifest.json] [output.ts]` delegates to the existing
-  `rustify-client-gen` Node generator. It resolves the generator from
-  `RUSTIFY_CLIENT_GEN`, a local `node_modules/.bin/rustify-client-gen`, a
+- `keldstone client [manifest.json] [output.ts]` delegates to the existing
+  `keldstone-client-gen` Node generator. It resolves the generator from
+  `KELDSTONE_CLIENT_GEN`, a local `node_modules/.bin/keldstone-client-gen`, a
   repository `packages/client/dist/cli.js`, or `PATH`.
 
 When an input file is omitted, the CLI uses a project convention: if
 `src/bin/export.rs` exists, it runs `cargo run --quiet --bin export -- --manifest`
 or `--openapi`; otherwise it reads `contract-manifest.json`/`openapi.json`.
-Generated starter projects include that exporter. `rustify client` can also
+Generated starter projects include that exporter. `keldstone client` can also
 write the exported manifest to a temporary file before invoking the generator.
 
 The CLI does not modify or replace the TypeScript generator. The generated
@@ -64,7 +64,7 @@ client remains the existing manifest-v1 client pipeline.
 
 ### SQLx integration
 
-`crates/rustify-sqlx` is a separate opt-in crate with a generic
+`crates/keldstone-sqlx` is a separate opt-in crate with a generic
 `Database<DB>` wrapper around `sqlx::Pool<DB>`:
 
 - `new`, `pool`, `into_pool`, `close`, `begin`, and `ping` helpers;
@@ -79,13 +79,13 @@ and transaction policy remain application-owned.
 
 ### Template integrations
 
-`crates/rustify-templates` provides optional engine wrappers:
+`crates/keldstone-templates` provides optional engine wrappers:
 
 - `askama`: `Askama<T>` wraps a compile-time `askama::Template` and implements
   `IntoResponse` as HTML.
 - `minijinja`: `Templates` wraps a MiniJinja environment, accepts static
   template names/sources, and renders serializable contexts into
-  `rustify::Html<String>`.
+  `keldstone::Html<String>`.
 - Both map rendering failures to a safe 500 Problem Details response through
   `TemplateError`.
 

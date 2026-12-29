@@ -33,11 +33,11 @@ silently disappear.
 
 ## Deliberate strictness and origin-server policy
 
-RFC 9112 permits several lenient parsing choices. Rustify chooses the strict
+RFC 9112 permits several lenient parsing choices. Keldstone chooses the strict
 option wherever ambiguity could create a request-smuggling difference between
 recipients:
 
-| Topic | Rustify policy |
+| Topic | Keldstone policy |
 |---|---|
 | Line endings | Accept CRLF only. A bare LF used as a line terminator or a bare CR inside a protocol element is rejected. |
 | Request-line separators | Require single SP separators. Do not accept HTAB, VT, FF, or extra SP as separators. |
@@ -131,7 +131,7 @@ recipients:
 
 | ID | Reference | Requirement | State |
 |---|---|---|---|
-| H1-CONN-001 | 9112 §9.3 | HTTP/1.1 connections persist by default. HTTP/1.0 connections close after the response; Rustify does not honor HTTP/1.0 keep-alive. A response that closes carries `Connection: close` unless it is 1xx. | Covered |
+| H1-CONN-001 | 9112 §9.3 | HTTP/1.1 connections persist by default. HTTP/1.0 connections close after the response; Keldstone does not honor HTTP/1.0 keep-alive. A response that closes carries `Connection: close` unless it is 1xx. | Covered |
 | H1-CONN-002 | 9112 §9.2–9.3 | Process pipelined requests sequentially and send their responses in request order. Do not process the next request before the previous response is complete. | Covered |
 | H1-CONN-003 | 9112 §9.3.2 | Bound pipelined read-ahead. A client cannot force unbounded buffering of future requests while a handler runs. | Covered |
 | H1-CONN-004 | 9112 §9.3 | Read the complete request body or close before reusing the connection. Never treat leftover body octets as a new request. | Covered |
@@ -185,7 +185,7 @@ gates for M1 just like the protocol rows.
 Recorded 2026-12-25:
 
 - **State:** 75 Covered, 1 Partial (H1-RESP-008), 1 Process (H1-ENG-005).
-- **Engine tests:** `cargo test -p rustify-http` runs 73 unit tests, 24
+- **Engine tests:** `cargo test -p keldstone-http` runs 73 unit tests, 24
   real-socket wire tests, and the allocation audit. `cargo clippy
   --workspace --all-targets -- -D warnings` is clean.
 - **Allocation audit (H1-ENG-001):** `tests/allocation.rs` runs the server on
@@ -234,9 +234,9 @@ Recorded 2026-12-25:
   authentication, redirects, and method semantics above the engine**: these
   belong to RFC 9110/9111 and the framework layer, not the HTTP/1.1 framing
   engine. The engine carries the relevant fields and suppression rules.
-- **Intermediary duties**: Rustify is an origin server. Forwarding, tunnel,
+- **Intermediary duties**: Keldstone is an origin server. Forwarding, tunnel,
   proxy authentication, and cache-key rules in RFC 9110/9111 do not apply while
-  Rustify is not acting as an intermediary.
+  Keldstone is not acting as an intermediary.
 - **HTTP/1.0 keep-alive**: explicitly not honored; see the policy table.
 - **411 Length Required**: not emitted by the engine. A request without
   Transfer-Encoding or Content-Length has a zero-length body, as RFC 9112

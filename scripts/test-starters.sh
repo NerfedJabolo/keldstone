@@ -3,8 +3,8 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 
-cargo build --manifest-path "$root/Cargo.toml" -p rustify-framework-cli
-cli="$root/target/debug/rustify"
+cargo build --manifest-path "$root/Cargo.toml" -p keldstone-cli
+cli="$root/target/debug/keldstone"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -23,56 +23,56 @@ manifest = Path(sys.argv[1])
 root = Path(sys.argv[2])
 text = manifest.read_text()
 text = text.replace(
-    'rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }',
-    f'rustify = {{ package = "rustify-framework", path = "{root / "crates/rustify"}", features = ["batteries"] }}',
+    'keldstone = { version = "1.0.0", features = ["batteries"] }',
+    f'keldstone = {{ path = "{root / "crates/keldstone"}", features = ["batteries"] }}',
 )
 text = text.replace(
-    'rustify-sqlx = { version = "1.0.0", features = ["sqlite"] }',
-    f'rustify-sqlx = {{ path = "{root / "crates/rustify-sqlx"}", features = ["sqlite"] }}',
+    'keldstone-sqlx = { version = "1.0.0", features = ["sqlite"] }',
+    f'keldstone-sqlx = {{ path = "{root / "crates/keldstone-sqlx"}", features = ["sqlite"] }}',
 )
 text = text.replace(
-    'rustify-sqlx = { version = "1.0.0", features = ["sqlite", "migrate"] }',
-    f'rustify-sqlx = {{ path = "{root / "crates/rustify-sqlx"}", features = ["sqlite", "migrate"] }}',
+    'keldstone-sqlx = { version = "1.0.0", features = ["sqlite", "migrate"] }',
+    f'keldstone-sqlx = {{ path = "{root / "crates/keldstone-sqlx"}", features = ["sqlite", "migrate"] }}',
 )
 text = text.replace(
-    'rustify-templates = { version = "1.0.0", features = ["askama"] }',
-    f'rustify-templates = {{ path = "{root / "crates/rustify-templates"}", features = ["askama"] }}',
+    'keldstone-templates = { version = "1.0.0", features = ["askama"] }',
+    f'keldstone-templates = {{ path = "{root / "crates/keldstone-templates"}", features = ["askama"] }}',
 )
 text = text.replace(
-    'rustify-jobs = { version = "1.0.0", features = ["sqlite"] }',
-    f'rustify-jobs = {{ path = "{root / "crates/rustify-jobs"}", features = ["sqlite"] }}',
+    'keldstone-jobs = { version = "1.0.0", features = ["sqlite"] }',
+    f'keldstone-jobs = {{ path = "{root / "crates/keldstone-jobs"}", features = ["sqlite"] }}',
 )
 text = text.replace(
-    'rustify-mail = { version = "1.0.0", features = ["jobs"] }',
-    f'rustify-mail = {{ path = "{root / "crates/rustify-mail"}", features = ["jobs"] }}',
+    'keldstone-mail = { version = "1.0.0", features = ["jobs"] }',
+    f'keldstone-mail = {{ path = "{root / "crates/keldstone-mail"}", features = ["jobs"] }}',
 )
 text = text.replace(
-    'rustify-auth-session = { version = "1.0.0" }',
-    f'rustify-auth-session = {{ path = "{root / "crates/rustify-auth-session"}" }}',
+    'keldstone-auth-session = { version = "1.0.0" }',
+    f'keldstone-auth-session = {{ path = "{root / "crates/keldstone-auth-session"}" }}',
 )
 text = text.replace(
-    'rustify-auth-sqlx = { version = "1.0.0", features = ["sqlite"] }',
-    f'rustify-auth-sqlx = {{ path = "{root / "crates/rustify-auth-sqlx"}", features = ["sqlite"] }}',
+    'keldstone-auth-sqlx = { version = "1.0.0", features = ["sqlite"] }',
+    f'keldstone-auth-sqlx = {{ path = "{root / "crates/keldstone-auth-sqlx"}", features = ["sqlite"] }}',
 )
 text = text.replace(
-    'rustify-config = "1.0.0"',
-    f'rustify-config = {{ path = "{root / "crates/rustify-config"}" }}',
+    'keldstone-config = "1.0.0"',
+    f'keldstone-config = {{ path = "{root / "crates/keldstone-config"}" }}',
 )
 text = text.replace(
-    'rustify-panel = "1.0.0"',
-    f'rustify-panel = {{ path = "{root / "crates/rustify-panel"}" }}',
+    'keldstone-panel = "1.0.0"',
+    f'keldstone-panel = {{ path = "{root / "crates/keldstone-panel"}" }}',
 )
 text = text.replace(
-    'rustify-auth-ui = "1.0.0"',
-    f'rustify-auth-ui = {{ path = "{root / "crates/rustify-auth-ui"}" }}',
+    'keldstone-auth-ui = "1.0.0"',
+    f'keldstone-auth-ui = {{ path = "{root / "crates/keldstone-auth-ui"}" }}',
 )
 text = text.replace(
-    'rustify-stack = { version = "1.0.0", features = ["jobs", "mail", "storage", "sqlx", "panel"] }',
-    f'rustify-stack = {{ path = "{root / "crates/rustify-stack"}", features = ["jobs", "mail", "storage", "sqlx", "panel"] }}',
+    'keldstone-stack = { version = "1.0.0", features = ["jobs", "mail", "storage", "sqlx", "panel"] }',
+    f'keldstone-stack = {{ path = "{root / "crates/keldstone-stack"}", features = ["jobs", "mail", "storage", "sqlx", "panel"] }}',
 )
 text = text.replace(
-    'rustify-stack = { version = "1.0.0", features = [] }',
-    f'rustify-stack = {{ path = "{root / "crates/rustify-stack"}", features = [] }}',
+    'keldstone-stack = { version = "1.0.0", features = [] }',
+    f'keldstone-stack = {{ path = "{root / "crates/keldstone-stack"}", features = [] }}',
 )
 manifest.write_text(text)
 PY
@@ -102,16 +102,16 @@ manifest = Path(sys.argv[1])
 root = Path(sys.argv[2])
 text = manifest.read_text()
 text = text.replace(
-    'rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }',
-    f'rustify = {{ package = "rustify-framework", path = "{root / "crates/rustify"}", features = ["batteries"] }}',
+    'keldstone = { version = "1.0.0", features = ["batteries"] }',
+    f'keldstone = {{ path = "{root / "crates/keldstone"}", features = ["batteries"] }}',
 )
 text = text.replace(
-    'rustify-panel = "1.0.0"',
-    f'rustify-panel = {{ path = "{root / "crates/rustify-panel"}" }}',
+    'keldstone-panel = "1.0.0"',
+    f'keldstone-panel = {{ path = "{root / "crates/keldstone-panel"}" }}',
 )
 text = text.replace(
-    'rustify-auth-ui = "1.0.0"',
-    f'rustify-auth-ui = {{ path = "{root / "crates/rustify-auth-ui"}" }}',
+    'keldstone-auth-ui = "1.0.0"',
+    f'keldstone-auth-ui = {{ path = "{root / "crates/keldstone-auth-ui"}" }}',
 )
 manifest.write_text(text)
 PY
@@ -120,7 +120,7 @@ PY
     CARGO_TARGET_DIR="$root/target" cargo check --quiet
     catalog=$(CARGO_TARGET_DIR="$root/target" cargo run --quiet --bin export -- --catalog)
     echo "$catalog" | grep -q '"/hello/{name}"'
-    if echo "$catalog" | grep -q '/_rustify'; then
+    if echo "$catalog" | grep -q '/_keldstone'; then
         echo "panel routes leaked into the starter exporter catalog" >&2
         exit 1
     fi
@@ -139,28 +139,28 @@ import sys
 base = Path(sys.argv[1])
 root = Path(sys.argv[2])
 crates = [
-    "rustify-core", "rustify-http", "rustify-framework-derive", "rustify-framework",
-    "rustify-framework-cli",
-    "rustify-auth-password", "rustify-auth-api-key", "rustify-authz-casbin",
-    "rustify-auth-jwt", "rustify-redis", "rustify-sqlx", "rustify-seaorm",
-    "rustify-templates", "rustify-acme", "rustify-jobs", "rustify-mail",
-    "rustify-notify", "rustify-auth-session", "rustify-auth-sqlx",
-    "rustify-auth-oauth", "rustify-auth-passkey", "rustify-pubsub",
-    "rustify-storage", "rustify-config", "rustify-panel", "rustify-stack",
-    "rustify-testkit", "rustify-auth-ui", "rustify-webhook", "rustify-telemetry",
-    "rustify-tenancy", "rustify-flags", "rustify-audit", "rustify-http-client",
+    "keldstone-core", "keldstone-http", "keldstone-derive", "keldstone",
+    "keldstone-cli",
+    "keldstone-auth-password", "keldstone-auth-api-key", "keldstone-authz-casbin",
+    "keldstone-auth-jwt", "keldstone-redis", "keldstone-sqlx", "keldstone-seaorm",
+    "keldstone-templates", "keldstone-acme", "keldstone-jobs", "keldstone-mail",
+    "keldstone-notify", "keldstone-auth-session", "keldstone-auth-sqlx",
+    "keldstone-auth-oauth", "keldstone-auth-passkey", "keldstone-pubsub",
+    "keldstone-storage", "keldstone-config", "keldstone-panel", "keldstone-stack",
+    "keldstone-testkit", "keldstone-auth-ui", "keldstone-webhook", "keldstone-telemetry",
+    "keldstone-tenancy", "keldstone-flags", "keldstone-audit", "keldstone-http-client",
 ]
 paths = {
-    "rustify-framework": "rustify",
-    "rustify-framework-derive": "rustify-derive",
-    "rustify-framework-cli": "rustify-cli",
+    "keldstone": "keldstone",
+    "keldstone-derive": "keldstone-derive",
+    "keldstone-cli": "keldstone-cli",
 }
 for project in ["starter-lifecycle", "starter-sqlx-fullstack"]:
     manifest = base / project / "Cargo.toml"
     text = manifest.read_text()
     text = text.replace(
-        'rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }',
-        f'rustify = {{ package = "rustify-framework", path = "{root / "crates/rustify"}", features = ["batteries"] }}',
+        'keldstone = { version = "1.0.0", features = ["batteries"] }',
+        f'keldstone = {{ path = "{root / "crates/keldstone"}", features = ["batteries"] }}',
     )
     for crate in crates:
         text = re.sub(
@@ -192,13 +192,13 @@ set -euo pipefail
 printf '// fake generated client\n' > "$2"
 EOF
     chmod +x "$tmp/fake-client-gen"
-    CARGO_TARGET_DIR="$root/target" RUSTIFY_CLIENT_GEN="$tmp/fake-client-gen" \
+    CARGO_TARGET_DIR="$root/target" KELDSTONE_CLIENT_GEN="$tmp/fake-client-gen" \
         "$cli" client client.ts
     test -s client.ts
-    CARGO_TARGET_DIR="$root/target" RUSTIFY_CLIENT_GEN="$tmp/fake-client-gen" \
+    CARGO_TARGET_DIR="$root/target" KELDSTONE_CLIENT_GEN="$tmp/fake-client-gen" \
         "$cli" client --check client.ts
     printf '// stale\n' >> client.ts
-    if CARGO_TARGET_DIR="$root/target" RUSTIFY_CLIENT_GEN="$tmp/fake-client-gen" \
+    if CARGO_TARGET_DIR="$root/target" KELDSTONE_CLIENT_GEN="$tmp/fake-client-gen" \
         "$cli" client --check client.ts >/dev/null 2>&1; then
         echo "expected stale client check to fail" >&2
         exit 1

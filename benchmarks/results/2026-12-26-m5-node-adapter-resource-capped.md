@@ -95,7 +95,7 @@ host-run variance, not as a real advantage.
 
 The M5 gate's criterion is fulfilled at parity within measurement noise, and
 the gate report's narrower "matched or beat on the final recorded run" claim
-should be read with this recheck: the `rustify-node` adapter is a
+should be read with this recheck: the `keldstone-node` adapter is a
 Node-native fallback at approximately Fastify parity on this machine, not a
 demonstrably faster HTTP server. A dedicated host with CPU isolation is still
 required for a publishable performance claim.

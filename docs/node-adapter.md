@@ -1,6 +1,6 @@
 # Node.js adapter
 
-The Node.js adapter lets TypeScript-only applications use Rustify's route,
+The Node.js adapter lets TypeScript-only applications use Keldstone's route,
 validation, and response model. The shipped adapter runs on Node's built-in
 HTTP, HTTPS, and HTTP/2 servers (`node:http`, `node:https`, `node:http2`). It is
 pure TypeScript/JavaScript, requires no native addon, and does not use the Rust
@@ -28,7 +28,7 @@ rejected bridge remains as an experimental benchmark artifact; see
 ## Quick start
 
 ```ts
-import { createServer, json } from "rustify-node";
+import { createServer, json } from "keldstone-node";
 
 const server = createServer();
 
@@ -45,12 +45,12 @@ await server.close();
 `close()` stops accepting connections, terminates active WebSocket endpoints,
 closes tracked HTTP/2 sessions, and waits for the listener to finish closing.
 
-Routes use Rustify's pattern syntax: `{name}` captures one path segment and
+Routes use Keldstone's pattern syntax: `{name}` captures one path segment and
 `{*name}` is a trailing catch-all. Express-style `:name` parameters are not
 recognized. Register routes before `listen()`; registration after the server
 starts throws because the route table is frozen.
 
-The package is `rustify-node` (version `0.3.0-experimental.0`), an ESM package
+The package is `keldstone-node` (version `0.3.0-experimental.0`), an ESM package
 requiring Node.js 22 or later. It is pure TypeScript and has no prebuilt native
 binary. This release targets the experimental npm channel: Node-native
 application/contract parity is implemented, while dedicated-host performance
@@ -59,7 +59,7 @@ Build and test it with:
 
 ```sh
 pnpm install
-pnpm --filter rustify-node test
+pnpm --filter keldstone-node test
 ```
 
 CI runs the adapter tests on Node 22 and 24. The Rust workspace still contains
@@ -125,7 +125,7 @@ The adapter keeps the same API across transports:
 
 ```ts
 import { readFile } from "node:fs/promises";
-import { createServer, json } from "rustify-node";
+import { createServer, json } from "keldstone-node";
 
 const server = createServer({
   https: {
@@ -243,7 +243,7 @@ import {
   HttpError,
   json,
   withHeaders,
-} from "rustify-node";
+} from "keldstone-node";
 
 const server = createServer({
   requestId: { header: "x-request-id", trustIncoming: true },
@@ -309,7 +309,7 @@ without JSON parsing or Standard Schema validation, together with the decoded
 and `signal`. Application and group middleware still wrap raw routes.
 
 ```ts
-import { createServer, json } from "rustify-node";
+import { createServer, json } from "keldstone-node";
 
 const server = createServer();
 server.raw("POST", "/raw/{id}", (ctx) =>
@@ -337,7 +337,7 @@ Set `streamRequestBodies: true` on the server and on a raw route to expose
 `ctx.bodyStream` instead of buffering `ctx.body`:
 
 ```ts
-import { createServer, HttpError, json } from "rustify-node";
+import { createServer, HttpError, json } from "keldstone-node";
 
 const server = createServer({ streamRequestBodies: true });
 server.raw(
@@ -374,7 +374,7 @@ provided `ctx.response` or `undefined` preserves the original response, and
 throwing produces a sanitized 500 Problem Details response.
 
 ```ts
-import { createServer, json, withHeaders } from "rustify-node";
+import { createServer, json, withHeaders } from "keldstone-node";
 
 const server = createServer();
 server.status(404, (ctx) =>
@@ -397,7 +397,7 @@ Any Standard Schema v1 validator (for example Zod) can be supplied for
 
 ```ts
 import { z } from "zod";
-import { createServer, json } from "rustify-node";
+import { createServer, json } from "keldstone-node";
 
 const server = createServer();
 server.get("/users/{id}", {
@@ -482,7 +482,7 @@ Multipart text fields are validated by the `body` schema and available as
 repeated file fields become arrays.
 
 ```ts
-import { createServer, HttpError, json, UploadedFile } from "rustify-node";
+import { createServer, HttpError, json, UploadedFile } from "keldstone-node";
 import { z } from "zod";
 
 const server = createServer({
@@ -543,7 +543,7 @@ A handler may return:
 The helpers accept a status and headers where applicable:
 
 ```ts
-import { empty, json, problem, raw, redirect, stream, text } from "rustify-node";
+import { empty, json, problem, raw, redirect, stream, text } from "keldstone-node";
 
 json({ ok: true }, { status: 201, headers: { "x-custom": "yes" } });
 text("hello");
@@ -567,7 +567,7 @@ preserve streaming responses.
 response. Events accept `SseEvent` instances, plain event objects, or strings.
 
 ```ts
-import { createServer, sse, SseEvent } from "rustify-node";
+import { createServer, sse, SseEvent } from "keldstone-node";
 
 const server = createServer();
 server.get("/events", () =>
@@ -619,7 +619,7 @@ HTTP/1.1 sends a chunked body and trailing fields, and it works for both
 buffered and streamed response bodies:
 
 ```ts
-import { json, withTrailers } from "rustify-node";
+import { json, withTrailers } from "keldstone-node";
 
 server.raw("POST", "/upload", (ctx) =>
   withTrailers(json({ size: ctx.body?.length ?? 0 }), {
@@ -713,7 +713,7 @@ The `cookies` server option enables a request-scoped `ctx.cookieJar`:
 
 ```ts
 import { randomBytes } from "node:crypto";
-import { createServer, text } from "rustify-node";
+import { createServer, text } from "keldstone-node";
 
 const key = randomBytes(64);
 const previousKey = randomBytes(64);
@@ -775,7 +775,7 @@ import {
   MemorySessionStore,
   createServer,
   json,
-} from "rustify-node";
+} from "keldstone-node";
 
 const sessions = new MemorySessionStore({ maxEntries: 4096 });
 const server = createServer({
@@ -817,20 +817,20 @@ Rust cookie-crate signed format.
 The default store is a bounded in-memory store (4096 entries) that evicts
 expired entries and the least recently seen session at capacity. Supply a
 custom `SessionStore` with `load`, `save`, and `delete` for shared storage.
-`SqlSessionStore` implements the fixed `rustify_sessions` table used by the Rust
+`SqlSessionStore` implements the fixed `keldstone_sessions` table used by the Rust
 SQLx store, with PostgreSQL (`$1`) and MySQL/SQLite (`?`) placeholders. Wrap an
 application SQL driver as a client exposing `query(sql, params)` returning
 `{ rows }`; supply `transaction(callback)` to keep saves atomic.
 
 ```ts
-import { CREATE_SESSIONS_TABLE_SQL, SqlSessionStore } from "rustify-node";
+import { CREATE_SESSIONS_TABLE_SQL, SqlSessionStore } from "keldstone-node";
 
 const store = new SqlSessionStore({ client: sqlClient, dialect: "postgres" });
 // Applications own migrations and run CREATE_SESSIONS_TABLE_SQL first.
 await store.purgeExpired();
 ```
 
-Redis-backed stores mirror the `rustify-redis` crate's default `rustify:`
+Redis-backed stores mirror the `keldstone-redis` crate's default `keldstone:`
 namespace and Lua scripts. Wrap a Redis client with `get(key)`,
 `set(key, value, { px? })`, `del(key)`, and `eval(script, keys, args)`:
 
@@ -840,7 +840,7 @@ import {
   RedisRateLimitStore,
   RedisResponseCacheStore,
   RedisSessionStore,
-} from "rustify-node";
+} from "keldstone-node";
 
 const sessions = new RedisSessionStore({ client: redis, prefix: "app" });
 const limits = new RedisRateLimitStore({ client: redis });
@@ -871,7 +871,7 @@ const server = createServer({
 ```
 
 Safe methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`) create or reuse a UUID token in
-the session under `__rustify_csrf` and expose it as `ctx.csrfToken`. Unsafe
+the session under `__keldstone_csrf` and expose it as `ctx.csrfToken`. Unsafe
 methods require that token in the configured header; a missing session, token,
 or matching value returns a 403 Problem Details response with `Cache-Control:
 no-store`. The comparison is constant-time. A request without a session, or
@@ -887,7 +887,7 @@ const server = createServer({
 });
 ```
 
-Incoming messages are removed from the session under `__rustify_flash` before
+Incoming messages are removed from the session under `__keldstone_flash` before
 routing and exposed through `ctx.flash`. `FlashMessages` provides `messages()`,
 `incoming()`, `length`, `isEmpty`, and `push(message)`. Limits default to 8
 messages per direction and 4096 UTF-8 bytes per message. Incoming entries over
@@ -1042,14 +1042,14 @@ the handler. `AuthorizationError` supports optional `detail` and a 401
 `onError`.
 
 JWT/JWKS/OIDC verification uses Node's crypto primitives and mirrors the
-`rustify-auth-jwt` model:
+`keldstone-auth-jwt` model:
 
 ```ts
 import {
   JwtVerifier,
   jwtAuthentication,
   oidcJwtVerifier,
-} from "rustify-node";
+} from "keldstone-node";
 
 const verifier = new JwtVerifier({
   jwks: { url: "https://idp.example/.well-known/jwks.json" },
@@ -1084,10 +1084,10 @@ when the JWKS is unavailable.
 
 Password hashing uses an Argon2id PHC adapter with OWASP baseline defaults
 (19 MiB, 2 iterations, 1 lane), random 16-byte salts, and the same 1024-byte
-password bound as `rustify-auth-password`:
+password bound as `keldstone-auth-password`:
 
 ```ts
-import { PasswordHasher } from "rustify-node";
+import { PasswordHasher } from "keldstone-node";
 
 const passwords = new PasswordHasher();
 const encoded = await passwords.hash("correct horse");
@@ -1103,7 +1103,7 @@ older Node runtimes install the optional `argon2` package as a fallback.
 Application-owned Apache Casbin enforcers adapt through `CasbinAuthorizer`:
 
 ```ts
-import { casbinGuard } from "rustify-node";
+import { casbinGuard } from "keldstone-node";
 
 server.get("/users/{id}", {
   guards: [casbinGuard(enforcer)],
@@ -1121,7 +1121,7 @@ application-owned.
 Liveness and readiness endpoints use explicit JSON status bodies:
 
 ```ts
-import { Health, createServer } from "rustify-node";
+import { Health, createServer } from "keldstone-node";
 
 const health = new Health()
   .check("database", () => true)
@@ -1142,7 +1142,7 @@ reports the aggregate check state directly.
 Metrics are recorded when a server has a `Metrics` registry:
 
 ```ts
-import { Metrics, createServer } from "rustify-node";
+import { Metrics, createServer } from "keldstone-node";
 
 const metrics = new Metrics();
 const server = createServer({ metrics });
@@ -1153,8 +1153,8 @@ server.get("/metrics", metrics.handler());
 Recorded labels use the matched route template or `<not-found>`,
 `<method-not-allowed>`, `<auto-options>`, `<options-star>`, or
 `<invalid-target>`. `Metrics.renderPrometheus()` exports
-`rustify_http_requests_total` and the
-`rustify_http_request_duration_seconds` histogram with the standard low-latency
+`keldstone_http_requests_total` and the
+`keldstone_http_request_duration_seconds` histogram with the standard low-latency
 buckets. `Metrics.response()` returns the Prometheus text response
 (`text/plain; version=0.0.4; charset=utf-8`); `Metrics.handler()` returns a
 route handler for it. Metrics are recorded after status handlers and other final
@@ -1201,7 +1201,7 @@ const server = createServer({
 ```
 
 `openTelemetryTracing()` returns a request tracer that emits one
-`rustify.request` server span with `method`, `path`, `status`, `latency_ms`,
+`keldstone.request` server span with `method`, `path`, `status`, `latency_ms`,
 and optional `request_id` attributes, matching the Rust tracing span fields.
 Pass `{ tracer }` to use a specific tracer. Configure an OpenTelemetry provider
 and exporter in the application when remote export is required.
@@ -1212,7 +1212,7 @@ Response caching is a middleware so it composes with app, group, or route
 middleware in the usual order:
 
 ```ts
-import { createServer, json, responseCache } from "rustify-node";
+import { createServer, json, responseCache } from "keldstone-node";
 
 const server = createServer();
 server.use(
@@ -1257,7 +1257,7 @@ is the shorthand factory.
 Idempotency is a middleware for request deduplication:
 
 ```ts
-import { idempotency } from "rustify-node";
+import { idempotency } from "keldstone-node";
 
 server.use(
   idempotency({
@@ -1396,7 +1396,7 @@ support build on this contract model.
 ## OpenAPI 3.1
 
 Explicit route contracts export OpenAPI with `server.openapi(info?)` and
-`server.openapiJson(info?)`. The document follows Rustify's contract surface:
+`server.openapiJson(info?)`. The document follows Keldstone's contract surface:
 OpenAPI 3.1.0, sorted paths, parameters from path/query/header/cookie fields,
 constraint mappings, request-body media types, declared success responses,
 `400`/`default` Problem Details, Problem Details components, global tags, and
@@ -1406,7 +1406,7 @@ explicit security schemes and requirements.
 import {
   OpenApiInfo,
   OpenApiSecurityScheme,
-} from "rustify-node";
+} from "keldstone-node";
 
 const info = new OpenApiInfo("Things API", "2.0.0")
   .description("Test API")
@@ -1420,7 +1420,7 @@ const api = server.openapi(info);
 server.get("/openapi.json", api.handler());
 ```
 
-`OpenApiInfo` defaults to title `Rustify API` and version `1.0.0`;
+`OpenApiInfo` defaults to title `Keldstone API` and version `1.0.0`;
 `OpenApiSecurityScheme` provides `bearer`, `basic`, `apiKey`, `oauth2`,
 `openIdConnect`, and `raw` factories. Route contracts declare `security` as OR
 alternatives of scheme-name objects, with scopes as arrays; each named scheme
@@ -1445,7 +1445,7 @@ response uses the contract media type and body schema.
 `OpenApiDocs` serves the HTML viewer for an OpenAPI URL:
 
 ```ts
-import { OpenApiDocs } from "rustify-node";
+import { OpenApiDocs } from "keldstone-node";
 
 server.get("/docs", new OpenApiDocs("/openapi.json").handler());
 server.get("/scalar", OpenApiDocs.scalar("/openapi.json").handler());
@@ -1464,7 +1464,7 @@ style tags. URLs are HTML-escaped and JSON-encoded safely for inline scripts.
 External viewer assets require their origins in the application's CSP policy.
 `OpenApiDocs` also exposes `html()`, `response()`, and `handler()`.
 
-Node manifests are consumed by `rustify-client-gen`; the Node client e2e test
+Node manifests are consumed by `keldstone-client-gen`; the Node client e2e test
 uses the same shared `complexManifest` fixture as the Rust e2e test and runs the
 generated TypeScript client against a Node contract server. Raw JSON Schema and
 `standardJsonSchema()` documents are accepted for route contracts and preserved
@@ -1480,7 +1480,7 @@ import {
   ACME_HTTP01_ROUTE,
   AcmeProvisioner,
   createServer,
-} from "rustify-node";
+} from "keldstone-node";
 
 const server = createServer({ https: { cert: "", key: "" } });
 const acme = new AcmeProvisioner({
@@ -1510,16 +1510,16 @@ application responsibilities. Native listeners can supply an
 
 ## CLI and project scaffolding
 
-The package exposes a `rustify-node` CLI:
+The package exposes a `keldstone-node` CLI:
 
 ```sh
-rustify-node new my-api
-rustify-node new my-site --template web
-rustify-node new my-app --template full
-rustify-node routes contract-manifest.json
-rustify-node openapi openapi.json --out openapi.pretty.json
-rustify-node client contract-manifest.json src/client.ts
-rustify-node dev
+keldstone-node new my-api
+keldstone-node new my-site --template web
+keldstone-node new my-app --template full
+keldstone-node routes contract-manifest.json
+keldstone-node openapi openapi.json --out openapi.pretty.json
+keldstone-node client contract-manifest.json src/client.ts
+keldstone-node dev
 ```
 
 `new` refuses to overwrite an existing directory and writes a runnable
@@ -1530,7 +1530,7 @@ files. The `api` template provides health and typed JSON routes; `web` adds a
 session-store placeholder. `routes` reads contract manifests or OpenAPI 3.1 and
 prints method/path/operation/summary rows. `openapi` validates OpenAPI 3.1 and
 writes deterministic pretty JSON (stdout or `--out`). `client` delegates to
-`RUSTIFY_CLIENT_GEN`, local `node_modules/.bin/rustify-client-gen`, or the
+`KELDSTONE_CLIENT_GEN`, local `node_modules/.bin/keldstone-client-gen`, or the
 generator on `PATH`. `dev` forwards to the project's `npm run dev` script.
 
 ## Native-engine transport spike
@@ -1540,7 +1540,7 @@ The 0.5 native-engine spike lives in two pieces:
 - `Server.createNativeDispatcher(options?)` compiles the route table and returns
   a request dispatcher that runs the complete TypeScript application pipeline
   (routing, middleware, validation, contracts, response shaping, and tracing).
-- `crates/rustify-node-native` is a fresh N-API crate whose Rust listener parses
+- `crates/keldstone-node-native` is a fresh N-API crate whose Rust listener parses
   HTTP requests and forwards them to that dispatcher. It does not contain a
   route table or application decoding.
 
@@ -1564,7 +1564,7 @@ names or single-label wildcards), `clientCa` for required client certificates
 addon exposes `reloadCertificate(server, cert, key, ocsp?)`,
 `reloadSniCertificate(server, name, cert, key)`, `removeSniCertificate`,
 `setOcspResponse`, and `clearOcspResponse` for rotation without restarting the
-listener. Rustify does not fetch or validate OCSP responses; the caller supplies
+listener. Keldstone does not fetch or validate OCSP responses; the caller supplies
 DER bytes. The native addon test verifies stapling with `openssl s_client
 -status` (`Cert Status: good`); Node-native listeners staple the same fixture
 through the `ocspResponse` server option. ACME provisioning is available
@@ -1591,8 +1591,8 @@ full. Streamed request handoff and client-disconnect cancellation are still
 pending. Build and exercise it with:
 
 ```sh
-cargo build -p rustify-node-native
-pnpm --filter rustify-node test:native
+cargo build -p keldstone-node-native
+pnpm --filter keldstone-node test:native
 ```
 
 The native transport is not shipped or loaded by default. Client-disconnect
@@ -1612,7 +1612,7 @@ portable fallback.
 Testing helpers drive a real loopback listener through the configured transport:
 
 ```ts
-import { createServer, TestServer } from "rustify-node";
+import { createServer, TestServer } from "keldstone-node";
 
 const server = createServer();
 server.get("/json", () => json({ ok: true }));
@@ -1810,8 +1810,8 @@ SERVER_CPUS=2 LOADGEN_CPUS=8-11 WORKLOADS=json TRIALS=7 DURATION=5s WARMUP=5s \
   benchmarks/scripts/run-baselines.sh
 ```
 
-Set `RUSTIFY_NODE_ASYNC_HANDLERS=0` to measure the synchronous handler path.
-The experimental `bridge` server uses `RUSTIFY_NODE_ASYNC_HANDOFF=1` to return
+Set `KELDSTONE_NODE_ASYNC_HANDLERS=0` to measure the synchronous handler path.
+The experimental `bridge` server uses `KELDSTONE_NODE_ASYNC_HANDOFF=1` to return
 Promises; it is not shipped with the adapter.
 
 The TLS/HTTP2 follow-up has separate pre-registered HTTPS HTTP/1.1 and secure
@@ -1822,17 +1822,17 @@ no HTTPS/HTTP2 parity claim is made.
 
 ## Packaging
 
-`rustify-node` 0.3.0-experimental.0 is an ESM package for Node.js 22 or later. Its npm payload is
+`keldstone-node` 0.3.0-experimental.0 is an ESM package for Node.js 22 or later. Its npm payload is
 the compiled `dist` directory. It has no native binary, no N-API dependency, and
 no platform-package matrix to publish; see ADR 0010. The separate optional
-`rustify-node-native` package carries the preview native-engine addon loader
+`keldstone-node-native` package carries the preview native-engine addon loader
 and release build/prepack flow. Publish platform-specific prebuilt packages
 during release; the loader resolves explicit paths,
-`RUSTIFY_NODE_NATIVE_ADDON`, a bundled binary, or installed platform packages.
+`KELDSTONE_NODE_NATIVE_ADDON`, a bundled binary, or installed platform packages.
 
 ## Current limitations
 
-These describe `rustify-node` 0.3.0-experimental.0. Node-native
+These describe `keldstone-node` 0.3.0-experimental.0. Node-native
 application/contract parity is implemented; dedicated-host performance
 certification remains deferred for the experimental channel and no performance
 claim is made. The [parity roadmap](node-parity-roadmap.md) tracks the path to
@@ -1867,5 +1867,5 @@ claim is made. The [parity roadmap](node-parity-roadmap.md) tracks the path to
 - Validator-specific issue codes and formats are normalized to `missing`,
   `duplicate`, `invalid`, `invalid_value`, `invalid_encoding`, `invalid_json`,
   or `invalid_body`, with messages and pointers kept.
-- The experimental N-API bridge in `crates/rustify-node` is not a supported
+- The experimental N-API bridge in `crates/keldstone-node` is not a supported
   shipping surface.

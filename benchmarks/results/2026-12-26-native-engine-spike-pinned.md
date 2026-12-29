@@ -16,9 +16,9 @@ after the run)
 
 Servers were pinned to CPU 2; the load generator was pinned to CPUs 8-11:
 
-- `benchmarks/node/rustify_native_engine_baseline.mjs` with the release
-  `rustify-node-native` addon
-- `benchmarks/node/rustify_adapter_baseline.mjs` (Node-native runtime)
+- `benchmarks/node/keldstone_native_engine_baseline.mjs` with the release
+  `keldstone-node-native` addon
+- `benchmarks/node/keldstone_adapter_baseline.mjs` (Node-native runtime)
 - `benchmarks/node/fastify_baseline.mjs` (Fastify 5)
 
 ## Results
@@ -51,8 +51,8 @@ for the resulting scope decision.
 
 ```sh
 node benchmarks/node/build-native-engine-addon.mjs
-taskset -c 2 node benchmarks/node/rustify_native_engine_baseline.mjs 127.0.0.1:3107
-taskset -c 2 node benchmarks/node/rustify_adapter_baseline.mjs 127.0.0.1:3104
+taskset -c 2 node benchmarks/node/keldstone_native_engine_baseline.mjs 127.0.0.1:3107
+taskset -c 2 node benchmarks/node/keldstone_adapter_baseline.mjs 127.0.0.1:3104
 taskset -c 2 node benchmarks/node/fastify_baseline.mjs 127.0.0.1:3102
 # Interleave trials:
 taskset -c 8-11 oha --no-tui --output-format json -z 2s -c 64 http://127.0.0.1:3107/json

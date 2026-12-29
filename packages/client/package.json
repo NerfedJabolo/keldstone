@@ -1,16 +1,16 @@
 {
-  "name": "rustify-client",
+  "name": "keldstone-client",
   "version": "1.0.0",
-  "description": "Fetch runtime and TypeScript client generator for Rustify contract manifests",
+  "description": "Fetch runtime and TypeScript client generator for Keldstone contract manifests",
   "license": "MIT OR Apache-2.0",
-  "homepage": "https://github.com/NerfedJabolo/rustify",
+  "homepage": "https://github.com/NerfedJabolo/keldstone",
   "repository": {
     "type": "git",
-    "url": "https://github.com/NerfedJabolo/rustify.git",
+    "url": "https://github.com/NerfedJabolo/keldstone.git",
     "directory": "packages/client"
   },
   "keywords": [
-    "rustify",
+    "keldstone",
     "client",
     "openapi",
     "typescript"
@@ -33,7 +33,7 @@
     }
   },
   "bin": {
-    "rustify-client-gen": "./dist/cli.js"
+    "keldstone-client-gen": "./dist/cli.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

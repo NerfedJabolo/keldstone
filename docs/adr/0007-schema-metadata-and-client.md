@@ -5,7 +5,7 @@
 
 ## Context
 
-ADR 0002 requires a narrow, Rustify-owned client schema model, a deterministic
+ADR 0002 requires a narrow, Keldstone-owned client schema model, a deterministic
 versioned manifest, and a generated TypeScript client without a Node.js
 dependency in the server. It also requires unsupported constructs to fail
 instead of being approximated.
@@ -17,7 +17,7 @@ model. The manifest, not schemars JSON Schema, is the compatibility surface.
 
 ## Decision
 
-1. Schema-bearing Rust types derive `rustify::JsonSchema`, a re-export of
+1. Schema-bearing Rust types derive `keldstone::JsonSchema`, a re-export of
    schemars. `Json<T>` and `Created<T>` require `T: JsonSchema`; the input
    derive captures schemas for path, query, and body field types. Raw responses
    and raw routes opt out of generated clients.
@@ -28,7 +28,7 @@ model. The manifest, not schemars JSON Schema, is the compatibility surface.
    not support a GET body.
 3. Manifest format version 1 contains routes sorted by path and method, fields
    sorted by name, schema object fields sorted by name, and schema references
-   resolved into inline schemas. The format is a Rustify-owned discriminated
+   resolved into inline schemas. The format is a Keldstone-owned discriminated
    union (`string`, `integer`, `number`, `boolean`, `null`, `enum`, `array`,
    `object`, `map`, `union`, `nullable`), not a JSON Schema document.
 4. Schema lowering accepts only the model above. It rejects, with route and
@@ -48,7 +48,7 @@ model. The manifest, not schemars JSON Schema, is the compatibility surface.
    /users/{id}` becomes `getUsersById`) unless the route declares
    `.operation_id("...")`. Ids are validated at registration. Duplicate ids are
    a manifest export error. Generated TypeScript method names use these ids.
-6. The generator is `rustify-client-gen` in the `rustify-client` package. It
+6. The generator is `keldstone-client-gen` in the `keldstone-client` package. It
    reads a manifest, validates version 1 and the supported schema subset, and
    emits TypeScript that imports the package runtime. Generated inputs flatten
    path, query, and body contract fields into one input object; the body
@@ -56,8 +56,8 @@ model. The manifest, not schemars JSON Schema, is the compatibility surface.
    parameters, path values are URL-encoded, and the client requires the exact
    declared success status.
 7. The runtime uses the platform fetch API, has no Node.js dependency, and
-   exports `RustifyError`. Non-success or malformed responses throw
-   `RustifyError` with the HTTP status, an optional Problem Details object, and
+   exports `KeldstoneError`. Non-success or malformed responses throw
+   `KeldstoneError` with the HTTP status, an optional Problem Details object, and
    a parsed-JSON or raw-text fallback. Generated types are compile-time only;
    responses are trusted application data and are not runtime-validated.
 

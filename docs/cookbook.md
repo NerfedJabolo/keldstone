@@ -1,4 +1,4 @@
-# Rustify cookbook
+# Keldstone cookbook
 
 Short recipes that combine the framework features covered in the
 [framework guide](framework.md). The [CLI guide](cli.md) and
@@ -8,22 +8,22 @@ SQLx/template crates.
 ## Start a project
 
 ```sh
-rustify new my-api
+keldstone new my-api
 cd my-api
-rustify dev
+keldstone dev
 ```
 
 The API starter has a typed JSON route, OpenAPI metadata, an exporter, and a
-Dockerfile. Use `rustify new my-site --template web` for a static site with
+Dockerfile. Use `keldstone new my-site --template web` for a static site with
 health endpoints and a typed status route, or
-`rustify new my-app --template full` for SQLx, Askama, and a migration.
+`keldstone new my-app --template full` for SQLx, Askama, and a migration.
 
 ## Export API artifacts
 
 ```sh
-rustify routes
-rustify openapi --out openapi.json
-rustify client client.ts
+keldstone routes
+keldstone openapi --out openapi.json
+keldstone client client.ts
 ```
 
 The commands use the starter's `src/bin/export.rs`; see the
@@ -34,7 +34,7 @@ from the same application with `App::openapi()` when the API surface changes.
 ## JSON API with typed inputs
 
 ```rust
-use rustify::{App, Ctx, Input, Json, JsonSchema};
+use keldstone::{App, Ctx, Input, Json, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 #[derive(Input)]
@@ -52,7 +52,7 @@ struct User {
 }
 
 async fn get_user(ctx: Ctx<UserInput, ()>) -> Json<User> {
-    Json(User { id: ctx.input.id, name: "Rustify".to_owned() })
+    Json(User { id: ctx.input.id, name: "Keldstone".to_owned() })
 }
 
 let mut app = App::new(());
@@ -70,7 +70,7 @@ Canonical auth extractors generate OpenAPI security schemes automatically, and
 group tags are inherited by routes registered afterwards:
 
 ```rust
-use rustify::auth::BearerToken;
+use keldstone::auth::BearerToken;
 
 #[derive(Input)]
 struct Auth {
@@ -93,8 +93,8 @@ app.group("/v1", |group| {
 
 ```rust
 let app = App::new(())
-    .layer(rustify::TrustedProxies::loopback())
-    .layer(rustify::SecurityHeaders::new());
+    .layer(keldstone::TrustedProxies::loopback())
+    .layer(keldstone::SecurityHeaders::new());
 ```
 
 Use exact trusted proxy addresses in production. `TrustedProxies` reads
@@ -104,11 +104,11 @@ if the built-in OpenAPI docs page is mounted.
 ## Sessions, CSRF, and auth
 
 ```rust
-let sessions = rustify::Sessions::new(
-    rustify::MemorySessionStore::new(),
-    rustify::sessions::Key::from(&[9u8; 64]),
+let sessions = keldstone::Sessions::new(
+    keldstone::MemorySessionStore::new(),
+    keldstone::sessions::Key::from(&[9u8; 64]),
 );
-let app = App::new(()).layer(sessions).layer(rustify::Csrf::new());
+let app = App::new(()).layer(sessions).layer(keldstone::Csrf::new());
 ```
 
 Sessions default to a `Secure` cookie; set `.secure(false)` only for local
@@ -116,15 +116,15 @@ HTTP development. Use a shared `SessionStore` in multi-instance deployments.
 Add `BearerToken`, `BasicCredentials`, or `ApiKey` fields to `#[derive(Input)]`
 structs for authentication inputs.
 
-For multi-instance sessions and rate limiting, use `rustify-redis`:
+For multi-instance sessions and rate limiting, use `keldstone-redis`:
 
 ```rust
-use rustify::RateLimit;
-use rustify_redis::{RedisRateLimitStore, RedisSessionStore};
+use keldstone::RateLimit;
+use keldstone_redis::{RedisRateLimitStore, RedisSessionStore};
 
-let sessions = rustify::Sessions::new(
+let sessions = keldstone::Sessions::new(
     RedisSessionStore::connect("redis://127.0.0.1:6379").await?.prefix("my-app"),
-    rustify::sessions::Key::from(&[9u8; 64]),
+    keldstone::sessions::Key::from(&[9u8; 64]),
 );
 let limiter = RateLimit::new(100, std::time::Duration::from_secs(60))
     .with_store(
@@ -138,13 +138,13 @@ let limiter = RateLimit::new(100, std::time::Duration::from_secs(60))
 
 ```toml
 [dependencies]
-rustify = { package = "rustify-framework", version = "1.0.0", features = ["batteries"] }
+keldstone = { version = "1.0.0", features = ["batteries"] }
 ```
 
 ```rust
-use rustify::multipart::{MultipartError, MultipartForm, MultipartLimits};
+use keldstone::multipart::{MultipartError, MultipartForm, MultipartLimits};
 
-async fn upload(ctx: rustify::RawCtx<()>) -> Result<rustify::Text<String>, MultipartError> {
+async fn upload(ctx: keldstone::RawCtx<()>) -> Result<keldstone::Text<String>, MultipartError> {
     let form = MultipartForm::from_request(
         &ctx.request,
         MultipartLimits::default()
@@ -154,7 +154,7 @@ async fn upload(ctx: rustify::RawCtx<()>) -> Result<rustify::Text<String>, Multi
     .await?;
     let file = form.file("file").ok_or(MultipartError::Malformed)?;
     let note = form.text("note").unwrap_or("none");
-    Ok(rustify::Text(format!("note={note}; {} bytes", file.len())))
+    Ok(keldstone::Text(format!("note={note}; {} bytes", file.len())))
 }
 
 app.post("/upload")
@@ -171,9 +171,9 @@ engine body limit. Multipart files spill to temporary files above
 
 ## Server-sent events and WebSockets
 
-SSE handlers return `rustify::Sse` from a stream; enable the `sse` feature (or
+SSE handlers return `keldstone::Sse` from a stream; enable the `sse` feature (or
 `batteries`). WebSocket handlers return a response from
-`rustify::websocket::accept`; enable `websocket` (and `websocket-http2` for
+`keldstone::websocket::accept`; enable `websocket` (and `websocket-http2` for
 RFC 8441 HTTP/2 extended CONNECT). HTTP/3 WebSockets are not supported. Use
 `accept_with_options` with `WebSocketOptions` for subprotocol selection,
 heartbeats, and idle timeouts.
@@ -185,13 +185,13 @@ handler timeout cancel the token.
 ## Metrics and health
 
 ```rust
-let metrics = rustify::Metrics::new();
+let metrics = keldstone::Metrics::new();
 let mut app = App::new(()).with_metrics(metrics.clone());
 app.get("/metrics").handle_raw(metrics.clone())?;
 app.serve_liveness("/health/live")?;
 app.serve_readiness(
     "/health/ready",
-    rustify::Health::new().check("database", || true),
+    keldstone::Health::new().check("database", || true),
 )?;
 ```
 
@@ -200,30 +200,30 @@ read an atomic or a precomputed pool state in the check closure.
 
 ## Developer panel
 
-Add the opt-in `rustify-panel` companion crate and mount it after all routes
+Add the opt-in `keldstone-panel` companion crate and mount it after all routes
 you want to inspect:
 
 ```rust
-use rustify_panel::Panel;
+use keldstone_panel::Panel;
 
-Panel::new().mount(&mut app, "/_rustify")?;
-// Open http://127.0.0.1:3000/_rustify/ while developing.
+Panel::new().mount(&mut app, "/_keldstone")?;
+// Open http://127.0.0.1:3000/_keldstone/ while developing.
 ```
 
 The panel lists typed, raw, and WebSocket routes, shows their schemas, sends
 same-origin test requests, displays streaming responses, and exports manifest
 v5/OpenAPI snapshots. It is loopback-only by default and never proxies requests.
 Use `Panel::allow_remote().authorize(...)` for remote access, and configure
-`SecurityHeaders` with `rustify_panel::RECOMMENDED_CSP` if you use its default
+`SecurityHeaders` with `keldstone_panel::RECOMMENDED_CSP` if you use its default
 CSP. See the [developer panel guide](panel.md).
 
-For a new project, `rustify new my-api --with-panel` adds the dependency and a
-debug-only mount automatically. `rustify dev` then watches project inputs and
-restarts on changes; use `rustify dev --no-watch` for one-shot runs.
+For a new project, `keldstone new my-api --with-panel` adds the dependency and a
+debug-only mount automatically. `keldstone dev` then watches project inputs and
+restarts on changes; use `keldstone dev --no-watch` for one-shot runs.
 
 ## SQLx
 
-Add `rustify-sqlx` and a SQLx driver, put `Database<DB>` in application state,
+Add `keldstone-sqlx` and a SQLx driver, put `Database<DB>` in application state,
 and call `db.pool()` from handlers. `DbError` maps SQLx failures to a safe 500
 Problem Details response. See the
 [integration guide](integrations.md#sqlx). The `full` starter is a complete
@@ -231,7 +231,7 @@ SQLx + Askama + migration example.
 
 ## Templates
 
-Use `rustify-templates` with either the `askama` or `minijinja` feature. See
+Use `keldstone-templates` with either the `askama` or `minijinja` feature. See
 the [template recipes](integrations.md#templates) for the response wrappers.
 
 ## HTTP/3 over QUIC
@@ -240,7 +240,7 @@ Enable `http3` (or use `batteries`) and attach a TLS configuration before
 enabling HTTP/3:
 
 ```rust
-use rustify::{Http3Config, TlsConfig, TransportConfig};
+use keldstone::{Http3Config, TlsConfig, TransportConfig};
 
 let transport = TransportConfig::new()
     .tls(TlsConfig::from_pem_files("cert.pem", "key.pem")?)
@@ -262,16 +262,16 @@ Use the optional companion crates for durable work instead of blocking a
 request handler:
 
 ```toml
-rustify-jobs = { version = "1.0.0", features = ["sqlite", "cron"] }
-rustify-mail = { version = "1.0.0", features = ["smtp", "jobs"] }
+keldstone-jobs = { version = "1.0.0", features = ["sqlite", "cron"] }
+keldstone-mail = { version = "1.0.0", features = ["smtp", "jobs"] }
 ```
 
 The full starter includes `src/bin/worker.rs` and `src/bin/jobs.rs`:
 
 ```sh
-rustify dev --bin worker
-rustify jobs -- list --status failed
-rustify jobs -- retry <job-id>
+keldstone dev --bin worker
+keldstone jobs -- list --status failed
+keldstone jobs -- retry <job-id>
 ```
 
 Jobs are at-least-once, so handlers must be idempotent. Configure retry,
@@ -291,57 +291,57 @@ Resolve secret placeholders at config load time; the error names only the
 missing secret:
 
 ```rust
-use rustify_config::{ConfigLoader, FileSecrets};
+use keldstone_config::{ConfigLoader, FileSecrets};
 
 let settings: Settings = ConfigLoader::new()
     .add_file("config/default.toml")
-    .env_prefix("RUSTIFY")
+    .env_prefix("KELDSTONE")
     .secret_source(FileSecrets::new("/run/secrets"))
-    .secret_source(rustify_config::EnvSecrets::new())
+    .secret_source(keldstone_config::EnvSecrets::new())
     .load()?;
 ```
 
 Use `SecretString` for secret fields so Debug/Display stay redacted. In tests,
-`rustify-testkit` can provide an in-memory SQLite database (optionally with
+`keldstone-testkit` can provide an in-memory SQLite database (optionally with
 migrations) and a captured mail transport:
 
 ```rust
-let kit = rustify_testkit::Testkit::new()?
+let kit = keldstone_testkit::Testkit::new()?
     .with_sqlite_memory()
     .await?
     .with_memory_mail();
 ```
 
-`rustify new --template stack` wires those services into an `AppContext`;
-`rustify new --template fullstack` adds a Vite/TypeScript frontend.
+`keldstone new --template stack` wires those services into an `AppContext`;
+`keldstone new --template fullstack` adds a Vite/TypeScript frontend.
 
 For a stack/fullstack SQLite project, generate an app-owned CRUD scaffold and
 optional admin page:
 
 ```sh
-rustify generate resource gadget --crud --admin
+keldstone generate resource gadget --crud --admin
 ```
 
 Apply the generated migration before using the routes, and protect
 `/admin/gadget` with your own auth. The generated admin page is a simple
 app-owned HTML/JS scaffold, not a framework admin runtime.
 
-For a transactional outbox, enable `rustify-jobs/outbox` and use
+For a transactional outbox, enable `keldstone-jobs/outbox` and use
 `enqueue_sqlite_transaction` (or the postgres/mysql helper) with an
 `OutboxEvent` inside the application's data transaction. Mount an
 `OutboxRegistry` on the worker; handlers are at-least-once and should
 deduplicate by `event_id`.
 
 For API keys, build an `ApiKeyService` with a store, mount
-`rustify_auth_api_key::ApiKeyRouter` for current-user management, and apply
+`keldstone_auth_api_key::ApiKeyRouter` for current-user management, and apply
 `ApiKeyLayer` plus `ScopeGuard` to machine-facing routes. Record safe auth/key
-events through `rustify-audit`; never add credentials or request bodies to
+events through `keldstone-audit`; never add credentials or request bodies to
 audit metadata.
 
-For ordered resource initialization, use `rustify_stack::Lifecycle` hooks
+For ordered resource initialization, use `keldstone_stack::Lifecycle` hooks
 (including `with_callbacks`) and `Lifecycle::readiness()`; generated stack
 projects can enable the `lifecycle` battery for the starter wiring. Outbound
-service calls can use `rustify_http_client::HttpClient` with explicit retry and
+service calls can use `keldstone_http_client::HttpClient` with explicit retry and
 body-size policy.
 
 ## Deploy

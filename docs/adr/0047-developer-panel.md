@@ -1,17 +1,17 @@
 # ADR 0047: Embedded developer panel
 
 - Status: Accepted
-- Scope: Optional `rustify-panel` companion crate
+- Scope: Optional `keldstone-panel` companion crate
 
 ## Decisions
 
-1. The developer panel is an optional companion crate, `rustify-panel`, rather
-   than a core feature. It depends on `rustify` with default features disabled
-   and adds no dependencies to the default `rustify` graph.
+1. The developer panel is an optional companion crate, `keldstone-panel`, rather
+   than a core feature. It depends on `keldstone` with default features disabled
+   and adds no dependencies to the default `keldstone` graph.
 2. The first delivery is embedded in the application and mounted explicitly
    after route registration:
-   `Panel::new().mount(&mut app, "/_rustify")?`. A standalone
-   `rustify panel` host and broader operational dashboards are deferred.
+   `Panel::new().mount(&mut app, "/_keldstone")?`. A standalone
+   `keldstone panel` host and broader operational dashboards are deferred.
 3. `Panel::mount` snapshots the existing `App::route_catalog()`, manifest v5
    export, and (when the `openapi` panel feature is enabled) OpenAPI export.
    Panel routes are registered after that snapshot and therefore do not list
@@ -43,7 +43,7 @@
 
 ## Consequences
 
-- Rustify gains a dev-only API explorer without growing the core default
+- Keldstone gains a dev-only API explorer without growing the core default
   dependency graph.
 - Route catalog/export metadata becomes a consumer-facing panel contract; its
   existing deterministic JSON shape remains the source of truth.

@@ -41,7 +41,7 @@ default dependency graph.
   generation, `If-None-Match` conditional responses, configured Vary keys,
   and conservative bypass rules for authenticated/cookie requests,
   `Set-Cookie`, private/no-store responses, streaming bodies, and oversized
-  responses. Redis support is available through `rustify-redis` feature
+  responses. Redis support is available through `keldstone-redis` feature
   `response-cache`.
 - `idempotency` implements `Idempotency-Key` semantics: 400 for missing or
   malformed required keys, 409 with `Retry-After` for in-flight requests, 422
@@ -66,7 +66,7 @@ default dependency graph.
 - A core `authorization` feature provides verified `Principal` metadata, an
   asynchronous `Authorizer` trait, default-deny guards for authenticated,
   role, and scope checks, and safe 401/403 Problem Details.
-- `rustify-auth-jwt` uses `jsonwebtoken` 12 (aws-lc-rs) and `reqwest`/rustls
+- `keldstone-auth-jwt` uses `jsonwebtoken` 12 (aws-lc-rs) and `reqwest`/rustls
   for static or remote JWKS validation, with explicit algorithm allowlists,
   issuer/audience/expiry checks, token-size limits, cache refresh controls,
   and middleware that installs `Principal` and verified claims. Embedded
@@ -78,11 +78,11 @@ default dependency graph.
   expected nonces, and maps verified provider-specific claims into the same
   `VerifiedJwt`/`Principal` shape. The `TokenVerifier` trait lets
   `JwtAuthentication` accept either local JWKS or OIDC verification.
-- `rustify-auth-password` uses the RustCrypto Argon2 implementation with
+- `keldstone-auth-password` uses the RustCrypto Argon2 implementation with
   Argon2id defaults (19 MiB, 2 iterations, 1 lane), PHC output, random salts,
   constant-time library verification, bounded password input, and
   blocking-pool async APIs.
-- `rustify-authz-casbin` provides an optional Apache Casbin `Authorizer`
+- `keldstone-authz-casbin` provides an optional Apache Casbin `Authorizer`
   adapter; policy lifecycle and model/adapter selection remain
   application-owned.
 - Explicit OpenAPI security schemes (HTTP bearer/basic, API key, OAuth2 flows,
@@ -102,7 +102,7 @@ default dependency graph.
   HTTP/1.1, HTTP/2, and HTTP/3 responses with unsafe trailer fields filtered.
 - WebSocket `permessage-deflate` is available through the opt-in
   `websocket-deflate` feature. Soketto's 0.8.1 deflate codec failed local
-  round-trip validation, so Rustify uses Soketto framing with `ws-pmd` for
+  round-trip validation, so Keldstone uses Soketto framing with `ws-pmd` for
   RFC 7692 negotiation and DEFLATE codecs. The original Tungstenite managed
   API remains unchanged and does not negotiate extensions.
 - Redis-backed session, idempotency, response-cache, and rate-limit stores

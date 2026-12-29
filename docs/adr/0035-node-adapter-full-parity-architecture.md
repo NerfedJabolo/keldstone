@@ -9,7 +9,7 @@
 
 The Node adapter is currently a pure-TypeScript server on Node's HTTP/HTTPS/HTTP2
 stacks. It passed the M5 reference JSON performance gate, but it implements only
-a subset of Rustify and cannot reproduce the Rust engine's protocol behavior or
+a subset of Keldstone and cannot reproduce the Rust engine's protocol behavior or
 serve HTTP/3. The project has now committed to full parity as a release goal,
 including transport and protocol parity.
 
@@ -38,13 +38,13 @@ weakening parity or turning the Node adapter into a slow second rewrite.
    documented transport exceptions. Full parity certification applies to the
    native-engine runtime.
 5. **Core gate and ecosystem tier are separate.** The 1.0 gate covers the
-   `rustify` core framework plus the contract/client path and the platform
+   `keldstone` core framework plus the contract/client path and the platform
    services those features need (including shared session/rate-limit stores).
    Separate companion crates are tracked in an ecosystem tier; they require an
    explicit scope decision to enter the 1.0 gate.
-6. **Native mode has a Rustify-native TLS/transport configuration.** Node's
+6. **Native mode has a Keldstone-native TLS/transport configuration.** Node's
    `https` options do not map one-for-one to rustls. Native mode exposes a
-   documented Rustify TLS configuration (PEM, SNI, reload, mTLS, OCSP, ACME) with
+   documented Keldstone TLS configuration (PEM, SNI, reload, mTLS, OCSP, ACME) with
    mapping guidance for common cases; Node-native mode keeps Node TLS options.
 7. **Node 22+ is the 1.0 baseline.** The current Node 20+ declaration is retired
    for the 1.0 release; Node 20 is end-of-life. CI covers all supported Node

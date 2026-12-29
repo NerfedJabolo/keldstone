@@ -7,7 +7,7 @@
 
 ## Context
 
-Rustify had a global handler budget per app, server-level body limits, and
+Keldstone had a global handler budget per app, server-level body limits, and
 cooperative cancellation, but no reusable concurrency limiter, route-level
 timeout wrapper, or middleware-level body-size check. Applications needed to
 compose these from external middleware or duplicate Problem Details responses.

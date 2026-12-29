@@ -36,12 +36,12 @@ critical surface without a performance requirement that justifies it.
 Use **`rustls` + `tokio-rustls`** for TLS. The initial dependency uses rustls's
 default feature set and crypto provider:
 
-- **AWS-LC-RS** is the crypto provider for Rustify's TLS path.
+- **AWS-LC-RS** is the crypto provider for Keldstone's TLS path.
 - TLS 1.2 and TLS 1.3 are supported; TLS 1.0 and 1.1 are not configured.
 - No custom cipher-suite policy is introduced in M6. Rustls's safe defaults
   are used.
 - TLS 1.3's default rustls configuration is used. Early data (0-RTT) is not
-  enabled by Rustify.
+  enabled by Keldstone.
 - The convenience API supports one certificate chain and key. An advanced
   constructor taking an already-built `rustls::ServerConfig` is the escape
   hatch for SNI/mTLS policy; those policies are the caller's responsibility.
@@ -56,7 +56,7 @@ generate short-lived test certificates.
 ### 2. HTTP/2 foundation
 
 Use the **`h2` crate** for HTTP/2 framing, HPACK, stream state, and flow
-control. Rustify owns:
+control. Keldstone owns:
 
 - listener ownership and connection admission;
 - TLS and protocol selection;
@@ -109,8 +109,8 @@ is not supported.
 
 ### 5. Feature and compatibility policy
 
-- Add optional `tls` and `http2` Cargo features to `rustify-http`; forward them
-  from `rustify`. Both features are off by default and the default feature set
+- Add optional `tls` and `http2` Cargo features to `keldstone-http`; forward them
+  from `keldstone`. Both features are off by default and the default feature set
   keeps the HTTP/1.1 API, behavior, and allocation budgets unchanged.
 - `Version::Http2` is compiled only when `http2` is enabled. This is an
   explicitly accepted opt-in compatibility exception: downstream users who
@@ -127,7 +127,7 @@ is not supported.
 - M6 introduces rustls, tokio-rustls, h2, and their transitive build
   dependencies. AWS-LC-RS adds a native build dependency; CI and release builds
   must validate it on supported Linux toolchains.
-- HTTP/2 framing and HPACK correctness largely come from `h2`, while Rustify
+- HTTP/2 framing and HPACK correctness largely come from `h2`, while Keldstone
   owns the application-level security and memory limits around it.
 - The H1 cleartext engine remains the default and is not rewritten to share
   HTTP/2 connection machinery.
@@ -142,7 +142,7 @@ is not supported.
 ## M6.0 spike evidence
 
 The M6.0 spike is a test-only module in
-`crates/rustify-http/src/transport_spike.rs` (compiled only for tests with
+`crates/keldstone-http/src/transport_spike.rs` (compiled only for tests with
 `tls` and `http2`). It validates:
 
 - TLS HTTP/1.1 through the existing `serve_connection` path with
@@ -160,5 +160,5 @@ The spike module was removed in M6.2 after the production HTTP/2 loop and its
 tests landed. Run the equivalent production coverage with:
 
 ```sh
-cargo test -p rustify-http --features tls,http2
+cargo test -p keldstone-http --features tls,http2
 ```

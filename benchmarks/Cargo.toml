@@ -1,24 +1,24 @@
 [package]
-name = "rustify-benchmarks"
+name = "keldstone-benchmarks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 readme.workspace = true
 publish = false
-description = "Baseline servers and benchmark harness for Rustify"
+description = "Baseline servers and benchmark harness for Keldstone"
 
 [[bin]]
 name = "hyper-baseline"
 path = "src/bin/hyper_baseline.rs"
 
 [[bin]]
-name = "rustify-engine-baseline"
-path = "src/bin/rustify_engine_baseline.rs"
+name = "keldstone-engine-baseline"
+path = "src/bin/keldstone_engine_baseline.rs"
 
 [[bin]]
-name = "rustify-framework-baseline"
-path = "src/bin/rustify_framework_baseline.rs"
+name = "keldstone-baseline"
+path = "src/bin/keldstone_framework_baseline.rs"
 
 [[bin]]
 name = "hyper-http2-baseline"
@@ -26,13 +26,13 @@ path = "src/bin/hyper_http2_baseline.rs"
 required-features = ["tls-http2"]
 
 [[bin]]
-name = "rustify-http2-engine-baseline"
-path = "src/bin/rustify_http2_engine_baseline.rs"
+name = "keldstone-http2-engine-baseline"
+path = "src/bin/keldstone_http2_engine_baseline.rs"
 required-features = ["tls-http2"]
 
 [[bin]]
-name = "rustify-http2-framework-baseline"
-path = "src/bin/rustify_http2_framework_baseline.rs"
+name = "keldstone-http2-framework-baseline"
+path = "src/bin/keldstone_http2_framework_baseline.rs"
 required-features = ["tls-http2"]
 
 [features]
@@ -41,10 +41,10 @@ tls-http2 = [
     "dep:rustls",
     "dep:tokio-rustls",
     "hyper/http2",
-    "rustify-http/tls",
-    "rustify-http/http2",
-    "rustify/tls",
-    "rustify/http2",
+    "keldstone-http/tls",
+    "keldstone-http/http2",
+    "keldstone/tls",
+    "keldstone/http2",
 ]
 
 [lints]
@@ -56,8 +56,8 @@ http.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-rustify-http = { path = "../crates/rustify-http" }
-rustify = { package = "rustify-framework", path = "../crates/rustify" }
+keldstone-http = { path = "../crates/keldstone-http" }
+keldstone = { path = "../crates/keldstone" }
 rustls = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
 tokio-rustls = { workspace = true, optional = true }

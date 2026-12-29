@@ -1,6 +1,6 @@
 # HTTP/2 requirements matrix
 
-This document defines the HTTP/2 scope Rustify satisfies for M6. Rows start
+This document defines the HTTP/2 scope Keldstone satisfies for M6. Rows start
 as **Planned**; a row becomes **Covered** only when tests implementing the
 requirement exist and pass. **Accepted** rows record a reviewed design gap
 with compensating controls; **Deferred** rows record behavior intentionally
@@ -26,7 +26,7 @@ Protocol tests are named with one or more requirement IDs in snake case followed
 by a description, for example `h2_conn_001_*`; a combined test lists every ID
 it closes, for example `h2_resp_001_002_*`. A requirement is not complete
 because it "looks right" or because the upstream `h2` crate claims it; the
-named Rustify tests and the selected `h2spec` sections must pass.
+named Keldstone tests and the selected `h2spec` sections must pass.
 
 M6.2 verification uses `cargo test --workspace --all-features` and the pinned
 h2spec 2.6.0 job in `scripts/h2spec.sh` / CI. The pinned h2spec run covers the
@@ -34,18 +34,18 @@ documented scope in strict mode; its server-push test is skipped because
 server push is disabled. The M6.0 spike module was removed in M6.2 once the
 production engine tests superseded it.
 
-M6.3 adds the `http2_semantics` fuzz target for Rustify-owned request
+M6.3 adds the `http2_semantics` fuzz target for Keldstone-owned request
 conversion, header validation, and response-header sanitization; CI compiles
 the fuzz target and the `fuzz,http2` feature combination.
 
 ## Scope and deliberate policy
 
-| Topic | Rustify M6 policy |
+| Topic | Keldstone M6 policy |
 |---|---|
 | Secure HTTP/2 | HTTP/2 over TLS with ALPN `h2`; TLS 1.2/1.3 through rustls |
 | Cleartext HTTP/2 | Prior-knowledge h2c listener mode; no HTTP/1.1 Upgrade |
 | Protocol detection | No automatic sniffing on a cleartext listener |
-| Server push | Disabled; not exposed by the Rustify API |
+| Server push | Disabled; not exposed by the Keldstone API |
 | CONNECT / extended CONNECT | Plain CONNECT rejected; RFC 8441 extended CONNECT WebSockets available with `websocket-http2`; other extended protocols rejected |
 | HTTP/1.1 Upgrade | Not supported |
 | Request bodies | Buffered by default; opt-in streaming request bodies use bounded flow-controlled pumping |
@@ -118,7 +118,7 @@ the fuzz target and the `fuzz,http2` feature combination.
 | H2-STREAM-001 | 9113 §5.1; 8.1 | Concurrent streams on one connection dispatch independently through the existing service seam without blocking the connection driver. | Covered |
 | H2-STREAM-002 | 9113 §5.1.2; 6.5.2 | Per-connection and global in-flight stream limits are enforced; an excess stream is reset as retryable `REFUSED_STREAM` without body buffering. | Covered |
 | H2-STREAM-003 | 9113 §5.4.1–5.4.2 | Stream-local protocol, timeout, and reset errors do not terminate unrelated streams. | Covered |
-| H2-STREAM-004 | 9113 §5.2; ADR 0006 | Receive and send flow-control windows are maintained by h2; Rustify does not grow an unbounded stream response queue. | Covered |
+| H2-STREAM-004 | 9113 §5.2; ADR 0006 | Receive and send flow-control windows are maintained by h2; Keldstone does not grow an unbounded stream response queue. | Covered |
 | H2-STREAM-005 | 9113 §8.1; ADR 0006 | A peer RST_STREAM stops response delivery; cancellation of an already-running handler remains a documented deferred behavior. | Deferred |
 
 ## Resource limits and shutdown
@@ -136,7 +136,7 @@ the fuzz target and the `fuzz,http2` feature combination.
 ### Accepted limitation: slow HEADERS
 
 The `h2` crate parses a complete header block before yielding a stream, so
-Rustify cannot apply a per-stream `header_read` deadline before dispatch.
+Keldstone cannot apply a per-stream `header_read` deadline before dispatch.
 M6.2 accepts this gap with compensating controls:
 
 - `SETTINGS_MAX_HEADER_LIST_SIZE` is derived from `Limits.max_header_bytes`

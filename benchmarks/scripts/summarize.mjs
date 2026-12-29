@@ -19,15 +19,15 @@ const WORKLOAD_ORDER = [
 
 const labelOrder = [
   "hyper",
-  "rustify",
+  "keldstone",
   "framework",
   "fastify",
   "adapter",
   "bridge",
-  "rustify-node",
-  "rustify-fallback",
+  "keldstone-node",
+  "keldstone-fallback",
   "hyper-h2",
-  "rustify-h2",
+  "keldstone-h2",
   "framework-h2",
   "adapter-tls",
   "fastify-tls",
@@ -36,13 +36,13 @@ const labelOrder = [
 ];
 
 const PAIRED_COMPARISONS = [
-  ["rustify", "hyper"],
+  ["keldstone", "hyper"],
   ["framework", "hyper"],
-  ["framework", "rustify"],
+  ["framework", "keldstone"],
   ["adapter", "fastify"],
-  ["rustify-h2", "hyper-h2"],
+  ["keldstone-h2", "hyper-h2"],
   ["framework-h2", "hyper-h2"],
-  ["framework-h2", "rustify-h2"],
+  ["framework-h2", "keldstone-h2"],
   ["adapter-tls", "fastify-tls"],
   ["adapter-h2", "fastify-h2"],
 ];

@@ -9,11 +9,11 @@
 
 - Rust HTTP/2-over-TLS baselines:
   - `hyper-http2-baseline` (hyper 1.13, rustls, ALPN `h2`);
-  - `rustify-http2-engine-baseline` (raw Rustify engine);
-  - `rustify-http2-framework-baseline` (typed framework diagnostic).
+  - `keldstone-http2-engine-baseline` (raw Keldstone engine);
+  - `keldstone-http2-framework-baseline` (typed framework diagnostic).
 - Node TLS/HTTP2 baselines:
-  - the public `rustify-node` adapter baseline with
-    `RUSTIFY_NODE_TRANSPORT=https|http2|h2c`;
+  - the public `keldstone-node` adapter baseline with
+    `KELDSTONE_NODE_TRANSPORT=https|http2|h2c`;
   - the Fastify baseline with `FASTIFY_TRANSPORT=https|http2`.
 - `benchmarks/scripts/run-tls-http2-baselines.sh`: shared ephemeral localhost
   certificate, trial interleaving, warmups, CPU placement, resource sampling,
@@ -27,7 +27,7 @@ HTTP/2 baselines require the `benchmarks` crate's `tls-http2` feature.
 The runner was exercised with one trial and `SERVER_RESOURCE_SAMPLE=0` for:
 
 ```sh
-PROTOCOL=h2 SERVERS="hyper-h2 rustify-h2" WORKLOADS=static ...
+PROTOCOL=h2 SERVERS="hyper-h2 keldstone-h2" WORKLOADS=static ...
 PROTOCOL=h2 SERVERS="adapter-h2 fastify-h2" WORKLOADS=static ...
 PROTOCOL=tls SERVERS="adapter-tls fastify-tls" WORKLOADS=json ...
 ```

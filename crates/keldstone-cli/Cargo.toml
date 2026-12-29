@@ -1,0 +1,22 @@
+[package]
+name = "keldstone-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Project scaffolding and developer commands for Keldstone"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-cli"
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "keldstone"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

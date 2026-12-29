@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish Rustify's crates to crates.io in dependency order.
+"""Publish Keldstone's crates to crates.io in dependency order.
 
 Without ``--execute`` this is a read-only plan: it prints the order and whether
 each version already exists on crates.io, and never invokes ``cargo publish``.

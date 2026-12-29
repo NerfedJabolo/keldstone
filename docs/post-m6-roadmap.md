@@ -1,11 +1,11 @@
-# Post-M6 Rustify roadmap
+# Post-M6 Keldstone roadmap
 
 - Status: Waves 1–5, follow-up hardening, HTTP/3, and framework-gap follow-up implemented
 - Scope: Rust framework first; Node adapter parity remains a separate track
 
 ## Goal
 
-Make Rustify complete for normal backend teams without turning the default
+Make Keldstone complete for normal backend teams without turning the default
 build into a monolithic dependency graph. Core HTTP framework ergonomics belong
 in the framework; batteries are delivered as opt-in features, an opt-in
 `batteries` bundle, starter templates, and separate official integrations.
@@ -26,7 +26,7 @@ ordering decisions.
   optional `pattern`/`format`/`garde` body validation.
 - `Text`/`Html`/`Bytes`/`Redirect` response helpers and error hooks.
 - Optional `testing` feature with `TestClient`/`TestServer`.
-- `rustify::prelude`.
+- `keldstone::prelude`.
 
 The existing flat and grouped typed static-GET allocation gates remain at one
 erased endpoint future per request.
@@ -74,11 +74,11 @@ HTTP/2 extended CONNECT was added later by [ADR 0024](adr/0024-websockets-over-h
 ## Wave 5 — Batteries-included developer platform (implemented)
 
 See [ADR 0018](adr/0018-wave5-batteries-cli-and-integrations.md). The
-`batteries` meta-feature, `rustify` CLI with starter templates, official SQLx
+`batteries` meta-feature, `keldstone` CLI with starter templates, official SQLx
 and template crates, cookbook, and deployment guide are in place.
 
 - `batteries` meta-feature and starter templates.
-- `rustify` CLI (`new`, `dev`, `routes`, OpenAPI export, client generation) and
+- `keldstone` CLI (`new`, `dev`, `routes`, OpenAPI export, client generation) and
   starter templates.
 - Official SQLx and template integrations, cookbook, and deployment examples.
 
@@ -147,11 +147,11 @@ A follow-up closed the framework feature gaps beyond the post-M6 roadmap:
   [ADR 0044](adr/0044-typed-websocket-routes.md),
   [ADR 0045](adr/0045-typed-ndjson-streaming-request-bodies.md),
   [ADR 0046](adr/0046-csrf-form-tokens-and-edge-scope.md)).
-- **Developer panel** optional `rustify-panel` companion crate with embedded
+- **Developer panel** optional `keldstone-panel` companion crate with embedded
   route explorer, same-origin request tester, streaming viewer, and exports
   ([ADR 0047](adr/0047-developer-panel.md)).
 - **Developer workflow** catalog-aware CLI/exporters, opt-in starter panel,
-  restarting `rustify dev`, and generated-client drift checks
+  restarting `keldstone dev`, and generated-client drift checks
   ([ADR 0048](adr/0048-developer-workflow-cli.md)).
 - **Developer workflow expansion** typed errors/manifest v6, explain/contract
   diff/check, generators, stack/testkit, auth UI, asset helpers, webhook and
@@ -165,7 +165,7 @@ A follow-up closed the framework feature gaps beyond the post-M6 roadmap:
   dev sidecar, panel runtime/request log/jobs, OAuth/passkey UI, OTLP
   metrics/logs, request scopes, reloadable config, and CRUD/admin scaffolding
   ([ADR 0051](adr/0051-battery-composition-and-full-stack.md)).
-- **Node adapter full parity** committed program targeting `rustify-node` 1.0:
+- **Node adapter full parity** committed program targeting `keldstone-node` 1.0:
   shared TypeScript application layer, Node-native fallback, native-engine
   transport for protocol parity and HTTP/3
   ([ADR 0035](adr/0035-node-adapter-full-parity-architecture.md),

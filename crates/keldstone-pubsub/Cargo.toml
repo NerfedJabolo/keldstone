@@ -1,0 +1,42 @@
+[package]
+name = "keldstone-pubsub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Typed pub/sub and presence primitives for Keldstone applications"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-pubsub"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+bridge-sse = ["dep:futures-util", "dep:keldstone", "keldstone/sse"]
+bridge-ws = ["dep:futures-util", "dep:keldstone", "keldstone/websocket-http2"]
+default = ["local", "presence"]
+local = []
+presence = ["dep:serde", "dep:serde_json"]
+presence-postgres = ["presence", "postgres"]
+presence-redis = ["presence", "redis", "dep:serde"]
+postgres = ["dep:sqlx", "dep:base64"]
+redis = ["dep:redis", "dep:futures-util"]
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+bytes.workspace = true
+futures-util = { version = "0.3", optional = true }
+redis = { version = "0.32", optional = true, default-features = false, features = ["connection-manager", "tokio-comp"] }
+keldstone = { version = "1.0.0", path = "../keldstone", optional = true, default-features = false }
+serde_json = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "postgres"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+uuid.workspace = true
+
+[dev-dependencies]
+keldstone = { version = "1.0.0", path = "../keldstone", features = ["testing", "sse"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

@@ -10,7 +10,7 @@ import {
 } from "./response.js";
 import type { Session } from "./sessions.js";
 
-const CSRF_SESSION_KEY = "__rustify_csrf";
+const CSRF_SESSION_KEY = "__keldstone_csrf";
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 /** CSRF protection configuration. */

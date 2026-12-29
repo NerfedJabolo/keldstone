@@ -27,13 +27,13 @@ openssl req -x509 -newkey rsa:2048 -nodes \
   -addext "subjectAltName=DNS:*.example.test"
 
 openssl req -newkey rsa:2048 -nodes \
-  -keyout client-key.pem -out /tmp/rustify-client.csr \
-  -subj "/CN=rustify-client"
+  -keyout client-key.pem -out /tmp/keldstone-client.csr \
+  -subj "/CN=keldstone-client"
 printf 'extendedKeyUsage=clientAuth\nbasicConstraints=CA:FALSE\n' \
-  > /tmp/rustify-client.ext
-openssl x509 -req -in /tmp/rustify-client.csr \
+  > /tmp/keldstone-client.ext
+openssl x509 -req -in /tmp/keldstone-client.csr \
   -CA localhost-cert.pem -CAkey localhost-key.pem -CAcreateserial \
-  -out client-cert.pem -days 3650 -extfile /tmp/rustify-client.ext
+  -out client-cert.pem -days 3650 -extfile /tmp/keldstone-client.ext
 ```
 
 `client-cert.pem` is signed by the `localhost-cert.pem` test CA so the mTLS
@@ -44,12 +44,12 @@ the same test CA/key and valid for ten years. Regenerate it with:
 
 ```sh
 printf 'V\t361223104330Z\t\t1C74BAA20B01F251FB48E06DEEC9F8EB555E4E52\tunknown\tCN=localhost\n' \
-  > /tmp/rustify-ocsp-index.txt
+  > /tmp/keldstone-ocsp-index.txt
 openssl ocsp -issuer localhost-cert.pem -cert localhost-cert.pem \
-  -reqout /tmp/rustify-ocsp-req.der -no_nonce
-openssl ocsp -index /tmp/rustify-ocsp-index.txt \
+  -reqout /tmp/keldstone-ocsp-req.der -no_nonce
+openssl ocsp -index /tmp/keldstone-ocsp-index.txt \
   -rsigner localhost-cert.pem -rkey localhost-key.pem -CA localhost-cert.pem \
-  -reqin /tmp/rustify-ocsp-req.der -respout localhost-ocsp.der -ndays 3650
+  -reqin /tmp/keldstone-ocsp-req.der -respout localhost-ocsp.der -ndays 3650
 ```
 
 The Node native test verifies the stapled `Cert Status: good` response with

@@ -24,7 +24,7 @@
    and `websocket` contract metadata. v1–v4 manifests remain unchanged and omit
    WebSocket routes; v5 is required for WebSocket contracts.
 5. OpenAPI exposes WebSocket operations as handshake GET operations with an
-   `x-rustify-websocket` extension containing client/server message schemas
+   `x-keldstone-websocket` extension containing client/server message schemas
    and subprotocols. Typed HTTP/2 CONNECT is not a separate OpenAPI operation.
 6. Generated TypeScript clients validate v5, emit client/server message types
    and `Promise<WebSocketConnection<ServerMessage, ClientMessage>>` methods,

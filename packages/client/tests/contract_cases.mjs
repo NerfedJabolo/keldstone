@@ -7,7 +7,7 @@ export const contractCases = [
     json: {
       email: null,
       id: 1,
-      metadata: { source: "rustify" },
+      metadata: { source: "keldstone" },
       name: "Ada",
       roles: ["Admin"],
       status: { kind: "active", since: 2020 },
@@ -21,7 +21,7 @@ export const contractCases = [
     json: {
       email: null,
       id: 1,
-      metadata: { source: "rustify" },
+      metadata: { source: "keldstone" },
       name: "Ada",
       roles: ["Admin"],
       status: { kind: "active", since: 2020 },

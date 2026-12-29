@@ -1,14 +1,14 @@
-// Fastify HTTP/1.1 baseline for the Rustify Node adapter gate.
+// Fastify HTTP/1.1 baseline for the Keldstone Node adapter gate.
 //
 // This is intentionally a normal, small Fastify app: no custom server hooks,
 // no native addons, no caching of responses. It answers the same bytes as the
-// Rustify reference workloads so the future Node adapter is compared against a
+// Keldstone reference workloads so the future Node adapter is compared against a
 // real, idiomatic TypeScript/JavaScript framework baseline.
 
 import Fastify from "fastify";
 import { readFileSync } from "node:fs";
 
-const STATIC_BODY = Buffer.from("hello from rustify\n");
+const STATIC_BODY = Buffer.from("hello from keldstone\n");
 const JSON_BODY = Buffer.from('{"message":"hello","items":[1,2,3]}');
 const ECHO_CONTENT_TYPE = "application/octet-stream";
 const DEFAULT_ADDR = "127.0.0.1:3002";
@@ -45,11 +45,11 @@ const fastifyOptions = {
   bodyLimit: 16 * 1024 * 1024,
 };
 if (TRANSPORT === "https" || TRANSPORT === "http2") {
-  const keyPath = process.env.RUSTIFY_BENCH_TLS_KEY;
-  const certPath = process.env.RUSTIFY_BENCH_TLS_CERT;
+  const keyPath = process.env.KELDSTONE_BENCH_TLS_KEY;
+  const certPath = process.env.KELDSTONE_BENCH_TLS_CERT;
   if (!keyPath || !certPath) {
     throw new Error(
-      "RUSTIFY_BENCH_TLS_KEY and RUSTIFY_BENCH_TLS_CERT are required for HTTPS/HTTP2 baselines",
+      "KELDSTONE_BENCH_TLS_KEY and KELDSTONE_BENCH_TLS_CERT are required for HTTPS/HTTP2 baselines",
     );
   }
   fastifyOptions.https = {

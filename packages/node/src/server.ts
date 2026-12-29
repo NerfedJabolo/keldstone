@@ -455,7 +455,7 @@ const DEFAULT_BODY_LIMIT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_REQUEST_ID_HEADER = "x-request-id";
 
 /**
- * A TypeScript-only Rustify server. Routes are registered before `listen()`;
+ * A TypeScript-only Keldstone server. Routes are registered before `listen()`;
  * the route table is frozen once the HTTP server starts.
  */
 export class Server {
@@ -1993,7 +1993,7 @@ export class Server {
         result = await runMiddlewareChain(
           [...this.#middleware, ...route.middleware],
           new MiddlewareRequestContext(state, request, "GET", target.path),
-          async () => withHeaders(empty(204), { "x-rustify-upgrade": marker }),
+          async () => withHeaders(empty(204), { "x-keldstone-upgrade": marker }),
         );
       } catch (error) {
         rejectUpgrade(socket, this.#handleError(error));
@@ -2001,7 +2001,7 @@ export class Server {
       }
       const response = responseParts(result);
       const markerEntry = response.headers.find(
-        (entry) => entry.name.toLowerCase() === "x-rustify-upgrade",
+        (entry) => entry.name.toLowerCase() === "x-keldstone-upgrade",
       );
       if (markerEntry?.value !== marker) {
         try {
@@ -2030,7 +2030,7 @@ export class Server {
       }
       const extraHeaders: Record<string, string | string[]> = {};
       for (const entry of response.headers) {
-        if (entry.name.toLowerCase() === "x-rustify-upgrade") {
+        if (entry.name.toLowerCase() === "x-keldstone-upgrade") {
           continue;
         }
         addValue(extraHeaders, entry.name.toLowerCase(), entry.value);
@@ -3895,7 +3895,7 @@ export class Server {
   }
 }
 
-/** Create a TypeScript-only Rustify server. */
+/** Create a TypeScript-only Keldstone server. */
 export function createServer(options?: ServerOptions): Server {
   return new Server(options);
 }

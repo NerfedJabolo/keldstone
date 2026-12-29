@@ -234,7 +234,7 @@ function sendHttp2(
   });
 }
 
-/** A real-listener request builder for a Rustify server. */
+/** A real-listener request builder for a Keldstone server. */
 export class TestRequestBuilder {
   readonly #client: TestClient;
   readonly #method: string;

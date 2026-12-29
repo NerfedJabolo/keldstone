@@ -83,7 +83,7 @@ function buildApp() {
         email: null,
         roles: ["Admin"],
         status: { kind: "active", since: 2020 },
-        metadata: { source: "rustify" },
+        metadata: { source: "keldstone" },
       },
     ],
   ]);

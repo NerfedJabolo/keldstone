@@ -9,19 +9,19 @@
 ## Completed
 
 - Added the typed-framework baseline
-  (`rustify-framework-baseline`) with the reference static, JSON, and
+  (`keldstone-baseline`) with the reference static, JSON, and
   parameterized routes plus a raw echo route for exact octet-stream bytes.
 - Extended the benchmark harness with optional per-workload warmup
   (`WARMUP_WORKLOADS`), including `all` expansion.
 - Added paired-trial throughput ratios (median, mean, minimum, maximum) to the
-  summary for rustify/hyper, framework/hyper, framework/rustify, and
+  summary for keldstone/hyper, framework/hyper, framework/keldstone, and
   adapter/fastify.
 - Added optional per-server resource sampling via `SERVER_RESOURCE_SAMPLE=1`:
   `/proc` CPU ticks and RSS/high-water mark, cgroup CPU usage/throttling and
   memory values when scopes are active, written to `.resources.json` sidecars.
   The summary shows CPU microseconds per request when these samples exist.
 - Added benchmark-only attribution controls to the raw engine baseline:
-  `RUSTIFY_BENCH_TIMEOUTS=relaxed` and `RUSTIFY_BENCH_MAX_CONNECTIONS`.
+  `KELDSTONE_BENCH_TIMEOUTS=relaxed` and `KELDSTONE_BENCH_MAX_CONNECTIONS`.
 - Pre-registered the dedicated-host protocol, gate rules, and bounded
   optimization budget in [performance-protocol.md](../performance-protocol.md).
 

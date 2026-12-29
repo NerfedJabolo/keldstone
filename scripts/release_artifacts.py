@@ -6,9 +6,9 @@ The bundle contains:
 * ``release-order.txt``: the computed Rust publish order;
 * one ``.crate`` file per publishable workspace crate (``cargo package
   --no-verify --locked``);
-* ``rustify-client-*.tgz`` and ``rustify-node-*.tgz`` npm tarballs, plus
-  ``rustify-node-native-*.tgz`` only when ``--include-native`` is passed;
-* ``rustify-sbom.json``: the Cargo metadata/CDX license inventory;
+* ``keldstone-client-*.tgz`` and ``keldstone-node-*.tgz`` npm tarballs, plus
+  ``keldstone-node-native-*.tgz`` only when ``--include-native`` is passed;
+* ``keldstone-sbom.json``: the Cargo metadata/CDX license inventory;
 * ``SHA256SUMS``: checksums for every other file in the bundle.
 
 This script never publishes anything. It refuses to write into a non-empty
@@ -47,8 +47,8 @@ from release_sbom import (  # noqa: E402
     load_full_metadata,
 )
 
-NPM_PACKAGES = ("rustify-client", "rustify-node")
-NPM_NATIVE_PACKAGE = "rustify-node-native"
+NPM_PACKAGES = ("keldstone-client", "keldstone-node")
+NPM_NATIVE_PACKAGE = "keldstone-node-native"
 
 
 class ArtifactError(RuntimeError):
@@ -129,9 +129,9 @@ def package_rust_crates(
 
 def _package_version(name: str, root: Path) -> str:
     directory = {
-        "rustify-client": "client",
-        "rustify-node": "node",
-        "rustify-node-native": "node-native",
+        "keldstone-client": "client",
+        "keldstone-node": "node",
+        "keldstone-node-native": "node-native",
     }[name]
     manifest = root / "packages" / directory / "package.json"
     try:
@@ -197,7 +197,7 @@ def write_sbom(
 ) -> str:
     metadata = load_full_metadata(manifest_path)
     document = build_sbom(metadata, manifest_path.parent, tag=tag)
-    name = "rustify-sbom.json"
+    name = "keldstone-sbom.json"
     (output_dir / name).write_text(
         json.dumps(document, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -236,7 +236,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--include-native",
         action="store_true",
-        help="also build rustify-node-native preview tarball (explicit opt-in)",
+        help="also build keldstone-node-native preview tarball (explicit opt-in)",
     )
     parser.add_argument(
         "--skip-cargo",
@@ -251,7 +251,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-sbom",
         action="store_true",
-        help="do not generate rustify-sbom.json",
+        help="do not generate keldstone-sbom.json",
     )
     return parser.parse_args(argv)
 

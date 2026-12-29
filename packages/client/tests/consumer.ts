@@ -1,4 +1,4 @@
-import { createClient, RustifyError } from "./client.js";
+import { createClient, KeldstoneError } from "./client.js";
 import type {
   GetUserInput,
   GetUserResponse,
@@ -36,11 +36,11 @@ async function use() {
   await client.deleteUser();
   await client.getEmpty();
 
-  let captured: RustifyError | undefined;
+  let captured: KeldstoneError | undefined;
   try {
     await client.getUser({ id: 1 });
   } catch (error) {
-    if (error instanceof RustifyError) {
+    if (error instanceof KeldstoneError) {
       captured = error;
     }
   }

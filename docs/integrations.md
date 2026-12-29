@@ -1,22 +1,22 @@
 # Official integrations
 
-The main Rustify crate stays lean. Separate opt-in crates provide official SQLx,
+The main Keldstone crate stays lean. Separate opt-in crates provide official SQLx,
 template-engine, and Redis integrations.
 
 ## SQLx
 
 ```toml
 [dependencies]
-rustify-sqlx = "1.0.0"
+keldstone-sqlx = "1.0.0"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
 ```
 
-`rustify-sqlx` exposes a generic `Database<DB>` wrapper over
+`keldstone-sqlx` exposes a generic `Database<DB>` wrapper over
 `sqlx::Pool<DB>`:
 
 ```rust
-use rustify::{App, Ctx, Json};
-use rustify_sqlx::{Database, DbError};
+use keldstone::{App, Ctx, Json};
+use keldstone_sqlx::{Database, DbError};
 use sqlx::Postgres;
 
 #[derive(Clone)]
@@ -48,14 +48,14 @@ The optional `telemetry` feature configures SQLx's built-in statement logging
 without adding query spans or changing query execution:
 
 ```toml
-rustify-sqlx = { version = "1.0.0", features = ["telemetry"] }
+keldstone-sqlx = { version = "1.0.0", features = ["telemetry"] }
 ```
 
 ```rust
 use std::str::FromStr;
 use std::time::Duration;
 
-use rustify_sqlx::{
+use keldstone_sqlx::{
     SqlxStatementLogging, StatementLogLevel, configure_statement_logging,
 };
 
@@ -84,40 +84,40 @@ secrets out of SQL literals and interpolated SQL, avoid `Debug`-formatting SQLx
 redaction, access, and retention before enabling logs. SQLx 0.9 emits these
 events through `tracing` at target `sqlx::query` and checks the `log` facade;
 the subscriber or logger must enable that target at the configured level. With
-`rustify-telemetry`, set `RUST_LOG=info,sqlx::query=debug` (or `=warn` for slow
-events); `rustify_sqlx::SQLX_QUERY_LOG_TARGET` carries the target string. See
-the [`rustify-sqlx` README](../crates/rustify-sqlx/README.md#statement-logging)
+`keldstone-telemetry`, set `RUST_LOG=info,sqlx::query=debug` (or `=warn` for slow
+events); `keldstone_sqlx::SQLX_QUERY_LOG_TARGET` carries the target string. See
+the [`keldstone-sqlx` README](../crates/keldstone-sqlx/README.md#statement-logging)
 for driver examples and the privacy checklist.
 
 ### Sessions
 
 Enable the optional `sessions` feature to use `SqlxSessionStore`. It stores
-sessions in the fixed `rustify_sessions` table and supports SQLite, PostgreSQL,
+sessions in the fixed `keldstone_sessions` table and supports SQLite, PostgreSQL,
 and MySQL placeholder styles:
 
 ```toml
-rustify-sqlx = { version = "1.0.0", features = ["sessions"] }
+keldstone-sqlx = { version = "1.0.0", features = ["sessions"] }
 ```
 
 Create the table during application migration (applications own the schema):
 
 ```sql
-CREATE TABLE IF NOT EXISTS rustify_sessions (
+CREATE TABLE IF NOT EXISTS keldstone_sessions (
   id VARCHAR(255) PRIMARY KEY NOT NULL,
   data TEXT NOT NULL,
   expires_at BIGINT NOT NULL
 );
 -- Optional for cleanup/index scans:
-CREATE INDEX IF NOT EXISTS rustify_sessions_expires_at
-  ON rustify_sessions (expires_at);
+CREATE INDEX IF NOT EXISTS keldstone_sessions_expires_at
+  ON keldstone_sessions (expires_at);
 ```
 
-`rustify_sqlx::CREATE_SESSIONS_TABLE_SQL` carries the table DDL for use in a
+`keldstone_sqlx::CREATE_SESSIONS_TABLE_SQL` carries the table DDL for use in a
 migration or test. Then wire the store into sessions:
 
 ```rust
-use rustify::sessions::{Key, Sessions};
-use rustify_sqlx::SqlxSessionStore;
+use keldstone::sessions::{Key, Sessions};
+use keldstone_sqlx::SqlxSessionStore;
 
 let sessions = Sessions::new(
     SqlxSessionStore::new(db.clone()),
@@ -136,38 +136,38 @@ details are never sent to clients.
 PostgreSQL and MySQL integration tests are feature-gated and skip without a URL:
 
 ```sh
-RUSTIFY_TEST_POSTGRES_URL=postgres://user:pass@localhost/db \
-  cargo test -p rustify-sqlx --features sessions,postgres --test drivers
-RUSTIFY_TEST_MYSQL_URL=mysql://user:pass@localhost/db \
-  cargo test -p rustify-sqlx --features sessions,mysql --test drivers
+KELDSTONE_TEST_POSTGRES_URL=postgres://user:pass@localhost/db \
+  cargo test -p keldstone-sqlx --features sessions,postgres --test drivers
+KELDSTONE_TEST_MYSQL_URL=mysql://user:pass@localhost/db \
+  cargo test -p keldstone-sqlx --features sessions,mysql --test drivers
 ```
 
 ```sh
-cargo run -p rustify-sqlx --example sqlite --features sqlite
+cargo run -p keldstone-sqlx --example sqlite --features sqlite
 ```
 
 The CLI `full` starter combines this wrapper with Askama and one migration:
 
 ```sh
-rustify new my-app --template full
+keldstone new my-app --template full
 ```
 
 ## ACME certificates
 
-The optional `rustify-acme` crate is an experimental HTTP-01 ACME companion.
+The optional `keldstone-acme` crate is an experimental HTTP-01 ACME companion.
 It uses the maintained `instant-acme` client, integrates with the native
-`CertificateReloader` from `rustify`/`rustify-http`, and does not add ACME to
+`CertificateReloader` from `keldstone`/`keldstone-http`, and does not add ACME to
 the core or default dependency graph. Use
 `AcmeConfig::root_certificate_file(path)` to trust a private or test ACME CA such
 as Pebble; public ACME providers use the platform trust store by default:
 
 ```toml
-rustify-acme = "1.0.0"
+keldstone-acme = "1.0.0"
 ```
 
 ```rust
-use rustify::{App, CertificateReloader, TlsConfig, TransportConfig};
-use rustify_acme::{Acme, AcmeConfig, HTTP01_ROUTE, LetsEncrypt};
+use keldstone::{App, CertificateReloader, TlsConfig, TransportConfig};
+use keldstone_acme::{Acme, AcmeConfig, HTTP01_ROUTE, LetsEncrypt};
 
 let reloader = CertificateReloader::new();
 let acme = Acme::new(
@@ -207,19 +207,19 @@ updates new TLS connections, including HTTP/2 and HTTP/3; established
 connections keep their handshake certificate.
 
 For a real local ACME exercise, start Pebble and point the optional
-`crates/rustify-acme/tests/pebble.rs` test at its directory, root CA, and
+`crates/keldstone-acme/tests/pebble.rs` test at its directory, root CA, and
 HTTP-01 listener. Pebble validates HTTP-01 on port 5002 by default:
 
 ```sh
-export RUSTIFY_TEST_PEBBLE_DIRECTORY=https://localhost:14000/dir
-export RUSTIFY_TEST_PEBBLE_ROOT=/path/to/pebble-root.pem
-export RUSTIFY_TEST_ACME_DOMAIN=localhost
-export RUSTIFY_TEST_ACME_BIND=0.0.0.0:5002
-cargo test -p rustify-acme --test pebble -- --nocapture
+export KELDSTONE_TEST_PEBBLE_DIRECTORY=https://localhost:14000/dir
+export KELDSTONE_TEST_PEBBLE_ROOT=/path/to/pebble-root.pem
+export KELDSTONE_TEST_ACME_DOMAIN=localhost
+export KELDSTONE_TEST_ACME_BIND=0.0.0.0:5002
+cargo test -p keldstone-acme --test pebble -- --nocapture
 ```
 
-The test skips unless `RUSTIFY_TEST_PEBBLE_DIRECTORY` is set. It starts the
-Rustify challenge server, runs `Acme::provision`, and requires the returned
+The test skips unless `KELDSTONE_TEST_PEBBLE_DIRECTORY` is set. It starts the
+Keldstone challenge server, runs `Acme::provision`, and requires the returned
 certificate and key to be non-empty. Use Pebble's `/roots/0` management endpoint
 to obtain the root certificate, and configure the challenge domain to resolve to
 the host running the test.
@@ -228,7 +228,7 @@ the host running the test.
 
 ```toml
 [dependencies]
-rustify-templates = { version = "1.0.0", features = ["askama"] }
+keldstone-templates = { version = "1.0.0", features = ["askama"] }
 # or features = ["minijinja"]
 askama = "0.15" # required when using the askama wrapper
 ```
@@ -236,7 +236,7 @@ askama = "0.15" # required when using the askama wrapper
 ### Askama
 
 ```rust
-use rustify_templates::Askama;
+use keldstone_templates::Askama;
 
 #[derive(askama::Template)]
 #[template(source = "<h1>Hello {{ name }}</h1>", ext = "html")]
@@ -244,8 +244,8 @@ struct Hello {
     name: &'static str,
 }
 
-async fn page(_ctx: rustify::Ctx<(), ()>) -> Askama<Hello> {
-    Askama(Hello { name: "Rustify" })
+async fn page(_ctx: keldstone::Ctx<(), ()>) -> Askama<Hello> {
+    Askama(Hello { name: "Keldstone" })
 }
 ```
 
@@ -254,15 +254,15 @@ async fn page(_ctx: rustify::Ctx<(), ()>) -> Askama<Hello> {
 ### MiniJinja
 
 ```rust
-use rustify_templates::Templates;
+use keldstone_templates::Templates;
 
 let mut templates = Templates::new();
 templates.add_template("hello", "<h1>Hello {{ name }}</h1>")?;
-let html = templates.render("hello", serde_json::json!({"name": "Rustify"}))?;
+let html = templates.render("hello", serde_json::json!({"name": "Keldstone"}))?;
 ```
 
 `Templates::add_template` accepts static names/sources in this release.
-Rendering returns `rustify::Html<String>`; rendering failures become a safe
+Rendering returns `keldstone::Html<String>`; rendering failures become a safe
 500 Problem Details response if returned as `TemplateError`.
 
 Both engines are thin response integrations. Template loading/reloading,
@@ -273,7 +273,7 @@ proxy concerns.
 
 ```toml
 [dependencies]
-rustify-redis = "1.0.0"
+keldstone-redis = "1.0.0"
 ```
 
 The crate enables both the `sessions` and `rate-limit` features by default and
@@ -281,9 +281,9 @@ uses one `redis::aio::ConnectionManager` per store; select either feature with
 `default-features = false` when only one store is needed:
 
 ```rust
-use rustify::sessions::{Key, Sessions};
-use rustify::RateLimit;
-use rustify_redis::{RedisRateLimitStore, RedisSessionStore};
+use keldstone::sessions::{Key, Sessions};
+use keldstone::RateLimit;
+use keldstone_redis::{RedisRateLimitStore, RedisSessionStore};
 
 let session_store = RedisSessionStore::connect("redis://127.0.0.1:6379")
     .await?
@@ -306,7 +306,7 @@ Sentinel discovery are not included.
 The crate also has opt-in `idempotency` and `response-cache` features:
 
 ```toml
-rustify-redis = { version = "1.0.0", default-features = false, features = ["idempotency", "response-cache"] }
+keldstone-redis = { version = "1.0.0", default-features = false, features = ["idempotency", "response-cache"] }
 ```
 
 `RedisIdempotencyStore` implements the `IdempotencyStore` claim/complete/abort
@@ -324,17 +324,17 @@ include crypto or HTTP client stacks:
 
 ```toml
 [dependencies]
-rustify-auth-jwt = "1.0.0"
-rustify-auth-password = "1.0.0"
+keldstone-auth-jwt = "1.0.0"
+keldstone-auth-password = "1.0.0"
 # optional policy engine
-rustify-authz-casbin = "1.0.0"
+keldstone-authz-casbin = "1.0.0"
 ```
 
-- `rustify` feature `authorization` provides `Principal`, `Authorizer`,
+- `keldstone` feature `authorization` provides `Principal`, `Authorizer`,
   `Require`, and role/scope/authentication guards. A guard returns 401 when
   no verified principal exists and 403 when a verified principal is not
   allowed.
-- `rustify-auth-jwt` validates compact JWTs against static or remote JWKS
+- `keldstone-auth-jwt` validates compact JWTs against static or remote JWKS
   with `jsonwebtoken` (aws-lc-rs) and `reqwest`/rustls. Configure issuer,
   audience, algorithm allowlist, token-size cap, and JWKS cache/refresh
   settings, then register `JwtAuthentication` before authorization guards.
@@ -344,10 +344,10 @@ rustify-authz-casbin = "1.0.0"
   `OidcVerifier` for provider discovery and ID-token validation with optional
   nonce checking; `JwtAuthentication::from_verifier` accepts either verifier
   through the `TokenVerifier` trait.
-- `rustify-auth-password` provides Argon2id hashing and verification with
+- `keldstone-auth-password` provides Argon2id hashing and verification with
   PHC strings, random salts, OWASP baseline parameters, blocking-pool async
   helpers, rehash detection, and a bounded input length.
-- `rustify-authz-casbin` adapts an application-owned Apache Casbin
+- `keldstone-authz-casbin` adapts an application-owned Apache Casbin
   `Enforcer` to `Authorizer` using `(subject, route template or path,
   method)`. Policy loading and updates remain application-owned.
 
@@ -359,16 +359,16 @@ verifier.
 
 ### Session accounts and email flows
 
-`rustify-auth-session` adds the account lifecycle on top of Rustify sessions,
+`keldstone-auth-session` adds the account lifecycle on top of Keldstone sessions,
 cookies, `Principal`, Argon2id, and the optional mail/jobs crates:
 
 ```toml
-rustify-auth-session = { version = "1.0.0", features = ["mail"] }
-rustify-auth-sqlx = { version = "1.0.0", features = ["sqlite"] }
+keldstone-auth-session = { version = "1.0.0", features = ["mail"] }
+keldstone-auth-sqlx = { version = "1.0.0", features = ["sqlite"] }
 ```
 
 Implement `AuthStore` for application tables or use
-`rustify-auth-sqlx::SqlxAuthStore`. `AuthService` provides registration,
+`keldstone-auth-sqlx::SqlxAuthStore`. `AuthService` provides registration,
 password login, email verification, password reset, magic links, remember-me
 tokens, and per-user session revocation. `AuthRouter` mounts JSON endpoints
 under `/auth` by default; `AuthLayer` loads the session user and remember-me
@@ -379,12 +379,12 @@ mount `AuthRouter`. Session regeneration (`Session::regenerate()`) invalidates
 the old session id and issues a new cookie. Set session and cookie keys from
 secret configuration in production; the full starter uses development keys and
 an in-memory session store. Email delivery uses the `AuthMailer` trait, with
-`MailAuthMailer` available behind the `mail` feature; `rustify-auth-ui` provides
+`MailAuthMailer` available behind the `mail` feature; `keldstone-auth-ui` provides
 embedded HTML pages when needed, and no authentication token is logged.
 
 ### OAuth/OIDC and passkeys
 
-`rustify-auth-oauth` provides authorization-code + PKCE login clients for OIDC
+`keldstone-auth-oauth` provides authorization-code + PKCE login clients for OIDC
 discovery providers and explicit-endpoint OAuth2 providers (including a GitHub
 preset). `OAuthClient::begin` returns an authorization URL/state and
 `complete` returns an `OAuthIdentity`; pending state is bounded in memory and
@@ -395,23 +395,23 @@ enabled and does not silently link an existing unverified email. Passkey
 credential linking remains app-owned and must never silently link unverified
 email.
 
-`rustify-auth-passkey` wraps `webauthn-rs` passkey registration/authentication
+`keldstone-auth-passkey` wraps `webauthn-rs` passkey registration/authentication
 ceremonies. It stores pending ceremony state server-side with a TTL, updates
 credential counters through an app-owned `PasskeyStore`, and exposes
 `MemoryPasskeyStore` for tests. Registration/login route handlers are available
-through `PasskeyRouter`; `rustify-auth-ui` includes browser WebAuthn ceremonies
+through `PasskeyRouter`; `keldstone-auth-ui` includes browser WebAuthn ceremonies
 when `.passkeys(true)` and a matching passkey router prefix are configured.
 A successful browser authenticator flow remains operator-verified rather than
 CI-browser-tested.
 
 ## Pub/sub and presence
 
-`rustify-pubsub` provides an ephemeral local broker (`PubSub::local`),
+`keldstone-pubsub` provides an ephemeral local broker (`PubSub::local`),
 cross-node Redis Pub/Sub (`PubSub::redis(url).await`), and PostgreSQL
 LISTEN/NOTIFY (`PubSub::postgres(url, prefix).await`). Subscriber queues
 are bounded; slow/closed subscribers are dropped instead of growing memory.
 `Presence::local` tracks TTL metadata with join/leave diffs and drop guards.
-There is no durable message log: use `rustify-jobs` for durable work.
+There is no durable message log: use `keldstone-jobs` for durable work.
 Optional `bridge-sse`/`bridge-ws` features provide `PubSub::sse(topic)` and
 `websocket_bridge(pubsub, topic, request, authorize)`; the WebSocket bridge
 requires an explicit authorizer and the SSE response should sit behind normal
@@ -423,12 +423,12 @@ subscriptions attempt reconnect with backoff and report state through
 
 ## Object storage
 
-`rustify-storage` provides local and memory drivers with safe key validation,
+`keldstone-storage` provides local and memory drivers with safe key validation,
 put/get/head/delete/list, and an optional HMAC-SHA256 signed-upload token
 helper (`signed-upload` feature). Signed tokens use a base64url-encoded v2
 format; verification enforces expiry and `verify_*` rejects expired tokens.
 With `upload-route`, `SignedUploadHandler`
-can be mounted as a raw route; it validates `x-rustify-upload-token`, expiry,
+can be mounted as a raw route; it validates `x-keldstone-upload-token`, expiry,
 size, and content type before storing the buffered body. Local, memory, and
 OpenDAL drivers implement `put_stream`/`get_stream`. The optional
 `opendal-cloud` feature adds S3-compatible, GCS, and Azure Blob builders plus
@@ -441,7 +441,7 @@ enqueueing processing jobs.
 
 Declare streaming responses on typed routes with `response_sse::<T>()`,
 `response_ndjson::<T>()`, or `response_bytes()`, then export the v4 manifest with
-`app.contract_manifest_v4_json()` or `rustify client --manifest-v4`.
+`app.contract_manifest_v4_json()` or `keldstone client --manifest-v4`.
 Generated clients return `AsyncIterable<SseEvent<T>>` for SSE (event/id/data)
 or `AsyncIterable<T>` for NDJSON; `response_bytes` routes return
 `AsyncIterable<Uint8Array>`. `AbortSignal`, headers, query/path inputs, and v2
@@ -452,28 +452,28 @@ separately.
 
 ## Tracing and OpenTelemetry
 
-`App::with_tracing(TracingConfig::new())` opens a `rustify.request` tracing
+`App::with_tracing(TracingConfig::new())` opens a `keldstone.request` tracing
 span and emits a completion event containing method, path, request id, status,
 and latency. Enable `otel` for metrics and attach a tracing subscriber (for
-example `tracing-opentelemetry`) when OpenTelemetry spans are desired. Rustify
+example `tracing-opentelemetry`) when OpenTelemetry spans are desired. Keldstone
 does not install a subscriber or bundle an OpenTelemetry SDK/exporter.
 
 ## Background jobs and scheduling
 
-`rustify-jobs` is an optional companion for durable background work. It is not
-part of the default `rustify` dependency graph. The default feature provides
+`keldstone-jobs` is an optional companion for durable background work. It is not
+part of the default `keldstone` dependency graph. The default feature provides
 the in-memory backend used by tests and single-process applications; SQLite is
 opt-in:
 
 ```toml
 [dependencies]
-rustify-jobs = { version = "1.0.0", features = ["sqlite", "cron"] }
+keldstone-jobs = { version = "1.0.0", features = ["sqlite", "cron"] }
 ```
 
 Define a serializable job and register a typed handler:
 
 ```rust
-use rustify_jobs::{Job, JobClient, Worker};
+use keldstone_jobs::{Job, JobClient, Worker};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -519,11 +519,11 @@ enqueue is not coordinated with SQL transactions.
 
 ## Mail and notifications
 
-`rustify-mail` provides validated messages, bounded attachments, transports,
-and optional queued delivery through `rustify-jobs`:
+`keldstone-mail` provides validated messages, bounded attachments, transports,
+and optional queued delivery through `keldstone-jobs`:
 
 ```toml
-rustify-mail = { version = "1.0.0", features = ["smtp", "jobs"] }
+keldstone-mail = { version = "1.0.0", features = ["smtp", "jobs"] }
 ```
 
 `Mailer::send_now` validates and delivers immediately; `send_later` enqueues a
@@ -532,74 +532,74 @@ SMTP transport with lettre/rustls, the generic JSON HTTP transport, or the
 capture transport for tests. Duplicate mail jobs should be safe for handlers;
 mail delivery is at-least-once when queued.
 
-`rustify-notify` fans a channel-neutral notification out to email, signed
+`keldstone-notify` fans a channel-neutral notification out to email, signed
 webhooks, and Slack:
 
 ```toml
-rustify-notify = { version = "1.0.0", features = ["email", "webhook", "slack", "jobs"] }
+keldstone-notify = { version = "1.0.0", features = ["email", "webhook", "slack", "jobs"] }
 ```
 
 Webhook bodies are signed with HMAC-SHA256 and `verify_webhook_signature`
-checks the `x-rustify-signature` value. Notification failures are reported per
+checks the `x-keldstone-signature` value. Notification failures are reported per
 fan-out after all configured channels have been attempted. No SMS, inbound
 mail, bounce processing, or provider-specific SDK integration is included.
 
 ## Developer workflow companions
 
-- `rustify-stack`: optional `AppContext<C>` with a type-keyed service registry,
+- `keldstone-stack`: optional `AppContext<C>` with a type-keyed service registry,
   configuration loader integration, feature-gated jobs/mail/storage/panel/SQLx
   helpers, explicit request-scoped `ScopeLayer`/`RequestScope` extensions, and a
   `stack` starter template.
-- `rustify-testkit`: temporary directories, service replacement, optional
+- `keldstone-testkit`: temporary directories, service replacement, optional
   in-memory SQLite + migration fixtures, mail capture, and snapshot redaction
   patterns.
-- `rustify-auth-ui`: embedded account pages for the JSON auth routes, including
+- `keldstone-auth-ui`: embedded account pages for the JSON auth routes, including
   verification, reset, magic-link, account views, OAuth provider links, and
   browser passkey ceremonies.
-- `rustify-webhook`: inbound HMAC-SHA256 verification middleware. Timestamp
+- `keldstone-webhook`: inbound HMAC-SHA256 verification middleware. Timestamp
   mode signs `"{timestamp}.{body}"` (use `timestamped_signature` in senders),
   enforces tolerance, and keeps a bounded 4,096-entry replay cache.
-- `rustify-telemetry`: tracing/OpenTelemetry initialization (`otel` installs a
+- `keldstone-telemetry`: tracing/OpenTelemetry initialization (`otel` installs a
   tracer provider/span layer; `otlp`, `otlp-metrics`, and `otlp-logs` add OTLP/
   HTTP trace, metric, and log exporters). Job execution and optional mail sends
   emit safe tracing spans.
-- `rustify-tenancy`: typed tenant extraction middleware; row scoping remains
+- `keldstone-tenancy`: typed tenant extraction middleware; row scoping remains
   application-owned.
-- `rustify-flags`: typed boolean flags from env/file/memory providers without
+- `keldstone-flags`: typed boolean flags from env/file/memory providers without
   runtime reload.
 
-`rustify-templates` gains an `assets` feature for Vite production manifests and
+`keldstone-templates` gains an `assets` feature for Vite production manifests and
 development-server tags. See the CLI guide for generators, `db`, `explain`,
 `contract diff`, `check`, `asyncapi`, and `upgrade`.
 
-`rustify-sqlx` includes `Pagination`/`Page` helpers alongside migrations and
-database transactions. `rustify-config` resolves `${secret:name}` placeholders
+`keldstone-sqlx` includes `Pagination`/`Page` helpers alongside migrations and
+database transactions. `keldstone-config` resolves `${secret:name}` placeholders
 through `EnvSecrets`, `FileSecrets`, `StaticSecrets`, or a `SecretChain`; failed
-lookups name only the secret. Authentication emails from `rustify-auth-session`
+lookups name only the secret. Authentication emails from `keldstone-auth-session`
 now include a small HTML body when a mailer is configured.
 
-`rustify-config` also exposes `ConfigHandle` with `reload()`/`last_error()` and
+`keldstone-config` also exposes `ConfigHandle` with `reload()`/`last_error()` and
 an optional polling watcher (`reload` feature); failed reloads keep the last
-good value. `rustify-jobs` transaction enqueue helpers are the recommended
-outbox pattern; no second outbox engine is included. `rustify-mail` exposes an
+good value. `keldstone-jobs` transaction enqueue helpers are the recommended
+outbox pattern; no second outbox engine is included. `keldstone-mail` exposes an
 optional `tracing` feature for an `mail.send` span without message/recipient
 fields.
 
-`rustify-mail` also has an `activity` feature: `Mailer::with_activity` records
+`keldstone-mail` also has an `activity` feature: `Mailer::with_activity` records
 bounded summary entries (subject, recipient counts, HTML/attachment flags,
 delivery result) for a local panel; message bodies and addresses are never
 copied into the activity buffer.
 
-`rustify-testkit`'s optional `http` feature provides `MockUpstream`, a loopback
+`keldstone-testkit`'s optional `http` feature provides `MockUpstream`, a loopback
 server for explicit outbound HTTP tests. Point the application client at
 `MockUpstream::base_url()`, queue `MockResponse`s (including fault statuses),
-and inspect `requests()` for recorded method/path/query/headers/body. Rustify
+and inspect `requests()` for recorded method/path/query/headers/body. Keldstone
 does not own the application's HTTP client, so this is not transparent
 interception.
 
 ## Database migrations and SeaORM
 
-`rustify-sqlx` with the `migrate` feature adds `migration_status`,
+`keldstone-sqlx` with the `migrate` feature adds `migration_status`,
 `verify_migrations`, and `rollback_migrations` alongside `run_migrations`.
 SQLx reversible migrations use `*.up.sql`/`*.down.sql`; rollback is explicit and
 refuses applied migrations without a down file. `migration_status` reports
@@ -618,24 +618,24 @@ db seed
 db reset --yes
 ```
 
-`rustify-sqlx` remains the canonical SQL/migration layer. `rustify-seaorm`
+`keldstone-sqlx` remains the canonical SQL/migration layer. `keldstone-seaorm`
 provides an optional wrapper around SeaORM's `DatabaseConnection`, safe
-`DbError` mapping, ping/close helpers, and a `rustify-stack` `seaorm` feature
+`DbError` mapping, ping/close helpers, and a `keldstone-stack` `seaorm` feature
 with `with_seaorm`/`seaorm` accessors. Migrations stay in the SQLx migration
 directory; SeaORM entities and queries are application-owned. Diesel remains an
 application integration rather than an official adapter.
 
 ## Lifecycle and outbox
 
-`rustify-stack`'s `lifecycle` feature adds ordered `LifecycleHook`s,
+`keldstone-stack`'s `lifecycle` feature adds ordered `LifecycleHook`s,
 `Lifecycle::with_callbacks`, `Lifecycle::readiness()`, and a lightweight
 `StackModule` composition trait. Startup runs in registration order, failed
 startups stop already-started hooks in reverse, and shutdown attempts all hooks
 in reverse and aggregates failures. The `lifecycle` CLI battery wires this into
-stack/fullstack `main`; `rustify-jobs` exposes `WorkerHandle::shutdown` for
+stack/fullstack `main`; `keldstone-jobs` exposes `WorkerHandle::shutdown` for
 worker draining.
 
-`rustify-jobs` with the `outbox` feature adds `OutboxEvent`,
+`keldstone-jobs` with the `outbox` feature adds `OutboxEvent`,
 `OutboxRegistry`, and transactional `enqueue_*_transaction` helpers. The jobs
 table is the durable outbox: commit/rollback follows the business transaction,
 and the existing worker applies at-least-once delivery, retries, and retention.
@@ -644,29 +644,29 @@ There is no separate relay or workflow engine; consumers should deduplicate by
 
 ## API keys and audit
 
-`rustify-auth-api-key` provides issue/verify/revoke/list APIs, in-memory
+`keldstone-auth-api-key` provides issue/verify/revoke/list APIs, in-memory
 storage, `ApiKeyLayer` middleware (`x-api-key` or `Authorization: Bearer`),
 `ApiKeyPrincipal`, a `ScopeGuard`, and current-user routes at
 `/auth/api-keys`. Tokens use `rk_<id>.<secret>` and only a SHA-256 digest of the
-high-entropy secret is stored. `rustify-auth-sqlx`'s `api-keys` feature adds the
+high-entropy secret is stored. `keldstone-auth-sqlx`'s `api-keys` feature adds the
 fixed SQLx store and setup helpers. The optional `audit` feature records key
 issue/revoke and rejected authentication events without key material.
 
-`rustify-audit` defines safe `AuditEvent`/`AuditSink` types, a bounded memory
+`keldstone-audit` defines safe `AuditEvent`/`AuditSink` types, a bounded memory
 sink, `AuditLog`, and optional SQLx storage (`sqlx`, `sqlite`, `postgres`,
-`mysql` features). `rustify-auth-session`'s `audit` feature records safe
+`mysql` features). `keldstone-auth-session`'s `audit` feature records safe
 registration/login/verification/reset/magic-link/external-login events. Audit
 metadata is application-supplied; never put passwords, tokens, cookies, auth
 headers, or bodies in it.
 
 ## Outbound HTTP client
 
-`rustify-http-client` is an optional buffered client for service calls:
+`keldstone-http-client` is an optional buffered client for service calls:
 base URL, default headers, timeouts, response-size limits, JSON/text bodies,
 explicit idempotency, bounded retries, and safe errors. Retries are disabled by
 default and only apply to idempotent requests (`GET`/`HEAD`/`OPTIONS`/`PUT`/
 `DELETE`, or explicit `.idempotent(true)`). The optional `tracing` feature emits
-`http.client.request` spans without headers or bodies. Enable `rustify-stack`'s
+`http.client.request` spans without headers or bodies. Enable `keldstone-stack`'s
 `http-client` feature for `with_http_client`/`http_client` accessors.
 
 The optional `ssrf` feature adds `UrlPolicy` (`public_only`, `allow_host`,
@@ -677,20 +677,20 @@ redirect revalidation remain follow-ups.
 
 ## B2B authentication and reliable webhooks
 
-`rustify-auth-totp` provides RFC 6238 TOTP with encrypted-secret storage
+`keldstone-auth-totp` provides RFC 6238 TOTP with encrypted-secret storage
 (`TotpCipher`), replay prevention, and single-use recovery codes. Use
 `TotpService::{enroll, confirm, verify, recover, disable}`. The optional
-`rustify-auth-totp` `sqlite`/`postgres`/`mysql` features enable
+`keldstone-auth-totp` `sqlite`/`postgres`/`mysql` features enable
 `SqlxTotpStore` and setup helpers; the default store is in-memory.
 
-`rustify-auth-session` adds per-account login lockout through
+`keldstone-auth-session` adds per-account login lockout through
 `with_login_throttle(store, config)` and an opt-in `StepUpGuard`. Locked and
 unknown accounts return the same 429 problem with `Retry-After`; sensitive
-routes attach `.guard(service.step_up_guard())`. `rustify-auth-sqlx` exposes
+routes attach `.guard(service.step_up_guard())`. `keldstone-auth-sqlx` exposes
 the `lockout` feature and `SqlxLoginLockoutStore`.
 
-`rustify-webhooks` manages customer endpoints and secrets, dispatches events as
-jobs, signs `timestamp.body` with `x-rustify-timestamp`/`x-rustify-signature`,
+`keldstone-webhooks` manages customer endpoints and secrets, dispatches events as
+jobs, signs `timestamp.body` with `x-keldstone-timestamp`/`x-keldstone-signature`,
 and applies SSRF policy by default. Rotation can dual-sign with the previous
 secret; failed deliveries retry via jobs, then dead-letter and auto-disable the
 endpoint after the configured threshold. Enable its `sqlite`/`postgres`/`mysql`
@@ -698,24 +698,24 @@ features for `SqlxWebhookStore` and setup helpers.
 
 ## Wave-three ecosystem services
 
-`rustify-tower` bridges buffered Tower services into Rustify raw routes or
-middleware, and wraps a Rustify `App` as a Tower service. Both directions bound
+`keldstone-tower` bridges buffered Tower services into Keldstone raw routes or
+middleware, and wraps a Keldstone `App` as a Tower service. Both directions bound
 request/response bodies, preserve status/headers, and map errors safely;
 streaming, WebSockets, gRPC, and trailers are excluded.
 
-`rustify-flags` keeps static `FlagSet` APIs and adds `FlagStore`/`FlagHandle`
+`keldstone-flags` keeps static `FlagSet` APIs and adds `FlagStore`/`FlagHandle`
 runtime reloads with last-known-good panic isolation. Rules support default
 booleans, subject allow/deny lists, and stable percentage rollouts.
 
-`rustify-cache` provides typed TTL caching with tags/prefix invalidation,
+`keldstone-cache` provides typed TTL caching with tags/prefix invalidation,
 stale-while-revalidate, and per-key singleflight; enable `redis` for explicit
-key/tag index storage without request-path scans. `rustify-lease` provides
+key/tag index storage without request-path scans. `keldstone-lease` provides
 fenced leases with memory, PostgreSQL table, and Redis Lua backends; downstream
 writes should record and reject lower fencing tokens.
 
-`rustify-i18n` negotiates Accept-Language, loads JSON/TOML or in-memory
+`keldstone-i18n` negotiates Accept-Language, loads JSON/TOML or in-memory
 catalogs, interpolates named placeholders, and inserts locale/I18n extensions.
-`rustify-auth-session` and `rustify-templates` expose optional `i18n` features
+`keldstone-auth-session` and `keldstone-templates` expose optional `i18n` features
 for localized email copy and template translations; default English behavior
 is unchanged without them.
 
@@ -728,9 +728,9 @@ listeners via `App::bind_systemd`/`SystemdServer`. The production `in-process`
 feature exposes `InProcessClient`/`App::invoke` for buffered pipeline
 invocation without a socket.
 
-`rustify-lambda` maps API Gateway v2 and REST v1 events to the in-process
+`keldstone-lambda` maps API Gateway v2 and REST v1 events to the in-process
 adapter and back, enforcing body/header limits and safe error responses.
-`rustify-orgs` provides organization/membership/invitation services,
+`keldstone-orgs` provides organization/membership/invitation services,
 organization rename/delete and ownership-transfer lifecycle operations,
 optional memory or SQLx stores (`sqlite`/`postgres`/`mysql` features), audit
 hooks, role guards, a deletion guard for companion SSO/SCIM state, and an
@@ -738,30 +738,30 @@ explicit tenancy resolver.
 
 `websocket-binary` adds codec-driven typed WebSocket routes (JSON or
 MessagePack over binary frames) with bounded messages, raw-byte session hooks,
-and additive manifest/OpenAPI/AsyncAPI metadata. `rustify-client-gen` is a
+and additive manifest/OpenAPI/AsyncAPI metadata. `keldstone-client-gen` is a
 separate Rust/Python client generator/CLI for buffered JSON manifest
-v6/OpenAPI 3.1 operations; Rust targets `rustify-http-client`, while Python
+v6/OpenAPI 3.1 operations; Rust targets `keldstone-http-client`, while Python
 emits a standalone stdlib-only module.
 
 ## Wave-one production foundations
 
-`rustify-trace` validates and formats W3C `traceparent`/`tracestate` values.
-With the `otel` feature, Rustify extracts incoming context into the request
-extensions and parents the request span; `rustify-http-client` and
-`rustify-notify` inject current context into outbound requests. `rustify-jobs`
+`keldstone-trace` validates and formats W3C `traceparent`/`tracestate` values.
+With the `otel` feature, Keldstone extracts incoming context into the request
+extensions and parents the request span; `keldstone-http-client` and
+`keldstone-notify` inject current context into outbound requests. `keldstone-jobs`
 stores optional `trace_parent`/`trace_state` fields and restores the parent on
 the worker span.
 
 `#[derive(Input)]` supports generic structs and `#[input(crate = "path")]`.
-`rustify-sqlx` exposes `CursorParams`, opaque `Cursor`, `CursorPage`, and
+`keldstone-sqlx` exposes `CursorParams`, opaque `Cursor`, `CursorPage`, and
 `Serialize`/`JsonSchema` `Page<T>`; keyset SQL remains app-owned.
-`rustify-tenancy` adds header, path, host-subdomain, and principal-claim
-resolvers. The `tenancy` feature on `rustify-sqlx` provides
+`keldstone-tenancy` adds header, path, host-subdomain, and principal-claim
+resolvers. The `tenancy` feature on `keldstone-sqlx` provides
 `begin_tenant_transaction` for Postgres RLS using transaction-local
 `set_config`.
 
-`rustify-clock` provides `SystemClock` and `ManualClock`; API-key, webhook,
+`keldstone-clock` provides `SystemClock` and `ManualClock`; API-key, webhook,
 auth-session, rate-limit, and jobs constructors/backends accept an explicit
-clock. `rustify-stack`'s `runtime` feature adds
+clock. `keldstone-stack`'s `runtime` feature adds
 `AppRuntime::serve_until`, which drains HTTP, workers, lifecycle hooks, and
 telemetry in order.

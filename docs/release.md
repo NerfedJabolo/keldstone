@@ -2,18 +2,21 @@
 
 This document tracks packaging, publishing, and release automation for the
 Rust crates and the experimental Node adapter. The public project home is
-<https://github.com/NerfedJabolo/rustify>. The current release target is
-Rustify 1.0.0. This is the first public crate set, so no published SemVer
+<https://github.com/NerfedJabolo/keldstone>. The current release target is
+Keldstone 1.0.0. This is the first public crate set, so no published SemVer
 baseline exists before publication; once 1.0.0 is published it becomes the
 baseline for later releases.
 
 ## Metadata
 
-- Crate naming: core package `rustify-framework` (library target `rustify`),
-  derive package `rustify-framework-derive`, CLI package
-  `rustify-framework-cli` (binary `rustify`); companion packages keep their
-  `rustify-*` names. This avoids the existing crates.io `rustify`,
-  `rustify-derive`, and `rustify-cli` packages.
+- Crate naming: core package `keldstone` (library target `keldstone`),
+  derive package `keldstone-derive`, CLI package
+  `keldstone-cli` (binary `keldstone`); companion packages use the
+  `keldstone-*` namespace. The project was previously staged as Rustify;
+  the already-published `rustify-*` 1.0.0 crates are yanked/deprecated in
+  favor of the unique Keldstone namespace.
+  `.github/workflows/yank-legacy.yml` is the one-time, manually confirmed
+  workflow that yanks those eight legacy crate versions.
 
 - Workspace license: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`).
 - MSRV: Rust 1.95 (edition 2024 plus the strongest direct dependency MSRV;
@@ -22,7 +25,7 @@ baseline for later releases.
   the workspace MSRV). Bundled SQLite resolves through `libsqlite3-sys` 0.40.0
   (SQLite 3.54.1), which clears RUSTSEC-2026-0459; remaining accepted
   advisories are listed in the
-  [security guide](security.md#known-advisory-exceptions). `rustify-seaorm`
+  [security guide](security.md#known-advisory-exceptions). `keldstone-seaorm`
   now requires SeaORM 2.0; downstream SeaORM 1.x users must upgrade when
   adopting 1.0.0.
 - Internal path dependencies carry the shared workspace version so Cargo can
@@ -34,7 +37,7 @@ baseline for later releases.
 
 ### Lockfile refresh for the release
 
-Rustify 1.0.0 upgrades SQLx to 0.9.1 and `rustify-seaorm` to SeaORM 2.0.4. The
+Keldstone 1.0.0 upgrades SQLx to 0.9.1 and `keldstone-seaorm` to SeaORM 2.0.4. The
 refreshed dependency resolution must be committed in `Cargo.lock` before
 cutting the release; the SQLx work owns that lockfile update. Release checks
 and publishing use `--locked`, so a stale lockfile fails before anything is
@@ -73,8 +76,8 @@ crates in topological dependency order, one package name per line. Dependencies
 include normal, build, optional, and versioned dev dependencies (Cargo resolves
 versioned workspace dev dependencies at publish time; path-only dev
 dependencies are stripped from packaged manifests). Crates marked
-`publish = false` are excluded, including `rustify-node`,
-`rustify-node-native`, `rustify-benchmarks`, and `rustify-docs-examples`.
+`publish = false` are excluded, including `keldstone-node`,
+`keldstone-node-native`, `keldstone-benchmarks`, and `keldstone-docs-examples`.
 Ties are broken alphabetically so the output is deterministic. The generator
 fails clearly on a dependency cycle or when a publishable crate depends on a
 non-publishable workspace crate.
@@ -83,53 +86,53 @@ The current generated order is:
 
 <!-- release-order:start -->
 ```text
-rustify-audit
-rustify-auth-password
-rustify-client-gen
-rustify-clock
-rustify-auth-totp
-rustify-cache
-rustify-config
-rustify-core
-rustify-flags
-rustify-framework-cli
-rustify-framework-derive
-rustify-http
-rustify-lease
-rustify-telemetry
-rustify-trace
-rustify-framework
-rustify-acme
-rustify-auth-jwt
-rustify-auth-ui
-rustify-authz-casbin
-rustify-http-client
-rustify-i18n
-rustify-jobs
-rustify-lambda
-rustify-pubsub
-rustify-redis
-rustify-seaorm
-rustify-storage
-rustify-templates
-rustify-mail
-rustify-auth-session
-rustify-auth-api-key
-rustify-auth-oauth
-rustify-auth-passkey
-rustify-auth-sqlx
-rustify-panel
-rustify-tenancy
-rustify-orgs
-rustify-auth-sso
-rustify-scim
-rustify-sqlx
-rustify-stack
-rustify-testkit
-rustify-tower
-rustify-webhook
-rustify-notify
-rustify-webhooks
+keldstone-audit
+keldstone-auth-password
+keldstone-cli
+keldstone-client-gen
+keldstone-clock
+keldstone-auth-totp
+keldstone-cache
+keldstone-config
+keldstone-core
+keldstone-derive
+keldstone-flags
+keldstone-http
+keldstone-lease
+keldstone-telemetry
+keldstone-trace
+keldstone
+keldstone-acme
+keldstone-auth-jwt
+keldstone-auth-ui
+keldstone-authz-casbin
+keldstone-http-client
+keldstone-i18n
+keldstone-jobs
+keldstone-lambda
+keldstone-pubsub
+keldstone-redis
+keldstone-seaorm
+keldstone-storage
+keldstone-templates
+keldstone-mail
+keldstone-auth-session
+keldstone-auth-api-key
+keldstone-auth-oauth
+keldstone-auth-passkey
+keldstone-auth-sqlx
+keldstone-panel
+keldstone-tenancy
+keldstone-orgs
+keldstone-auth-sso
+keldstone-scim
+keldstone-sqlx
+keldstone-stack
+keldstone-testkit
+keldstone-tower
+keldstone-webhook
+keldstone-notify
+keldstone-webhooks
 ```
 <!-- release-order:end -->
 
@@ -211,7 +214,7 @@ Build the release bundle from a clean tag checkout:
 ```sh
 pnpm install --frozen-lockfile
 python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.0.0
-pnpm --filter rustify-client pack --dry-run
+pnpm --filter keldstone-client pack --dry-run
 ```
 
 The optional final command is a quick npm manifest check. The artifact script:
@@ -222,10 +225,10 @@ The optional final command is a quick npm manifest check. The artifact script:
   `cargo publish` still performs Cargo's normal verification). Pass
   `--skip-cargo` for the pre-publication bundle used by the release workflow;
   run without it after publication to archive the `.crate` snapshots;
-- builds the `rustify-client` and `rustify-node` npm tarballs with
-  `pnpm pack`; `rustify-node-native` is included only when
+- builds the `keldstone-client` and `keldstone-node` npm tarballs with
+  `pnpm pack`; `keldstone-node-native` is included only when
   `--include-native` is passed, and it is never published by default;
-- writes `rustify-sbom.json`, a CycloneDX 1.5 document assembled from
+- writes `keldstone-sbom.json`, a CycloneDX 1.5 document assembled from
   `cargo metadata` and `Cargo.lock`: every resolved package's name, version,
   license expression, crates.io/local source, SHA-256 lockfile checksum, and
   the dependency graph, with release tag/commit and GitHub run metadata as
@@ -255,7 +258,7 @@ and is not a publication step.
   `confirm_publish` input (default `false`) before the publish jobs can run. A
   dispatch with confirmation false verifies and builds artifacts only;
 - npm publication is never automatic on a tag push. It requires a manual
-  dispatch with `publish_npm` set to true, and `rustify-node-native` requires
+  dispatch with `publish_npm` set to true, and `keldstone-node-native` requires
   the additional `publish_node_native` opt-in.
 
 The verification job checks out the tag, validates it and all publishable
@@ -307,8 +310,8 @@ Environments) and configure:
 
 | Secret | Used for |
 | --- | --- |
-| `CARGO_REGISTRY_TOKEN` | `cargo publish` for the Rust crates; a crates.io API token with publish permission (including `publish-new` for first-time crates) for the `rustify-*` packages |
-| `NPM_TOKEN` | npm publication of `rustify-client`, `rustify-node`, and optionally `rustify-node-native`; use an automation or granular token allowed to publish those packages without interactive 2FA |
+| `CARGO_REGISTRY_TOKEN` | `cargo publish` for the Rust crates; a crates.io API token with publish permission (including `publish-new` for first-time crates) for the `keldstone-*` packages |
+| `NPM_TOKEN` | npm publication of `keldstone-client`, `keldstone-node`, and optionally `keldstone-node-native`; use an automation or granular token allowed to publish those packages without interactive 2FA |
 | `GITHUB_TOKEN` | automatic; checkout and the SemVer action's precompiled-binary download. The workflow only grants `contents: read`. |
 
 The workflow can also use repository secrets for the same names, but environment
@@ -331,14 +334,14 @@ publish.
    crates.io limits new crates to a burst of five followed by one per 10
    minutes.
 5. Inspect the `release-artifacts` workflow artifact: `SHA256SUMS`,
-   `rustify-sbom.json`, `release-order.txt`, and the npm tarballs. The
+   `keldstone-sbom.json`, `release-order.txt`, and the npm tarballs. The
    checksums must validate before treating the release as complete. After
    publication, run `python3 scripts/release_artifacts.py --skip-npm` on the
    clean tag checkout to archive the `.crate` snapshots.
 6. For npm, dispatch the Release workflow on the tag with `confirm_publish` and
    `publish_npm` enabled; enable `publish_node_native` only when the preview
    package is intentionally being published. The client is published first,
-   then `rustify-node` with dist-tag `experimental`.
+   then `keldstone-node` with dist-tag `experimental`.
 7. Verify `cargo doc --workspace --all-features --no-deps` and the published
    API reference, then create/update the GitHub release notes from the tag and
    artifact evidence as needed.
@@ -351,10 +354,10 @@ the pre-registered protocol for a later certification pass.
 
 The Node adapter is versioned for an explicit experimental channel, not as 1.0:
 
-- package: `rustify-node` `0.3.0-experimental.0` (npm dist-tag `experimental`);
-- client package: `rustify-client` `1.0.0` (published separately, then
-  `rustify-node` with `npm publish --tag experimental`);
-- optional native transport: `rustify-node-native` remains `0.5.0-preview.0`
+- package: `keldstone-node` `0.3.0-experimental.0` (npm dist-tag `experimental`);
+- client package: `keldstone-client` `1.0.0` (published separately, then
+  `keldstone-node` with `npm publish --tag experimental`);
+- optional native transport: `keldstone-node-native` remains `0.5.0-preview.0`
   and is opt-in; publish it only through the workflow's explicit
   `publish_node_native` input (or manually) and never as part of a normal tag
   push;
@@ -365,10 +368,10 @@ The Node adapter is versioned for an explicit experimental channel, not as 1.0:
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm --filter rustify-node test
-pnpm --filter rustify-node-native test
+pnpm --filter keldstone-node test
+pnpm --filter keldstone-node-native test
 node scripts/check-node-parity.mjs
-pnpm --filter rustify-node pack --dry-run
+pnpm --filter keldstone-node pack --dry-run
 ```
 
 The release workflow's npm path runs the client and node tests and the Node

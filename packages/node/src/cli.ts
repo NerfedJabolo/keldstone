@@ -9,13 +9,13 @@ import {
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 
-const USAGE = `Usage: rustify-node <command> [options]
+const USAGE = `Usage: keldstone-node <command> [options]
 
 Commands:
   new <name> [--template api|web|full]   Create a starter project
   routes [manifest-or-openapi.json]      Print a route table
   openapi [openapi.json] [--out file]    Validate and pretty-print OpenAPI 3.1
-  client [manifest.json] [output.ts]     Run rustify-client-gen
+  client [manifest.json] [output.ts]     Run keldstone-client-gen
   dev                                    Run the package dev script`;
 
 interface CliErrorOptions {
@@ -23,7 +23,7 @@ interface CliErrorOptions {
 }
 
 function fail(message: string, options: CliErrorOptions = {}): void {
-  process.stderr.write(`rustify-node: ${message}\n`);
+  process.stderr.write(`keldstone-node: ${message}\n`);
   process.exitCode = options.code ?? 1;
 }
 
@@ -69,12 +69,12 @@ function commandNew(args: string[]): void {
     } else if (name === undefined) {
       name = argument;
     } else {
-      fail("`rustify-node new` accepts one project name", { code: 2 });
+      fail("`keldstone-node new` accepts one project name", { code: 2 });
       return;
     }
   }
   if (name === undefined) {
-    fail("usage: rustify-node new <name> [--template api|web|full]", {
+    fail("usage: keldstone-node new <name> [--template api|web|full]", {
       code: 2,
     });
     return;
@@ -122,7 +122,7 @@ function templateFiles(name: string, template: string): Record<string, string> {
         start: "node dist/server.js",
         export: "tsc -p tsconfig.json && node dist/export.js",
       },
-      dependencies: { "rustify-node": "^0.2.0" },
+      dependencies: { "keldstone-node": "^0.2.0" },
       devDependencies: {
         "@types/node": "^24.0.0",
         typescript: "^7.1.2",
@@ -173,7 +173,7 @@ function templateFiles(name: string, template: string): Record<string, string> {
     "README.md": [
       `# ${name}`,
       "",
-      "Generated Rustify Node starter.",
+      "Generated Keldstone Node starter.",
       "",
       "```sh",
       "npm install",
@@ -182,7 +182,7 @@ function templateFiles(name: string, template: string): Record<string, string> {
       "npm run export -- --manifest",
       "```",
       "",
-      "Set `RUSTIFY_ADDR` to bind a different address; the default is",
+      "Set `KELDSTONE_ADDR` to bind a different address; the default is",
       "`127.0.0.1:3000`.",
       "",
     ].join("\n"),
@@ -202,10 +202,10 @@ function templateFiles(name: string, template: string): Record<string, string> {
     "src/server.ts": [
       'import { buildServer } from "./app.js";',
       "",
-      `const address = process.env.RUSTIFY_ADDR ?? "127.0.0.1:3000";`,
+      `const address = process.env.KELDSTONE_ADDR ?? "127.0.0.1:3000";`,
       "const separator = address.lastIndexOf(\":\");",
       "if (separator <= 0) {",
-      "  throw new Error(\"RUSTIFY_ADDR must be host:port\");",
+      "  throw new Error(\"KELDSTONE_ADDR must be host:port\");",
       "}",
       "const host = address.slice(0, separator);",
       "const port = Number(address.slice(separator + 1));",
@@ -220,7 +220,7 @@ function templateFiles(name: string, template: string): Record<string, string> {
       "",
     ].join("\n"),
     "src/app.ts": [
-      'import { createServer, json } from "rustify-node";',
+      'import { createServer, json } from "keldstone-node";',
       "",
       "export function buildServer() {",
       "  const server = createServer({ requestId: true });",
@@ -246,7 +246,7 @@ function templateFiles(name: string, template: string): Record<string, string> {
       "<!doctype html>",
       "<html lang=\"en\">",
       "<head><meta charset=\"utf-8\"><title>" + name + "</title></head>",
-      "<body><h1>" + name + "</h1><p>Generated Rustify Node starter.</p></body>",
+      "<body><h1>" + name + "</h1><p>Generated Keldstone Node starter.</p></body>",
       "</html>",
       "",
     ].join("\n");
@@ -268,8 +268,8 @@ function templateFiles(name: string, template: string): Record<string, string> {
     const app = files["src/app.ts"];
     files["src/app.ts"] = app
       .replace(
-        'import { createServer, json } from "rustify-node";',
-        'import { randomBytes } from "node:crypto";\n\nimport { createServer, json, text } from "rustify-node";',
+        'import { createServer, json } from "keldstone-node";',
+        'import { randomBytes } from "node:crypto";\n\nimport { createServer, json, text } from "keldstone-node";',
       )
       .replace(
         "const server = createServer({ requestId: true });",
@@ -293,7 +293,7 @@ function templateFiles(name: string, template: string): Record<string, string> {
     files["src/session_store.ts"] = [
       '// Replace this placeholder with SqlSessionStore or RedisSessionStore.',
       '// Both implement the same SessionStore interface used by `sessions.store`.',
-      'import { SqlSessionStore, CREATE_SESSIONS_TABLE_SQL } from "rustify-node";',
+      'import { SqlSessionStore, CREATE_SESSIONS_TABLE_SQL } from "keldstone-node";',
       "",
       "// Example wiring for an application-owned SQL driver:",
       "// const store = new SqlSessionStore({ client: sqlClient, dialect: \"postgres\" });",
@@ -370,7 +370,7 @@ function commandOpenapi(args: string[]): void {
     } else if (input === undefined) {
       input = argument;
     } else {
-      fail("`rustify-node openapi` accepts one input file", { code: 2 });
+      fail("`keldstone-node openapi` accepts one input file", { code: 2 });
       return;
     }
   }
@@ -401,10 +401,10 @@ function commandClient(args: string[]): void {
   const manifest = positional[0] ?? "contract-manifest.json";
   const output = positional[1];
   const candidates: string[] = [];
-  if (process.env.RUSTIFY_CLIENT_GEN !== undefined) {
-    candidates.push(process.env.RUSTIFY_CLIENT_GEN);
+  if (process.env.KELDSTONE_CLIENT_GEN !== undefined) {
+    candidates.push(process.env.KELDSTONE_CLIENT_GEN);
   }
-  candidates.push(resolve(process.cwd(), "node_modules", ".bin", "rustify-client-gen"));
+  candidates.push(resolve(process.cwd(), "node_modules", ".bin", "keldstone-client-gen"));
   let result: ReturnType<typeof spawnSync>;
   let lastError: unknown;
   for (const [index, candidate] of candidates.entries()) {
@@ -425,13 +425,13 @@ function commandClient(args: string[]): void {
     lastError = result.error;
   }
   result = spawnSync(
-    "rustify-client-gen",
+    "keldstone-client-gen",
     output === undefined ? [manifest] : [manifest, output],
     { stdio: "inherit" },
   );
   if (result.error !== undefined) {
     fail(
-      `failed to run rustify-client-gen: ${String(lastError ?? result.error)}`,
+      `failed to run keldstone-client-gen: ${String(lastError ?? result.error)}`,
     );
   } else if (result.status !== 0) {
     process.exitCode = result.status ?? 1;

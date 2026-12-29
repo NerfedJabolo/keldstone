@@ -5,7 +5,7 @@
 
 ## Context
 
-Rustify's Rust API is typed context and schema-first rather than a thin wrapper
+Keldstone's Rust API is typed context and schema-first rather than a thin wrapper
 around wire requests. The same contracts need to produce a typed TypeScript
 client without an intermediate OpenAPI layer. Validation must not require
 interpreting a JSON Schema document on the request path, and generated client
@@ -27,7 +27,7 @@ types must not promise more or less than the server actually sends.
    shape. Schema-bearing response wrappers populate the client contract. Raw
    responses and streaming responses opt out. Outputs are trusted application
    data and are not re-validated on the request path.
-4. Rustify owns a narrow schema model: objects, arrays, listed scalars,
+4. Keldstone owns a narrow schema model: objects, arrays, listed scalars,
    optional versus nullable, enums, and discriminated unions. It is derived
    from the Rust type and checked against actual JSON serialization in tests.
    Anything outside the model is rejected at generation time rather than

@@ -179,7 +179,7 @@ export function decodePathParams(
   return { params };
 }
 
-/** Parse a raw query string with Rustify's form-style semantics. */
+/** Parse a raw query string with Keldstone's form-style semantics. */
 export function parseQuery(raw: string | undefined): {
   query: RawQuery;
   issue?: ValidationIssue;

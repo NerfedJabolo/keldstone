@@ -1,0 +1,41 @@
+[package]
+name = "keldstone-scim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "SCIM 2.0 provisioning for Keldstone organizations"
+repository.workspace = true
+documentation = "https://docs.rs/keldstone-scim"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+audit = ["dep:keldstone-audit", "keldstone-orgs/audit"]
+sqlx = ["dep:sqlx"]
+sqlite = ["sqlx", "sqlx/sqlite"]
+postgres = ["sqlx", "sqlx/postgres"]
+mysql = ["sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
+
+[dependencies]
+form_urlencoded.workspace = true
+keldstone = { version = "1.0.0", path = "../keldstone", default-features = false }
+keldstone-audit = { version = "1.0.0", path = "../keldstone-audit", optional = true }
+keldstone-auth-session = { version = "1.0.0", path = "../keldstone-auth-session" }
+keldstone-clock = { version = "1.0.0", path = "../keldstone-clock" }
+keldstone-orgs = { version = "1.0.0", path = "../keldstone-orgs" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio"] }
+subtle.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+keldstone = { version = "1.0.0", path = "../keldstone", features = ["authorization", "cookies", "sessions", "testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

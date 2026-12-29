@@ -7,17 +7,17 @@
 
 ## Context
 
-Rustify sessions shipped with an in-process memory store and an optional Redis
+Keldstone sessions shipped with an in-process memory store and an optional Redis
 store. Applications using SQLx had to implement `SessionStore` themselves and
 make schema and transaction decisions repeatedly. SQLx is intentionally kept
-out of the core crate, so this belongs in `rustify-sqlx` behind an opt-in
+out of the core crate, so this belongs in `keldstone-sqlx` behind an opt-in
 feature.
 
 ## Decisions
 
-- Add the `sessions` feature in `rustify-sqlx`, implying `rustify/sessions` and
+- Add the `sessions` feature in `keldstone-sqlx`, implying `keldstone/sessions` and
   adding `serde_json` for JSON body serialization.
-- Use the fixed table `rustify_sessions` with columns `id VARCHAR(255)
+- Use the fixed table `keldstone_sessions` with columns `id VARCHAR(255)
   PRIMARY KEY`, `data TEXT NOT NULL`, and `expires_at BIGINT NOT NULL`;
   export `SESSIONS_TABLE` and `CREATE_SESSIONS_TABLE_SQL`.
 - Store timestamps as Unix epoch milliseconds. `load` returns `None` for
