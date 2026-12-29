@@ -10,6 +10,13 @@ repository.workspace = true
 documentation = "https://docs.rs/keldstone-cli"
 keywords.workspace = true
 categories.workspace = true
+include = [
+    "src/**",
+    "templates/**",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+]
 
 [[bin]]
 name = "keldstone"

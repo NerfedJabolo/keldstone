@@ -100,6 +100,9 @@ as pre-release development milestones.
 
 ### Changed
 
+- `keldstone-cli` now ships its full project templates in the published crate;
+  template manifests use `.tmpl` assets so Cargo does not treat them as nested
+  packages that would be omitted from the tarball.
 - Database stack upgraded to SQLx 0.9.1 and `keldstone-seaorm` to SeaORM 2.0.4
   (both require Rust 1.94, within the 1.95 MSRV). Bundled SQLite now uses
   `libsqlite3-sys` 0.40.0 (SQLite 3.54.1), clearing RUSTSEC-2026-0459 and

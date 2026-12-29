@@ -64,7 +64,10 @@ telemetry, sqlx, lifecycle. Each template accepts a documented subset. Existing
 ";
 
 const API_FILES: &[(&str, &str)] = &[
-    ("Cargo.toml", include_str!("../templates/api/Cargo.toml")),
+    (
+        "Cargo.toml",
+        include_str!("../templates/api/Cargo.toml.tmpl"),
+    ),
     (".gitignore", include_str!("../templates/api/.gitignore")),
     (
         ".dockerignore",
@@ -85,7 +88,10 @@ const API_FILES: &[(&str, &str)] = &[
 ];
 
 const WEB_FILES: &[(&str, &str)] = &[
-    ("Cargo.toml", include_str!("../templates/web/Cargo.toml")),
+    (
+        "Cargo.toml",
+        include_str!("../templates/web/Cargo.toml.tmpl"),
+    ),
     (".gitignore", include_str!("../templates/web/.gitignore")),
     (
         ".dockerignore",
@@ -110,7 +116,10 @@ const WEB_FILES: &[(&str, &str)] = &[
 ];
 
 const FULL_FILES: &[(&str, &str)] = &[
-    ("Cargo.toml", include_str!("../templates/full/Cargo.toml")),
+    (
+        "Cargo.toml",
+        include_str!("../templates/full/Cargo.toml.tmpl"),
+    ),
     ("AGENTS.md", include_str!("../templates/full/AGENTS.md")),
     (".gitignore", include_str!("../templates/full/.gitignore")),
     (
@@ -160,7 +169,10 @@ const FULL_FILES: &[(&str, &str)] = &[
 ];
 
 const STACK_FILES: &[(&str, &str)] = &[
-    ("Cargo.toml", include_str!("../templates/stack/Cargo.toml")),
+    (
+        "Cargo.toml",
+        include_str!("../templates/stack/Cargo.toml.tmpl"),
+    ),
     (".gitignore", include_str!("../templates/stack/.gitignore")),
     ("Dockerfile", include_str!("../templates/stack/Dockerfile")),
     ("README.md", include_str!("../templates/stack/README.md")),
@@ -191,7 +203,7 @@ const STACK_FILES: &[(&str, &str)] = &[
 const FULLSTACK_FILES: &[(&str, &str)] = &[
     (
         "Cargo.toml",
-        include_str!("../templates/fullstack/Cargo.toml"),
+        include_str!("../templates/fullstack/Cargo.toml.tmpl"),
     ),
     (
         ".gitignore",
