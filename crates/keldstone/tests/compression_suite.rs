@@ -4,20 +4,29 @@
     feature = "request-decompression"
 ))]
 
-use std::io::{Read, Write};
+#[cfg(feature = "compression-brotli")]
+use std::io::Read;
+#[cfg(feature = "request-decompression")]
+use std::io::Write;
 
+#[cfg(feature = "request-decompression")]
 use flate2::Compression as GzipLevel;
+#[cfg(feature = "request-decompression")]
 use flate2::write::GzEncoder;
-use http::{HeaderValue, StatusCode, header};
-use keldstone::{
-    App, CompressionConfig, ContentEncoding, DecodedContentEncoding, RawCtx,
-    RequestDecompressionConfig, Response, ServerConfig,
-};
+#[cfg(any(feature = "compression-brotli", feature = "compression-zstd"))]
+use http::HeaderValue;
+use http::{StatusCode, header};
+use keldstone::{App, RawCtx, Response};
+#[cfg(any(feature = "compression-brotli", feature = "compression-zstd"))]
+use keldstone::{CompressionConfig, ContentEncoding};
+#[cfg(feature = "request-decompression")]
+use keldstone::{DecodedContentEncoding, RequestDecompressionConfig, ServerConfig};
 
 use support::{TestServer, send};
 
 mod support;
 
+#[cfg(any(feature = "compression-brotli", feature = "compression-zstd"))]
 async fn large(_ctx: RawCtx<()>) -> Response {
     Response::full(StatusCode::OK, "compress me ".repeat(200).into_bytes())
         .with_header(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"))
