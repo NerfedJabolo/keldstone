@@ -252,7 +252,7 @@ and is not a publication step.
 - a push of a tag matching `v*` runs verification and, after the protected
   environment is approved, publishes the Rust crates;
 - `workflow_dispatch` requires an explicit `tag` input and an explicit
-  `confirm_publish` input (default `false`) before the publish job can run. A
+  `confirm_publish` input (default `false`) before the publish jobs can run. A
   dispatch with confirmation false verifies and builds artifacts only;
 - npm publication is never automatic on a tag push. It requires a manual
   dispatch with `publish_npm` set to true, and `rustify-node-native` requires
@@ -261,16 +261,23 @@ and is not a publication step.
 The verification job checks out the tag, validates it and all publishable
 crate versions with `scripts/verify_release_tag.py`, runs
 `scripts/release-check.sh`, sets up Node/pnpm, packs the npm tarballs, builds
-the SBOM and checksums, and uploads `release-artifacts`. The publish job checks
-out the exact verified commit, verifies the artifact checksums, requires the
-registry token, publishes Rust crates in generated dependency order with
-`scripts/publish_crates.py --execute`, and then publishes npm tarballs only
-when explicitly requested. The Rust publisher:
+the SBOM and checksums, and uploads `release-artifacts`. The Rust publication
+is split into three sequential matrix batches of at most 20 new crates each;
+each batch checks out the exact verified commit, verifies the artifact
+checksums, requires the registry token, and publishes in generated dependency
+order with `scripts/publish_crates.py --execute --max-new-crates 20
+--new-crate-interval 600`. The npm publication is a separate job that runs
+after the Rust batches only when explicitly requested. The Rust publisher:
 
 - skips a crate version that is already in the crates.io index, making reruns
   resumable;
 - waits for each uploaded version to appear in the sparse index before
   publishing its dependants;
+- paces brand-new crate names by 10 minutes (crates.io permits an initial
+  burst of five and then one new crate per 10 minutes), and parses a `429 Too
+  Many Requests` retry timestamp if the limit is still hit;
+- supports `--max-new-crates` so each batch stays below GitHub's six-hour job
+  limit; the batches are ordered and cover up to 60 new crate names;
 - retries a failed upload up to three times (with a delay) in case the failure
   was index propagation, but never retries a version already visible;
 - refuses to run without the explicit `--execute` flag (the default is a
@@ -289,7 +296,7 @@ for each crate before moving to its dependants.
 Create a protected GitHub environment named `release` (Settings →
 Environments) and configure:
 
-- required reviewers (and, ideally, prevent self-review) so a publish job
+- required reviewers (and, ideally, prevent self-review) so publish jobs
   cannot run without approval;
 - deployment branch/tag rules as appropriate. To support both tag pushes and
   manual dispatch from the default branch, allow the default branch and `v*`
@@ -319,7 +326,10 @@ publish.
    version, keeping the Node packages on their own versioning rules below.
 3. Run `bash scripts/release-check.sh` on the final tree.
 4. Tag the release (for this cycle, `v1.0.0`) and push the tag. Approve the
-   `release` environment when the publish job requests it.
+   `release` environment when the Rust publish batches request it. Paced
+   publication of many new crate names can take several hours because
+   crates.io limits new crates to a burst of five followed by one per 10
+   minutes.
 5. Inspect the `release-artifacts` workflow artifact: `SHA256SUMS`,
    `rustify-sbom.json`, `release-order.txt`, and the npm tarballs. The
    checksums must validate before treating the release as complete. After

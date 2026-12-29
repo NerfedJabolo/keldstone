@@ -62,6 +62,9 @@ as pre-release development milestones.
 - `rustify-panel` request timeline view and optional `metrics` feature with
   `Panel::with_metrics`, a read-only `/api/metrics` Prometheus-text endpoint,
   and a Metrics view; normal loopback/authorizer gating applies.
+- Release automation now paces new crate names at crates.io's 10-minute limit,
+  handles 429 retry timestamps, and splits Rust publication into resumable
+  batches under GitHub Actions' job timeout.
 
 - Published package naming: core `rustify-framework` (library crate
   `rustify`, so imports stay `use rustify::...`), derive package

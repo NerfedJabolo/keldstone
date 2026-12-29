@@ -1,10 +1,13 @@
 //! Optional outbound HTTP client for service-to-service calls.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(feature = "resilience")]
 use std::time::Instant;
+#[cfg(feature = "resilience")]
+use std::collections::HashMap;
+#[cfg(feature = "resilience")]
+use std::sync::{Arc, Mutex};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode, Url};

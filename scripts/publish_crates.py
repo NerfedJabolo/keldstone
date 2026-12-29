@@ -7,18 +7,23 @@ The release workflow passes ``--execute`` after the tree has been verified and
 the GitHub ``release`` environment has been approved.
 
 The script is idempotent. A version that already exists in the crates.io index
-is skipped, which lets a release run be resumed after a partial failure. After
-each successful upload it waits for the version to appear in the sparse index
-before publishing dependants because Cargo resolves the next crate against
-crates.io, not against the local workspace.
+is skipped, which lets a release run be resumed after a partial failure. It
+also paces brand-new crate names to crates.io's new-crate limit and can stop
+after a batch so a long release can be split below GitHub Actions' six-hour
+job limit. After each successful upload it waits for the version to appear in
+the sparse index before publishing dependants because Cargo resolves the next
+crate against crates.io, not against the local workspace.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -27,6 +32,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from crates_io import (  # noqa: E402
     RegistryError,
+    crate_exists,
     version_exists,
     wait_for_version,
 )
@@ -44,6 +50,28 @@ def log(message: str) -> None:
 
 
 INDEX_CHECK_KWARGS: dict[str, object] = {"timeout": 20.0, "retries": 3}
+RATE_LIMIT_RE = re.compile(
+    r"try again after\s+"
+    r"([A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{4}\s+"
+    r"\d{2}:\d{2}:\d{2}\s+GMT)",
+    re.IGNORECASE,
+)
+
+
+def rate_limit_wait_seconds(output: str) -> float | None:
+    """Return the server-provided retry delay from a cargo 429 message."""
+    match = RATE_LIMIT_RE.search(output)
+    if match is None:
+        return None
+    try:
+        retry_at = parsedate_to_datetime(match.group(1))
+    except (TypeError, ValueError):
+        return None
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    # Leave a small margin so the token bucket has definitely refilled.
+    return max((retry_at - now).total_seconds() + 15.0, 15.0)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -88,6 +116,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=30.0,
         help="seconds between publish attempts (default: %(default)s)",
     )
+    parser.add_argument(
+        "--new-crate-interval",
+        type=float,
+        default=600.0,
+        help=(
+            "seconds to wait after publishing a brand-new crate name to "
+            "respect crates.io's new-crate rate limit (default: %(default)s; "
+            "0 disables pacing)"
+        ),
+    )
+    parser.add_argument(
+        "--max-new-crates",
+        type=int,
+        default=0,
+        help=(
+            "stop after publishing this many brand-new crate names in this "
+            "invocation (default: %(default)s = unlimited)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -106,9 +153,23 @@ def publish_one(
         "--manifest-path",
         str(manifest_path),
     ]
-    for attempt in range(1, args.publish_attempts + 1):
-        log(f"publishing {crate} {version} (attempt {attempt}/{args.publish_attempts})")
-        proc = subprocess.run(command, cwd=manifest_path.parent)
+    failed_attempts = 0
+    rate_limit_waits = 0
+    while True:
+        log(
+            f"publishing {crate} {version} "
+            f"(attempt {failed_attempts + 1}/{args.publish_attempts})"
+        )
+        proc = subprocess.run(
+            command,
+            cwd=manifest_path.parent,
+            capture_output=True,
+            text=True,
+        )
+        if proc.stdout:
+            print(proc.stdout, end="", flush=True)
+        if proc.stderr:
+            print(proc.stderr, end="", file=sys.stderr, flush=True)
         if proc.returncode == 0:
             return
         # A failure can happen after the upload succeeds while Cargo waits for
@@ -116,7 +177,19 @@ def publish_one(
         if version_exists(crate, version, **INDEX_CHECK_KWARGS):
             log(f"{crate} {version} is already visible in the crates.io index")
             return
-        if attempt == args.publish_attempts:
+        rate_limit_wait = rate_limit_wait_seconds(
+            f"{proc.stdout}\n{proc.stderr}"
+        )
+        if rate_limit_wait is not None and rate_limit_waits < 12:
+            rate_limit_waits += 1
+            log(
+                "crates.io new-crate rate limit reached; waiting "
+                f"{rate_limit_wait:.0f}s before retrying {crate} {version}"
+            )
+            time.sleep(rate_limit_wait)
+            continue
+        failed_attempts += 1
+        if failed_attempts >= args.publish_attempts:
             raise ReleaseOrderError(
                 f"cargo publish failed for {crate} {version} after "
                 f"{args.publish_attempts} attempts (exit {proc.returncode})"
@@ -142,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         log(f"publish order ({len(order)} crates): {', '.join(order)}")
+        new_crates = 0
         for crate in order:
             version = packages[crate]["version"]
             exists = version_exists(crate, version, **INDEX_CHECK_KWARGS)
@@ -154,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                 log(f"skipping {crate} {version}: already on crates.io")
                 continue
 
+            is_new_crate = not crate_exists(crate, **INDEX_CHECK_KWARGS)
             publish_one(crate, version, args, manifest_path)
             log(f"waiting for {crate} {version} to reach the crates.io index")
             wait_for_version(
@@ -163,6 +238,21 @@ def main(argv: list[str] | None = None) -> int:
                 interval=args.poll_interval,
             )
             log(f"confirmed {crate} {version} in the crates.io index")
+            if is_new_crate:
+                new_crates += 1
+                if args.max_new_crates > 0 and new_crates >= args.max_new_crates:
+                    log(
+                        f"reached --max-new-crates ({args.max_new_crates}); "
+                        "stopping this batch"
+                    )
+                    return 0
+                if args.new_crate_interval > 0:
+                    log(
+                        "waiting "
+                        f"{args.new_crate_interval:.0f}s before the next new "
+                        "crate to respect crates.io's rate limit"
+                    )
+                    time.sleep(args.new_crate_interval)
     except (ReleaseOrderError, RegistryError) as exc:
         print(f"publish_crates: error: {exc}", file=sys.stderr)
         return 1

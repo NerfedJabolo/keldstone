@@ -153,10 +153,19 @@ jobs:
           path: target/release-artifacts/
           if-no-files-found: error
 
-  publish:
-    name: Publish release
+  publish-rust:
+    name: Publish Rust crates (batch ${{ matrix.batch }})
     needs: verify
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.confirm_publish == 'true')
+    strategy:
+      fail-fast: true
+      # crates.io allows a burst of five new crate names, then one new crate
+      # every ten minutes. Three sequential batches of at most 20 new crates
+      # keep each job below GitHub's six-hour job limit and cover all 47
+      # crates in this release.
+      max-parallel: 1
+      matrix:
+        batch: [1, 2, 3]
     runs-on: ubuntu-latest
     environment:
       name: release
@@ -201,17 +210,36 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
-          python3 scripts/publish_crates.py --execute
+          python3 scripts/publish_crates.py --execute \
+            --max-new-crates 20 --new-crate-interval 600
+
+  publish-npm:
+    name: Publish npm packages
+    needs: publish-rust
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.confirm_publish == 'true' && github.event.inputs.publish_npm == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: target/release-artifacts
+
+      - name: Verify artifact checksums
+        run: |
+          set -euo pipefail
+          cd target/release-artifacts
+          sha256sum -c SHA256SUMS
 
       - name: Setup Node.js for npm publication
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
       - name: Require npm token
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -222,7 +250,6 @@ jobs:
           fi
 
       - name: Publish rustify-client (latest)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -236,7 +263,6 @@ jobs:
           npm publish "${tarballs[0]}" --tag latest --access public
 
       - name: Publish rustify-node (experimental)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -250,7 +276,7 @@ jobs:
           npm publish "${tarballs[0]}" --tag experimental --access public
 
       - name: Publish rustify-node-native preview (explicit opt-in)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true' && github.event.inputs.publish_node_native == 'true'
+        if: github.event.inputs.publish_node_native == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
