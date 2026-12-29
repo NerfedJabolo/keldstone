@@ -218,8 +218,10 @@ The optional final command is a quick npm manifest check. The artifact script:
 
 - writes `release-order.txt` with the generated Rust publish order;
 - builds one `.crate` per publishable crate with `cargo package --locked
-  --no-verify` (the actual `cargo publish` still performs Cargo's normal
-  verification);
+  --no-verify` **after those versions are available on crates.io** (the actual
+  `cargo publish` still performs Cargo's normal verification). Pass
+  `--skip-cargo` for the pre-publication bundle used by the release workflow;
+  run without it after publication to archive the `.crate` snapshots;
 - builds the `rustify-client` and `rustify-node` npm tarballs with
   `pnpm pack`; `rustify-node-native` is included only when
   `--include-native` is passed, and it is never published by default;
@@ -238,9 +240,10 @@ be hashed accidentally. Verify the checksums with:
 (cd target/release-artifacts && sha256sum -c SHA256SUMS)
 ```
 
-The release workflow uploads the whole `target/release-artifacts` directory as
-the `release-artifacts` workflow artifact. It is produced by the verification
-job and is not a publication step.
+The pre-publication release workflow uploads the `target/release-artifacts`
+directory (npm tarballs, SBOM, release order, and checksums) as the
+`release-artifacts` workflow artifact. It is produced by the verification job
+and is not a publication step.
 
 ## Release workflow and required setup
 
@@ -318,9 +321,10 @@ publish.
 4. Tag the release (for this cycle, `v1.0.0`) and push the tag. Approve the
    `release` environment when the publish job requests it.
 5. Inspect the `release-artifacts` workflow artifact: `SHA256SUMS`,
-   `rustify-sbom.json`, `release-order.txt`, the `.crate` snapshots, and the
-   npm tarballs. The checksums must validate before treating the release as
-   complete.
+   `rustify-sbom.json`, `release-order.txt`, and the npm tarballs. The
+   checksums must validate before treating the release as complete. After
+   publication, run `python3 scripts/release_artifacts.py --skip-npm` on the
+   clean tag checkout to archive the `.crate` snapshots.
 6. For npm, dispatch the Release workflow on the tag with `confirm_publish` and
    `publish_npm` enabled; enable `publish_node_native` only when the preview
    package is intentionally being published. The client is published first,

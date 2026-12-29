@@ -137,7 +137,10 @@ jobs:
           INCLUDE_NATIVE: ${{ github.event.inputs.publish_node_native }}
         run: |
           set -euo pipefail
-          args=(--output-dir target/release-artifacts --tag "$RELEASE_TAG")
+          # Pre-publication packaging cannot resolve workspace dependencies
+          # that do not exist on crates.io yet. Build the npm/SBOM/order bundle
+          # here; the .crate snapshots can be generated after publication.
+          args=(--output-dir target/release-artifacts --tag "$RELEASE_TAG" --skip-cargo)
           if [[ "${INCLUDE_NATIVE:-false}" == "true" ]]; then
             args+=(--include-native)
           fi
