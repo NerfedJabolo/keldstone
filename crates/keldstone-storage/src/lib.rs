@@ -569,11 +569,10 @@ fn validate_prefix(prefix: &str) -> StorageResult<()> {
 /// Signed local-upload token helper.
 #[cfg(feature = "signed-upload")]
 pub mod signed_upload {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use hmac::{Hmac, Mac};
+    use keldstone_clock::{Clock, SystemClock};
     use sha2::Sha256;
     use subtle::ConstantTimeEq;
 
@@ -597,6 +596,15 @@ pub mod signed_upload {
 
     /// Verify an upload token and return `(key, expires_unix, max_bytes, content_type)`.
     pub fn verify_upload(secret: &[u8], token: &str) -> StorageResult<(String, u64, u64, String)> {
+        verify_upload_at(secret, token, SystemClock::new().now_unix())
+    }
+
+    /// Verify an upload token against an explicit Unix time.
+    pub fn verify_upload_at(
+        secret: &[u8],
+        token: &str,
+        now_unix: u64,
+    ) -> StorageResult<(String, u64, u64, String)> {
         let parts = token.split('.').collect::<Vec<_>>();
         let [version, key, expires, max_bytes, content_type, signature] = parts.as_slice() else {
             return Err(malformed("upload"));
@@ -612,7 +620,7 @@ pub mod signed_upload {
         }
         let key = decode(key, "upload")?;
         let content_type = decode(content_type, "upload")?;
-        if now_unix() > expires {
+        if now_unix > expires {
             return Err(StorageError::new("upload token expired"));
         }
         Ok((key, expires, max_bytes, content_type))
@@ -633,6 +641,15 @@ pub mod signed_upload {
 
     /// Verify a download token and return `(key, expires_unix, content_type)`.
     pub fn verify_download(secret: &[u8], token: &str) -> StorageResult<(String, u64, String)> {
+        verify_download_at(secret, token, SystemClock::new().now_unix())
+    }
+
+    /// Verify a download token against an explicit Unix time.
+    pub fn verify_download_at(
+        secret: &[u8],
+        token: &str,
+        now_unix: u64,
+    ) -> StorageResult<(String, u64, String)> {
         let parts = token.split('.').collect::<Vec<_>>();
         let [version, key, expires, content_type, signature] = parts.as_slice() else {
             return Err(malformed("download"));
@@ -647,7 +664,7 @@ pub mod signed_upload {
         }
         let key = decode(key, "download")?;
         let content_type = decode(content_type, "download")?;
-        if now_unix() > expires {
+        if now_unix > expires {
             return Err(StorageError::new("download token expired"));
         }
         Ok((key, expires, content_type))
@@ -697,13 +714,6 @@ pub mod signed_upload {
         StorageError::new(format!("{kind} token is malformed"))
     }
 
-    fn now_unix() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-    }
-
     fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         bool::from(left.ct_eq(right))
     }
@@ -714,12 +724,13 @@ pub mod signed_upload {
 pub mod upload_route {
     use keldstone::http::StatusCode;
     use keldstone::{NoContent, ProblemDetails, RawCtx, RawHandler};
+    use keldstone_clock::{Clock, SystemClock};
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::Arc;
 
     use crate::Storage;
-    use crate::signed_upload::verify_upload;
+    use crate::signed_upload::verify_upload_at;
 
     /// Future returned by a post-upload processing hook.
     pub type UploadHookFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -730,6 +741,7 @@ pub mod upload_route {
         storage: Storage,
         secret: Vec<u8>,
         on_upload: Option<UploadHook>,
+        clock: Arc<dyn Clock>,
     }
 
     impl SignedUploadHandler {
@@ -739,7 +751,14 @@ pub mod upload_route {
                 storage,
                 secret: secret.into(),
                 on_upload: None,
+                clock: Arc::new(SystemClock::new()),
             }
+        }
+
+        /// Use an injected clock for token-expiry checks.
+        pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+            self.clock = clock;
+            self
         }
 
         /// Run an async post-upload hook, such as enqueueing a job, after a
@@ -762,6 +781,7 @@ pub mod upload_route {
             let storage = self.storage.clone();
             let secret = self.secret.clone();
             let on_upload = self.on_upload.clone();
+            let clock = Arc::clone(&self.clock);
             Box::pin(async move {
                 let token = ctx
                     .request
@@ -770,7 +790,8 @@ pub mod upload_route {
                     .and_then(|value| value.to_str().ok())
                     .ok_or_else(|| problem("missing upload token"))?;
                 let (key, _expires, max_bytes, content_type) =
-                    verify_upload(&secret, token).map_err(|error| problem(&error.to_string()))?;
+                    verify_upload_at(&secret, token, clock.now_unix())
+                        .map_err(|error| problem(&error.to_string()))?;
                 if ctx.request.body.len() as u64 > max_bytes {
                     return Err(problem("upload body exceeds the signed limit"));
                 }
@@ -923,46 +944,53 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "signed-upload")]
+    #[test]
+    fn signed_tokens_validate_against_explicit_time() {
+        use signed_upload::{sign_download, sign_upload, verify_download_at, verify_upload_at};
+
+        let upload = sign_upload(b"secret", "uploads/a.txt", 100, 999, "text/plain");
+        assert!(verify_upload_at(b"secret", &upload, 100).is_ok());
+        assert!(verify_upload_at(b"secret", &upload, 101).is_err());
+        let download = sign_download(b"secret", "a.txt", 100, "text/plain");
+        assert!(verify_download_at(b"secret", &download, 100).is_ok());
+        assert!(verify_download_at(b"secret", &download, 101).is_err());
+    }
+
     #[cfg(feature = "upload-route")]
     #[tokio::test]
     async fn signed_upload_handler_stores_a_valid_direct_upload() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, UNIX_EPOCH};
 
         use keldstone::App;
         use keldstone::testing::TestClient;
+        use keldstone_clock::{Clock, ManualClock};
 
         use crate::signed_upload::sign_upload;
         use crate::upload_route::SignedUploadHandler;
 
         let storage = Storage::memory();
+        let manual = Arc::new(ManualClock::new(UNIX_EPOCH + Duration::from_secs(1_000)));
+        let clock: Arc<dyn Clock> = manual.clone();
         let hook_calls = Arc::new(AtomicUsize::new(0));
         let hook_counter = Arc::clone(&hook_calls);
         let mut app = App::new(());
         app.post("/uploads")
             .handle_raw(
-                SignedUploadHandler::new(storage.clone(), b"secret".to_vec()).with_on_upload(
-                    move |_key, _size| {
+                SignedUploadHandler::new(storage.clone(), b"secret".to_vec())
+                    .with_clock(clock)
+                    .with_on_upload(move |_key, _size| {
                         let hook_counter = Arc::clone(&hook_counter);
                         async move {
                             hook_counter.fetch_add(1, Ordering::SeqCst);
                         }
-                    },
-                ),
+                    }),
             )
             .expect("route");
         let client = TestClient::new(app);
-        let token = sign_upload(
-            b"secret",
-            "uploads/a.txt",
-            (std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs())
-                + 60,
-            1024,
-            "text/plain",
-        );
+        let token = sign_upload(b"secret", "uploads/a.txt", 1_060, 1024, "text/plain");
         let response = client
             .post("/uploads")
             .header("x-keldstone-upload-token", &token)
@@ -974,7 +1002,8 @@ mod tests {
         assert_eq!(response.status(), 204);
         assert_eq!(storage.get("uploads/a.txt").await.expect("stored"), "hello");
         assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
-        let expired = sign_upload(b"secret", "uploads/a.txt", 0, 1024, "text/plain");
+        manual.advance(Duration::from_secs(61));
+        let expired = sign_upload(b"secret", "uploads/a.txt", 1_000, 1024, "text/plain");
         let response = client
             .post("/uploads")
             .header("x-keldstone-upload-token", &expired)

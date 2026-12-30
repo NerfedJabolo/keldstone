@@ -296,3 +296,118 @@ async fn lease_debug_omits_owner_credentials() {
     assert!(debug.contains("fencing_token"));
     assert!(!debug.contains("owner"));
 }
+
+#[tokio::test]
+async fn concurrent_acquisitions_have_one_winner_and_rotate_tokens() {
+    let (manager, _clock) = manager();
+    let mut tasks = Vec::new();
+    for _ in 0..16 {
+        let manager = manager.clone();
+        tasks.push(tokio::spawn(async move {
+            manager.try_acquire("contended", millis(1_000)).await
+        }));
+    }
+    let mut winners = Vec::new();
+    for task in tasks {
+        if let Some(lease) = task.await.expect("join").expect("acquire") {
+            winners.push(lease);
+        }
+    }
+    assert_eq!(
+        winners.len(),
+        1,
+        "exactly one concurrent acquisition may win"
+    );
+    let winner = winners.pop().expect("winner");
+    let token = winner.fencing_token();
+    assert!(winner.release().await.expect("release"));
+    let next = manager
+        .try_acquire("contended", millis(1_000))
+        .await
+        .expect("reacquire")
+        .expect("lease available");
+    assert!(next.fencing_token() > token);
+    assert!(next.release().await.expect("release"));
+}
+
+#[tokio::test]
+async fn backends_reject_wrong_owner_and_stale_fencing_token() {
+    let backend = MemoryLeaseBackend::new();
+    let ttl = millis(1_000);
+    let active = backend
+        .try_acquire("protected", "owner-a", ttl)
+        .await
+        .expect("acquire")
+        .expect("lease available");
+    let token = active.fencing_token;
+    assert!(
+        backend
+            .renew("protected", "owner-b", token, ttl)
+            .await
+            .expect("renew")
+            .is_none()
+    );
+    assert!(
+        backend
+            .renew("protected", "owner-a", token + 1, ttl)
+            .await
+            .expect("renew")
+            .is_none()
+    );
+    assert!(
+        !backend
+            .release("protected", "owner-b", token)
+            .await
+            .expect("release")
+    );
+    assert!(
+        !backend
+            .release("protected", "owner-a", token + 1)
+            .await
+            .expect("release")
+    );
+    let current = backend
+        .inspect("protected")
+        .await
+        .expect("inspect")
+        .expect("still active");
+    assert_eq!(current.fencing_token, token);
+    assert!(
+        backend
+            .release("protected", "owner-a", token)
+            .await
+            .expect("release")
+    );
+    assert!(
+        backend
+            .inspect("protected")
+            .await
+            .expect("inspect")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn current_check_tracks_expiry_and_replacement_without_extending() {
+    let (manager, clock) = manager();
+    let lease = manager
+        .try_acquire("ticket", millis(100))
+        .await
+        .expect("acquire")
+        .expect("lease available");
+    assert!(lease.is_current().await.expect("current"));
+    clock.advance(millis(50));
+    assert!(lease.is_current().await.expect("still current"));
+    clock.advance(millis(51));
+    assert!(!lease.is_current().await.expect("expired"));
+    let replacement = manager
+        .try_acquire("ticket", millis(1_000))
+        .await
+        .expect("reacquire")
+        .expect("expired lease reacquired");
+    assert!(!lease.is_current().await.expect("replaced"));
+    assert!(replacement.is_current().await.expect("current replacement"));
+    let replacement_clone = replacement.clone();
+    assert!(replacement.release().await.expect("release"));
+    assert!(!replacement_clone.is_current().await.expect("released"));
+}

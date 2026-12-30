@@ -165,6 +165,10 @@ for inbound provider callbacks use `keldstone-webhook`.
    `lease.fencing_token()` to every downstream write and reject older tokens.
 4. Renew only the current owner; release on completion; crash recovery relies
    on expiry.
+5. For cache fills shared across instances on standalone Redis, use
+   `Cache::get_or_load_distributed` with `RedisSingleflight`; publication is
+   fenced by a lease token, but this is not a general lock and does not fence
+   cache invalidation.
 
 ```rust
 let cache = Cache::<String>::memory_with(
@@ -188,9 +192,12 @@ lease.renew(Duration::from_secs(30)).await?;
 lease.release().await?;
 ```
 
-Cache singleflight is process-local and Redis cache targets standalone
-deployments with explicit indexes. Lease fencing only protects resources that
-enforce fencing tokens.
+Cache singleflight is process-local by default; the opt-in Redis coordinator
+adds cross-instance cache-fill singleflight on a standalone Redis deployment
+with the same database and prefix for the cache and coordinator. It requires a
+durable fence counter, has a failure window after the guarded cache write, and
+does not fence invalidations. `Lease::is_current` is an advisory ownership
+check; lease fencing only protects resources that enforce fencing tokens.
 
 ## Runtime flags and localization
 
@@ -280,7 +287,11 @@ clients remain the path for streaming and WebSocket methods.
 1. Use `app.test_client()` for route tests and `InProcessClient` where the app
    is production code.
 2. Use `TestServer` only when the listener/socket is part of the contract.
-3. Inject `ManualClock` into auth/cache/lease/jobs/flags/webhooks/rate limits.
-4. Use `MockUpstream` for outbound HTTP and env-gated database/Redis tests.
-5. Assert idempotency for jobs/webhooks and migration checksum/missing-version
+3. Inject `ManualClock` into auth/cache/memory leases/jobs/webhooks/rate limits.
+   Core sessions, idempotency, response caching, the jobs scheduler, signed
+   storage URL handlers, and the in-process test client also accept clocks.
+4. Use `TestClient::with_cookie_jar` when the flow depends on cookies; it is
+   an explicitly bounded browser subset.
+5. Use `MockUpstream` for outbound HTTP and env-gated database/Redis tests.
+6. Assert idempotency for jobs/webhooks and migration checksum/missing-version
    failures for SQLx.

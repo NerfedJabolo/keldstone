@@ -1,9 +1,10 @@
 //! Official Redis-backed stores for Keldstone sessions, rate limiting,
-//! idempotency, and response caching.
+//! idempotency, response caching, and login lockout.
 //!
 //! The crate is opt-in and uses a single [`redis::aio::ConnectionManager`] per
 //! store. Store errors are surfaced to the session middleware (500/503 on save)
-//! and fail open in the rate-limit middleware.
+//! and fail open in the rate-limit middleware. The optional `auth-lockout`
+//! feature implements `keldstone-auth-session`'s `LoginLockoutStore`.
 
 use std::fmt;
 
@@ -45,7 +46,8 @@ impl From<redis::RedisError> for RedisStoreError {
     feature = "sessions",
     feature = "rate-limit",
     feature = "idempotency",
-    feature = "response-cache"
+    feature = "response-cache",
+    feature = "auth-lockout"
 ))]
 async fn connect_manager(url: &str) -> Result<ConnectionManager, RedisStoreError> {
     let client = redis::Client::open(url)?;
@@ -56,7 +58,8 @@ async fn connect_manager(url: &str) -> Result<ConnectionManager, RedisStoreError
     feature = "sessions",
     feature = "rate-limit",
     feature = "idempotency",
-    feature = "response-cache"
+    feature = "response-cache",
+    feature = "auth-lockout"
 ))]
 fn normalize_prefix(prefix: String) -> String {
     if prefix.is_empty() {
@@ -801,8 +804,456 @@ return {allowed and 1 or 0, remaining, reset}
     }
 }
 
+#[cfg(feature = "auth-lockout")]
+mod lockout {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use keldstone_auth_session::{
+        AuthError, AuthResult, LoginLockoutFuture, LoginLockoutState, LoginLockoutStore,
+    };
+    use redis::aio::ConnectionManager;
+    use serde::{Deserialize, Serialize};
+
+    use crate::{RedisStoreError, connect_manager, normalize_prefix};
+
+    /// Maximum observation window and lock duration accepted by
+    /// `keldstone-auth-session`.
+    const MAX_POLICY_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+    /// Extra retention for Redis expiry granularity and small clock skew.
+    const RETENTION_GRACE_MS: u64 = 60 * 1_000;
+    /// A save always remains loadable for at least the minimum TTL.
+    const MIN_TTL_MS: u64 = 60 * 1_000;
+    /// Hard cap for every stored record.
+    const MAX_TTL_MS: u64 = MAX_POLICY_MS + RETENTION_GRACE_MS;
+    /// Account keys are SHA-256 digests; bound the suffix defensively.
+    const MAX_ACCOUNT_KEY_BYTES: usize = 256;
+
+    const STORE_ERROR_DETAIL: &str = "login lockout store operation failed";
+    const INVALID_STATE_DETAIL: &str = "login lockout store contained invalid state";
+    const INVALID_KEY_DETAIL: &str = "login lockout store received an invalid account key";
+
+    #[derive(Serialize, Deserialize)]
+    struct StoredLockout {
+        failures: u32,
+        window_started_at_ms: u64,
+        #[serde(default)]
+        locked_until_ms: Option<u64>,
+    }
+
+    impl StoredLockout {
+        fn from_state(state: LoginLockoutState) -> Self {
+            Self {
+                failures: state.failures,
+                window_started_at_ms: unix_millis(state.window_started_at),
+                locked_until_ms: state.locked_until.map(unix_millis),
+            }
+        }
+
+        fn into_state(self) -> AuthResult<LoginLockoutState> {
+            Ok(LoginLockoutState {
+                failures: self.failures,
+                window_started_at: from_unix_millis(self.window_started_at_ms)?,
+                locked_until: self.locked_until_ms.map(from_unix_millis).transpose()?,
+            })
+        }
+
+        /// The store does not know the configured observation window, so it
+        /// retains a record for the maximum `keldstone-auth-session` policy
+        /// after `window_started_at`, or until the lock ends, whichever is
+        /// later. A short grace period absorbs Redis expiry and clock skew.
+        fn ttl_millis(&self, now_ms: u64) -> u64 {
+            let window_deadline = self.window_started_at_ms.saturating_add(MAX_POLICY_MS);
+            let lock_deadline = self.locked_until_ms.unwrap_or(0);
+            let deadline = window_deadline
+                .max(lock_deadline)
+                .saturating_add(RETENTION_GRACE_MS);
+            deadline
+                .saturating_sub(now_ms)
+                .clamp(MIN_TTL_MS, MAX_TTL_MS)
+        }
+    }
+
+    /// A Redis-backed `LoginLockoutStore`.
+    ///
+    /// Account keys are opaque SHA-256 hashes from `keldstone-auth-session` and
+    /// are used verbatim as Redis key suffixes. Records contain only a failure
+    /// counter and millisecond timestamps, with a bounded Redis TTL. Empty
+    /// account keys and keys longer than 256 bytes are rejected.
+    #[derive(Clone)]
+    pub struct RedisLoginLockoutStore {
+        connection: ConnectionManager,
+        prefix: String,
+    }
+
+    impl RedisLoginLockoutStore {
+        /// Wrap an existing Redis connection manager.
+        pub fn new(connection: ConnectionManager) -> Self {
+            Self {
+                connection,
+                prefix: "keldstone:".to_owned(),
+            }
+        }
+
+        /// Connect to a Redis URL.
+        pub async fn connect(url: &str) -> Result<Self, RedisStoreError> {
+            Ok(Self::new(connect_manager(url).await?))
+        }
+
+        /// Change the key namespace prefix.
+        pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+            self.prefix = normalize_prefix(prefix.into());
+            self
+        }
+    }
+
+    impl LoginLockoutStore for RedisLoginLockoutStore {
+        fn load<'a>(
+            &'a self,
+            account_key: &'a str,
+        ) -> LoginLockoutFuture<'a, Option<LoginLockoutState>> {
+            let key = lockout_key(&self.prefix, account_key);
+            let mut connection = self.connection.clone();
+            Box::pin(async move {
+                let key = key?;
+                let value: Option<String> = redis::cmd("GET")
+                    .arg(&key)
+                    .query_async(&mut connection)
+                    .await
+                    .map_err(|_| AuthError::internal(STORE_ERROR_DETAIL))?;
+                let Some(value) = value else {
+                    return Ok(None);
+                };
+                decode_stored(&value).map(Some)
+            })
+        }
+
+        fn save<'a>(
+            &'a self,
+            account_key: &'a str,
+            state: LoginLockoutState,
+        ) -> LoginLockoutFuture<'a, ()> {
+            let key = lockout_key(&self.prefix, account_key);
+            let mut connection = self.connection.clone();
+            Box::pin(async move {
+                let key = key?;
+                let stored = StoredLockout::from_state(state);
+                let value = encode_stored(&stored)?;
+                let ttl_ms = stored.ttl_millis(unix_millis(SystemTime::now()));
+                let _: () = redis::cmd("SET")
+                    .arg(&key)
+                    .arg(value)
+                    .arg("PX")
+                    .arg(ttl_ms)
+                    .query_async(&mut connection)
+                    .await
+                    .map_err(|_| AuthError::internal(STORE_ERROR_DETAIL))?;
+                Ok(())
+            })
+        }
+
+        fn clear<'a>(&'a self, account_key: &'a str) -> LoginLockoutFuture<'a, ()> {
+            let key = lockout_key(&self.prefix, account_key);
+            let mut connection = self.connection.clone();
+            Box::pin(async move {
+                let key = key?;
+                let _: i64 = redis::cmd("DEL")
+                    .arg(&key)
+                    .query_async(&mut connection)
+                    .await
+                    .map_err(|_| AuthError::internal(STORE_ERROR_DETAIL))?;
+                Ok(())
+            })
+        }
+    }
+
+    fn lockout_key(prefix: &str, account_key: &str) -> AuthResult<String> {
+        if account_key.is_empty() || account_key.len() > MAX_ACCOUNT_KEY_BYTES {
+            return Err(AuthError::internal(INVALID_KEY_DETAIL));
+        }
+        Ok(format!("{prefix}auth-lockout:{account_key}"))
+    }
+
+    fn encode_stored(stored: &StoredLockout) -> AuthResult<String> {
+        serde_json::to_string(stored)
+            .map_err(|_| AuthError::internal("login lockout store encoding failed"))
+    }
+
+    fn decode_stored(value: &str) -> AuthResult<LoginLockoutState> {
+        let stored: StoredLockout =
+            serde_json::from_str(value).map_err(|_| AuthError::internal(INVALID_STATE_DETAIL))?;
+        stored.into_state()
+    }
+
+    fn unix_millis(time: SystemTime) -> u64 {
+        time.duration_since(UNIX_EPOCH)
+            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
+    }
+
+    fn from_unix_millis(millis: u64) -> AuthResult<SystemTime> {
+        UNIX_EPOCH
+            .checked_add(Duration::from_millis(millis))
+            .ok_or_else(|| AuthError::internal(INVALID_STATE_DETAIL))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use keldstone_auth_session::account_key;
+
+        use super::*;
+
+        const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+        const NOW_MS: u64 = 1_800_000_000_000;
+
+        fn state(
+            failures: u32,
+            window_started_at_ms: u64,
+            locked_until_ms: Option<u64>,
+        ) -> LoginLockoutState {
+            LoginLockoutState {
+                failures,
+                window_started_at: UNIX_EPOCH + Duration::from_millis(window_started_at_ms),
+                locked_until: locked_until_ms
+                    .map(|millis| UNIX_EPOCH + Duration::from_millis(millis)),
+            }
+        }
+
+        fn stored(window_started_at_ms: u64, locked_until_ms: Option<u64>) -> StoredLockout {
+            StoredLockout::from_state(state(2, window_started_at_ms, locked_until_ms))
+        }
+
+        fn test_prefix(label: &str) -> String {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            format!("keldstone-test-{label}-{}-{stamp}", std::process::id())
+        }
+
+        #[test]
+        fn state_round_trips_with_millisecond_timestamps() {
+            let expected = state(4, 1_700_000_000_123, Some(1_700_000_900_456));
+            let encoded = StoredLockout::from_state(expected);
+            assert_eq!(encoded.failures, 4);
+            assert_eq!(encoded.window_started_at_ms, 1_700_000_000_123);
+            assert_eq!(encoded.locked_until_ms, Some(1_700_000_900_456));
+            let json = encode_stored(&encoded).expect("encode");
+            assert!(json.contains("\"window_started_at_ms\":1700000000123"));
+            assert!(json.contains("\"locked_until_ms\":1700000900456"));
+            assert_eq!(decode_stored(&json).expect("decode"), expected);
+
+            let unlocked = state(1, 1_700_000_000_001, None);
+            let encoded = StoredLockout::from_state(unlocked);
+            assert!(encoded.locked_until_ms.is_none());
+            let json = encode_stored(&encoded).expect("encode");
+            assert_eq!(decode_stored(&json).expect("decode"), unlocked);
+            assert_eq!(
+                decode_stored(r#"{"failures":1,"window_started_at_ms":1700000000001}"#)
+                    .expect("decode missing lock")
+                    .locked_until,
+                None
+            );
+        }
+
+        #[test]
+        fn invalid_records_and_keys_fail_closed() {
+            let error = decode_stored("not-json").expect_err("invalid record");
+            assert_eq!(error.detail(), INVALID_STATE_DETAIL);
+            assert!(!error.detail().contains("not-json"));
+            assert!(decode_stored(r#"{"failures":1}"#).is_err());
+            assert!(decode_stored(r#"{"failures":1,"window_started_at_ms":null}"#).is_err());
+
+            let error = lockout_key("my-app:", "").expect_err("empty key");
+            assert_eq!(error.detail(), INVALID_KEY_DETAIL);
+            let too_long = "a".repeat(MAX_ACCOUNT_KEY_BYTES + 1);
+            assert!(lockout_key("my-app:", &too_long).is_err());
+            let at_limit = "a".repeat(MAX_ACCOUNT_KEY_BYTES);
+            assert!(lockout_key("my-app:", &at_limit).is_ok());
+        }
+
+        #[test]
+        fn keys_use_the_opaque_account_key_and_normalized_prefix() {
+            let account = account_key(" Alice@Example.com ");
+            assert_eq!(account.len(), 64);
+            let key = lockout_key("my-app:", &account).expect("key");
+            assert_eq!(key, format!("my-app:auth-lockout:{account}"));
+            assert!(!key.contains("alice"));
+            assert!(!key.contains('@'));
+
+            assert_eq!(normalize_prefix(String::new()), "keldstone:");
+            assert_eq!(normalize_prefix("my-app".to_owned()), "my-app:");
+            assert_eq!(normalize_prefix("my-app:".to_owned()), "my-app:");
+        }
+
+        #[test]
+        fn ttl_tracks_policy_deadlines_and_stays_bounded() {
+            let fresh = stored(NOW_MS, None);
+            assert_eq!(fresh.ttl_millis(NOW_MS), MAX_TTL_MS);
+
+            let ten_days_old = stored(NOW_MS - 10 * DAY_MS, None);
+            assert_eq!(
+                ten_days_old.ttl_millis(NOW_MS),
+                20 * DAY_MS + RETENTION_GRACE_MS
+            );
+
+            let stale = stored(NOW_MS - 31 * DAY_MS, None);
+            assert_eq!(stale.ttl_millis(NOW_MS), MIN_TTL_MS);
+
+            let locked = stored(NOW_MS - 31 * DAY_MS, Some(NOW_MS + 5 * DAY_MS));
+            assert_eq!(locked.ttl_millis(NOW_MS), 5 * DAY_MS + RETENTION_GRACE_MS);
+
+            let far_lock = stored(NOW_MS - 31 * DAY_MS, Some(NOW_MS + 90 * DAY_MS));
+            assert_eq!(far_lock.ttl_millis(NOW_MS), MAX_TTL_MS);
+
+            let future_window = stored(NOW_MS + 90 * DAY_MS, None);
+            assert_eq!(future_window.ttl_millis(NOW_MS), MAX_TTL_MS);
+
+            for record in [fresh, ten_days_old, stale, locked, far_lock, future_window] {
+                let ttl = record.ttl_millis(NOW_MS);
+                assert!((MIN_TTL_MS..=MAX_TTL_MS).contains(&ttl));
+            }
+        }
+
+        #[tokio::test]
+        async fn redis_login_lockout_round_trips_and_clears() {
+            let Ok(url) = std::env::var("KELDSTONE_REDIS_URL") else {
+                return;
+            };
+            let store = RedisLoginLockoutStore::connect(&url)
+                .await
+                .expect("connect")
+                .prefix(test_prefix("auth-lockout"));
+            let account = account_key("Lockout.Tester@Example.com");
+            assert!(store.load(&account).await.expect("load missing").is_none());
+
+            let now = UNIX_EPOCH + Duration::from_millis(unix_millis(SystemTime::now()));
+            let first = LoginLockoutState {
+                failures: 2,
+                window_started_at: now,
+                locked_until: None,
+            };
+            store.save(&account, first).await.expect("save");
+            assert_eq!(
+                store.load(&account).await.expect("load").expect("state"),
+                first
+            );
+
+            let locked = LoginLockoutState {
+                failures: 5,
+                window_started_at: now,
+                locked_until: Some(now + Duration::from_secs(300)),
+            };
+            store.save(&account, locked).await.expect("save locked");
+            assert_eq!(
+                store
+                    .load(&account)
+                    .await
+                    .expect("load locked")
+                    .expect("state"),
+                locked
+            );
+
+            store.clear(&account).await.expect("clear");
+            assert!(store.load(&account).await.expect("load cleared").is_none());
+        }
+
+        #[tokio::test]
+        async fn redis_login_lockout_prefixes_are_isolated() {
+            let Ok(url) = std::env::var("KELDSTONE_REDIS_URL") else {
+                return;
+            };
+            let base = test_prefix("auth-lockout-prefix");
+            let first = RedisLoginLockoutStore::connect(&url)
+                .await
+                .expect("connect")
+                .prefix(format!("{base}-first"));
+            let second = RedisLoginLockoutStore::connect(&url)
+                .await
+                .expect("connect")
+                .prefix(format!("{base}-second"));
+            let account = account_key("prefix@example.com");
+            let state = state(1, unix_millis(SystemTime::now()), None);
+            first.save(&account, state).await.expect("save");
+            assert!(first.load(&account).await.expect("load first").is_some());
+            assert!(second.load(&account).await.expect("load second").is_none());
+            first.clear(&account).await.expect("clear");
+        }
+
+        #[tokio::test]
+        async fn redis_login_lockout_sets_a_bounded_ttl() {
+            let Ok(url) = std::env::var("KELDSTONE_REDIS_URL") else {
+                return;
+            };
+            let prefix = test_prefix("auth-lockout-ttl");
+            let store = RedisLoginLockoutStore::connect(&url)
+                .await
+                .expect("connect")
+                .prefix(prefix.clone());
+            let mut connection = connect_manager(&url).await.expect("manager");
+            let account = account_key("ttl@example.com");
+            let key = lockout_key(&normalize_prefix(prefix), &account).expect("key");
+            let now_ms = unix_millis(SystemTime::now());
+
+            store
+                .save(&account, state(1, now_ms, None))
+                .await
+                .expect("save");
+            let ttl: i64 = redis::cmd("PTTL")
+                .arg(&key)
+                .query_async(&mut connection)
+                .await
+                .expect("pttl");
+            assert!(ttl > 0);
+            assert!(ttl <= i64::try_from(MAX_TTL_MS).expect("ttl fits i64"));
+
+            store
+                .save(&account, state(1, now_ms.saturating_sub(29 * DAY_MS), None))
+                .await
+                .expect("save old window");
+            let ttl: i64 = redis::cmd("PTTL")
+                .arg(&key)
+                .query_async(&mut connection)
+                .await
+                .expect("pttl");
+            assert!(ttl > 0);
+            assert!(ttl <= i64::try_from(2 * DAY_MS + RETENTION_GRACE_MS).expect("ttl fits i64"));
+
+            store.clear(&account).await.expect("clear");
+        }
+
+        #[tokio::test]
+        async fn redis_login_lockout_rejects_corrupt_records() {
+            let Ok(url) = std::env::var("KELDSTONE_REDIS_URL") else {
+                return;
+            };
+            let prefix = test_prefix("auth-lockout-corrupt");
+            let store = RedisLoginLockoutStore::connect(&url)
+                .await
+                .expect("connect")
+                .prefix(prefix.clone());
+            let mut connection = connect_manager(&url).await.expect("manager");
+            let account = account_key("corrupt@example.com");
+            let key = lockout_key(&normalize_prefix(prefix), &account).expect("key");
+            let _: () = redis::cmd("SET")
+                .arg(&key)
+                .arg("{not-json")
+                .arg("PX")
+                .arg(60_000)
+                .query_async(&mut connection)
+                .await
+                .expect("seed corrupt record");
+
+            let error = store.load(&account).await.expect_err("corrupt record");
+            assert_eq!(error.detail(), INVALID_STATE_DETAIL);
+            store.clear(&account).await.expect("clear");
+        }
+    }
+}
+
 #[cfg(feature = "idempotency")]
 pub use idempotency::RedisIdempotencyStore;
+#[cfg(feature = "auth-lockout")]
+pub use lockout::RedisLoginLockoutStore;
 #[cfg(feature = "rate-limit")]
 pub use rate_limit::RedisRateLimitStore;
 #[cfg(feature = "response-cache")]

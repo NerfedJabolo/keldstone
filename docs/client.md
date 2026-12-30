@@ -237,7 +237,8 @@ collide after type-name generation, fail manifest export or client generation.
 Schemars metadata is lowered into the narrow manifest model by inlining local
 references. Supported shapes are:
 
-- listed scalar string, integer, number, boolean, and null;
+- listed scalar string, integer (8/16/32-bit formats plus `int53`/`uint53`),
+  number, boolean, and null;
 - arrays with one item schema;
 - objects with known fields and optional fields;
 - string-keyed maps (`BTreeMap<String, T>`, `HashMap<String, T>`);
@@ -249,7 +250,8 @@ error message:
 
 - 64-bit or pointer-width integers (`int64`, `uint64`, `isize`, `usize`, and
   unspecified-width integers), because TypeScript cannot represent their full
-  range as `number`; use a 32-bit type or an explicit string representation;
+  range as `number`; use a 32-bit type, `SafeU53`/`SafeI53`, or an explicit
+  string representation;
 - untagged unions (schemars `anyOf` that is not a nullable wrapper);
 - maps with non-string keys (`patternProperties` / `propertyNames`);
 - recursive schemas;
@@ -319,7 +321,13 @@ checks above; the server still validates every request and returns a
 
 The Rust manifest tests cover deterministic output, exclusion of raw/HEAD/OPTIONS
 routes, operation id validation, and rejection of unsafe integers, untagged
-unions, non-string maps, recursion, and GET bodies.
+unions, non-string maps, recursion, and GET bodies. The Rust/Python generator
+tests accept `int53`/`uint53`, and TypeScript generator tests accept both while
+still rejecting 64-bit and pointer-width formats. The workspace contract-safety
+sweep checks manifest, OpenAPI, AsyncAPI, and Rust/Python client generation for
+each registered router; its current allowlisted contract gaps (passkey,
+OAuth/SSO login and SAML login/metadata routes, and raw SCIM routes) are recorded in
+[limitations](limitations.md#rust-framework).
 
 The TypeScript tests cover:
 

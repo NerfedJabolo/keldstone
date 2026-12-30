@@ -635,10 +635,10 @@ fn render_template_file(
     let with_auth_ui = batteries.contains(&Battery::AuthUi);
     let mut battery_dependencies = String::new();
     for (battery, dependency) in [
-        (Battery::Flags, "keldstone-flags = \"1.0.1\"\n"),
-        (Battery::Tenancy, "keldstone-tenancy = \"1.0.1\"\n"),
-        (Battery::Webhook, "keldstone-webhook = \"1.0.1\"\n"),
-        (Battery::Telemetry, "keldstone-telemetry = \"1.0.1\"\n"),
+        (Battery::Flags, "keldstone-flags = \"1.1.0\"\n"),
+        (Battery::Tenancy, "keldstone-tenancy = \"1.1.0\"\n"),
+        (Battery::Webhook, "keldstone-webhook = \"1.1.0\"\n"),
+        (Battery::Telemetry, "keldstone-telemetry = \"1.1.0\"\n"),
     ] {
         if batteries.contains(&battery) {
             battery_dependencies.push_str(dependency);
@@ -646,7 +646,7 @@ fn render_template_file(
     }
     if template == Template::Fullstack && batteries.contains(&Battery::Sqlx) {
         battery_dependencies.push_str(
-            "keldstone-sqlx = { version = \"1.0.1\", features = [\"sqlite\", \"migrate\"] }\nsqlx = { version = \"0.9\", default-features = false, features = [\"runtime-tokio\", \"sqlite\"] }\nserde_json = \"1\"\n",
+            "keldstone-sqlx = { version = \"1.1.0\", features = [\"sqlite\", \"migrate\"] }\nsqlx = { version = \"0.9\", default-features = false, features = [\"runtime-tokio\", \"sqlite\"] }\nserde_json = \"1\"\n",
         );
     }
     let stack_features = [
@@ -669,7 +669,7 @@ fn render_template_file(
             rendered = rendered.replace(
                 "__PANEL_DEPENDENCY__\n",
                 if with_panel {
-                    "keldstone-panel = \"1.0.1\"\n"
+                    "keldstone-panel = \"1.1.0\"\n"
                 } else {
                     ""
                 },
@@ -677,7 +677,7 @@ fn render_template_file(
             rendered = rendered.replace(
                 "__AUTH_UI_DEPENDENCY__\n",
                 if with_auth_ui {
-                    "keldstone-auth-ui = \"1.0.1\"\n"
+                    "keldstone-auth-ui = \"1.1.0\"\n"
                 } else {
                     ""
                 },
@@ -1726,7 +1726,7 @@ mod tests {
             let target = temp_target(name);
             create_project(&target, name, template, &[Battery::Panel]).unwrap();
             let cargo = fs::read_to_string(target.join("Cargo.toml")).unwrap();
-            assert!(cargo.contains("keldstone-panel = \"1.0.1\""), "{name}");
+            assert!(cargo.contains("keldstone-panel = \"1.1.0\""), "{name}");
             assert!(!cargo.contains("__PANEL_DEPENDENCY__"), "{name}");
             let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
             assert!(main.contains("keldstone_panel::Panel::new()"), "{name}");

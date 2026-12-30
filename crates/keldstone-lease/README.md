@@ -48,7 +48,7 @@ release a newer holder's lease.
   namespace)`, `redis(url)`, and `redis_with_prefix(url, prefix)` constructors
   under the corresponding features.
 - `Lease`: `name()`, `fencing_token()`, `expires_at()`, `is_expired_at(now)`,
-  `remaining_at(now)`, `renew(ttl)`, and `release()`.
+  `remaining_at(now)`, `is_current()`, `renew(ttl)`, and `release()`.
 - `LeaseBackend`: the low-level storage trait (`try_acquire`, `renew`,
   `release`, `inspect`) for custom stores. Applications normally use
   `LeaseManager`.
@@ -73,6 +73,12 @@ UUID v4 and is never exposed by the high-level API.
 - Renewal and release require the current fencing token and the private owner
   credential. Expired, released, or replaced handles receive `false` from
   `renew`/`release`; stale owners cannot extend or clear a newer lease.
+- `is_current()` asks the backend whether the handle's token is still active
+  without extending the lease. It returns `false` after expiry, release, or
+  replacement. The check is advisory: ownership can be lost immediately
+  afterwards, so protected resources must still compare the fencing token in
+  the same transaction as each write. Backend errors are returned as errors and
+  never treated as ownership.
 - A stale holder must never write to a protected resource without checking the
   fence. The resource has to record the highest accepted token and reject
   lower-token writes, for example by storing a `fencing_token` column and
@@ -85,6 +91,11 @@ token may be shared with downstream systems; the owner credential cannot
 renew or release the lease by itself, and a leaked fencing token alone cannot
 extend or release it either. Both are stored in the backend, so restrict access
 to the backend store.
+
+Every backend fails closed: acquisition, renewal, release, and inspection
+return a `LeaseError::Backend` error when ownership or backend state cannot be
+verified. No operation reports success or ownership by default after a failed
+check or lost connection.
 
 ## Backends and features
 
@@ -242,4 +253,8 @@ cargo doc -p keldstone-lease --no-deps
 Live PostgreSQL and Redis lifecycle tests are env-gated and skipped offline.
 Set `KELDSTONE_TEST_POSTGRES_URL` and/or `KELDSTONE_REDIS_URL` to run them. They
 use unique namespaces/prefixes per test process and clean up through release,
-expiry, and `purge_expired`.
+expiry, and `purge_expired`. The live tests also cover concurrent acquisition
+from separate tasks, wrong-owner/stale-token renewal and release rejection, and
+token rotation after release or replacement. Memory tests cover the same
+fencing checks deterministically, including `is_current()` expiry and
+replacement behavior.

@@ -1354,12 +1354,13 @@ schema model below or raw JSON Schema documents. Raw documents are preserved in
 OpenAPI and lowered into the narrow model for manifests; supported JSON Schema
 types include objects, arrays, maps, string/integer/number/boolean/null scalars,
 enums/consts, nullable unions, local `$ref`, and `oneOf`. Integer schemas still
-require a JavaScript-safe 32-bit format for generated contracts.
+require a JavaScript-safe format for generated contracts.
 `standardJsonSchema(value, { direction?, target? })` extracts a raw document
 from a Standard JSON Schema v1 validator (for example Zod) for use here.
-Integer schemas may declare a 32-bit `format`; raw integer schemas with bounded
-`minimum`/`maximum` values infer `int32` or `uint32`. Wider or unbounded
-integers must be declared as strings, matching Rust client-contract limits.
+Integer schemas may declare an 8/16/32-bit `format` or `int53`/`uint53`; raw
+integer schemas with bounded `minimum`/`maximum` values infer `int32` or
+`uint32`. Wider or unbounded integers must use `SafeU53`/`SafeI53`, a format
+override, or strings, matching Rust client-contract limits.
 The supported narrow schema kinds are `string`, `integer` (with `format`),
 `number`, `boolean`, `file`, `null`, `enum`, `array`, `object`, `map`, `union`,
 and `nullable`. Fields declare `name`, `optional`, `repeated`, `schema`, and

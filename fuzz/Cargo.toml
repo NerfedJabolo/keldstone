@@ -14,6 +14,7 @@ libfuzzer-sys = "0.4"
 keldstone-core = { path = "../crates/keldstone-core" }
 keldstone-http = { path = "../crates/keldstone-http", features = ["fuzz", "http2"] }
 keldstone = { path = "../crates/keldstone", features = ["websocket"] }
+samael = { version = "=0.1.0", default-features = false, features = ["sp"] }
 
 [[bin]]
 name = "request_head"
@@ -46,6 +47,13 @@ bench = false
 [[bin]]
 name = "websocket_handshake"
 path = "fuzz_targets/websocket_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_metadata"
+path = "fuzz_targets/saml_metadata.rs"
 test = false
 doc = false
 bench = false

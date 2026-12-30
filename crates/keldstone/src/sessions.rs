@@ -13,6 +13,7 @@ use cookie::{Cookie, CookieJar as RawCookieJar};
 pub use cookie::{Key, SameSite};
 use http::HeaderValue;
 use http::header;
+use keldstone_clock::{Clock, SystemClock};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -89,7 +90,11 @@ impl<T: SessionStore + ?Sized> SessionStore for Arc<T> {
 pub struct MemorySessionStore {
     sessions: Arc<Mutex<HashMap<String, StoredSession>>>,
     max_entries: usize,
+    clock: Arc<dyn Clock>,
 }
+
+impl std::panic::UnwindSafe for MemorySessionStore {}
+impl std::panic::RefUnwindSafe for MemorySessionStore {}
 
 #[derive(Clone)]
 struct StoredSession {
@@ -109,6 +114,7 @@ impl MemorySessionStore {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             max_entries: 4096,
+            clock: Arc::new(SystemClock::new()),
         }
     }
 
@@ -117,14 +123,21 @@ impl MemorySessionStore {
         self.max_entries = max_entries.max(1);
         self
     }
+
+    /// Use an injected clock for session expiry and eviction.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
 }
 
 impl SessionStore for MemorySessionStore {
     fn load<'a>(&'a self, id: &'a str) -> StoreFuture<'a, Option<SessionRecord>> {
         let sessions = Arc::clone(&self.sessions);
+        let clock = Arc::clone(&self.clock);
         let id = id.to_owned();
         Box::pin(async move {
-            let now = SystemTime::now();
+            let now = clock.now();
             let mut sessions = sessions
                 .lock()
                 .map_err(|_| SessionStoreError::new("session store lock poisoned"))?;
@@ -144,10 +157,11 @@ impl SessionStore for MemorySessionStore {
 
     fn save<'a>(&'a self, id: &'a str, record: SessionRecord) -> StoreFuture<'a, ()> {
         let sessions = Arc::clone(&self.sessions);
+        let clock = Arc::clone(&self.clock);
         let id = id.to_owned();
         let max_entries = self.max_entries;
         Box::pin(async move {
-            let now = SystemTime::now();
+            let now = clock.now();
             let mut sessions = sessions
                 .lock()
                 .map_err(|_| SessionStoreError::new("session store lock poisoned"))?;
@@ -306,6 +320,7 @@ impl Session {
 /// Session middleware and cookie configuration.
 pub struct Sessions {
     store: Arc<dyn SessionStore>,
+    clock: Arc<dyn Clock>,
     key: Key,
     previous_keys: Vec<Key>,
     cookie_name: String,
@@ -323,6 +338,7 @@ impl Sessions {
     pub fn new(store: impl SessionStore, key: Key) -> Self {
         Self {
             store: Arc::new(store),
+            clock: Arc::new(SystemClock::new()),
             key,
             previous_keys: Vec::new(),
             cookie_name: DEFAULT_SESSION_COOKIE.to_owned(),
@@ -334,6 +350,15 @@ impl Sessions {
             path: "/".to_owned(),
             domain: None,
         }
+    }
+
+    /// Use an injected clock for session expiry checks and sliding expiry.
+    ///
+    /// Combine this with [`MemorySessionStore::with_clock`] when using the
+    /// built-in store so both agree on the current time.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Set the session cookie name.
@@ -462,7 +487,7 @@ where
                 None => None,
             };
             let (id, data, existing) = match (incoming_id, record) {
-                (Some(id), Some(record)) if record.expires_at > SystemTime::now() => {
+                (Some(id), Some(record)) if record.expires_at > self.clock.now() => {
                     (id, record.data, true)
                 }
                 (Some(id), Some(_)) => {
@@ -493,9 +518,10 @@ where
                         return crate::response::internal_server_error();
                     }
                 }
+                let now = self.clock.now();
                 let record = SessionRecord {
                     data,
-                    expires_at: SystemTime::now() + self.ttl,
+                    expires_at: now.checked_add(self.ttl).unwrap_or(now),
                 };
                 if self.store.save(&id, record).await.is_err() {
                     return crate::response::internal_server_error();
@@ -503,9 +529,10 @@ where
                 self.append_session_cookie(&mut response, &id);
             } else if existing && (self.sliding || matched_previous_key) {
                 if self.sliding {
+                    let now = self.clock.now();
                     let record = SessionRecord {
                         data,
-                        expires_at: SystemTime::now() + self.ttl,
+                        expires_at: now.checked_add(self.ttl).unwrap_or(now),
                     };
                     if self.store.save(&id, record).await.is_err() {
                         return crate::response::internal_server_error();

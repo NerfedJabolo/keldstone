@@ -1,6 +1,6 @@
 {
   "name": "keldstone-client",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Fetch runtime and TypeScript client generator for Keldstone contract manifests",
   "license": "MIT OR Apache-2.0",
   "homepage": "https://github.com/NerfedJabolo/keldstone",

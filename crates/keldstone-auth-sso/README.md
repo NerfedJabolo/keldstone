@@ -7,7 +7,8 @@ Enterprise per-organization OIDC single sign-on for Keldstone applications.
 connection belongs to one organization and carries its own issuer, client,
 redirect URI, scopes, allowed email domains, auto-join policy, and default role.
 This first production slice implements OIDC authorization-code login only.
-SAML is intentionally deferred (see [SAML deferral](#saml-deferral)).
+SAML Web SSO is provided by the separate `keldstone-auth-saml` companion (see
+[SAML](#saml)).
 
 The crate is opt-in: the core `keldstone` dependency graph does not change, no SQL
 driver or audit sink is enabled by default, and the default provider is the only
@@ -357,18 +358,19 @@ one in their database operations or rate-limit starts.
   connection and state hash, so a database copy alone does not reveal usable
   PKCE/nonce material without the cipher key.
 
-## SAML deferral
+## SAML
 
-SAML is intentionally out of scope for Keldstone 1.0. This crate contains no SAML
-assertion parsing, metadata exchange, XML signature verification, or SAML
-routes. The OIDC connection model and service API are the first production
-slice; SAML should be a separate companion capability with its own security
-review rather than an overload of the OIDC provider trait.
+SAML Web SSO is the separate `keldstone-auth-saml` companion capability rather
+than an overload of this crate's OIDC provider trait. This crate contains no
+SAML assertion parsing, metadata exchange, XML signature verification, or SAML
+routes. The OIDC connection model and service API remain the OIDC production
+slice; see the [`keldstone-auth-saml` README](../keldstone-auth-saml/README.md)
+for the SP-initiated SAML service provider.
 
 ## Limitations
 
-- No SAML, SCIM provisioning, group/role mapping, or IdP-driven role sync beyond
-  the configured default role.
+- No SCIM provisioning, group/role mapping, or IdP-driven role sync beyond the
+  configured default role. SAML Web SSO is in `keldstone-auth-saml`.
 - No OIDC discovery caching, key rotation policy, front-channel/back-channel
   logout, token revocation, token storage, or refresh-token use. Only the
   authorization-code login and ID-token claims needed for account resolution are

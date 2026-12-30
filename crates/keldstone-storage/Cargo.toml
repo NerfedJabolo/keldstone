@@ -18,7 +18,7 @@ local = ["dep:tokio"]
 memory = []
 opendal = ["dep:opendal", "opendal/services-memory"]
 opendal-cloud = ["opendal", "opendal/services-s3", "opendal/services-gcs", "opendal/services-azblob", "opendal/services-memory"]
-signed-upload = ["dep:base64", "dep:hmac", "dep:sha2", "dep:subtle"]
+signed-upload = ["dep:base64", "dep:hmac", "dep:sha2", "dep:subtle", "dep:keldstone-clock"]
 upload-route = ["signed-upload", "dep:keldstone"]
 
 [dependencies]
@@ -27,13 +27,14 @@ bytes.workspace = true
 futures-util = "0.3"
 hmac = { version = "0.12", optional = true }
 opendal = { version = "0.60", optional = true, default-features = false, features = ["executors-tokio", "http-transport-reqwest-rustls", "reqsign-rustcrypto"] }
-keldstone = { version = "1.0.1", path = "../keldstone", optional = true, default-features = false }
+keldstone = { version = "1.1.0", path = "../keldstone", optional = true, default-features = false }
+keldstone-clock = { version = "1.1.0", path = "../keldstone-clock", optional = true }
 sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["fs", "io-util", "rt", "sync"] }
 
 [dev-dependencies]
-keldstone = { version = "1.0.1", path = "../keldstone", features = ["testing"] }
+keldstone = { version = "1.1.0", path = "../keldstone", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

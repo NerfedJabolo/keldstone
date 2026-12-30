@@ -508,7 +508,15 @@ async fn handle_h2_stream<V>(
             Some(authority.as_slice()),
         );
         let request = Request::new(head, &[], peer_addr).with_protocol(Some(protocol.as_str()));
-        let response = service.call(request).await;
+        let response = tokio::select! {
+            biased;
+            response = service.call(request) => Some(response),
+            _ = wait_for_h2_peer_reset(&mut respond) => None,
+        };
+        let Some(response) = response else {
+            respond.send_reset(Reason::CANCEL);
+            return;
+        };
         let _ = send_h2_upgrade_response(response, respond, recv, write_timeout).await;
         return;
     }
@@ -550,18 +558,29 @@ async fn handle_h2_stream<V>(
         let response = loop {
             if pump_done {
                 drop(pump_future);
-                break service_future.await;
+                break tokio::select! {
+                    biased;
+                    response = &mut service_future => Some(response),
+                    _ = wait_for_h2_peer_reset(&mut respond) => None,
+                };
             }
             tokio::select! {
                 biased;
+                response = &mut service_future => break Some(response),
+                _ = wait_for_h2_peer_reset(&mut respond) => break None,
                 outcome = &mut pump_future => {
-                    pump_done = true;
-                    let _ = outcome;
-                }
-                response = &mut service_future => {
-                    break response;
+                    match outcome {
+                        H2PumpOutcome::Complete | H2PumpOutcome::Failed => {
+                            pump_done = true;
+                        }
+                        H2PumpOutcome::Cancelled => break None,
+                    }
                 }
             }
+        };
+        let Some(response) = response else {
+            respond.send_reset(Reason::CANCEL);
+            return;
         };
         let _ = send_h2_response(response, respond, is_head, write_timeout).await;
         return;
@@ -619,7 +638,15 @@ async fn handle_h2_stream<V>(
         }
         request
     };
-    let response = service.call(request).await;
+    let response = tokio::select! {
+        biased;
+        response = service.call(request) => Some(response),
+        _ = wait_for_h2_peer_reset(&mut respond) => None,
+    };
+    let Some(response) = response else {
+        respond.send_reset(Reason::CANCEL);
+        return;
+    };
     let _ = send_h2_response(response, respond, is_head, write_timeout).await;
 }
 
@@ -699,6 +726,28 @@ enum BodyRead {
 enum H2PumpOutcome {
     Complete,
     Failed,
+    Cancelled,
+}
+
+/// True when an h2 error reports a stream reset sent by the peer rather than
+/// a local library or stream failure. A peer `RST_STREAM` cancels the handler;
+/// local body failures (timeout, size limit, or transport errors) are delivered
+/// to the handler through the body channel instead.
+fn is_h2_peer_reset(error: &h2::Error) -> bool {
+    error.is_reset() && error.is_remote()
+}
+
+/// Resolve when the peer resets this HTTP/2 stream.
+///
+/// `SendResponse::poll_reset` reports the reset reason, or an error if the
+/// stream can no longer be used. Either result means the peer has abandoned
+/// the exchange, so the waiting handler can be dropped.
+async fn wait_for_h2_peer_reset(respond: &mut SendResponse<Bytes>) {
+    poll_fn(|cx| match respond.poll_reset(cx) {
+        Poll::Ready(_) => Poll::Ready(()),
+        Poll::Pending => Poll::Pending,
+    })
+    .await;
 }
 
 async fn pump_h2_body(
@@ -715,7 +764,10 @@ async fn pump_h2_body(
                 return H2PumpOutcome::Failed;
             }
             Ok(None) => return H2PumpOutcome::Complete,
-            Ok(Some(Err(_))) => {
+            Ok(Some(Err(error))) => {
+                if is_h2_peer_reset(&error) {
+                    return H2PumpOutcome::Cancelled;
+                }
                 let _ = sender
                     .send(Err(RequestBodyError::Io(io::Error::other(
                         "HTTP/2 request body stream failed",

@@ -926,13 +926,13 @@ function lowerRawInteger(
   if (format === undefined) {
     fail(location, "integer schemas must declare a 32-bit or smaller format or bounded 32-bit minimum/maximum; larger values must be encoded as strings");
   }
-  if (["int8", "uint8", "int16", "uint16", "int32", "uint32"].includes(format)) {
+  if (["int8", "uint8", "int16", "uint16", "int32", "uint32", "int53", "uint53"].includes(format)) {
     return { kind: "integer", format };
   }
   if (["int64", "uint64", "int", "uint"].includes(format)) {
-    fail(location, `integer format \`${format}\` is outside the JavaScript safe integer range; use a 32-bit integer or encode the value as a string`);
+    fail(location, `integer format \`${format}\` is outside the JavaScript safe integer range; use a 32-bit or 53-bit integer or encode the value as a string`);
   }
-  fail(location, `unsupported integer format \`${format}\`; use a 32-bit integer or encode larger values as strings`);
+  fail(location, `unsupported integer format \`${format}\`; use a 32-bit or 53-bit integer or encode larger values as strings`);
 }
 
 function normalizeFields(

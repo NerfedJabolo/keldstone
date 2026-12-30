@@ -181,16 +181,17 @@ unchanged otherwise.
 
 ### JavaScript-safe integer contracts
 
-Manifest and TypeScript-client generation require integers to be JavaScript
+Manifest export and client generation require integers to be JavaScript
 safe. The supported schema formats are `int8`, `uint8`, `int16`, `uint16`,
-`int32`, and `uint32`; `int64`, `uint64`, `usize`, and unresolved integer
-formats fail client generation and full manifest export.
+`int32`, `uint32`, `int53`, and `uint53`; `int64`, `uint64`, `usize`, and
+unresolved integer formats fail client generation and full manifest export.
 
-Use a 32-bit integer for HTTP DTOs where the range is sufficient, or encode
+Use a 32-bit integer for HTTP DTOs where the range is sufficient, a
+`SafeU53`/`SafeI53` wrapper for JavaScript-safe values up to 53 bits, or encode
 larger identifiers and timestamps as strings. For an existing Rust field that
-must stay wider internally—such as a database `i64` id or a Unix timestamp
-kept as `u64`—declare the HTTP schema explicitly (starter templates already
-include the `schemars` dependency):
+must stay wider internally—such as a database `i64` id or a Unix timestamp kept
+as `u64`—declare the HTTP schema explicitly (starter templates already include
+the `schemars` dependency):
 
 ```rust
 #[derive(serde::Serialize, keldstone::JsonSchema)]
@@ -207,11 +208,29 @@ not rewritten automatically. If a route intentionally uses a wider integer,
 but `keldstone client` will reject the route until its schema is made
 JavaScript-safe.
 
+For values that genuinely need more than 32 bits, use the
+`keldstone::SafeU53` or `keldstone::SafeI53` wrappers. They serialize as normal
+JSON integers, reject values outside the JavaScript safe integer range, and
+emit the `uint53`/`int53` schema formats consumed by every client generator:
+
+```rust
+use keldstone::{JsonSchema, SafeU53};
+
+#[derive(serde::Serialize, serde::Deserialize, JsonSchema)]
+struct Page {
+    count: SafeU53,
+}
+```
+
 `--watch` requires an output path and cannot be combined with `--check`. It
 polls an explicit manifest, `contract-manifest.json`, or (when using the
 exporter binary) the project inputs and regenerates the client when the source
 changes. Manifest v6 clients additionally emit generated error-status aliases
 and document deprecation/sunset metadata.
+
+Framework helpers that expose wider counts, including
+`keldstone-sqlx::Page::total`, keep their native `u64` storage but apply the
+53-bit schema so generated clients accept them.
 
 ## Diagnostics and contract workflow
 
@@ -235,6 +254,17 @@ keldstone asyncapi contract-manifest-v5.json --out asyncapi.json
   declare `.deprecated()`/`.sunset(...)`; the framework emits
   `Deprecation`/`Sunset` headers and carries metadata into the catalog, OpenAPI,
   manifest v6, `explain`, and generated client docs.
+
+The workspace also runs a recurring contract-safety sweep
+(`cargo test -p keldstone-docs-examples --test contract_safety`). It discovers
+public `*Router` types in workspace sources, requires each router to be covered
+by an audit registry, and checks route catalogs, manifest v6, OpenAPI 3.1,
+AsyncAPI 3, and Rust/Python client generation against a checked-in route
+inventory. New routers and typed routes require explicit registry/inventory
+updates. Documented allowlisted gaps: passkey routes using `serde_json::Value`
+fail manifest lowering; OAuth and SSO start/callback routes and SAML
+start/ACS/metadata routes have untyped `Response` handlers and produce no
+manifest operations; SCIM routes are raw handlers. See [limitations](limitations.md#rust-framework).
 
 `keldstone generate` creates app-owned skeletons (`route`, `resource`, `job`,
 `mailer`, `test`, `migration`, `deployment`). Route and default resource files

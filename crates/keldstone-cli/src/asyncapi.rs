@@ -200,7 +200,7 @@ fn build_asyncapi(manifest: &Value) -> Result<Value, String> {
         "asyncapi": "3.0.0",
         "info": {
             "title": "Keldstone API",
-            "version": "1.0.1",
+            "version": "1.1.0",
         },
         "channels": channels,
         "operations": operations,

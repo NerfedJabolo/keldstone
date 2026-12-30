@@ -37,6 +37,16 @@ impl CacheError {
     pub fn cancelled() -> Self {
         Self::new("cache load was cancelled")
     }
+
+    /// A distributed fill caller waited longer than its configured bound.
+    pub fn timed_out() -> Self {
+        Self::new("distributed cache fill timed out")
+    }
+
+    /// A distributed fill lease was lost before its result could be published.
+    pub fn lease_lost() -> Self {
+        Self::new("distributed cache fill lease was lost")
+    }
 }
 
 impl fmt::Display for CacheError {
@@ -81,6 +91,14 @@ mod tests {
         assert_eq!(
             CacheError::overloaded().to_string(),
             "too many in-flight cache loaders"
+        );
+        assert_eq!(
+            CacheError::timed_out().to_string(),
+            "distributed cache fill timed out"
+        );
+        assert_eq!(
+            CacheError::lease_lost().to_string(),
+            "distributed cache fill lease was lost"
         );
     }
 }

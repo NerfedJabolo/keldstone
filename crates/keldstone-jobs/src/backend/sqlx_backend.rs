@@ -1,5 +1,6 @@
 //! Generic SQLx-backed job storage for PostgreSQL and MySQL.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(feature = "postgres")]
 use std::sync::Mutex as StdMutex;
@@ -12,6 +13,7 @@ use tokio::sync::Mutex;
 use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob};
 use crate::client::{DEFAULT_MAX_PAYLOAD_BYTES, prepare_new_job};
 use crate::error::JobError;
+use crate::limits::rate_count_in_window;
 use crate::util::{now_millis, now_millis_with, time_from_millis};
 #[cfg(feature = "postgres")]
 use crate::wakeup::WakeupHub;
@@ -75,6 +77,17 @@ CREATE INDEX IF NOT EXISTS keldstone_jobs_claim
 ON keldstone_jobs (status, queue, priority DESC, run_at, id)
 "#;
 
+/// PostgreSQL per-queue rate-limit state DDL.
+#[cfg(feature = "postgres")]
+pub const POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (
+    queue VARCHAR(255) PRIMARY KEY NOT NULL,
+    rate_window_start BIGINT NOT NULL DEFAULT 0,
+    rate_window_ms BIGINT NOT NULL DEFAULT 0,
+    rate_count BIGINT NOT NULL DEFAULT 0
+)
+"#;
+
 /// MySQL jobs DDL (including the claim index).
 #[cfg(feature = "mysql")]
 pub const MYSQL_JOBS_TABLE_SQL: &str = r#"
@@ -102,6 +115,17 @@ CREATE TABLE IF NOT EXISTS keldstone_jobs (
     retention_ms BIGINT,
     retain_until BIGINT,
     INDEX keldstone_jobs_claim (status, queue, priority, run_at, id)
+)
+"#;
+
+/// MySQL per-queue rate-limit state DDL.
+#[cfg(feature = "mysql")]
+pub const MYSQL_JOBS_QUEUE_STATE_TABLE_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (
+    queue VARCHAR(255) PRIMARY KEY NOT NULL,
+    rate_window_start BIGINT NOT NULL DEFAULT 0,
+    rate_window_ms BIGINT NOT NULL DEFAULT 0,
+    rate_count BIGINT NOT NULL DEFAULT 0
 )
 "#;
 
@@ -302,6 +326,10 @@ pub async fn setup_postgres(pool: &sqlx::PgPool) -> Result<(), JobError> {
         .execute(pool)
         .await
         .map_err(|error| sql_error("postgres setup index", error))?;
+    sqlx::query(POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL)
+        .execute(pool)
+        .await
+        .map_err(|error| sql_error("postgres setup queue state", error))?;
     for statement in [
         "ALTER TABLE keldstone_jobs ADD COLUMN trace_parent TEXT",
         "ALTER TABLE keldstone_jobs ADD COLUMN trace_state TEXT",
@@ -318,6 +346,10 @@ pub async fn setup_mysql(pool: &sqlx::MySqlPool) -> Result<(), JobError> {
         .execute(pool)
         .await
         .map_err(|error| sql_error("mysql setup", error))?;
+    sqlx::query(MYSQL_JOBS_QUEUE_STATE_TABLE_SQL)
+        .execute(pool)
+        .await
+        .map_err(|error| sql_error("mysql setup queue state", error))?;
     for statement in [
         "ALTER TABLE keldstone_jobs ADD COLUMN trace_parent TEXT",
         "ALTER TABLE keldstone_jobs ADD COLUMN trace_state TEXT",
@@ -398,10 +430,99 @@ where
                 .execute(&mut *transaction)
                 .await
                 .map_err(|error| sql_error("claim expired retry", error))?;
+
+            let mut limited_queues: Vec<&str> = request
+                .queues
+                .iter()
+                .filter(|queue| request.limits.for_queue(queue).is_some())
+                .map(String::as_str)
+                .collect();
+            limited_queues.sort_unstable();
+            limited_queues.dedup();
+            let mut rate_states: HashMap<String, (i64, i64, i64)> = HashMap::new();
+            for queue in &limited_queues {
+                let insert_sql = if DB::NAME == "PostgreSQL" {
+                    query::<DB>(
+                        "INSERT INTO keldstone_jobs_queue_state (queue) VALUES (?) \
+                         ON CONFLICT (queue) DO NOTHING",
+                    )
+                } else {
+                    query::<DB>("INSERT IGNORE INTO keldstone_jobs_queue_state (queue) VALUES (?)")
+                };
+                sqlx::query::<DB>(sqlx::AssertSqlSafe(insert_sql.as_str()))
+                    .bind((*queue).to_owned())
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|error| sql_error("claim queue state insert", error))?;
+                let lock_sql = query::<DB>(
+                    "SELECT rate_window_start, rate_window_ms, rate_count \
+                     FROM keldstone_jobs_queue_state WHERE queue = ? FOR UPDATE",
+                );
+                let row = sqlx::query::<DB>(sqlx::AssertSqlSafe(lock_sql.as_str()))
+                    .bind((*queue).to_owned())
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .map_err(|error| sql_error("claim queue state lock", error))?;
+                rate_states.insert(
+                    (*queue).to_owned(),
+                    (
+                        row.try_get(0)
+                            .map_err(|error| sql_error("claim queue state start", error))?,
+                        row.try_get(1)
+                            .map_err(|error| sql_error("claim queue state window", error))?,
+                        row.try_get(2)
+                            .map_err(|error| sql_error("claim queue state count", error))?,
+                    ),
+                );
+            }
+
+            let mut allowed_queues = Vec::with_capacity(request.queues.len());
+            for queue in &request.queues {
+                let mut allowed = true;
+                if let Some(limit) = request.limits.for_queue(queue) {
+                    if let Some(concurrency) = limit.concurrency {
+                        let count_sql = query::<DB>(
+                            "SELECT id FROM keldstone_jobs \
+                             WHERE status = 'running' AND queue = ? \
+                             ORDER BY id LIMIT ? FOR UPDATE",
+                        );
+                        let running = sqlx::query::<DB>(sqlx::AssertSqlSafe(count_sql.as_str()))
+                            .bind(queue.clone())
+                            .bind(i64::from(concurrency) + 1)
+                            .fetch_all(&mut *transaction)
+                            .await
+                            .map_err(|error| sql_error("claim queue concurrency", error))?;
+                        if u64::try_from(running.len()).unwrap_or(u64::MAX)
+                            >= u64::from(concurrency)
+                        {
+                            allowed = false;
+                        }
+                    }
+                    if allowed && let Some(rate) = limit.rate {
+                        let (window_start, window_ms, count) =
+                            rate_states.get(queue).copied().unwrap_or((0, 0, 0));
+                        let count = rate_count_in_window(window_start, window_ms, count, rate, now);
+                        if count >= i64::from(rate.max_jobs) {
+                            allowed = false;
+                        }
+                    }
+                }
+                if allowed {
+                    allowed_queues.push(queue.clone());
+                }
+            }
+            if allowed_queues.is_empty() {
+                transaction
+                    .commit()
+                    .await
+                    .map_err(|error| sql_error("claim limited commit", error))?;
+                return Ok(None);
+            }
+
             let mut select = String::from(
                 "SELECT id FROM keldstone_jobs WHERE status = 'queued' AND run_at <= ? AND queue IN (",
             );
-            for index in 0..request.queues.len() {
+            for index in 0..allowed_queues.len() {
                 if index > 0 {
                     select.push_str(", ");
                 }
@@ -411,7 +532,7 @@ where
             let select = convert_placeholders::<DB>(&select);
             let mut select_query =
                 sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(select.as_str())).bind(now);
-            for queue in &request.queues {
+            for queue in &allowed_queues {
                 select_query = select_query.bind(queue.clone());
             }
             let candidate = select_query
@@ -488,6 +609,29 @@ where
                     .try_get(9)
                     .map_err(|error| sql_error("claim timeout", error))?,
             };
+            if let Some(rate) = request
+                .limits
+                .for_queue(&claimed.queue)
+                .and_then(|limit| limit.rate)
+            {
+                let (window_start, window_ms, count) = rate_states
+                    .get(&claimed.queue)
+                    .copied()
+                    .unwrap_or((0, 0, 0));
+                let count = rate_count_in_window(window_start, window_ms, count, rate, now);
+                let update_sql = query::<DB>(
+                    "UPDATE keldstone_jobs_queue_state SET rate_window_start = ?, \
+                     rate_window_ms = ?, rate_count = ? WHERE queue = ?",
+                );
+                sqlx::query::<DB>(sqlx::AssertSqlSafe(update_sql.as_str()))
+                    .bind(rate.window_start(now))
+                    .bind(rate.interval_ms)
+                    .bind(count + 1)
+                    .bind(claimed.queue.clone())
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|error| sql_error("claim queue state update", error))?;
+            }
             transaction
                 .commit()
                 .await

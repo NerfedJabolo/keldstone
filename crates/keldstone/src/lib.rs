@@ -123,6 +123,7 @@ pub mod openapi;
 pub mod rate_limit;
 pub mod raw;
 pub mod response;
+pub mod safe_int;
 pub mod schema;
 #[cfg(feature = "security")]
 pub mod security;
@@ -274,6 +275,7 @@ pub use response::Xml;
 #[cfg(feature = "yaml")]
 pub use response::Yaml;
 pub use response::{Bytes, Created, Html, IntoResponse, Json, NoContent, Redirect, Text};
+pub use safe_int::{MAX_SAFE_INTEGER, MIN_SAFE_INTEGER, SafeI53, SafeIntegerError, SafeU53};
 pub use schema::{JsonSchema, document_for};
 #[cfg(feature = "security")]
 pub use security::{SecurityHeaders, TrustedProxies};
@@ -327,7 +329,7 @@ pub mod prelude {
         AllowedMethods, App, Bytes, CancellationToken, ClientIp, Created, Ctx, ErrorContext,
         ForwardedScheme, Group, Html, Input, IntoResponse, Json, JsonSchema, Layer, Middleware,
         Next, NextHttp, NoContent, ProblemDetails, Redirect, RequestContext, Response, RouteError,
-        ServerConfig, StatusContext, Text, ValidationErrors,
+        SafeI53, SafeU53, ServerConfig, StatusContext, Text, ValidationErrors,
     };
     #[cfg(feature = "auth")]
     pub use crate::{ApiKey, BasicCredentials, BearerToken};

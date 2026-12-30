@@ -58,6 +58,104 @@ fn register_count(worker: Worker<Arc<AtomicUsize>>) -> Worker<Arc<AtomicUsize>> 
     })
 }
 
+async fn enqueue_queue_jobs(
+    client: &JobClient,
+    queue: &str,
+    count: u32,
+    max_attempts: u32,
+) -> Vec<crate::JobId> {
+    let mut ids = Vec::with_capacity(count as usize);
+    for value in 0..count {
+        ids.push(
+            client
+                .enqueue_with_options(
+                    CountJob { value },
+                    JobOptions {
+                        queue: queue.to_owned(),
+                        max_attempts,
+                        ..JobOptions::default()
+                    },
+                )
+                .await
+                .expect("enqueue"),
+        );
+    }
+    ids
+}
+
+fn register_immediate(worker: Worker<Arc<AtomicUsize>>) -> Worker<Arc<AtomicUsize>> {
+    worker.register::<CountJob, _, _>(|context, _job| {
+        let executed = Arc::clone(context.state());
+        async move {
+            executed.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    })
+}
+
+fn queue_rate_worker(
+    client: JobClient,
+    executions: Arc<AtomicUsize>,
+    queue: &str,
+    max_jobs: u32,
+    interval: Duration,
+) -> Worker<Arc<AtomicUsize>> {
+    register_immediate(
+        Worker::new(client, executions)
+            .queues([queue])
+            .queue_rate_limit(queue, max_jobs, interval)
+            .expect("valid queue rate limit"),
+    )
+}
+
+fn queue_concurrency_worker(
+    client: JobClient,
+    executions: Arc<AtomicUsize>,
+    queue: &str,
+    concurrency: usize,
+) -> Worker<Arc<AtomicUsize>> {
+    register_immediate(
+        Worker::new(client, executions)
+            .queues([queue])
+            .queue_concurrency(queue, concurrency)
+            .expect("valid queue concurrency"),
+    )
+}
+
+#[derive(Clone)]
+struct GatedState {
+    gate: Arc<tokio::sync::Semaphore>,
+    started: tokio::sync::mpsc::UnboundedSender<String>,
+    executed: Arc<AtomicUsize>,
+}
+
+fn gated_worker(
+    client: JobClient,
+    state: GatedState,
+    queue: &str,
+    queue_concurrency: usize,
+) -> Worker<GatedState> {
+    Worker::new(client, state)
+        .queues([queue])
+        .concurrency(4)
+        .queue_concurrency(queue, queue_concurrency)
+        .expect("valid queue concurrency")
+        .register::<CountJob, _, _>(|context, _job| {
+            let state = context.state().clone();
+            let id = context.job_id().to_owned();
+            async move {
+                let _ = state.started.send(id);
+                state.executed.fetch_add(1, Ordering::SeqCst);
+                let _permit = state
+                    .gate
+                    .acquire()
+                    .await
+                    .map_err(|_| std::io::Error::other("gate closed"))?;
+                Ok(())
+            }
+        })
+}
+
 #[tokio::test]
 async fn memory_worker_retries_then_completes() {
     let client = JobClient::memory();
@@ -449,6 +547,434 @@ async fn memory_admin_list_cancel_and_purge() {
     assert!(client.get(&id).await.expect("get").is_none());
 }
 
+#[test]
+fn queue_controls_reject_invalid_values() {
+    let client = JobClient::memory();
+    let worker = || Worker::new(client.clone(), ());
+
+    let error = worker()
+        .queue_concurrency("  ", 1)
+        .err()
+        .expect("empty queue name must be rejected");
+    assert_eq!(
+        error.to_string(),
+        "queue name for a queue limit must not be empty"
+    );
+    let error = worker()
+        .queue_concurrency("q".repeat(256), 1)
+        .err()
+        .expect("oversized queue name must be rejected");
+    assert_eq!(
+        error.to_string(),
+        "queue name for a queue limit must be at most 255 bytes"
+    );
+    let error = worker()
+        .queue_concurrency("emails", 0)
+        .err()
+        .expect("zero queue concurrency must be rejected");
+    assert_eq!(
+        error.to_string(),
+        "queue concurrency for queue \"emails\" must be at least 1"
+    );
+    if let Ok(too_large) = usize::try_from(u64::from(u32::MAX) + 1) {
+        let error = worker()
+            .queue_concurrency("q", too_large)
+            .err()
+            .expect("oversized queue concurrency must be rejected");
+        assert_eq!(
+            error.to_string(),
+            "queue concurrency for queue \"q\" is too large"
+        );
+    }
+    let error = worker()
+        .queue_rate_limit("q", 0, Duration::from_secs(1))
+        .err()
+        .expect("zero job rate must be rejected");
+    assert_eq!(
+        error.to_string(),
+        "queue rate limit for queue \"q\" must allow at least 1 job"
+    );
+    let error = worker()
+        .queue_rate_limit("q", 1, Duration::ZERO)
+        .err()
+        .expect("zero rate interval must be rejected");
+    assert_eq!(
+        error.to_string(),
+        "queue rate limit interval for queue \"q\" must be at least 1 millisecond"
+    );
+    let error = worker()
+        .queue_rate_limit("q", 1, Duration::from_nanos(1))
+        .err()
+        .expect("sub-millisecond rate interval must be rejected");
+    assert_eq!(
+        error.to_string(),
+        "queue rate limit interval for queue \"q\" must be at least 1 millisecond"
+    );
+    let error = worker()
+        .queue_rate_limit("q", 1, Duration::MAX)
+        .err()
+        .expect("oversized rate interval must be rejected");
+    assert_eq!(
+        error.to_string(),
+        "queue rate limit interval for queue \"q\" is too large"
+    );
+
+    assert!(
+        worker()
+            .queue_concurrency(
+                "q".repeat(255),
+                usize::try_from(u32::MAX).expect("u32 fits usize"),
+            )
+            .is_ok()
+    );
+    assert!(
+        worker()
+            .queue_rate_limit("q", u32::MAX, Duration::from_millis(1))
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn memory_queue_concurrency_limit_is_shared_across_workers() {
+    let client = JobClient::memory();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let executed = Arc::new(AtomicUsize::new(0));
+    let state = GatedState {
+        gate,
+        started: started_tx,
+        executed: Arc::clone(&executed),
+    };
+    let ids = enqueue_queue_jobs(&client, "limited", 2, 1).await;
+    let other_ids = enqueue_queue_jobs(&client, "other", 1, 1).await;
+    let blocker = gated_worker(client.clone(), state.clone(), "limited", 1);
+    let task = tokio::spawn(async move { blocker.run_once().await });
+
+    let started = tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
+        .await
+        .expect("blocked job should start")
+        .expect("started signal");
+    assert!(ids.iter().any(|id| id.as_str() == started));
+
+    let probe = queue_concurrency_worker(client.clone(), Arc::clone(&executed), "limited", 1);
+    assert!(
+        !probe
+            .run_once()
+            .await
+            .expect("queue concurrency blocks another worker")
+    );
+    let other_worker = Worker::new(client.clone(), Arc::new(AtomicUsize::new(0)))
+        .queues(["limited", "other"])
+        .queue_concurrency("limited", 1)
+        .expect("valid queue concurrency")
+        .register::<CountJob, _, _>(|_context, _job| async move { Ok(()) });
+    assert!(
+        other_worker
+            .run_once()
+            .await
+            .expect("a limited queue must not block another queue")
+    );
+    assert_eq!(
+        status(&client, &other_ids[0]).await.status,
+        JobStatus::Completed
+    );
+
+    state.gate.add_permits(1);
+    assert!(task.await.expect("blocker task").expect("blocker run_once"));
+    assert!(
+        probe
+            .run_once()
+            .await
+            .expect("queue concurrency releases another worker")
+    );
+    assert_eq!(executed.load(Ordering::SeqCst), 2);
+    for id in &ids {
+        assert_eq!(status(&client, id).await.status, JobStatus::Completed);
+    }
+}
+
+#[tokio::test]
+async fn memory_queue_concurrency_wakes_a_waiting_worker_when_a_slot_frees() {
+    let client = JobClient::memory();
+    let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let state = GatedState {
+        gate: Arc::new(tokio::sync::Semaphore::new(0)),
+        started: started_tx,
+        executed: Arc::new(AtomicUsize::new(0)),
+    };
+    let ids = enqueue_queue_jobs(&client, "limited", 2, 1).await;
+    let worker = gated_worker(client.clone(), state.clone(), "limited", 1)
+        .poll_interval(Duration::from_secs(3600));
+    let handle = worker.spawn_until(std::future::pending());
+
+    let first = tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
+        .await
+        .expect("first job should start")
+        .expect("started signal");
+    state.gate.add_permits(1);
+    let second = tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
+        .await
+        .expect(
+            "a freed queue slot should start the next job without waiting for the poll interval",
+        )
+        .expect("started signal");
+    assert_ne!(first, second);
+    state.gate.add_permits(1);
+
+    handle.shutdown().await.expect("shutdown");
+    assert_eq!(state.executed.load(Ordering::SeqCst), 2);
+    for id in &ids {
+        assert_eq!(status(&client, id).await.status, JobStatus::Completed);
+    }
+}
+
+#[tokio::test]
+async fn memory_queue_rate_limit_is_shared_and_uses_the_injected_clock() {
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(5),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let client = JobClient::memory_with_clock(clock);
+    let executed = Arc::new(AtomicUsize::new(0));
+    let ids = enqueue_queue_jobs(&client, "rate", 3, 1).await;
+    let first_worker = queue_rate_worker(
+        client.clone(),
+        Arc::clone(&executed),
+        "rate",
+        2,
+        Duration::from_secs(10),
+    );
+    let second_worker = queue_rate_worker(
+        client.clone(),
+        Arc::clone(&executed),
+        "rate",
+        2,
+        Duration::from_secs(10),
+    );
+
+    assert!(first_worker.run_once().await.expect("first start"));
+    assert!(first_worker.run_once().await.expect("second start"));
+    assert!(
+        !second_worker
+            .run_once()
+            .await
+            .expect("the shared window blocks another worker")
+    );
+    manual.advance(Duration::from_secs(4));
+    assert!(
+        !second_worker
+            .run_once()
+            .await
+            .expect("the fixed window is still open at 9 seconds")
+    );
+    manual.advance(Duration::from_secs(1));
+    assert!(
+        second_worker
+            .run_once()
+            .await
+            .expect("the window resets at the 10 second boundary")
+    );
+    assert_eq!(executed.load(Ordering::SeqCst), 3);
+    for id in &ids {
+        assert_eq!(status(&client, id).await.status, JobStatus::Completed);
+    }
+}
+
+#[tokio::test]
+async fn memory_queue_rate_limit_counts_retry_starts() {
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(5),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let client = JobClient::memory_with_clock(clock);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let worker = Worker::new(client.clone(), Arc::clone(&attempts))
+        .queues(["retry"])
+        .queue_rate_limit("retry", 1, Duration::from_secs(10))
+        .expect("valid queue rate limit")
+        .register::<CountJob, _, _>(|context, _job| {
+            let attempts = Arc::clone(context.state());
+            async move {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(std::io::Error::other("retry once").into());
+                }
+                Ok(())
+            }
+        });
+    let id = client
+        .enqueue_with_options(
+            CountJob { value: 1 },
+            JobOptions {
+                queue: "retry".to_owned(),
+                max_attempts: 2,
+                retry_backoff: Duration::ZERO,
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue");
+
+    assert!(worker.run_once().await.expect("first attempt"));
+    assert_eq!(status(&client, &id).await.status, JobStatus::Queued);
+    assert!(
+        !worker
+            .run_once()
+            .await
+            .expect("the retry start is rate limited")
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    manual.advance(Duration::from_secs(10));
+    assert!(worker.run_once().await.expect("retry after the window"));
+    assert_eq!(status(&client, &id).await.status, JobStatus::Completed);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn memory_queue_rate_limit_does_not_starve_other_queues() {
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(5),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let client = JobClient::memory_with_clock(clock);
+    let executed = Arc::new(AtomicUsize::new(0));
+    let worker = register_immediate(
+        Worker::new(client.clone(), Arc::clone(&executed))
+            .queues(["a", "b"])
+            .queue_rate_limit("a", 1, Duration::from_secs(10))
+            .expect("valid queue rate limit"),
+    );
+    let a_jobs = [
+        client
+            .enqueue_with_options(
+                CountJob { value: 1 },
+                JobOptions {
+                    queue: "a".to_owned(),
+                    priority: 10,
+                    max_attempts: 1,
+                    ..JobOptions::default()
+                },
+            )
+            .await
+            .expect("enqueue a"),
+        client
+            .enqueue_with_options(
+                CountJob { value: 2 },
+                JobOptions {
+                    queue: "a".to_owned(),
+                    priority: 10,
+                    max_attempts: 1,
+                    ..JobOptions::default()
+                },
+            )
+            .await
+            .expect("enqueue a"),
+    ];
+    let b_id = client
+        .enqueue_with_options(
+            CountJob { value: 3 },
+            JobOptions {
+                queue: "b".to_owned(),
+                max_attempts: 1,
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue b");
+    let c_id = client
+        .enqueue_with_options(
+            CountJob { value: 4 },
+            JobOptions {
+                queue: "c".to_owned(),
+                max_attempts: 1,
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue c");
+
+    assert!(worker.run_once().await.expect("first a start"));
+    let completed_a = {
+        let mut completed = 0;
+        for id in &a_jobs {
+            if status(&client, id).await.status == JobStatus::Completed {
+                completed += 1;
+            }
+        }
+        completed
+    };
+    assert_eq!(completed_a, 1);
+    assert_eq!(status(&client, &b_id).await.status, JobStatus::Queued);
+
+    assert!(
+        worker
+            .run_once()
+            .await
+            .expect("queue b is claimed while queue a is rate limited")
+    );
+    assert_eq!(status(&client, &b_id).await.status, JobStatus::Completed);
+    assert!(
+        !worker
+            .run_once()
+            .await
+            .expect("both a and b are unavailable")
+    );
+    assert_eq!(status(&client, &c_id).await.status, JobStatus::Queued);
+
+    manual.advance(Duration::from_secs(10));
+    assert!(
+        worker
+            .run_once()
+            .await
+            .expect("the remaining a job runs after the window resets")
+    );
+    for id in &a_jobs {
+        assert_eq!(status(&client, id).await.status, JobStatus::Completed);
+    }
+    assert_eq!(status(&client, &c_id).await.status, JobStatus::Queued);
+    assert_eq!(executed.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn memory_queue_rate_limit_polls_after_the_injected_clock_advances() {
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(5),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let client = JobClient::memory_with_clock(clock);
+    let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let worker = Worker::new(client.clone(), completed_tx)
+        .queues(["rate"])
+        .queue_rate_limit("rate", 1, Duration::from_secs(10))
+        .expect("valid queue rate limit")
+        .poll_interval(Duration::from_millis(1))
+        .register::<CountJob, _, _>(|context, _job| {
+            let completed = context.state().clone();
+            let id = context.job_id().to_owned();
+            async move {
+                let _ = completed.send(id);
+                Ok(())
+            }
+        });
+    let ids = enqueue_queue_jobs(&client, "rate", 2, 1).await;
+    let handle = worker.spawn_until(std::future::pending());
+
+    let first = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
+        .await
+        .expect("first job should complete")
+        .expect("completion signal");
+    manual.advance(Duration::from_secs(10));
+    let second = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
+        .await
+        .expect("the poll loop should observe the reset window")
+        .expect("completion signal");
+    assert_ne!(first, second);
+
+    handle.shutdown().await.expect("shutdown");
+    for id in &ids {
+        assert_eq!(status(&client, id).await.status, JobStatus::Completed);
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_worker_completes_and_admin_lists() {
@@ -520,6 +1046,121 @@ async fn sqlite_transaction_enqueue_commits_and_rolls_back_with_caller() {
     assert!(client.get(&rolled_back).await.expect("get").is_none());
 }
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_queue_rate_limit_is_shared_across_clients() {
+    use crate::setup_sqlite;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("sqlite pool");
+    setup_sqlite(&pool).await.expect("schema");
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(5),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let first_client = JobClient::sqlite_with_clock(pool.clone(), Arc::clone(&clock));
+    let second_client = JobClient::sqlite_with_clock(pool.clone(), clock);
+    let executed = Arc::new(AtomicUsize::new(0));
+    let ids = enqueue_queue_jobs(&first_client, "rate", 3, 1).await;
+    let first_worker = queue_rate_worker(
+        first_client.clone(),
+        Arc::clone(&executed),
+        "rate",
+        2,
+        Duration::from_secs(10),
+    );
+    let second_worker = queue_rate_worker(
+        second_client.clone(),
+        Arc::clone(&executed),
+        "rate",
+        2,
+        Duration::from_secs(10),
+    );
+
+    assert!(first_worker.run_once().await.expect("first start"));
+    assert!(first_worker.run_once().await.expect("second start"));
+    assert!(
+        !second_worker
+            .run_once()
+            .await
+            .expect("the shared SQLite window blocks another client")
+    );
+    manual.advance(Duration::from_secs(4));
+    assert!(
+        !second_worker
+            .run_once()
+            .await
+            .expect("the fixed window is still open at 9 seconds")
+    );
+    manual.advance(Duration::from_secs(1));
+    assert!(
+        second_worker
+            .run_once()
+            .await
+            .expect("the window resets at the 10 second boundary")
+    );
+    assert_eq!(executed.load(Ordering::SeqCst), 3);
+    for id in &ids {
+        assert_eq!(status(&first_client, id).await.status, JobStatus::Completed);
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_queue_concurrency_limit_is_shared_across_clients() {
+    use crate::setup_sqlite;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("sqlite pool");
+    setup_sqlite(&pool).await.expect("schema");
+    let first_client = JobClient::sqlite(pool.clone());
+    let second_client = JobClient::sqlite(pool);
+    let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let state = GatedState {
+        gate: Arc::new(tokio::sync::Semaphore::new(0)),
+        started: started_tx,
+        executed: Arc::new(AtomicUsize::new(0)),
+    };
+    let ids = enqueue_queue_jobs(&first_client, "limited", 2, 1).await;
+    let blocker = gated_worker(first_client.clone(), state.clone(), "limited", 1);
+    let task = tokio::spawn(async move { blocker.run_once().await });
+
+    let started = tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
+        .await
+        .expect("blocked job should start")
+        .expect("started signal");
+    assert!(ids.iter().any(|id| id.as_str() == started));
+
+    let probe = queue_concurrency_worker(second_client, Arc::clone(&state.executed), "limited", 1);
+    assert!(
+        !probe
+            .run_once()
+            .await
+            .expect("SQLite queue concurrency blocks another client")
+    );
+
+    state.gate.add_permits(1);
+    assert!(task.await.expect("blocker task").expect("blocker run_once"));
+    assert!(
+        probe
+            .run_once()
+            .await
+            .expect("SQLite queue concurrency releases another client")
+    );
+    assert_eq!(state.executed.load(Ordering::SeqCst), 2);
+    for id in &ids {
+        assert_eq!(status(&first_client, id).await.status, JobStatus::Completed);
+    }
+}
+
 #[cfg(feature = "cron")]
 #[tokio::test]
 async fn scheduler_validates_names_and_expressions() {
@@ -539,6 +1180,26 @@ async fn scheduler_validates_names_and_expressions() {
             .register::<CountJob>("bad", "not a cron", CountJob { value: 1 })
             .is_err()
     );
+}
+
+#[cfg(feature = "cron")]
+#[tokio::test]
+async fn scheduler_uses_the_injected_clock_for_due_slots() {
+    use crate::Scheduler;
+    use keldstone_clock::{Clock, ManualClock};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let manual = Arc::new(ManualClock::new(UNIX_EPOCH + Duration::from_secs(1)));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let client = JobClient::memory_with_clock(Arc::clone(&clock));
+    let mut scheduler = Scheduler::new(client).with_clock(clock);
+    scheduler
+        .register::<CountJob>("tick", "0 * * * * *", CountJob { value: 1 })
+        .expect("valid schedule");
+    assert_eq!(scheduler.run_due().await.expect("poll"), 0);
+    manual.advance(Duration::from_secs(60));
+    assert_eq!(scheduler.run_due().await.expect("due"), 1);
+    assert_eq!(scheduler.run_due().await.expect("already handled"), 0);
 }
 
 #[tokio::test]

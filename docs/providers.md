@@ -57,13 +57,16 @@ feature to your direct SQLx dependency; the Keldstone SQLx dependencies request
 | `keldstone-audit` | `sqlite` | `postgres` | `mysql` |
 | `keldstone-orgs` | `sqlite` | `postgres` | `mysql` |
 | `keldstone-webhooks` | `sqlite` | `postgres` | `mysql` |
+| `keldstone-auth-saml` | `sqlite` | `postgres` | `mysql` |
 | `keldstone-seaorm` | `sqlite` | `postgres` | `mysql` |
 | `keldstone-pubsub` | — | `postgres` (and `presence-postgres`) | — |
 
 `keldstone-sqlx` also has `sessions`, `idempotency`, `migrate`, `tenancy`, and
-`telemetry` features; `tenancy` implies `postgres`, and `telemetry` adds opt-in
-SQLx statement/slow-statement logging. `keldstone-auth-sqlx` has `api-keys` and
-`lockout` features in addition to the driver features. Driver features in
+`telemetry` features, plus `spans` for explicit query spans and `readiness` for
+pool saturation/probe helpers; `tenancy` implies `postgres`, `telemetry` adds
+opt-in SQLx statement/slow-statement logging, `spans` adds optional `tracing`,
+and `readiness` enables `keldstone/health`. `keldstone-auth-sqlx` has `api-keys`
+and `lockout` features in addition to the driver features. Driver features in
 `keldstone-auth-totp` imply `sqlx`. `keldstone-auth-sqlx` and `keldstone-sqlx` use
 runtime-selected placeholder styles, but the driver must still be compiled by
 the direct SQLx dependency.
@@ -76,12 +79,19 @@ Fixed-schema setup helpers and migration entry points:
 | Auth base tables | `keldstone_auth_sqlx::setup_sqlite` | `keldstone_auth_sqlx::setup_postgres` | `keldstone_auth_sqlx::setup_mysql` |
 | Auth lockout | `keldstone_auth_sqlx::setup_lockout_sqlite` | `keldstone_auth_sqlx::setup_lockout_postgres` | `keldstone_auth_sqlx::setup_lockout_mysql` (also called by auth setup when `lockout` is enabled) |
 | API keys | `keldstone_auth_sqlx::setup_api_keys_sqlite` | `keldstone_auth_sqlx::setup_api_keys_postgres` | `keldstone_auth_sqlx::setup_api_keys_mysql` |
+| SAML | `keldstone_auth_saml::setup_sqlite` | `keldstone_auth_saml::setup_postgres` | `keldstone_auth_saml::setup_mysql` |
 | TOTP | `keldstone_auth_totp::setup_totp_sqlite` | `keldstone_auth_totp::setup_totp_postgres` | `keldstone_auth_totp::setup_totp_mysql` |
 | Audit | `keldstone_audit::setup_audit_sqlite` | `keldstone_audit::setup_audit_postgres` | `keldstone_audit::setup_audit_mysql` |
 | Organizations | `keldstone_orgs::setup_sqlite` | `keldstone_orgs::setup_postgres` | `keldstone_orgs::setup_mysql` |
 | Customer webhooks | `keldstone_webhooks::setup_sqlite` | `keldstone_webhooks::setup_postgres` | `keldstone_webhooks::setup_mysql` |
 | Core sessions (`SqlxSessionStore`) | Add `keldstone_sqlx::CREATE_SESSIONS_TABLE_SQL` to a migration; it has no callable setup helper | Same DDL | Same DDL |
 | PostgreSQL leases | — | `LeaseManager::postgres`/`PostgresLeaseBackend::connect` creates the table and sequence; wrapping an app pool requires `POSTGRES_LEASE_TABLE_SQL` and `POSTGRES_LEASE_SEQUENCE_SQL` in migrations | — |
+
+`keldstone-jobs` setup also creates `keldstone_jobs_queue_state` for queue
+rate-limit windows; custom migrations that use `Worker::queue_rate_limit` must
+create it (`SQLITE_JOBS_QUEUE_STATE_TABLE_SQL`,
+`POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL`, and `MYSQL_JOBS_QUEUE_STATE_TABLE_SQL`
+carry the DDL).
 
 Application tables belong in your SQLx migration directory. Run
 `keldstone_sqlx::run_migrations(&pool, "migrations").await?` as a deploy/admin
@@ -100,10 +110,10 @@ move to that deploy step in production.
 ```toml
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate"] }
-keldstone-sqlx = { version = "1.0.1", features = ["sqlite", "migrate", "sessions"] }
-keldstone-jobs = { version = "1.0.1", features = ["sqlite"] }
-keldstone-auth-sqlx = { version = "1.0.1", features = ["sqlite", "lockout", "api-keys"] }
-keldstone-auth-session = "1.0.1"
+keldstone-sqlx = { version = "1.1.0", features = ["sqlite", "migrate", "sessions"] }
+keldstone-jobs = { version = "1.1.0", features = ["sqlite"] }
+keldstone-auth-sqlx = { version = "1.1.0", features = ["sqlite", "lockout", "api-keys"] }
+keldstone-auth-session = "1.1.0"
 ```
 
 ```rust
@@ -152,10 +162,10 @@ let sessions = Sessions::new(SqlxSessionStore::new(db), Key::from(&session_key))
 ```toml
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "tls-rustls"] }
-keldstone-sqlx = { version = "1.0.1", features = ["postgres", "migrate", "sessions", "tenancy"] }
-keldstone-jobs = { version = "1.0.1", features = ["postgres"] }
-keldstone-auth-sqlx = { version = "1.0.1", features = ["postgres", "lockout", "api-keys"] }
-keldstone-auth-session = "1.0.1"
+keldstone-sqlx = { version = "1.1.0", features = ["postgres", "migrate", "sessions", "tenancy"] }
+keldstone-jobs = { version = "1.1.0", features = ["postgres"] }
+keldstone-auth-sqlx = { version = "1.1.0", features = ["postgres", "lockout", "api-keys"] }
+keldstone-auth-session = "1.1.0"
 ```
 
 ```rust
@@ -207,10 +217,10 @@ let sessions = Sessions::new(SqlxSessionStore::new(db), Key::from(&session_key))
 ```toml
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "migrate", "tls-rustls"] }
-keldstone-sqlx = { version = "1.0.1", features = ["mysql", "migrate", "sessions"] }
-keldstone-jobs = { version = "1.0.1", features = ["mysql"] }
-keldstone-auth-sqlx = { version = "1.0.1", features = ["mysql", "lockout", "api-keys"] }
-keldstone-auth-session = "1.0.1"
+keldstone-sqlx = { version = "1.1.0", features = ["mysql", "migrate", "sessions"] }
+keldstone-jobs = { version = "1.1.0", features = ["mysql"] }
+keldstone-auth-sqlx = { version = "1.1.0", features = ["mysql", "lockout", "api-keys"] }
+keldstone-auth-session = "1.1.0"
 ```
 
 ```rust
@@ -250,10 +260,10 @@ let sessions = Sessions::new(SqlxSessionStore::new(db), Key::from(&session_key))
 
 ```toml
 [dependencies]
-keldstone-redis = { version = "1.0.1", features = ["sessions", "rate-limit", "idempotency", "response-cache"] }
-keldstone-jobs = { version = "1.0.1", default-features = false, features = ["redis"] }
-keldstone-cache = { version = "1.0.1", features = ["redis"] }
-keldstone-lease = { version = "1.0.1", default-features = false, features = ["redis"] }
+keldstone-redis = { version = "1.1.0", features = ["sessions", "rate-limit", "idempotency", "response-cache", "auth-lockout"] }
+keldstone-jobs = { version = "1.1.0", default-features = false, features = ["redis"] }
+keldstone-cache = { version = "1.1.0", features = ["redis"] }
+keldstone-lease = { version = "1.1.0", default-features = false, features = ["redis"] }
 ```
 
 ```rust
@@ -265,7 +275,8 @@ use keldstone_cache::{Cache, CacheConfig, RedisCacheStore};
 use keldstone_jobs::JobClient;
 use keldstone_lease::LeaseManager;
 use keldstone_redis::{
-    RedisIdempotencyStore, RedisRateLimitStore, RedisResponseCacheStore, RedisSessionStore,
+    RedisIdempotencyStore, RedisLoginLockoutStore, RedisRateLimitStore,
+    RedisResponseCacheStore, RedisSessionStore,
 };
 
 // `redis_url` and `session_key` ([u8; 64]) come from your config/secret store.
@@ -282,6 +293,7 @@ let response_cache = ResponseCache::new(ResponseCacheConfig::new(Duration::from_
     .with_store(Arc::new(
         RedisResponseCacheStore::connect(redis_url).await?.prefix("billing"),
     ));
+let login_lockout = RedisLoginLockoutStore::connect(redis_url).await?.prefix("billing");
 
 let cache = Cache::<String>::with_store(
     Arc::new(RedisCacheStore::connect(redis_url, 1024).await?.prefix("billing")),
@@ -295,31 +307,37 @@ let jobs = JobClient::redis_with_prefix(redis_url, "billing").await?;
 `default-features = false` when only one store is wanted. Each store's
 `prefix(...)` changes its key namespace (the helpers add a trailing `:`).
 `ResponseCache` above is the core buffered response cache; `Cache` is the
-separate typed cache crate.
+separate typed cache crate. Pass `login_lockout` to
+`AuthService::with_login_throttle`; the auth service owns the lockout policy
+and the store persists failure counters keyed by the opaque account hash.
 
 | Surface | Behavior when Redis is unavailable |
 | --- | --- |
 | `RedisSessionStore` | Session store error; the sessions layer maps it to a safe server error. User sessions may be lost on failover without persistence. |
 | `RedisRateLimitStore` | Rate-limit store errors fail open; the request proceeds without rate-limit headers. |
+| `RedisLoginLockoutStore` | Redis or malformed-record errors become safe internal auth errors; there is no in-memory fallback. |
 | `RedisIdempotencyStore` | `Idempotency` returns 503 Problem Details when the store is unavailable. |
 | `RedisResponseCacheStore` | Lookups degrade to a cache miss; failed writes are dropped. |
-| `keldstone-cache` Redis store | Store errors are returned to the cache caller; configure stale-on-error if that is acceptable. Redis TTLs use real time, so pair Redis with `SystemClock`. |
-| `keldstone-jobs` Redis backend | Enqueue/claim/complete errors are returned; Lua scripts provide atomic transitions. No schema is required; the default prefix is `keldstone_jobs`. |
-| `keldstone-lease` Redis backend | Acquire/renew/release errors are returned; do not run exclusive work if acquire fails. The fencing counter is a persistent Redis key. |
+| `keldstone-cache` Redis store | Store errors are returned to the cache caller; configure stale-on-error if that is acceptable. Redis TTLs use real time, so pair Redis with `SystemClock`. Distributed singleflight requires the same database/prefix for cache and coordinator, a durable fence counter, and fails closed on store errors; a failure between the guarded cache write and result publication can leave a committed value whose caller saw an error. |
+| `keldstone-jobs` Redis backend | Enqueue/claim/complete errors are returned; Lua scripts provide atomic transitions. No schema is required; the default prefix is `keldstone_jobs`. Queue limits are shared per prefix, so every worker must configure the same limits; pre-existing running jobs are not counted toward queue concurrency until they finish or expire. |
+| `keldstone-lease` Redis backend | Acquire/renew/release/inspect errors fail closed; do not run exclusive work if acquire fails. `is_current` is advisory. The fencing counter is a persistent Redis key. |
 | `keldstone-pubsub` Redis / `presence-redis` | Subscriptions reconnect with backoff and report degraded status; Redis pub/sub and presence are ephemeral. |
 
 Operational notes:
 
 - The official Redis stores use standalone Redis semantics with one connection
   manager per store. Redis Cluster and Sentinel discovery are not bundled.
+  Replicas must use the same prefix and semantics; for queue limits they must
+  configure the same limits, and queue limits are claim-time policy rather than
+  durable configuration.
 - The bundled Redis dependencies enable `tokio-comp` and `connection-manager`
   but no Redis TLS feature. Protect Redis at the network layer or enable a
   Redis TLS feature through your own direct `redis` dependency; the stock
   `connect(...)` helpers do not add one.
 - Persist Redis if sessions, idempotency records, rate-limit state, Redis jobs,
-  or lease fencing counters must survive a restart/failover. Losing the lease
-  fence key can reuse fencing tokens; losing idempotency records can permit
-  duplicate effects.
+  login-lockout records, queue limits, cache singleflight fence/result keys, or
+  lease fences must survive a restart/failover. Losing a fence key can reuse
+  fencing tokens; losing idempotency records can permit duplicate effects.
 - `keldstone-pubsub` also has a local broker and a PostgreSQL LISTEN/NOTIFY
   backend. Pub/sub is not a durable log; use jobs for durable work.
 - Seamless reuse: constructors that take an existing `ConnectionManager` let
@@ -327,13 +345,68 @@ Operational notes:
   per store. See the [Redis store wiring](integrations.md#redis-stores) for the
   store trait and prefix contracts.
 
+## SAML identity providers
+
+`keldstone-auth-saml` is the SP-initiated SAML 2.0 companion. Configure it per
+organization; each connection stores the validated IdP metadata, SP entity id,
+ACS URL, email attribute, allowed email domains, auto-join policy, and default
+role. IdP metadata is supplied out of band through the authenticated admin
+routes and is never fetched or signature-verified by Keldstone; treat the
+metadata as trusted configuration and review it before enabling the connection.
+The metadata must be a bounded `EntityDescriptor` with a valid signing
+certificate and an unexpired HTTP-Redirect SSO endpoint. IdP and ACS URLs must
+be absolute HTTPS URLs except for loopback development hosts.
+
+Enable `sqlx` plus a driver for a shared `SqlxSamlStore`, or use the default
+bounded `MemorySamlStore` for tests/single-process use. `audit` adds safe
+`saml.*` events; `SamlRouter` mounts start/ACS/SP-metadata routes under
+`/auth/saml`, and `SamlAdminRouter` mounts owner/admin connection management
+under `/auth/saml/admin`. Mount the session middleware for ACS, do not wrap
+start/ACS/metadata in authentication middleware, and register
+`SamlOrganizationDeletionGuard` if organizations can be deleted. Multi-instance
+deployments need the shared store and synchronized clocks; start on one
+instance and ACS on another works with a shared store. Response/assertion
+signature policy, one-time state, replay protection, and account/email policy
+are described in [SAML Web SSO](integrations.md#saml-web-sso) and the
+[`keldstone-auth-saml` README](../crates/keldstone-auth-saml/README.md).
+
+The slice has no IdP-initiated SSO, single logout, artifact binding, ECP,
+encrypted assertions or NameIDs, SP-signed AuthnRequests, SP signing/decryption
+keys, remote metadata fetch, metadata-signature verification, group/role
+mapping, or UI. It uses the pinned `samael` 0.1.0 `sp` feature only and never
+enables SHA-1 or RSA PKCS#1 v1.5.
+
+## Outbound HTTP and webhook egress
+
+Use `keldstone-http-client` with its `ssrf` feature and an explicit `UrlPolicy`
+for URLs influenced by users or customers. `public_only()` blocks
+loopback/private/link-local/metadata destinations; `allow_host` and
+`allow_private` are deliberate exemptions that also apply to connection-time
+checks. With a policy configured, hostnames resolve through the injectable
+`DnsResolver` (the system resolver by default), every resolved address is
+validated, and the validated addresses are pinned into the connector.
+Redirects are followed manually up to `max_redirects` and revalidated per hop;
+`https`-to-`http` downgrades are rejected; standard credential headers are
+stripped on cross-origin redirects; and environment/system proxies are
+disabled. That last point matters for deployments that require an egress
+proxy: clients without a policy keep reqwest's proxy behavior, but policy
+clients connect directly, so use network-level egress controls instead of
+relying on a proxy to enforce destination policy. The policy is not an egress
+firewall, and the injected resolver is trusted. See [outbound HTTP
+security](security.md#outbound-http-ssrf-and-circuit-breaking).
+
+`keldstone-webhooks` constructs its client with `UrlPolicy::public_only()` by
+default; use `WebhookConfig::url_policy(...)` or `allow_host(...)` only for
+deliberate internal endpoints. Customer webhook endpoints are user-controlled
+configuration, so review allowlists and credential headers carefully.
+
 ## SMTP and HTTP mail
 
 ```toml
 [dependencies]
-keldstone-mail = { version = "1.0.1", features = ["smtp", "jobs", "activity", "tracing"] }
+keldstone-mail = { version = "1.1.0", features = ["smtp", "jobs", "activity", "tracing"] }
 # Or replace smtp with http for a generic JSON mail gateway.
-keldstone-jobs = { version = "1.0.1", features = ["sqlite"] } # or postgres/mysql/redis/memory
+keldstone-jobs = { version = "1.1.0", features = ["sqlite"] } # or postgres/mysql/redis/memory
 ```
 
 ```rust
@@ -390,8 +463,8 @@ mailer.send_later(&jobs, &message).await?;
 
 ```toml
 [dependencies]
-keldstone = { version = "1.0.1", features = ["otel"] } # `otel` implies metrics
-keldstone-telemetry = { version = "1.0.1", features = ["otlp", "otlp-metrics", "otlp-logs"] }
+keldstone = { version = "1.1.0", features = ["otel"] } # `otel` implies metrics
+keldstone-telemetry = { version = "1.1.0", features = ["otlp", "otlp-metrics", "otlp-logs"] }
 ```
 
 ```rust
@@ -451,9 +524,9 @@ with `Telemetry::metrics_interval(...)` when `otlp-metrics` is enabled.
 
 ```toml
 [dependencies]
-keldstone = { version = "1.0.1", features = ["uds"] }
+keldstone = { version = "1.1.0", features = ["uds"] }
 # For inherited systemd listeners, replace with:
-# keldstone = { version = "1.0.1", features = ["systemd"] } # implies uds
+# keldstone = { version = "1.1.0", features = ["systemd"] } # implies uds
 ```
 
 Direct Unix-domain socket:
@@ -552,7 +625,7 @@ REST proxy v1 events and is not a Lambda runtime.
 
 ```toml
 [dependencies]
-keldstone-lambda = "1.0.1"
+keldstone-lambda = "1.1.0"
 # Your Lambda runtime crate supplies the event loop and JSON event value.
 ```
 
@@ -585,9 +658,9 @@ let response = adapter
 
 ```toml
 [dependencies]
-keldstone-tower = { version = "1.0.1" }
+keldstone-tower = { version = "1.1.0" }
 # Optional version pass-throughs:
-# keldstone-tower = { version = "1.0.1", features = ["http2", "http3"] }
+# keldstone-tower = { version = "1.1.0", features = ["http2", "http3"] }
 ```
 
 ```rust
@@ -676,10 +749,12 @@ let (server, handle) = app
 
 | Area | Failure behavior to plan for |
 | --- | --- |
-| SQL connect/pool | Use the safe `DbError`/`MigrationError` responses; keep readiness tied to a background probe. A failed required migration should stop the deploy rather than serve against an unknown schema. |
+| SQL connect/pool | Use the safe `DbError`/`MigrationError` responses; `keldstone-sqlx` `readiness` helpers can drive an async health check without probing a saturated pool. A failed required migration should stop the deploy rather than serve against an unknown schema. |
 | SQL setup helpers | Errors are safe application errors; run DDL once in the deploy/admin step. Don't call setup helpers per request or race them from every replica. |
-| Redis stores | Rate-limit stores fail open; sessions map store errors to 500; idempotency returns 503; response cache misses/drops; jobs/lease/cache errors surface. Protect persistence and monitor availability. |
+| Redis stores | Rate-limit stores fail open; sessions map store errors to 500; idempotency returns 503; response cache misses/drops; login-lockout errors become safe internal auth errors; jobs/lease/cache errors surface. Protect persistence and monitor availability. |
 | Redis leases | If acquire/renew fails, stop the exclusive work. The Redis fence counter must be durable; loss can cause token reuse. |
+| Redis cache singleflight | If the fence counter or result state is lost, lease guarantees weaken or callers may re-run the loader. Keep the Redis primary durable; the coordinator is not a general lock. |
+| SAML | Invalid metadata, signatures, audience/timing, or replay checks fail closed with safe errors. IdP metadata is trusted out of band and never fetched; replicas need a shared store and synchronized clocks. |
 | SMTP/HTTP mail | `send_now` returns a mail error (do not forward provider error details to clients); queued delivery retries through jobs, so duplicates are possible. A missing/disabled mailer leaves auth email flows without delivery. |
 | OTLP | Invalid exporter configuration fails telemetry `init`; unreachable collectors do not fail HTTP requests, but batched signals may be delayed/lost. Shutdown flush is the last attempt; keep the guard alive. |
 | UDS | Binding fails for an existing path or bad permissions; cleanup only removes a path this server created. There is no HTTP/3. UDS has no client IP for trusted-proxy/rate-limit defaults. |

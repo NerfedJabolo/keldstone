@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use keldstone::ResponseKind;
 use keldstone::{
     App, Created, Ctx, Handler, Input, Json, JsonSchema, NoContent, RawCtx, Response, RouteError,
-    Schema,
+    SafeI53, SafeU53, Schema,
 };
 use serde::{Deserialize, Serialize};
 
@@ -440,6 +440,44 @@ fn manifest_rejects_unsupported_schemas() {
 
     let error = manifest_error_for_get::<BadGet, _>("/bad-get", bad_get);
     assert!(error.contains("GET routes with a JSON body"), "{error}");
+}
+
+#[derive(Serialize, JsonSchema)]
+struct SafeCounts {
+    count: SafeU53,
+    delta: SafeI53,
+}
+
+async fn safe_counts(_ctx: Ctx<(), ()>) -> Json<SafeCounts> {
+    unreachable!("manifest tests do not serve requests")
+}
+
+#[test]
+fn manifest_lowers_53_bit_safe_integer_formats() {
+    let mut app = App::new(());
+    app.get("/safe-counts")
+        .input::<()>()
+        .handle(safe_counts)
+        .unwrap();
+    let manifest = app.contract_manifest().unwrap();
+    let route = manifest
+        .routes
+        .iter()
+        .find(|route| route.path == "/safe-counts")
+        .unwrap();
+    let Some(Schema::Object { fields }) = route.response.body.as_ref() else {
+        panic!("expected object response schema");
+    };
+    let count = fields.iter().find(|field| field.name == "count").unwrap();
+    assert!(matches!(
+        count.schema,
+        Schema::Integer { ref format } if format == "uint53"
+    ));
+    let delta = fields.iter().find(|field| field.name == "delta").unwrap();
+    assert!(matches!(
+        delta.schema,
+        Schema::Integer { ref format } if format == "int53"
+    ));
 }
 
 #[test]

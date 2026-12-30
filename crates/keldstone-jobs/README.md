@@ -2,8 +2,9 @@
 
 Durable background jobs and scheduling for Keldstone: typed serializable jobs,
 worker loops with leases and heartbeats, retries/backoff, delayed and unique
-jobs, admin inspection/retry/cancel/purge, cron scheduling, and a transactional
-outbox built on the same queue.
+jobs, per-queue concurrency and rate controls, admin
+inspection/retry/cancel/purge, cron scheduling, and a transactional outbox
+built on the same queue.
 
 The default in-memory backend is for tests and single-process applications.
 SQLite, PostgreSQL, MySQL, and Redis backends are opt-in features.
@@ -64,7 +65,11 @@ belongs in a job, not in an ad-hoc retry loop.
 - **SQLite:** `setup_sqlite(&pool).await?` then `JobClient::sqlite(pool)`. The
   exported `SQLITE_JOBS_TABLE_SQL`/`SQLITE_JOBS_INDEX_SQL` constants carry the
   schema. For PostgreSQL and MySQL, call `setup_postgres`/`setup_mysql` and use
-  `JobClient::postgres`/`mysql`.
+  `JobClient::postgres`/`mysql`. Queue rate limits use the
+  `keldstone_jobs_queue_state` table; `SQLITE_JOBS_QUEUE_STATE_TABLE_SQL` and
+  the `POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL`/`MYSQL_JOBS_QUEUE_STATE_TABLE_SQL`
+  constants carry its DDL and the setup helpers create it. Custom migrations
+  must create it before a worker enables queue rate limits.
 - **Redis:** `JobClient::redis(url).await?` or `redis_with_prefix`. Enqueueing
   is atomic per Redis operation but is not coordinated with SQL transactions;
   use the SQL transaction helpers when application data must commit with the
@@ -126,6 +131,87 @@ The PostgreSQL wakeup path has an env-gated integration test
 listener reconnect/catch-up; it returns without doing work when the variable is
 unset.
 
+## Queue concurrency and rate limits
+
+`Worker::queue_concurrency` bounds in-flight jobs for one queue, and
+`Worker::queue_rate_limit` bounds job starts for one queue:
+
+```rust
+use std::time::Duration;
+
+let worker = Worker::new(client.clone(), state)
+    .queues(["default", "emails"])
+    .queue_concurrency("emails", 4)?
+    .queue_rate_limit("emails", 100, Duration::from_secs(60))?
+    .register::<SendWelcome, _, _>(/* ... */);
+```
+
+Both methods validate eagerly and return `JobResult<Self>`; `0` concurrency,
+`0` jobs per interval, intervals below 1 ms or too large for an `i64`
+millisecond count, queue names over 255 bytes, and concurrency values over
+`u32::MAX` return an error instead of silently disabling a limit. Calling a
+method again replaces that limit for the queue and preserves the other limit.
+The limits combine with `Worker::concurrency`: every configured bound must
+allow a claim. Existing workers that configure no queue limits are unchanged.
+
+The backend claim enforces the limits atomically against shared queue state, so
+they are **queue-wide for workers sharing that state**:
+
+| Backend | Shared scope |
+| --- | --- |
+| Memory | Workers sharing one `JobClient` (and its clones). |
+| SQLite, PostgreSQL, MySQL | Workers sharing the same jobs database. |
+| Redis | Workers sharing the same key prefix, including other processes. |
+
+Limits are claim-time policy, not durable queue configuration. **Every worker
+that consumes a queue must configure the same limits**; a worker without them
+can still claim jobs from that queue and bypass the limit. Different limits on
+different workers are applied in each claim and are not merged or persisted.
+Queue filtering is unchanged: a worker still claims only its configured
+queues, and configuring a limit for a queue the worker does not consume has no
+effect. A limited queue is skipped so other allowed queues can proceed, and an
+idle worker keeps polling on `poll_interval`; a worker waiting for queue
+concurrency capacity also wakes promptly when one of its in-flight jobs
+finishes.
+
+Semantics:
+
+- **Concurrency** counts running jobs in the queue across workers sharing the
+  backend state. Jobs that are queued, delayed, completed, cancelled, or failed
+  do not count. Lease recovery runs before the count, so expired leases do not
+  permanently consume capacity.
+- **Rate** allows at most `max_jobs` claims per fixed interval. Windows are
+  aligned to Unix-epoch boundaries using the backend's injected clock, so
+  `memory_with_clock`, `sqlite_with_clock`, `*_with_clock`, and Redis
+  `redis_with_clock` clients make windows deterministic in tests. Fixed windows
+  permit a burst at each boundary. Each claim counts as a start, including
+  retries and attempts whose lease later expires.
+- Both limits can be configured for one queue; both must pass. If no queue
+  satisfies its limits, the claim returns no job and work remains queued for a
+  later poll (or when a rate window resets).
+
+Schema notes:
+
+- SQL backends store fixed-window rate state in `keldstone_jobs_queue_state`.
+  Concurrency is counted from running rows in `keldstone_jobs`. The setup
+  helpers create the new table; SQLite exports
+  `SQLITE_JOBS_QUEUE_STATE_TABLE_SQL`, and PostgreSQL/MySQL export
+  `POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL`/`MYSQL_JOBS_QUEUE_STATE_TABLE_SQL`.
+  Claiming with a rate limit when the table is missing fails closed with a
+  backend error.
+- Redis maintains a per-queue running counter and a per-queue rate window key
+  under the client prefix. Jobs that were already running in Redis when a
+  binary that predates these counters started are not counted toward queue
+  concurrency until they complete or expire; avoid enabling queue concurrency
+  on a Redis queue with pre-existing in-flight jobs, or allow for that
+  over-admission window during a rolling upgrade. If Redis loses its data, both
+  jobs and limiter state can reset according to the configured persistence.
+
+The concurrency and rate paths have deterministic unit tests for memory and
+SQLite, plus env-gated live tests for Redis, PostgreSQL, and MySQL
+(`KELDSTONE_REDIS_URL`, `KELDSTONE_TEST_POSTGRES_URL`, and
+`KELDSTONE_TEST_MYSQL_URL`) that verify coordination across separate clients.
+
 ## Scheduling, outbox, and admin
 
 - `Scheduler::new(client)` registers typed cron jobs. Cron expressions are UTC;
@@ -152,10 +238,16 @@ unset.
   workers still claim atomically from the backend and poll periodically. See
   [Worker wakeups](#worker-wakeups).
 - Handlers run with bounded concurrency and should be panic-free and
-  idempotent. Retries use exponential backoff. `JobOptions` controls queue,
-  priority, delay, attempts, backoff, timeout, unique keys, and terminal-record
-  retention; jobs default to a 64 KiB serialized payload limit (override with
-  `JobClient::with_max_payload_bytes`).
+  idempotent. `Worker::concurrency` bounds one worker, while
+  `Worker::queue_concurrency` and `Worker::queue_rate_limit` bound a queue
+  across workers sharing the backend state; see
+  [Queue concurrency and rate limits](#queue-concurrency-and-rate-limits) for
+  the configuration-consistency requirement. Retries use exponential backoff.
+  `JobOptions` controls queue, priority, delay, attempts, backoff, timeout,
+  unique keys, and terminal-record retention; jobs default to a 64 KiB
+  serialized payload limit (override with `JobClient::with_max_payload_bytes`).
+  Limits are not a replacement for idempotency and do not guarantee exactly-once
+  execution.
 - Unique keys deduplicate active jobs and can bound the deduplication lifetime
   with `unique_for`; they are not a general exactly-once mechanism.
 - Outbox events are also at-least-once. Consumers should deduplicate by

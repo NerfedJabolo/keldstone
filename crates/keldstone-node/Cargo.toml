@@ -15,8 +15,8 @@ crate-type = ["cdylib"]
 http.workspace = true
 napi = "3"
 napi-derive = "3"
-keldstone-core = { version = "1.0.1", path = "../keldstone-core" }
-keldstone-http = { version = "1.0.1", path = "../keldstone-http" }
+keldstone-core = { version = "1.1.0", path = "../keldstone-core" }
+keldstone-http = { version = "1.1.0", path = "../keldstone-http" }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "time"] }
 

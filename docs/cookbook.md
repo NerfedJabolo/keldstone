@@ -138,7 +138,7 @@ let limiter = RateLimit::new(100, std::time::Duration::from_secs(60))
 
 ```toml
 [dependencies]
-keldstone = { version = "1.0.1", features = ["batteries"] }
+keldstone = { version = "1.1.0", features = ["batteries"] }
 ```
 
 ```rust
@@ -195,8 +195,10 @@ app.serve_readiness(
 )?;
 ```
 
-Metrics use route templates, never raw paths. Readiness checks are synchronous;
-read an atomic or a precomputed pool state in the check closure.
+Metrics use route templates, never raw paths. Readiness checks can be
+synchronous closures or async checks (`Health::check_async`) with a per-check
+timeout; use an atomic or precomputed state in synchronous checks, or an async
+probe such as `keldstone-sqlx` pool readiness.
 
 ## Developer panel
 
@@ -262,8 +264,8 @@ Use the optional companion crates for durable work instead of blocking a
 request handler:
 
 ```toml
-keldstone-jobs = { version = "1.0.1", features = ["sqlite", "cron"] }
-keldstone-mail = { version = "1.0.1", features = ["smtp", "jobs"] }
+keldstone-jobs = { version = "1.1.0", features = ["sqlite", "cron"] }
+keldstone-mail = { version = "1.1.0", features = ["smtp", "jobs"] }
 ```
 
 The full starter includes `src/bin/worker.rs` and `src/bin/jobs.rs`:

@@ -1,3 +1,60 @@
+## 1.1.0 — 2026-12-30
+
+### Added
+
+- New `keldstone-auth-saml` companion crate for per-organization, SP-initiated
+  SAML 2.0 Web SSO on the pinned `samael` 0.1.0 `sp` feature. It includes IdP
+  metadata import, SP metadata generation, memory and SQLx stores, audit hooks,
+  one-time RelayState/request correlation, assertion replay protection, and
+  admin/login routers. IdP-initiated SSO, SLO, artifact binding, encrypted
+  assertions, SP-signed AuthnRequests, remote metadata fetching, and role
+  mapping remain explicitly unsupported.
+- `SafeU53`/`SafeI53` integer wrappers and the `uint53`/`int53` contract
+  formats across manifest lowering, OpenAPI/AsyncAPI, and Rust, Python, and
+  TypeScript client generation.
+- Route-scoped middleware (`RouteBuilder::middleware` and
+  `TypedRouteBuilder::middleware`) that runs before input extraction.
+- Optional bounded cookie-jar mode for `TestClient`/`InProcessClient`.
+- Asynchronous readiness checks with per-check timeouts on `Health`.
+- Opt-in SQLx query spans (`spans`) and pool readiness (`readiness`) helpers
+  with safe default fields and redaction guidance.
+- Shared Redis login-lockout storage (`keldstone-redis` `auth-lockout`),
+  distributed Redis cache singleflight, lease ownership checks, and queue-level
+  concurrency/rate controls for jobs.
+- A recurring contract-safety sweep in `keldstone-docs-examples` covering public
+  routers, catalogs, manifests, OpenAPI, AsyncAPI, and client generation.
+
+### Changed
+
+- Deterministic clock injection for core sessions, idempotency, response
+  caching, jobs scheduling, and signed storage URL handlers.
+- HTTP/2 peer reset and HTTP/3 active-stream cancellation now drop the
+  server-side handler future; local timeout/body-limit rejection behavior is
+  preserved.
+- Outbound HTTP client DNS pinning, connection-time policy validation, bounded
+  manual redirects, scheme-downgrade rejection, and cross-origin credential
+  stripping when an SSRF policy is configured.
+- `keldstone-client` npm package version is 1.1.0 for the new manifest integer
+  formats. The Node adapter remains experimental.
+
+### Fixed
+
+- Contract-safety gaps surfaced by the sweep: passkey `serde_json::Value`
+  routes still cannot lower into manifest v6; OAuth/SSO/SAML browser start,
+  callback, ACS, and metadata routes have untyped responses; and SCIM routes
+  remain raw. These are recorded in the audit inventory rather than silently
+  accepted.
+- H3 cancellation after a fully completed request body remains a documented
+  limitation of the current h3 server integration.
+
+### Verification
+
+- Full workspace tests (including the new crate), all-target/all-feature
+  clippy, formatting, MSRV, cargo-deny, SemVer against 1.0.1, package manifests,
+  starter smoke tests, contract-safety sweep, protocol conformance, generated
+  clients, and release-check are required before publishing.
+- Dedicated-host performance certification is intentionally out of scope.
+
 ## 1.0.1 — 2026-12-30
 
 ### Fixed

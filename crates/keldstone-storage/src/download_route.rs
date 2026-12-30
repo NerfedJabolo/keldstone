@@ -2,17 +2,20 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use keldstone::http::{HeaderValue, StatusCode, header};
 use keldstone::{IntoResponse, ProblemDetails, RawCtx, RawHandler, Response, ResponseBody};
+use keldstone_clock::{Clock, SystemClock};
 
 use crate::Storage;
-use crate::signed_upload::verify_download;
+use crate::signed_upload::verify_download_at;
 
 /// Raw handler that verifies `x-keldstone-download-token` and serves the object.
 pub struct SignedDownloadHandler {
     storage: Storage,
     secret: Vec<u8>,
+    clock: Arc<dyn Clock>,
 }
 
 impl SignedDownloadHandler {
@@ -21,7 +24,14 @@ impl SignedDownloadHandler {
         Self {
             storage,
             secret: secret.into(),
+            clock: Arc::new(SystemClock::new()),
         }
+    }
+
+    /// Use an injected clock for token-expiry checks.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 }
 
@@ -32,6 +42,7 @@ impl<S: Send + Sync + 'static> RawHandler<S> for SignedDownloadHandler {
     fn call(&self, ctx: RawCtx<S>) -> Self::Future {
         let storage = self.storage.clone();
         let secret = self.secret.clone();
+        let clock = Arc::clone(&self.clock);
         Box::pin(async move {
             let token = match ctx
                 .request
@@ -42,10 +53,11 @@ impl<S: Send + Sync + 'static> RawHandler<S> for SignedDownloadHandler {
                 Some(token) => token,
                 None => return problem("missing download token"),
             };
-            let (key, _expires, content_type) = match verify_download(&secret, token) {
-                Ok(value) => value,
-                Err(error) => return problem(&error.to_string()),
-            };
+            let (key, _expires, content_type) =
+                match verify_download_at(&secret, token, clock.now_unix()) {
+                    Ok(value) => value,
+                    Err(error) => return problem(&error.to_string()),
+                };
             let bytes = match storage.get(&key).await {
                 Ok(bytes) => bytes,
                 Err(_) => return problem("object not found"),
@@ -136,10 +148,13 @@ fn problem(detail: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use keldstone::App;
     use keldstone::testing::TestClient;
+    use keldstone_clock::{Clock, ManualClock};
 
     use super::*;
 
@@ -210,5 +225,36 @@ mod tests {
                 .expect("problem body")
                 .contains("download token expired")
         );
+    }
+
+    #[tokio::test]
+    async fn signed_download_handler_uses_the_injected_clock() {
+        let storage = Storage::memory();
+        storage.put("a.txt", "hello").await.expect("put");
+        let manual = Arc::new(ManualClock::new(UNIX_EPOCH + Duration::from_secs(99)));
+        let clock: Arc<dyn Clock> = manual.clone();
+        let mut app = App::new(());
+        app.get("/download")
+            .handle_raw(
+                SignedDownloadHandler::new(storage.clone(), b"secret".to_vec()).with_clock(clock),
+            )
+            .expect("route");
+        let client = TestClient::new(app);
+        let token = crate::signed_upload::sign_download(b"secret", "a.txt", 100, "text/plain");
+        let response = client
+            .get("/download")
+            .header("x-keldstone-download-token", &token)
+            .send()
+            .await
+            .expect("download");
+        assert_eq!(response.status(), 200);
+        manual.advance(Duration::from_secs(2));
+        let response = client
+            .get("/download")
+            .header("x-keldstone-download-token", &token)
+            .send()
+            .await
+            .expect("expired download");
+        assert_eq!(response.status(), 400);
     }
 }

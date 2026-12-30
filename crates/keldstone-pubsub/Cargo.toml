@@ -27,7 +27,7 @@ base64 = { workspace = true, optional = true }
 bytes.workspace = true
 futures-util = { version = "0.3", optional = true }
 redis = { version = "0.32", optional = true, default-features = false, features = ["connection-manager", "tokio-comp"] }
-keldstone = { version = "1.0.1", path = "../keldstone", optional = true, default-features = false }
+keldstone = { version = "1.1.0", path = "../keldstone", optional = true, default-features = false }
 serde_json = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "postgres"] }
@@ -35,7 +35,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 uuid.workspace = true
 
 [dev-dependencies]
-keldstone = { version = "1.0.1", path = "../keldstone", features = ["testing", "sse"] }
+keldstone = { version = "1.1.0", path = "../keldstone", features = ["testing", "sse"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

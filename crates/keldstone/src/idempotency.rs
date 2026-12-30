@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use http::header::{self, HeaderName, HeaderValue};
 use http::{HeaderMap, Method, StatusCode};
+use keldstone_clock::{Clock, SystemClock};
 use keldstone_http::{Bytes, Request, Response, ResponseBody};
 use sha2::{Digest, Sha256};
 
@@ -129,7 +130,11 @@ impl IdempotencyEntry {
 pub struct MemoryIdempotencyStore {
     entries: Mutex<HashMap<String, IdempotencyEntry>>,
     max_entries: usize,
+    clock: Arc<dyn Clock>,
 }
+
+impl std::panic::UnwindSafe for MemoryIdempotencyStore {}
+impl std::panic::RefUnwindSafe for MemoryIdempotencyStore {}
 
 impl MemoryIdempotencyStore {
     /// Create a bounded store.
@@ -137,7 +142,14 @@ impl MemoryIdempotencyStore {
         Self {
             entries: Mutex::new(HashMap::new()),
             max_entries: max_entries.max(1),
+            clock: Arc::new(SystemClock::new()),
         }
+    }
+
+    /// Use an injected clock for claim and response expiry.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 }
 
@@ -171,7 +183,7 @@ impl IdempotencyStore for MemoryIdempotencyStore {
     ) -> Pin<Box<dyn Future<Output = Result<IdempotencyClaim, IdempotencyStoreError>> + Send + 'a>>
     {
         Box::pin(async move {
-            let now = SystemTime::now();
+            let now = self.clock.now();
             let mut entries = self
                 .entries
                 .lock()
@@ -203,7 +215,7 @@ impl IdempotencyStore for MemoryIdempotencyStore {
                 key.to_owned(),
                 IdempotencyEntry::Pending {
                     fingerprint: fingerprint.to_owned(),
-                    expires_at: now + in_progress_ttl,
+                    expires_at: now.checked_add(in_progress_ttl).unwrap_or(now),
                 },
             );
             Ok(IdempotencyClaim::Acquired)
@@ -218,6 +230,7 @@ impl IdempotencyStore for MemoryIdempotencyStore {
         ttl: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<(), IdempotencyStoreError>> + Send + 'a>> {
         Box::pin(async move {
+            let now = self.clock.now();
             let mut entries = self
                 .entries
                 .lock()
@@ -236,7 +249,7 @@ impl IdempotencyStore for MemoryIdempotencyStore {
                 IdempotencyEntry::Completed {
                     fingerprint: fingerprint.to_owned(),
                     response,
-                    expires_at: SystemTime::now() + ttl,
+                    expires_at: now.checked_add(ttl).unwrap_or(now),
                 },
             );
             Ok(())
@@ -353,20 +366,42 @@ impl IdempotencyConfig {
 pub struct Idempotency {
     config: IdempotencyConfig,
     store: Arc<dyn IdempotencyStore>,
+    clock: Arc<dyn Clock>,
+    uses_default_store: bool,
 }
 
 impl Idempotency {
     /// Create middleware with a bounded in-memory store.
     pub fn new(config: IdempotencyConfig) -> Self {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+        let store: Arc<dyn IdempotencyStore> =
+            Arc::new(MemoryIdempotencyStore::default().with_clock(Arc::clone(&clock)));
         Self {
             config,
-            store: Arc::new(MemoryIdempotencyStore::default()),
+            store,
+            clock,
+            uses_default_store: true,
         }
+    }
+
+    /// Use an injected clock for the built-in in-memory store.
+    ///
+    /// Application-provided stores manage their own clock; combine this with
+    /// [`MemoryIdempotencyStore::with_clock`] when using the built-in store
+    /// directly.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        if self.uses_default_store {
+            self.store =
+                Arc::new(MemoryIdempotencyStore::default().with_clock(Arc::clone(&self.clock)));
+        }
+        self
     }
 
     /// Use an application-provided store.
     pub fn with_store(mut self, store: Arc<dyn IdempotencyStore>) -> Self {
         self.store = store;
+        self.uses_default_store = false;
         self
     }
 }

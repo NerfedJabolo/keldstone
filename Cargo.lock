@@ -48,6 +48,7 @@ dependencies = [
  "cipher 0.5.3",
  "cpubits",
  "cpufeatures 0.3.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -76,6 +77,7 @@ dependencies = [
  "ctr 0.10.1",
  "ctutils",
  "ghash 0.6.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -96,7 +98,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -630,6 +631,7 @@ dependencies = [
  "block-buffer 0.12.3",
  "crypto-common 0.2.2",
  "inout 0.2.6",
+ "zeroize",
 ]
 
 [[package]]
@@ -1693,6 +1695,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval 0.7.3",
+ "zeroize",
 ]
 
 [[package]]
@@ -2426,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "async-compression",
  "base64 0.22.1",
@@ -2482,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-acme"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "http",
  "instant-acme",
@@ -2493,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-audit"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2504,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-api-key"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone",
  "keldstone-audit",
@@ -2520,7 +2523,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-jwt"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "http",
  "jsonwebtoken",
@@ -2534,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-oauth"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone",
  "keldstone-auth-session",
@@ -2546,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-passkey"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone",
  "keldstone-auth-session",
@@ -2561,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-password"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "argon2",
  "tokio",
@@ -2569,8 +2572,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "keldstone-auth-saml"
+version = "1.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "keldstone",
+ "keldstone-audit",
+ "keldstone-auth-session",
+ "keldstone-clock",
+ "keldstone-orgs",
+ "samael",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "keldstone-auth-session"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "cookie",
  "http",
@@ -2591,7 +2614,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-sqlx"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone-auth-api-key",
  "keldstone-auth-session",
@@ -2602,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-sso"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -2623,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-totp"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -2639,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-ui"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone",
  "serde_json",
@@ -2648,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-authz-casbin"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "casbin",
  "http",
@@ -2658,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-benchmarks"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "http",
@@ -2674,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-cache"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone-clock",
  "redis",
@@ -2685,14 +2708,14 @@ dependencies = [
 
 [[package]]
 name = "keldstone-cli"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "keldstone-client-gen"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2700,11 +2723,11 @@ dependencies = [
 
 [[package]]
 name = "keldstone-clock"
-version = "1.0.1"
+version = "1.1.0"
 
 [[package]]
 name = "keldstone-config"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde",
  "tokio",
@@ -2713,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-core"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "http",
  "serde",
@@ -2724,7 +2747,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-derive"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2734,13 +2757,18 @@ dependencies = [
 
 [[package]]
 name = "keldstone-docs-examples"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "http",
  "http-body-util",
  "keldstone",
+ "keldstone-auth-api-key",
+ "keldstone-auth-oauth",
+ "keldstone-auth-passkey",
+ "keldstone-auth-saml",
  "keldstone-auth-session",
+ "keldstone-auth-sso",
  "keldstone-cache",
  "keldstone-client-gen",
  "keldstone-clock",
@@ -2753,6 +2781,7 @@ dependencies = [
  "keldstone-mail",
  "keldstone-notify",
  "keldstone-orgs",
+ "keldstone-scim",
  "keldstone-sqlx",
  "keldstone-stack",
  "keldstone-telemetry",
@@ -2770,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-flags"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -2778,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-http"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -2798,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-http-client"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone-trace",
  "reqwest 0.12.28",
@@ -2810,7 +2839,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-i18n"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone",
  "serde",
@@ -2821,7 +2850,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-jobs"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "cron",
@@ -2838,7 +2867,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-lambda"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2853,7 +2882,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-lease"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone-clock",
  "redis",
@@ -2864,7 +2893,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-mail"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone-jobs",
  "keldstone-templates",
@@ -2877,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-node"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "http",
  "keldstone-core",
@@ -2891,7 +2920,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-node-native"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -2905,7 +2934,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-notify"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "hmac 0.12.1",
  "http",
@@ -2923,7 +2952,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-orgs"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone",
  "keldstone-audit",
@@ -2941,7 +2970,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-panel"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "futures-util",
  "keldstone",
@@ -2955,7 +2984,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-pubsub"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2971,11 +3000,12 @@ dependencies = [
 
 [[package]]
 name = "keldstone-redis"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "http",
  "keldstone",
+ "keldstone-auth-session",
  "redis",
  "serde",
  "serde_json",
@@ -2984,7 +3014,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-scim"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "form_urlencoded",
  "keldstone",
@@ -3003,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-seaorm"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "http",
  "keldstone",
@@ -3014,7 +3044,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-sqlx"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "http",
@@ -3027,12 +3057,13 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
 [[package]]
 name = "keldstone-stack"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone",
  "keldstone-config",
@@ -3052,13 +3083,14 @@ dependencies = [
 
 [[package]]
 name = "keldstone-storage"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-util",
  "hmac 0.12.1",
  "keldstone",
+ "keldstone-clock",
  "opendal",
  "sha2 0.10.9",
  "subtle",
@@ -3067,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-telemetry"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -3080,7 +3112,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-templates"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "askama",
  "http",
@@ -3093,14 +3125,14 @@ dependencies = [
 
 [[package]]
 name = "keldstone-tenancy"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone",
 ]
 
 [[package]]
 name = "keldstone-testkit"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "keldstone",
  "keldstone-jobs",
@@ -3114,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-tower"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "http",
@@ -3128,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-trace"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "opentelemetry",
  "tracing",
@@ -3137,7 +3169,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-webhook"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "hmac 0.12.1",
  "keldstone",
@@ -3148,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-webhooks"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -3609,7 +3641,7 @@ version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
 dependencies = [
- "base64 0.21.7",
+ "base64 0.22.1",
  "chrono",
  "getrandom 0.2.17",
  "http",
@@ -4233,6 +4265,7 @@ dependencies = [
  "cpubits",
  "cpufeatures 0.3.2",
  "universal-hash 0.6.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -5100,6 +5133,89 @@ checksum = "2f874456e72520ff1375a06c588eaf074b0f01f9e9e1aada45bd9b7954a6e42c"
 dependencies = [
  "cfg-if",
  "cipher 0.5.3",
+]
+
+[[package]]
+name = "samael"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7baff148c2d6d56fea45ddea000bf97d9221e39a3b087b88db90e8936f87636"
+dependencies = [
+ "flate2",
+ "jiff 1.1.1",
+ "samael-core",
+ "samael-crypto",
+ "samael-metadata",
+ "samael-schema",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "samael-core"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "596e3a5264731c5ff9e3c34568e23fc1fe52ff626f02e5747770b43a0d72ccde"
+dependencies = [
+ "base64 0.23.1",
+ "jiff 1.1.1",
+ "quick-xml 0.43.0",
+ "serde",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "samael-crypto"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bf2a342dbd2d1e64b4562ce09ef794aa1c14a08c7182ccb5013dd57df214ad9"
+dependencies = [
+ "aes 0.9.4",
+ "aes-gcm 0.11.1",
+ "base64 0.23.1",
+ "cbc",
+ "der 0.8.3",
+ "getrandom 0.4.4",
+ "jiff 1.1.1",
+ "p256",
+ "p384",
+ "p521",
+ "pkcs1 0.8.0",
+ "pkcs8 0.11.0",
+ "quick-xml 0.43.0",
+ "rsa 0.10.0",
+ "samael-core",
+ "sec1",
+ "sha2 0.11.3",
+ "signature 3.0.0",
+ "spki 0.8.1",
+ "subtle",
+ "thiserror 2.0.24",
+ "x509-cert",
+ "zeroize",
+]
+
+[[package]]
+name = "samael-metadata"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59069427d4fb854ad1ee276bbcf6f97d95253283a04008e7540e22bbbdcef4c4"
+dependencies = [
+ "jiff 1.1.1",
+ "quick-xml 0.43.0",
+ "samael-core",
+ "serde",
+]
+
+[[package]]
+name = "samael-schema"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34893b7dbf118a42ebb2cd7b94d1f56c41520ad21329ba2041a854551a6a10ae"
+dependencies = [
+ "jiff 1.1.1",
+ "quick-xml 0.43.0",
+ "samael-core",
+ "serde",
 ]
 
 [[package]]

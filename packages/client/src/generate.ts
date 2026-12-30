@@ -27,6 +27,8 @@ const SAFE_INTEGER_FORMATS = new Set([
   "uint16",
   "int32",
   "uint32",
+  "int53",
+  "uint53",
 ]);
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;

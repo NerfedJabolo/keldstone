@@ -41,7 +41,7 @@ The default build is lean. Enable individual features or the `batteries`
 meta-feature:
 
 ```toml
-keldstone = { version = "1.0.1", features = ["batteries"] }
+keldstone = { version = "1.1.0", features = ["batteries"] }
 ```
 
 WebSocket routes are available with the opt-in `websocket` feature. The

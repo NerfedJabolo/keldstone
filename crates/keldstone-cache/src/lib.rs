@@ -1,5 +1,7 @@
 //! Typed asynchronous cache with TTL, tag and prefix invalidation,
 //! stale-while-revalidate, stale-on-error fallback, and per-key singleflight.
+//! Coalescing is process-local by default; the optional `redis` feature adds an
+//! opt-in distributed singleflight with explicit leader leases.
 //!
 //! The default build provides a bounded in-memory store. The optional `redis`
 //! feature adds an explicit-index Redis store; both backends share the policy
@@ -15,7 +17,8 @@
 //!   execution (per `Cache` handle, in this process) and wait for its result.
 //!   The first caller's TTL and tags are used for the write. If the leader is
 //!   dropped or panics, waiting callers fail with a cancellation error instead
-//!   of hanging; a later call can retry.
+//!   of hanging; a later call can retry. This behavior is unchanged by the
+//!   distributed singleflight below.
 //! * **Stale fallback.** When a coalesced synchronous loader fails, the prior
 //!   value is returned if it is still inside the stale window and
 //!   [`CacheConfig::serve_stale_on_error`] is enabled. Otherwise the loader
@@ -70,7 +73,35 @@
 //!
 //! # Features
 //!
-//! * `redis` — enables `RedisCacheStore` and `ConnectionManager`.
+//! * `redis` — enables `RedisCacheStore`, `ConnectionManager`, and
+//!   `RedisSingleflight`.
+//!
+//! # Distributed singleflight (Redis feature)
+//!
+//! `RedisSingleflight` coordinates cache fills across processes sharing one
+//! standalone Redis database. It is opt-in and does not change any [`Cache`]
+//! default.
+//!
+//! * `RedisSingleflight::get_or_load` elects one leader per key with one atomic
+//!   Lua acquisition, renews that leader's lease with a background heartbeat,
+//!   and publishes a token-stamped value or error. Followers wait up to
+//!   `wait_timeout` and never run the loader for a generation they only joined.
+//! * `RedisSingleflight::try_acquire` returns an explicit
+//!   `SingleflightLease` for callers that want to manage a leader lease and
+//!   publish their own result. Manual leases do not auto-renew.
+//! * `Cache::get_or_load_distributed` composes the coordinator with a Redis
+//!   cache. The leader writes the cache entry with a Lua script that checks the
+//!   lease token and updates the value and indexes atomically, so a leader that
+//!   lost its lease cannot overwrite a newer value. Non-Redis stores fail
+//!   closed before a loader runs.
+//!
+//! A leader that loses its lease cannot commit a result, renew, release a newer
+//! lease, or write a guarded cache entry. A loader that outlives its lease may
+//! still be executing, so loaders should be idempotent and side effects should
+//! tolerate retries. Redis Cluster is not supported because the Lua scripts
+//! address keys outside a single slot. The fencing counter is persistent and
+//! must not be deleted, reset, or evicted. See `RedisSingleflight` and the
+//! crate README for defaults, errors, and operational limits.
 //!
 //! # Redis indexes
 //!
@@ -82,14 +113,17 @@
 //! in the write script, and index keys expire with their last member. The
 //! tradeoff is that prefix invalidation is O(index size) in a single Redis
 //! script, so very large namespaces should be partitioned by key prefix or
-//! tag. See `RedisCacheStore` for the full layout.
+//! tag. See `RedisCacheStore` for the full layout. Distributed singleflight
+//! state lives separately under `{prefix}singleflight:...`.
 //!
 //! # Non-goals
 //!
-//! This crate is not a distributed lock or a cross-process singleflight
-//! mechanism, does not cache HTTP responses (use Keldstone's response-cache
-//! middleware), does not encrypt values, and does not provide the Node/JS
-//! cache adapter. Serialization is fixed to JSON; custom serialization and
+//! This crate is not a general-purpose distributed lock: the Redis singleflight
+//! lease coordinates cache fills only and provides no fairness, reentrancy, or
+//! blocking acquisition. It does not fence invalidation, make loaders
+//! exactly-once, support Redis Cluster, cache HTTP responses (use Keldstone's
+//! response-cache middleware), encrypt values, or provide the Node/JS cache
+//! adapter. Serialization is fixed to JSON; custom serialization and
 //! compression are out of scope.
 
 mod cache;
@@ -97,6 +131,8 @@ mod error;
 mod memory;
 #[cfg(feature = "redis")]
 mod redis_store;
+#[cfg(feature = "redis")]
+mod singleflight;
 mod store;
 
 pub use cache::{Cache, CacheConfig, SetOptions};
@@ -106,4 +142,6 @@ pub use memory::MemoryCacheStore;
 pub use redis::aio::ConnectionManager;
 #[cfg(feature = "redis")]
 pub use redis_store::RedisCacheStore;
+#[cfg(feature = "redis")]
+pub use singleflight::{RedisSingleflight, RedisSingleflightConfig, SingleflightLease};
 pub use store::{CacheRecord, CacheStore, CacheStoreFuture};

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bytes::{Buf, Bytes};
-use h3::error::Code;
+use h3::error::{Code, StreamError};
 use h3::server::RequestStream;
 use h3_quinn::quinn;
 use http::header::{self, CONTENT_LENGTH};
@@ -377,7 +377,7 @@ async fn handle_h3_stream<V>(
     } else {
         path_end
     };
-    let (send, mut recv) = stream.split();
+    let (mut send, mut recv) = stream.split();
 
     if config.stream_request_bodies {
         let (sender, receiver) = mpsc::channel(8);
@@ -411,12 +411,19 @@ async fn handle_h3_stream<V>(
             }
             tokio::select! {
                 biased;
-                outcome = &mut pump_future => {
-                    pump_done = true;
-                    let _ = outcome;
-                }
                 response = &mut service_future => {
                     break response;
+                }
+                outcome = &mut pump_future => {
+                    match outcome {
+                        H3PumpOutcome::Complete | H3PumpOutcome::Failed => {
+                            pump_done = true;
+                        }
+                        H3PumpOutcome::Cancelled => {
+                            send.stop_stream(Code::H3_REQUEST_CANCELLED);
+                            return;
+                        }
+                    }
                 }
             }
         };
@@ -495,9 +502,17 @@ async fn read_h3_body(
     }
 }
 
+/// True when h3 reports that the peer reset or stopped the request stream.
+/// Local QUIC or HTTP/3 errors keep flowing through the body channel so the
+/// handler can still return its normal rejection response.
+fn is_h3_peer_cancelled(error: &StreamError) -> bool {
+    matches!(error, StreamError::RemoteTerminate { .. })
+}
+
 enum H3PumpOutcome {
     Complete,
     Failed,
+    Cancelled,
 }
 
 async fn pump_h3_body(
@@ -513,7 +528,10 @@ async fn pump_h3_body(
                 let _ = sender.send(Err(RequestBodyError::TimedOut)).await;
                 return H3PumpOutcome::Failed;
             }
-            Ok(Err(_)) => {
+            Ok(Err(error)) => {
+                if is_h3_peer_cancelled(&error) {
+                    return H3PumpOutcome::Cancelled;
+                }
                 let _ = sender
                     .send(Err(RequestBodyError::Io(io::Error::other(
                         "HTTP/3 request body stream failed",

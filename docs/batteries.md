@@ -28,7 +28,7 @@ their `keldstone-*` names.
 | Embedded account pages | `keldstone-auth-ui` |
 | OAuth/OIDC, passkeys, JWT/JWKS, API keys | `keldstone-auth-oauth`, `keldstone-auth-passkey`, `keldstone-auth-jwt`, `keldstone-auth-api-key` |
 | TOTP, recovery codes, lockout, step-up | `keldstone-auth-totp`, `keldstone-auth-session` |
-| Enterprise SSO, domain discovery, JIT organization membership | `keldstone-auth-sso` + `keldstone-orgs` |
+| Enterprise SSO and JIT organization membership (OIDC domain discovery or SAML) | `keldstone-auth-sso` or `keldstone-auth-saml` + `keldstone-orgs` |
 | SCIM 2.0 user/group provisioning | `keldstone-scim` |
 | Organizations, memberships, roles, invitations, active organization, rename/delete/ownership transfer | `keldstone-orgs` |
 | Security audit history | `keldstone-audit` |
@@ -38,17 +38,17 @@ their `keldstone-*` names.
 | Email/Slack/dev notifications | `keldstone-notify` |
 | Reliable customer webhooks | `keldstone-webhooks` |
 | Verify inbound signed webhooks | `keldstone-webhook` |
-| SQLx pool, migrations, pagination, tenant transactions, statement logging | `keldstone-sqlx` |
+| SQLx pool, migrations, pagination, tenant transactions, statement logging, query spans, pool readiness | `keldstone-sqlx` |
 | SeaORM over the SQLx pool | `keldstone-seaorm` |
-| Redis sessions, rate limits, idempotency, response cache | `keldstone-redis` |
+| Redis sessions, rate limits, login lockout, idempotency, response cache | `keldstone-redis` |
 | SQL storage for sessions, rate limits, idempotency, migrations, tenant RLS | `keldstone-sqlx` + `keldstone-auth-sqlx` |
-| Typed TTL cache with tags/stale/singleflight | `keldstone-cache` |
-| Fenced coordination leases | `keldstone-lease` |
+| Typed TTL cache with tags/stale/singleflight, optionally Redis-distributed | `keldstone-cache` |
+| Fenced coordination leases with ownership checks | `keldstone-lease` |
 | Object storage and direct uploads | `keldstone-storage` |
 | Layered config with redacted secrets and reload | `keldstone-config` |
 | Runtime feature flags and percentage rollouts | `keldstone-flags` |
 | Tenant resolution and explicit RLS helpers | `keldstone-tenancy` + `keldstone-sqlx` |
-| Outbound HTTP with retries/SSRF/circuit breaker | `keldstone-http-client` |
+| Outbound HTTP with retries, DNS-pinned SSRF policy, and circuit breaker | `keldstone-http-client` |
 | Embed a Tower service or embed Keldstone in Tower | `keldstone-tower` |
 | AWS API Gateway/Lambda events | `keldstone-lambda` |
 | Typed pub/sub, presence, SSE/WebSocket bridges | `keldstone-pubsub` |
@@ -78,7 +78,7 @@ The default feature set remains empty.
 | `uds` | Unix-domain listeners with explicit permissions and cleanup. HTTP/3 is rejected on UDS. |
 | `systemd` | Inherited systemd TCP/Unix stream listeners via `listenfd`; implies `uds`. |
 | `in-process` | Production buffered app invocation (`InProcessClient`/`App::invoke`) without the testing gate. |
-| `testing` | Test client/server helpers; implies `in-process`. |
+| `testing` | Test client/server helpers, including an opt-in bounded cookie jar; implies `in-process`. |
 | `request-limits` | Request deadlines and body/header limits. |
 
 ### Input, validation, and encoding
@@ -120,7 +120,7 @@ The default feature set remains empty.
 | --- | --- |
 | `openapi` | OpenAPI 3.1 document and docs viewer/presets. |
 | `metrics` | Prometheus route-template metrics. |
-| `health` | Health/readiness endpoints. |
+| `health` | Health/readiness endpoints with synchronous and async checks. |
 | `otel` | W3C trace propagation and OpenTelemetry integration. |
 | `sse` | Server-sent event responses. |
 | `streaming-input` | Typed NDJSON request bodies. |
@@ -137,10 +137,13 @@ The default feature set remains empty.
 **`keldstone-jobs`** — durable typed jobs on memory, SQLite, PostgreSQL,
 MySQL, or Redis. In addition to typed handlers and worker loops it owns
 leases/heartbeats, retries/backoff, delayed/priority/unique jobs, timeouts,
-admin get/list/retry/cancel/purge, the `cron` scheduler, the `outbox` event
-registry, additive wakeup hints on memory/PostgreSQL (polling remains the
-fallback), optional trace fields, and injectable clocks. Use it for any work
-that must survive a request; do not add an ad-hoc queue or retry loop.
+per-queue concurrency and rate limits, admin get/list/retry/cancel/purge, the
+`cron` scheduler, the `outbox` event registry, additive wakeup hints on
+memory/PostgreSQL (polling remains the fallback), optional trace fields, and
+injectable clocks. Queue limits are shared claim-time policy per backend state,
+not durable queue configuration; every worker consuming a limited queue must
+set the same limits. Use it for any work that must survive a request; do not
+add an ad-hoc queue or retry loop.
 
 **`keldstone-mail`** — validated messages and bounded attachments with
 capture/SMTP/HTTP transports, templates, queued delivery over Jobs, optional
@@ -215,7 +218,20 @@ re-checked.
 discovery, authorization-code + PKCE + state/nonce validation, JIT account
 provisioning and organization membership, encrypted client secrets, and
 memory/SQLx connection and pending-state stores (`sqlx`, `sqlite`, `postgres`,
-`mysql`). OIDC SSO is the 1.0 baseline; SAML is not included.
+`mysql`). SAML Web SSO is the separate `keldstone-auth-saml` companion.
+
+**`keldstone-auth-saml`** — per-organization SP-initiated SAML 2.0 Web SSO on
+`keldstone-auth-session` accounts and `keldstone-orgs` organizations, with
+HTTP-Redirect `AuthnRequest`, HTTP-POST `SAMLResponse`, unsigned SP metadata,
+one-time pending state, atomic assertion-id replay protection, signed
+Response/Assertion validation, and optional `require-assertions-signed`
+enforcement. It provides memory and SQLx stores (`sqlx`, `sqlite`, `postgres`,
+`mysql`), optional `audit` events, admin and login routers, and an
+organization-deletion guard. The pinned `samael` 0.1.0 dependency enables only
+`sp` (no SHA-1 or RSA PKCS#1 v1.5); IdP metadata is trusted out of band and is
+never fetched or signature-verified. No IdP-initiated SSO, SLO, artifact
+binding, ECP, encrypted assertions, SP-signed AuthnRequests, group/role
+mapping, or UI is included.
 
 **`keldstone-scim`** — SCIM 2.0 User and Group provisioning over
 `AuthService`/`OrgService`, with per-organization hashed bearer tokens,
@@ -238,27 +254,34 @@ that already use Casbin authorization models.
 migration status/verify/rollback reporting, generated DB admin helpers,
 offset and cursor pagination (`Page<T>`, `CursorParams`, `CursorPage`),
 `sessions`, optional SQLx statement/slow-statement logging (`telemetry`,
-disabled by default and without query span injection), and the `tenancy`
-transaction helper. The helper uses a parameterized, transaction-local
-`set_config`; applications own the policy.
+disabled by default), explicit query spans (`spans`, with safe default fields
+and no automatic query interception), pool saturation/readiness helpers
+(`readiness`, no automatic health check), and the `tenancy` transaction helper.
+`Page::total` remains a native `u64` but exports the `uint53` schema. The
+tenancy helper uses a parameterized, transaction-local `set_config`;
+applications own the policy.
 
 **`keldstone-seaorm`** — SeaORM adapter over the application-owned SQLx pool;
 SQLx remains the canonical migration layer.
 
 **`keldstone-redis`** — official Redis stores for sessions (`sessions`),
-rate limiting (`rate-limit`), idempotency (`idempotency`), and response cache
-(`response-cache`) over one connection manager.
+rate limiting (`rate-limit`), login lockout (`auth-lockout`), idempotency
+(`idempotency`), and response cache (`response-cache`) over one connection
+manager. Standalone Redis semantics; no Cluster/Sentinel discovery.
 
 **`keldstone-cache`** — typed TTL cache with get/set/delete, tag/prefix
 invalidation, stale-while-revalidate, per-key singleflight, bounded entries,
 and bounded in-flight loaders. Memory by default; `redis` adds explicit
-key/tag indexes. Bounded errors and configurable stale-on-error; no
-request-path key scans.
+key/tag indexes plus the opt-in `RedisSingleflight` coordinator for fenced
+cross-instance cache-fill singleflight (not a general lock, no invalidation
+fencing). Bounded errors and configurable stale-on-error; no request-path key
+scans.
 
 **`keldstone-lease`** — fenced try-acquire/renew/release/expiry with monotonic
 fencing tokens. Memory (`default`), PostgreSQL lease table (`postgres`), and
-Redis `SET NX PX` + Lua (`redis`) backends. It is a coordination primitive,
-not a workflow engine or exactly-once guarantee.
+Redis `SET NX PX` + Lua (`redis`) backends, plus advisory `is_current` checks;
+backend errors fail closed. It is a coordination primitive, not a workflow
+engine or exactly-once guarantee.
 
 **`keldstone-storage`** — object storage with local/memory/OpenDAL drivers,
 streaming put/get, signed upload/download, direct upload, range downloads,
@@ -280,9 +303,12 @@ silently set database claims.
 
 **`keldstone-http-client`** — buffered outbound HTTP with bounded responses,
 JSON/text/binary bodies, caller headers, bearer auth, opt-in idempotent
-retries, Retry-After, safe errors, and tracing. `ssrf` adds `UrlPolicy` and
-disables automatic redirects when enabled; `resilience` adds per-origin
-circuit breaking; `otel` propagates trace context.
+retries, Retry-After, safe errors, and tracing. `ssrf` adds `UrlPolicy`,
+injectable DNS resolution with validated-address pinning, bounded manually
+followed redirects with per-hop revalidation, downgrade rejection, and
+cross-origin credential stripping; clients without a policy keep reqwest
+behavior. `resilience` adds per-origin circuit breaking; `otel` propagates
+trace context.
 
 **`keldstone-tower`** — buffered forward bridge from Tower services to Keldstone raw
 routes/middleware and reverse `KeldstoneService` adapter. Request/response limits
@@ -335,10 +361,21 @@ saved requests/environments, manifest/OpenAPI downloads, and optional read-only
 jobs/mail views. It is not a request proxy and does not store bodies.
 
 **`keldstone-clock`** — `Clock`, `SystemClock`, and `ManualClock` used across
-auth, webhooks, rate limits, cache, leases, flags, and jobs.
+auth, webhooks, rate limits, sessions, idempotency, response caching, cache,
+the in-memory lease backend, jobs, and signed storage URLs. Internal
+monotonic/protocol timers, entropy, file-system timestamps, SQLx session and
+idempotency stores, Postgres/Redis lease timing, and the Redis cache store
+remain system-clock exceptions.
 
 **`keldstone-testkit`** — temporary directories, service overrides, snapshot
 redaction, mock HTTP upstreams, and storage/mail/job test helpers.
+
+**`keldstone-docs-examples`** — nonpublished compile-tested examples and the
+contract-safety sweep: it discovers public `*Router` types and checks route
+catalogs, manifest v6, OpenAPI, AsyncAPI, and Rust/Python client generation
+against a checked-in route inventory. Known allowlisted gaps are passkey
+`serde_json::Value` lowering failures, untyped OAuth/SSO start/callback and
+SAML start/ACS/metadata responses, and raw SCIM handlers.
 
 **`keldstone-acme`** — optional HTTP-01 ACME provisioning for the native TLS
 certificate reloader.

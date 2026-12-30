@@ -260,6 +260,18 @@ impl fmt::Display for RouteUrlError {
 
 impl std::error::Error for RouteUrlError {}
 
+fn combine_route_layers<S>(
+    group: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    route: Vec<Arc<dyn Middleware<S>>>,
+) -> Option<Arc<[Arc<dyn Middleware<S>>]>> {
+    if route.is_empty() {
+        return group;
+    }
+    let mut layers = group.map(|layers| layers.to_vec()).unwrap_or_default();
+    layers.extend(route);
+    Some(Arc::from(layers))
+}
+
 trait Endpoint: Send + Sync + 'static {
     fn template(&self) -> &str;
 
@@ -1247,6 +1259,7 @@ impl<S> App<S> {
             method,
             path: path.to_owned(),
             group_layers: None,
+            middleware: Vec::new(),
             name: None,
             summary: None,
             description: None,
@@ -1858,6 +1871,7 @@ pub struct RouteBuilder<'a, S> {
     method: Method,
     path: String,
     group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    middleware: Vec<Arc<dyn Middleware<S>>>,
     name: Option<String>,
     summary: Option<String>,
     description: Option<String>,
@@ -1873,6 +1887,20 @@ pub struct RouteBuilder<'a, S> {
 }
 
 impl<'a, S> RouteBuilder<'a, S> {
+    /// Add middleware scoped to this route.
+    ///
+    /// Route middleware runs after app- and group-level middleware and before
+    /// typed input extraction, guards, layers, and the handler. This makes it
+    /// suitable for short-circuiting middleware such as idempotency and rate
+    /// limiting.
+    pub fn middleware<M>(mut self, middleware: M) -> Self
+    where
+        M: Middleware<S>,
+    {
+        self.middleware.push(Arc::new(middleware));
+        self
+    }
+
     /// Set an optional route name for metadata and future API documentation.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
@@ -1960,6 +1988,7 @@ impl<'a, S> RouteBuilder<'a, S> {
             method: self.method,
             path: self.path,
             group_layers: self.group_layers,
+            middleware: self.middleware,
             name: self.name,
             summary: self.summary,
             description: self.description,
@@ -2005,7 +2034,7 @@ impl<'a, S> RouteBuilder<'a, S> {
             handler,
             state: Arc::clone(&self.app.state),
             path_names,
-            group_layers: self.group_layers,
+            group_layers: combine_route_layers(self.group_layers, self.middleware),
             template: self.path.clone(),
             name: self.name.clone(),
             streams_request_body: self.stream_request_body,
@@ -2048,6 +2077,7 @@ pub struct TypedRouteBuilder<'a, S, C> {
     method: Method,
     path: String,
     group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    middleware: Vec<Arc<dyn Middleware<S>>>,
     name: Option<String>,
     summary: Option<String>,
     description: Option<String>,
@@ -2077,6 +2107,18 @@ where
     C: Input + 'static,
     S: Send + Sync + 'static,
 {
+    /// Add middleware scoped to this route.
+    ///
+    /// Route middleware runs after app- and group-level middleware and before
+    /// input extraction, guards, layers, and the handler.
+    pub fn middleware<M>(mut self, middleware: M) -> Self
+    where
+        M: Middleware<S>,
+    {
+        self.middleware.push(Arc::new(middleware));
+        self
+    }
+
     /// Set an optional route name for metadata and future API documentation.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
@@ -2318,6 +2360,7 @@ where
             method,
             path,
             group_layers,
+            middleware,
             name,
             summary,
             description,
@@ -2392,7 +2435,7 @@ where
             path_names,
             guards,
             layers,
-            group_layers,
+            group_layers: combine_route_layers(group_layers, middleware),
             template: path.clone(),
             name: name.clone(),
             include_raw,
@@ -4059,6 +4102,7 @@ impl<S> Group<'_, S> {
             method,
             path,
             group_layers: self.layers.clone(),
+            middleware: Vec::new(),
             name: None,
             summary: None,
             description: None,

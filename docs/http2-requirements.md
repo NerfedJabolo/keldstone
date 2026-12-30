@@ -51,7 +51,7 @@ the fuzz target and the `fuzz,http2` feature combination.
 | Request bodies | Buffered by default; opt-in streaming request bodies use bounded flow-controlled pumping |
 | Trailers | Buffered request trailers exposed; response trailers emitted after the body |
 | Informational responses | `100-continue` matches H1; 101 is unsupported |
-| Handler cancellation | Peer RST_STREAM does not cancel an already-running handler in M6; ADR 0006 cancellation remains deferred |
+| Handler cancellation | Peer RST_STREAM cancels an already-running handler and stops response delivery; local body-limit, body-timeout, and transport failures still reach the handler |
 | Node adapter | No HTTP/2 or TLS changes in M6 |
 
 ## TLS and protocol selection
@@ -119,7 +119,7 @@ the fuzz target and the `fuzz,http2` feature combination.
 | H2-STREAM-002 | 9113 §5.1.2; 6.5.2 | Per-connection and global in-flight stream limits are enforced; an excess stream is reset as retryable `REFUSED_STREAM` without body buffering. | Covered |
 | H2-STREAM-003 | 9113 §5.4.1–5.4.2 | Stream-local protocol, timeout, and reset errors do not terminate unrelated streams. | Covered |
 | H2-STREAM-004 | 9113 §5.2; ADR 0006 | Receive and send flow-control windows are maintained by h2; Keldstone does not grow an unbounded stream response queue. | Covered |
-| H2-STREAM-005 | 9113 §8.1; ADR 0006 | A peer RST_STREAM stops response delivery; cancellation of an already-running handler remains a documented deferred behavior. | Deferred |
+| H2-STREAM-005 | 9113 §8.1; ADR 0006 | A peer RST_STREAM cancels an already-running handler by dropping its pipeline future and stops response delivery; local body-limit, body-timeout, and transport failures still reach the handler. | Covered |
 
 ## Resource limits and shutdown
 
@@ -173,5 +173,4 @@ later exposes a header-phase hook.
   supported through RFC 8441 when `websocket-http2` is enabled. HTTP/1.1
   Upgrade to h2c remains unsupported.
 - Per-stream TLS/HTTP2 metrics and performance parity claims.
-- Handler cancellation on peer reset beyond existing framework timeout behavior.
 - Node adapter TLS/HTTP2 (outside M6; the follow-up is recorded in ADR 0013).

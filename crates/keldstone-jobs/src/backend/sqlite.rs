@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob};
 use crate::client::prepare_new_job;
 use crate::error::JobError;
+use crate::limits::rate_count_in_window;
 use crate::util::now_millis_with;
 use crate::util::{now_millis, time_from_millis};
 use crate::{Job, JobFilter, JobId, JobOptions, JobStatus, JobSummary};
@@ -48,6 +49,19 @@ CREATE INDEX IF NOT EXISTS keldstone_jobs_claim
 ON keldstone_jobs (status, queue, priority DESC, run_at, id)
 "#;
 
+/// DDL for the SQLite per-queue rate-limit state table.
+///
+/// Concurrency limits count running rows in `keldstone_jobs`; this table holds
+/// only fixed-window rate state. Create it before enabling queue rate limits.
+pub const SQLITE_JOBS_QUEUE_STATE_TABLE_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (
+    queue TEXT PRIMARY KEY NOT NULL,
+    rate_window_start INTEGER NOT NULL DEFAULT 0,
+    rate_window_ms INTEGER NOT NULL DEFAULT 0,
+    rate_count INTEGER NOT NULL DEFAULT 0
+)
+"#;
+
 /// Create the SQLite jobs schema.
 pub async fn setup_sqlite(pool: &SqlitePool) -> Result<(), JobError> {
     sqlx::query(SQLITE_JOBS_TABLE_SQL)
@@ -64,6 +78,10 @@ pub async fn setup_sqlite(pool: &SqlitePool) -> Result<(), JobError> {
     ] {
         let _ = sqlx::query(statement).execute(pool).await;
     }
+    sqlx::query(SQLITE_JOBS_QUEUE_STATE_TABLE_SQL)
+        .execute(pool)
+        .await
+        .map_err(|error| sql_error("setup queue state", error))?;
     Ok(())
 }
 
@@ -121,7 +139,7 @@ impl JobBackend for SqliteBackend {
             let now = self.now();
             let mut transaction = self
                 .pool
-                .begin()
+                .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| sql_error("claim", error))?;
 
@@ -151,7 +169,62 @@ impl JobBackend for SqliteBackend {
             .await
             .map_err(|error| sql_error("claim expired retry", error))?;
 
-            let placeholders = std::iter::repeat_n("?", request.queues.len())
+            let mut allowed_queues = Vec::with_capacity(request.queues.len());
+            for queue in &request.queues {
+                let mut allowed = true;
+                if let Some(limit) = request.limits.for_queue(queue) {
+                    if let Some(concurrency) = limit.concurrency {
+                        let running = sqlx::query_scalar::<_, i64>(
+                            "SELECT COUNT(*) FROM keldstone_jobs \
+                             WHERE status = 'running' AND queue = ?",
+                        )
+                        .bind(queue)
+                        .fetch_one(&mut *transaction)
+                        .await
+                        .map_err(|error| sql_error("claim queue concurrency", error))?;
+                        if u64::try_from(running).unwrap_or(u64::MAX) >= u64::from(concurrency) {
+                            allowed = false;
+                        }
+                    }
+                    if allowed && let Some(rate) = limit.rate {
+                        let row = sqlx::query(
+                            "SELECT rate_window_start, rate_window_ms, rate_count \
+                             FROM keldstone_jobs_queue_state WHERE queue = ?",
+                        )
+                        .bind(queue)
+                        .fetch_optional(&mut *transaction)
+                        .await
+                        .map_err(|error| sql_error("claim rate state", error))?;
+                        let (window_start, window_ms, count) = match row {
+                            Some(row) => (
+                                row.try_get::<i64, _>(0)
+                                    .map_err(|error| sql_error("claim rate start", error))?,
+                                row.try_get::<i64, _>(1)
+                                    .map_err(|error| sql_error("claim rate window", error))?,
+                                row.try_get::<i64, _>(2)
+                                    .map_err(|error| sql_error("claim rate count", error))?,
+                            ),
+                            None => (0, 0, 0),
+                        };
+                        let count = rate_count_in_window(window_start, window_ms, count, rate, now);
+                        if count >= i64::from(rate.max_jobs) {
+                            allowed = false;
+                        }
+                    }
+                }
+                if allowed {
+                    allowed_queues.push(queue.clone());
+                }
+            }
+            if allowed_queues.is_empty() {
+                transaction
+                    .commit()
+                    .await
+                    .map_err(|error| sql_error("claim limited commit", error))?;
+                return Ok(None);
+            }
+
+            let placeholders = std::iter::repeat_n("?", allowed_queues.len())
                 .collect::<Vec<_>>()
                 .join(", ");
             let select_sql = format!(
@@ -161,7 +234,7 @@ impl JobBackend for SqliteBackend {
             );
             let mut select =
                 sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(select_sql.as_str())).bind(now);
-            for queue in &request.queues {
+            for queue in &allowed_queues {
                 select = select.bind(queue);
             }
             let candidate = select
@@ -238,6 +311,48 @@ impl JobBackend for SqliteBackend {
                     .try_get("timeout_ms")
                     .map_err(|error| sql_error("claim decode timeout", error))?,
             };
+            if let Some(rate) = request
+                .limits
+                .for_queue(&claimed.queue)
+                .and_then(|limit| limit.rate)
+            {
+                let row = sqlx::query(
+                    "SELECT rate_window_start, rate_window_ms, rate_count \
+                     FROM keldstone_jobs_queue_state WHERE queue = ?",
+                )
+                .bind(&claimed.queue)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(|error| sql_error("claim rate update lookup", error))?;
+                let (window_start, window_ms, count) = match row {
+                    Some(row) => (
+                        row.try_get::<i64, _>(0)
+                            .map_err(|error| sql_error("claim rate update start", error))?,
+                        row.try_get::<i64, _>(1)
+                            .map_err(|error| sql_error("claim rate update window", error))?,
+                        row.try_get::<i64, _>(2)
+                            .map_err(|error| sql_error("claim rate update count", error))?,
+                    ),
+                    None => (0, 0, 0),
+                };
+                let count = rate_count_in_window(window_start, window_ms, count, rate, now);
+                sqlx::query(
+                    "INSERT INTO keldstone_jobs_queue_state \
+                     (queue, rate_window_start, rate_window_ms, rate_count) \
+                     VALUES (?, ?, ?, ?) \
+                     ON CONFLICT(queue) DO UPDATE SET \
+                     rate_window_start = excluded.rate_window_start, \
+                     rate_window_ms = excluded.rate_window_ms, \
+                     rate_count = excluded.rate_count",
+                )
+                .bind(&claimed.queue)
+                .bind(rate.window_start(now))
+                .bind(rate.interval_ms)
+                .bind(count + 1)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| sql_error("claim rate update", error))?;
+            }
             transaction
                 .commit()
                 .await

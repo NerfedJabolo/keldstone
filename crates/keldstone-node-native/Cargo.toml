@@ -17,7 +17,7 @@ futures-core.workspace = true
 http.workspace = true
 napi = { version = "3", features = ["async"] }
 napi-derive = "3"
-keldstone-http = { version = "1.0.1", path = "../keldstone-http", features = ["tls", "http2", "http3"] }
+keldstone-http = { version = "1.1.0", path = "../keldstone-http", features = ["tls", "http2", "http3"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "time"] }
 
 [build-dependencies]

@@ -2071,18 +2071,20 @@ fn lower_integer(object: &Map<String, Value>) -> Result<Schema, String> {
         .get("format")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            "integer schemas must declare a 32-bit or smaller format; larger values must be encoded as strings"
+            "integer schemas must declare a JavaScript-safe format; larger values must be encoded as strings"
                 .to_owned()
         })?;
     match format {
-        "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" => Ok(Schema::Integer {
-            format: format.to_owned(),
-        }),
+        "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" | "int53" | "uint53" => {
+            Ok(Schema::Integer {
+                format: format.to_owned(),
+            })
+        }
         "int64" | "uint64" | "int" | "uint" => Err(format!(
-            "integer format `{format}` is outside the JavaScript safe integer range; use a 32-bit integer or encode the value as a string"
+            "integer format `{format}` is outside the JavaScript safe integer range; use a 32-bit or 53-bit integer format or encode the value as a string"
         )),
         other => Err(format!(
-            "unsupported integer format `{other}`; use a 32-bit integer or encode larger values as strings"
+            "unsupported integer format `{other}`; use a 32-bit or 53-bit integer format or encode larger values as strings"
         )),
     }
 }

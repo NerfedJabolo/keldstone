@@ -52,4 +52,15 @@ pub trait CacheStore: Send + Sync + 'static {
 
     /// Remove every key whose name starts with `prefix`.
     fn invalidate_prefix<'a>(&'a self, prefix: &'a str) -> CacheStoreFuture<'a, ()>;
+
+    /// Return the concrete Redis store when this backend supports the opt-in
+    /// distributed-fill guarded-write path.
+    ///
+    /// The default implementation returns `None`, so custom stores fail closed
+    /// for distributed fills instead of writing without a fencing guard.
+    #[cfg(feature = "redis")]
+    #[doc(hidden)]
+    fn as_redis_cache_store(&self) -> Option<&crate::RedisCacheStore> {
+        None
+    }
 }

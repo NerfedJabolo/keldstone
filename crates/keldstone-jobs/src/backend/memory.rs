@@ -7,6 +7,7 @@ use crate::backend::{
     BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob, terminal_status,
 };
 use crate::error::JobError;
+use crate::limits::rate_count_in_window;
 use crate::util::{now_millis_with, time_from_millis};
 use crate::wakeup::{WakeupHub, WakeupSubscription};
 use crate::{JobFilter, JobId, JobStatus, JobSummary};
@@ -22,6 +23,14 @@ pub(crate) struct MemoryBackend {
 #[derive(Default)]
 struct State {
     jobs: HashMap<String, StoredJob>,
+    rate_windows: HashMap<String, RateWindowState>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RateWindowState {
+    window_start_ms: i64,
+    window_ms: i64,
+    count: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -152,13 +161,52 @@ impl JobBackend for MemoryBackend {
                 }
             }
 
+            let allowed_queues: Vec<String> = request
+                .queues
+                .iter()
+                .filter(|queue| {
+                    let Some(limit) = request.limits.for_queue(queue) else {
+                        return true;
+                    };
+                    if let Some(concurrency) = limit.concurrency {
+                        let running = state
+                            .jobs
+                            .values()
+                            .filter(|job| job.status == JobStatus::Running && job.queue == **queue)
+                            .count();
+                        if u64::try_from(running).unwrap_or(u64::MAX) >= u64::from(concurrency) {
+                            return false;
+                        }
+                    }
+                    if let Some(rate) = limit.rate {
+                        let count = state.rate_windows.get(*queue).map_or(0, |window| {
+                            rate_count_in_window(
+                                window.window_start_ms,
+                                window.window_ms,
+                                window.count,
+                                rate,
+                                now,
+                            )
+                        });
+                        if count >= i64::from(rate.max_jobs) {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .cloned()
+                .collect();
+            if allowed_queues.is_empty() {
+                return Ok(None);
+            }
+
             let candidate_id = state
                 .jobs
                 .values()
                 .filter(|job| {
                     job.status == JobStatus::Queued
                         && job.run_at_ms <= now
-                        && request.queues.iter().any(|queue| queue == &job.queue)
+                        && allowed_queues.iter().any(|queue| queue == &job.queue)
                 })
                 .min_by(|left, right| {
                     right
@@ -179,7 +227,7 @@ impl JobBackend for MemoryBackend {
             job.attempts = job.attempts.saturating_add(1);
             job.worker_id = Some(request.worker_id);
             job.lease_until_ms = Some(now + request.lease_ms.max(1));
-            Ok(Some(ClaimedJob {
+            let claimed = ClaimedJob {
                 id: job.id.clone(),
                 name: job.name.clone(),
                 queue: job.queue.clone(),
@@ -190,7 +238,31 @@ impl JobBackend for MemoryBackend {
                 max_attempts: job.max_attempts,
                 retry_backoff_ms: job.retry_backoff_ms,
                 timeout_ms: job.timeout_ms,
-            }))
+            };
+            if let Some(rate) = request
+                .limits
+                .for_queue(&claimed.queue)
+                .and_then(|limit| limit.rate)
+            {
+                let count = state.rate_windows.get(&claimed.queue).map_or(0, |window| {
+                    rate_count_in_window(
+                        window.window_start_ms,
+                        window.window_ms,
+                        window.count,
+                        rate,
+                        now,
+                    )
+                });
+                state.rate_windows.insert(
+                    claimed.queue.clone(),
+                    RateWindowState {
+                        window_start_ms: rate.window_start(now),
+                        window_ms: rate.interval_ms,
+                        count: count + 1,
+                    },
+                );
+            }
+            Ok(Some(claimed))
         })
     }
 

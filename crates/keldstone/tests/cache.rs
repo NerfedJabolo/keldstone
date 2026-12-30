@@ -4,8 +4,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use http::{HeaderValue, StatusCode, header};
-use keldstone::{App, Ctx, Response, ResponseCache, ResponseCacheConfig};
+use bytes::Bytes;
+use http::{HeaderMap, HeaderValue, StatusCode, header};
+use keldstone::{
+    App, CachedResponse, Ctx, MemoryResponseCacheStore, Response, ResponseCache,
+    ResponseCacheConfig, ResponseCacheStore,
+};
+use keldstone_clock::{Clock, ManualClock};
 
 use support::{TestServer, send};
 
@@ -154,5 +159,80 @@ async fn set_cookie_and_expired_entries_are_not_replayed() {
     let second = send(server.addr, "GET", "/item", &[], b"").await;
     assert_eq!(first.body, b"value-2");
     assert_eq!(second.body, b"value-3");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn injected_clock_controls_memory_cache_store_expiry() {
+    let clock = Arc::new(ManualClock::unix_epoch());
+    let store = MemoryResponseCacheStore::new(8).with_clock(clock.clone());
+    let now = clock.now();
+    store
+        .put(
+            "key",
+            CachedResponse {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                body: Bytes::from_static(b"cached"),
+                stored_at: now,
+                expires_at: now + Duration::from_secs(10),
+            },
+        )
+        .await;
+    assert!(store.get("key").await.is_some());
+
+    clock.advance(Duration::from_secs(9));
+    assert!(store.get("key").await.is_some());
+    clock.advance(Duration::from_secs(1));
+    assert!(store.get("key").await.is_none());
+}
+
+#[tokio::test]
+async fn injected_clock_controls_cache_ttl_and_age() {
+    let clock = Arc::new(ManualClock::unix_epoch());
+    let mut app = App::new(Arc::new(AtomicUsize::new(0))).layer(
+        ResponseCache::new(ResponseCacheConfig::new(Duration::from_secs(30)))
+            .with_clock(clock.clone()),
+    );
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    let first = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(first.body, b"value-0");
+
+    clock.advance(Duration::from_secs(5));
+    let hit = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(hit.body, b"value-0");
+    assert_eq!(hit.header("age"), Some("5"));
+
+    clock.advance(Duration::from_secs(25));
+    let stale = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(stale.body, b"value-1");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn cache_clock_rollback_and_far_future_jumps_do_not_panic() {
+    let clock = Arc::new(ManualClock::unix_epoch());
+    let mut app = App::new(Arc::new(AtomicUsize::new(0))).layer(
+        ResponseCache::new(ResponseCacheConfig::new(Duration::from_secs(60)))
+            .with_clock(clock.clone()),
+    );
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    clock.advance(Duration::from_secs(100));
+    let first = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(first.body, b"value-0");
+
+    clock.set_elapsed(Duration::ZERO);
+    let rolled_back = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(rolled_back.status, 200);
+    assert_eq!(rolled_back.body, b"value-0");
+    assert_eq!(rolled_back.header("age"), Some("0"));
+
+    clock.set_elapsed(Duration::from_secs(i64::MAX as u64));
+    let future = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(future.status, 200);
     server.stop().await;
 }

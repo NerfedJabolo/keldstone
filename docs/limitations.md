@@ -15,6 +15,9 @@ detailed references. Follow-up gaps 3–8 are covered by
 by [ADR 0020](adr/0020-http3-over-quic.md). The batteries completion and auth
 follow-up is covered by
 [ADR 0021](adr/0021-batteries-completion-and-auth-hardening.md).
+The 1.1 correctness foundations and SAML companion are covered by
+[ADR 0058](adr/0058-one-point-one-correctness-foundations.md) and
+[ADR 0059](adr/0059-saml-service-provider.md).
 
 ## Transport and protocol
 
@@ -45,9 +48,14 @@ follow-up is covered by
 - A per-stream `header_read` timeout has no direct h2 equivalent. M6 accepts
   the slow-HEADERS gap with header-list, stream, connection, idle, and
   handshake limits; see [the accepted limitation](http2-requirements.md#accepted-limitation-slow-headers).
-- Peer `RST_STREAM` stops response delivery, but cancellation of an
-  already-running handler remains deferred to the existing framework timeout
-  behavior.
+- With HTTP/2, a peer `RST_STREAM` cancels an already-running handler by
+  dropping its pipeline future and stops response delivery; local body-limit,
+  body-timeout, and transport failures still reach the handler. HTTP/3
+  propagates remote stream termination while a streaming request body is being
+  pumped, but cancellation after a fully completed request body is not
+  observed, and buffered HTTP/3 handlers are not cancelled by peer stream
+  termination. Cooperative `CancellationToken`s remain driven by handler
+  timeout, panic, and streaming-response drop, not by peer FIN.
 - HTTP/3 is served over QUIC/UDP on the same port as the TCP listener when
   configured. It requires TLS 1.3 and does not implement WebTransport,
   extended CONNECT, server push, advanced
@@ -65,9 +73,10 @@ follow-up is covered by
 
 - Group middleware applies only to routes registered after the layer call and
   not to automatic OPTIONS, 404, or 405 responses; app-level middleware covers
-  those cases. Custom fallback/405 handlers and status handlers are app-wide,
-  not path- or group-scoped; status handlers receive request metadata but not
-  the request body.
+  those cases. Route-scoped middleware runs after app/group middleware and
+  before input extraction. Custom fallback/405 handlers and status handlers are
+  app-wide, not path- or group-scoped; status handlers receive request metadata
+  but not the request body.
 - Input constraints cover numeric `min`/`max`, `String`/`Vec` length, and `in`
   allow-lists by default. `pattern`/`format` (email, UUID, IP) and nested
   `garde` body validation require the `validation` feature.
@@ -199,17 +208,31 @@ follow-up is covered by
   v3/v4/v5 through their flags; generated clients accept v1–v5. Group tags are
   inherited by later routes;
   group prefixes remain flattened into route paths.
-- Manifest and TypeScript-client generation only accept JavaScript-safe integer
-  formats up to 32 bits. Companion-crate HTTP timestamp fields carry explicit
-  schema overrides so their native `u64` storage remains compatible; application
-  DTOs using `i64`, `u64`, or `usize` must apply the same schema override or use
-  a string representation. `routes` and `asyncapi` inspect the route catalog
-  rather than requiring a full manifest, so unrelated REST schema errors do not
-  block those commands.
+- Manifest export and generated Rust/Python/TypeScript clients only accept
+  JavaScript-safe integer formats. The supported formats are 8/16/32-bit
+  integers plus the 53-bit `int53`/`uint53` formats emitted by
+  `keldstone::SafeI53` and `keldstone::SafeU53`. Native 64-bit or pointer-width
+  fields (`i64`, `u64`, `usize`) still require `SafeU53`/`SafeI53`, a
+  `#[schemars(with = "...")]` schema override, or a string representation.
+  Companion-crate HTTP timestamp fields carry explicit schema overrides so
+  their native `u64` storage remains compatible; `keldstone-sqlx::Page::total`
+  stays a native `Option<u64>` but exports the 53-bit schema via `SafeU53`.
+  `routes` and `asyncapi` inspect the route catalog rather than requiring a
+  full manifest, so unrelated REST schema errors do not block those commands.
+- The nonpublished `keldstone-docs-examples` crate carries the recurring
+  contract-safety sweep. It discovers public `*Router` types and checks route
+  catalogs, manifest v6, OpenAPI, AsyncAPI, and Rust/Python client generation
+  against a checked-in route inventory. Recorded gaps: passkey routes using
+  `serde_json::Value` fail manifest lowering; OAuth and SSO start/callback
+  routes and SAML start/ACS/metadata routes have untyped `Response` handlers
+  and produce no manifest operations; SCIM routes are raw handlers with no
+  typed contracts.
 - Metrics are route-template Prometheus metrics held in-process; they are not a
-  multi-process aggregation store. Health checks are synchronous. OpenTelemetry
-  metrics require the application to configure a global meter provider; no SDK
-  or exporter is bundled. Tracing emits optional `keldstone.request` spans and
+  multi-process aggregation store. Readiness supports synchronous closures and
+  asynchronous checks with a per-check timeout; the synchronous helpers report
+  not ready while an async check is configured. OpenTelemetry metrics require
+  the application to configure a global meter provider; no SDK or exporter is
+  bundled. Tracing emits optional `keldstone.request` spans and
   completion events with method, raw path, matched route template, request-id,
   status, and latency fields; OpenTelemetry tracing requires a subscriber layer
   such as `tracing-opentelemetry`. `App::serve_metrics` mounts the Prometheus
@@ -246,16 +269,22 @@ follow-up is covered by
   default `_sqlx_migrations` table, and cannot detect out-of-band DDL.
   The optional `telemetry` feature configures SQLx statement and
   slow-statement logging on connection options; it does not redact SQL text,
-  inject query spans, install a logger, or change query execution.
+  install a logger, or change query execution. The `spans` feature adds
+  explicit `QuerySpan`/`trace_query` instrumentation with safe default fields
+  (no SQL text, parameters, credentials, or error messages), but SQLx has no
+  global query hook, so there are no automatic query spans. The `readiness`
+  feature adds pool saturation snapshots and a `SELECT 1` probe that skips the
+  probe when saturated; it does not register a health check or start a
+  background probe.
   Generated starters include DB admin binaries. Drivers still require application-owned
   database setup. Optional `postgres`/`mysql` Cargo features enable env-gated
   driver integration tests. `keldstone-seaorm` is an optional SeaORM adapter;
   Diesel is not an official adapter.
   `keldstone-templates` is a thin response layer; template loading/reloading and
   asset pipelines remain application or reverse-proxy concerns.
-- Peer-FIN cancellation of an already-running handler is not implemented;
-  when cooperative cancellation is enabled, handler timeout/panic and streaming
-  response drop cancel the request `CancellationToken`.
+- For HTTP/1.1, peer-FIN cancellation of an already-running handler is not
+  implemented; when cooperative cancellation is enabled, handler timeout/panic
+  and streaming response drop cancel the request `CancellationToken`.
 - The generated client surface covers schema-bearing non-HEAD/OPTIONS routes;
   see the [client guide](client.md) for the supported schema subset.
 - `ApiError` derive supports unit error variants/structs with static Problem
@@ -275,19 +304,47 @@ follow-up is covered by
   clocks, while transparent external HTTP interception remains a follow-up.
 - Wave-one trace propagation covers inbound requests, outbound HTTP, jobs
   (persisted `trace_parent`/`trace_state` fields and existing-schema ALTER
-  migrations), notify, and telemetry. Clock injection currently covers API
-  keys, webhooks, auth-session, rate-limit, and jobs clients/backends; the
-  standalone SQL transaction enqueue helpers still use system time.
+  migrations), notify, and telemetry. Clock injection covers API keys,
+  webhooks, auth services, rate limits, core sessions, idempotency, response
+  caching, jobs clients/backends/schedulers, signed storage URL handlers,
+  the in-memory lease backend, cache, and core service tests. It is not
+  universal: SQLx session and idempotency stores, standalone SQL transaction
+  job enqueue helpers, Postgres/Redis lease timing, the Redis cache store, and
+  static-file metadata still read system or server time, and internal
+  monotonic/protocol timers, entropy, and file-system timestamps remain outside
+  the clock abstraction.
   Generic `Input` derive has compile-pass/fail trybuild coverage.
-- The opt-in `keldstone-http-client` SSRF policy validates resolved addresses and
-  disables redirects when enabled, but does not pin DNS results against
-  rebinding; the optional circuit breaker is per URL origin. Neither is enabled
-  by default.
+- With the opt-in `keldstone-http-client` `ssrf` policy, hostnames resolve
+  through the injectable `DnsResolver` (system resolver by default), every
+  answer is validated, and the validated addresses are pinned into the
+  connection resolver. Redirects are followed manually, bounded, and
+  revalidated per hop; `https`-to-`http` downgrades are rejected;
+  standard credential headers (`Authorization`, `Cookie`, `cookie2`,
+  `Proxy-Authorization`, and `WWW-Authenticate`) are stripped on cross-origin
+  redirects; and environment/system proxies are disabled while a policy is
+  active. The policy is not an egress firewall: `allow_host`/`allow_private`
+  exemptions also skip connection-time checks, custom credential headers are
+  the application's responsibility, and the injected resolver is trusted.
+  Clients without a policy keep reqwest's default redirect, DNS, and proxy
+  behavior. The optional circuit breaker is per URL origin, and neither option
+  is enabled by default.
 - Account lockout is per-account and SQL lockout writes are last-write-wins;
   pair with edge/IP rate limiting. Step-up is opt-in per route, uses the
   server-side session; passwordless accounts can use email step-up, which
   requires the built-in service/routes (or equivalent prefix checks) and
   reuses magic-link tokens, mail delivery, and rate-limit guidance.
+- `keldstone-auth-saml` implements SP-initiated SAML Web SSO only, with
+  HTTP-Redirect `AuthnRequest`, HTTP-POST `SAMLResponse`, unsigned SP metadata,
+  signed Response and/or Assertion validation, memory and SQLx stores, optional
+  audit events, and admin routes. It does not support IdP-initiated SSO, single
+  logout, artifact binding, ECP, encrypted assertions or NameIDs, SP-signed
+  `AuthnRequest`s, SP signing/decryption keys, remote metadata fetching,
+  metadata signature verification, group/role mapping, or UI. IdP metadata is
+  trusted from the authenticated admin API; IdP and ACS URLs must be HTTPS
+  except for loopback development hosts. The crate uses the pinned `samael`
+  0.1.0 `sp` feature only, never SHA-1 or RSA PKCS#1 v1.5. Multi-instance
+  deployments need a shared store and synchronized clocks; the SQLx pending
+  table has no hard row cap, and there is no service-level fuzz target.
 - `keldstone-auth-totp` and `keldstone-webhooks` ship in-memory stores plus optional
   SQLx stores; SQLite is covered by automated tests, while PostgreSQL/MySQL are
   compile/link checked and env-gated. TOTP secrets use a caller-managed
@@ -303,20 +360,26 @@ follow-up is covered by
   application-owned.
 - `keldstone-tower` is buffered-only and does not bridge streaming, WebSockets,
   gRPC, or trailers. `keldstone-flags` runtime reloads are in-process with no
-  hosted control plane. `keldstone-cache` singleflight is process-local, Redis
-  cache targets standalone deployments, and invalidation does not fence
-  in-flight loads. `keldstone-lease` is not a workflow/queue and only protects
-  consumers that enforce fencing tokens. `keldstone-i18n` has no ICU/plural/
-  date engine and does not auto-localize framework-generated errors.
+  hosted control plane. `keldstone-cache` singleflight is process-local by
+  default; the opt-in Redis coordinator adds fenced cross-instance cache-fill
+  singleflight, but it is not a general-purpose lock, requires a shared Redis
+  database and durable fence state, can lose a result after the guarded cache
+  write (followers may re-run the loader), and does not fence invalidations.
+  Redis stores target standalone deployments and Redis Cluster/Sentinel
+  discovery is unsupported. `keldstone-lease` is not a workflow/queue and only
+  protects consumers that enforce fencing tokens; `is_current` is advisory.
+  `keldstone-i18n` has no ICU/plural/date engine and does not auto-localize
+  framework-generated errors.
 - systemd activation supports stream listeners only (no UDP/HTTP3); direct UDS
   binding does not remove stale paths. The Lambda adapter is buffered
   API Gateway v2/REST v1 only and provides no Lambda runtime loop. Organizations
-  omit billing and automatic RLS claims; OIDC SSO and SCIM provisioning are
-  provided by `keldstone-auth-sso` and `keldstone-scim`, with SAML still deferred;
-  organization rename, deletion, and ownership transfer are supported, but
-  deletion only cleans `keldstone-orgs` tables, so applications must remove SSO or
-  SCIM state and register a deletion guard to fail closed while it remains; last
-  owner checks are service-level snapshots. Binary WebSocket codec routes use
+  omit billing and automatic RLS claims; OIDC SSO, SAML Web SSO, and SCIM
+  provisioning are provided by `keldstone-auth-sso`, `keldstone-auth-saml`, and
+  `keldstone-scim`; organization rename, deletion, and ownership transfer are
+  supported, but deletion only cleans `keldstone-orgs` tables, so applications
+  must remove SSO, SAML, or SCIM state and register a deletion guard to fail
+  closed while it remains; last owner checks are service-level snapshots.
+  Binary WebSocket codec routes use
   uncompressed managed sessions, and generated TypeScript clients stay
   JSON-only. The Rust
   client generator covers buffered JSON operations only.
@@ -347,9 +410,12 @@ follow-up is covered by
   transparently intercept other clients. `keldstone-jobs` wakeups are hints for
   new enqueues on memory and PostgreSQL only; delayed/retry/lease-recovery work
   remains polling-bounded, and the PostgreSQL listener uses one dedicated
-  connection per client. Outbox events use the jobs table with at-least-once
-  delivery; no exactly-once or workflow engine is
-  provided.
+  connection per client. Queue concurrency and rate limits are claim-time
+  policy enforced against shared backend state: every worker consuming a
+  limited queue must configure the same limits, and pre-existing running Redis
+  jobs are not counted toward the new concurrency limit until they finish or
+  expire. Outbox events use the jobs table with at-least-once delivery; no
+  exactly-once or workflow engine is provided.
 - `keldstone generate` auto-registers routes in starter marker files;
   `--crud`/`--admin` require a stack/fullstack project with SQLite, and the
   generated admin page has no auth of its own. The asyncapi export is

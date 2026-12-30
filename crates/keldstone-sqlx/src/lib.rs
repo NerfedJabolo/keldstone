@@ -7,7 +7,8 @@
 //! by the application. Optional features add fixed-schema session and
 //! idempotency stores, migration reporting and startup readiness guards,
 //! pagination/cursor helpers, PostgreSQL tenant helpers, and opt-in SQLx
-//! statement/slow-statement logging configuration.
+//! statement/slow-statement logging configuration, explicit query spans, and
+//! pool-readiness helpers.
 //!
 //! # Statement and slow-statement logging
 //!
@@ -20,6 +21,36 @@
 //! query execution. Statement logs can include SQL text and row counts; keep
 //! secrets out of SQL literals and review log redaction, access, and retention.
 //! See the module documentation for filter guidance and driver examples.
+//!
+//! # Query spans
+//!
+//! Enable `spans` for explicit, safe-by-default SQLx query spans. SQLx does not
+//! provide a global per-query interception hook, so this crate does not
+//! install automatic spans or wrap query builders. Application code opts in at
+//! each call site with `QuerySpan` (an RAII guard) or `trace_query` (a future
+//! wrapper). Spans record caller-supplied low-cardinality `operation` and
+//! `target` labels, the optional SQLx driver name, `duration_ms`, a
+//! `row_count_class` bucket, a safe `error_class`, and an `outcome`. They never
+//! accept SQL text, bound parameter values, connection options, or error
+//! messages. Spans use target `keldstone_sqlx::query` at `INFO`; the
+//! application's subscriber and exporter control filtering and retention. Use
+//! static labels that contain no secrets, user input, or identifiers. If SQLx
+//! statement logging is separately enabled, SQLx's own events (which may
+//! contain SQL text) can be parented to a `trace_query` span; the `spans`
+//! feature never enables statement logging.
+//!
+//! # Pool readiness
+//!
+//! Enable `readiness` for `PoolSaturation::from_pool` and
+//! `check_pool_readiness`. The helpers are driver-generic and safe to log:
+//! they return pool counts, a saturation state, and a classified
+//! `SqlxErrorClass` on probe failure, never SQL text, connection URLs,
+//! credentials, or database error messages. `check_pool_readiness` skips its
+//! `SELECT 1` probe when utilization is at or above the configured threshold.
+//! The crate does not register a `Health` check automatically; use
+//! `keldstone::Health::check_async` with the helper as shown in the readiness
+//! module documentation, or pass the boolean result to your own readiness
+//! mechanism.
 //!
 //! # Migrations and startup readiness
 //!
@@ -136,6 +167,24 @@ mod telemetry;
 pub use telemetry::{
     SQLX_QUERY_LOG_TARGET, SqlxStatementLogging, StatementLogLevel, configure_statement_logging,
 };
+#[cfg(any(feature = "spans", feature = "readiness"))]
+mod error_class;
+#[cfg(any(feature = "spans", feature = "readiness"))]
+pub use error_class::SqlxErrorClass;
+#[cfg(feature = "readiness")]
+mod readiness;
+#[cfg(feature = "readiness")]
+pub use readiness::{
+    DEFAULT_SATURATION_THRESHOLD_PERCENT, PoolReadiness, PoolReadinessPolicy, PoolReadinessState,
+    PoolSaturation, check_pool_readiness,
+};
+#[cfg(feature = "spans")]
+mod spans;
+#[cfg(feature = "spans")]
+pub use spans::{
+    QueryOutcome, QuerySpan, RowCountClass, SQLX_QUERY_SPAN_NAME, SQLX_QUERY_SPAN_TARGET,
+    trace_query,
+};
 #[cfg(feature = "idempotency")]
 mod idempotency;
 #[cfg(all(feature = "idempotency", feature = "mysql"))]
@@ -211,7 +260,7 @@ pub struct Page<T> {
     /// Rows requested per page.
     pub per_page: u32,
     /// Total matching rows, when the caller computed it.
-    #[schemars(with = "Option<u32>")]
+    #[schemars(with = "Option<keldstone::SafeU53>")]
     pub total: Option<u64>,
 }
 

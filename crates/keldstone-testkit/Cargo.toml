@@ -12,13 +12,13 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-keldstone-stack = { version = "1.0.1", path = "../keldstone-stack" }
-keldstone-jobs = { version = "1.0.1", path = "../keldstone-jobs", optional = true }
-keldstone-mail = { version = "1.0.1", path = "../keldstone-mail", optional = true }
-keldstone-sqlx = { version = "1.0.1", path = "../keldstone-sqlx", optional = true, features = ["migrate"] }
-keldstone-storage = { version = "1.0.1", path = "../keldstone-storage", optional = true }
+keldstone-stack = { version = "1.1.0", path = "../keldstone-stack" }
+keldstone-jobs = { version = "1.1.0", path = "../keldstone-jobs", optional = true }
+keldstone-mail = { version = "1.1.0", path = "../keldstone-mail", optional = true }
+keldstone-sqlx = { version = "1.1.0", path = "../keldstone-sqlx", optional = true, features = ["migrate"] }
+keldstone-storage = { version = "1.1.0", path = "../keldstone-storage", optional = true }
 sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "sqlite"] }
-keldstone = { version = "1.0.1", path = "../keldstone", optional = true, features = ["testing"] }
+keldstone = { version = "1.1.0", path = "../keldstone", optional = true, features = ["testing"] }
 
 [features]
 default = []

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to verify and publish (for example v1.0.0)"
+        description: "Existing release tag to verify and publish (for example v1.1.0)"
         required: true
         type: string
       confirm_publish:
@@ -161,7 +161,7 @@ jobs:
       fail-fast: true
       # crates.io allows a burst of five new crate names, then one new crate
       # every ten minutes. Three sequential batches of at most 20 new crates
-      # keep each job below GitHub's six-hour job limit and cover all 47
+      # keep each job below GitHub's six-hour job limit and cover all 48
       # crates in this release.
       max-parallel: 1
       matrix:

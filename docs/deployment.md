@@ -14,7 +14,7 @@ KELDSTONE_ADDR=0.0.0.0:3000 ./target/release/my-api
 Use individual features when the full `batteries` surface is not needed:
 
 ```toml
-keldstone = { version = "1.0.1", features = ["tls", "http2", "security", "health", "metrics"] }
+keldstone = { version = "1.1.0", features = ["tls", "http2", "security", "health", "metrics"] }
 ```
 
 ## Container image
@@ -68,10 +68,11 @@ app.serve_readiness(
 )?;
 ```
 
-Readiness checks are synchronous. Keep a background task that probes the
-database/cache and updates an `AtomicBool` or similar state; do not run an
-async query inside the check closure. Use liveness for process restarts and
-readiness for load-balancer membership.
+Readiness checks can be synchronous closures or async checks
+(`Health::check_async`) with a per-check timeout. Sync helpers report not ready
+while an async check is configured; use a background probe plus an `AtomicBool`
+when a synchronous check needs shared state. Use liveness for process restarts
+and readiness for load-balancer membership.
 
 ## Shared state
 
@@ -79,12 +80,21 @@ In-process sessions and rate-limit buckets are appropriate for a single
 instance. For multiple replicas, use the opt-in `keldstone-redis` crate:
 
 - `RedisSessionStore` for shared sessions;
-- `RedisRateLimitStore` for a shared fixed-window limiter.
+- `RedisRateLimitStore` for a shared fixed-window limiter;
+- `RedisIdempotencyStore` and `RedisResponseCacheStore` for shared middleware
+  state;
+- `RedisLoginLockoutStore` (`auth-lockout`) for shared per-account login
+  lockout.
 
-Both stores share a `redis::aio::ConnectionManager`; rate-limit store errors
+These stores use a `redis::aio::ConnectionManager`; rate-limit store errors
 fail open, so monitor Redis availability and reflect it in readiness if rate
 limiting is a control requirement. Redis Cluster and Sentinel discovery are
-not bundled.
+not bundled. Use a shared SQLx store and synchronized clocks for
+`keldstone-auth-saml` (or `keldstone-auth-sso`) when multiple instances handle
+logins. `keldstone-cache`'s Redis singleflight and `keldstone-jobs` queue
+concurrency/rate limits use shared backend state: all replicas must use the
+same Redis prefix and the same job limits, and Redis limits do not count
+pre-existing running jobs until they finish or expire.
 
 ## Reverse proxy and TLS boundaries
 
@@ -201,7 +211,12 @@ migrations for production.
   configuration as the HTTP server.
 - Run SQLx migrations and create the job schema with `setup_sqlite`,
   `setup_postgres`, or `setup_mysql` before starting workers. Redis uses
-  `keldstone_jobs:*` keys under the configured prefix and needs no schema.
+  `keldstone_jobs:*` keys under the configured prefix and needs no schema. SQL
+  setup also creates `keldstone_jobs_queue_state` for queue rate limits; custom
+  migrations must create it before enabling those limits.
+- If you enable `Worker::queue_concurrency` or `Worker::queue_rate_limit`,
+  configure the same limits on every worker that consumes that queue. A worker
+  without them can claim jobs and bypass the limit.
 - Keep worker leases reasonable and handlers idempotent: a crashed worker's
   lease expires and the job may run again. Monitor failed jobs and use
   `keldstone jobs -- list --status failed` for triage.
@@ -216,8 +231,8 @@ migrations for production.
 - enable `SecurityHeaders` and configure trusted proxies;
 - expose liveness/readiness endpoints;
 - choose `metrics` + your exporter/OpenTelemetry provider if needed;
-- use `keldstone-redis` for shared sessions/rate limits in multi-instance
-  deployments;
+- use `keldstone-redis` for shared sessions, rate limits, idempotency,
+  response caching, and login lockout in multi-instance deployments;
 - expose both TCP and UDP on the public HTTP/3 port and publish protocol
   discovery when HTTP/3 is enabled;
 - set multipart and engine body limits to match the largest intended upload;

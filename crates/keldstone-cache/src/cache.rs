@@ -320,6 +320,107 @@ where
         }
     }
 
+    /// Load a value through an opt-in Redis-backed distributed singleflight.
+    ///
+    /// The local [`Cache`] keeps its existing freshness, stale-window, and
+    /// stale-fallback policy. A missing or stale entry is filled by one leader
+    /// across cooperating instances using [`crate::RedisSingleflight`]. The leader
+    /// writes the cache entry only while it still holds the distributed lease;
+    /// the lease check and the complete cache write run in one atomic Redis
+    /// script. Followers receive the leader's committed result and do not write
+    /// the cache themselves.
+    ///
+    /// The cache must be backed by a [`crate::RedisCacheStore`] that points at the
+    /// same Redis database as `singleflight`. Other stores fail closed with an
+    /// error before a loader runs. This method does not change
+    /// [`Cache::get_or_load`]'s process-local behavior.
+    #[cfg(feature = "redis")]
+    pub async fn get_or_load_distributed<F, Fut>(
+        &self,
+        singleflight: &crate::RedisSingleflight,
+        key: &str,
+        tags: &[&str],
+        loader: F,
+    ) -> CacheResult<T>
+    where
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = CacheResult<T>> + Send,
+    {
+        let options = self.default_options(tags);
+        self.get_or_load_distributed_with(singleflight, key, options, loader)
+            .await
+    }
+
+    /// Like [`get_or_load_distributed`](Self::get_or_load_distributed) with
+    /// explicit write options.
+    #[cfg(feature = "redis")]
+    pub async fn get_or_load_distributed_with<F, Fut>(
+        &self,
+        singleflight: &crate::RedisSingleflight,
+        key: &str,
+        options: SetOptions,
+        loader: F,
+    ) -> CacheResult<T>
+    where
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = CacheResult<T>> + Send,
+    {
+        let Some(store) = self.inner.store.as_redis_cache_store() else {
+            return Err(CacheError::new(
+                "distributed cache fill requires a Redis cache store",
+            ));
+        };
+        let store = store.clone();
+        let fallback = match self.lookup(key).await? {
+            Lookup::Fresh(value) => return Ok(value),
+            Lookup::Stale(value) => Some(value),
+            Lookup::Miss => None,
+        };
+        match self
+            .distributed_load(singleflight, store, key, options, loader)
+            .await
+        {
+            Ok(value) => Ok(value),
+            Err(error) => match fallback {
+                Some(stale) if self.inner.config.serve_stale_on_error => Ok(stale),
+                _ => Err(error),
+            },
+        }
+    }
+
+    #[cfg(feature = "redis")]
+    async fn distributed_load<F, Fut>(
+        &self,
+        singleflight: &crate::RedisSingleflight,
+        store: crate::RedisCacheStore,
+        key: &str,
+        options: SetOptions,
+        loader: F,
+    ) -> CacheResult<T>
+    where
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = CacheResult<T>> + Send,
+    {
+        let key_owned = key.to_owned();
+        singleflight
+            .get_or_load_with_leader_hook(key, loader, move |leader, value| {
+                let record = self.build_record(value, &options)?;
+                let store = store.clone();
+                let key = key_owned.clone();
+                Ok(async move {
+                    if store
+                        .set_if_leader(&key, record, leader.lock_key(), leader.fencing_token())
+                        .await?
+                    {
+                        Ok(())
+                    } else {
+                        Err(CacheError::lease_lost())
+                    }
+                })
+            })
+            .await
+    }
+
     /// Load a value using stale-while-revalidate semantics.
     ///
     /// Fresh entries are returned immediately. A stale entry is returned

@@ -1,10 +1,34 @@
 //! Optional outbound HTTP client for service-to-service calls.
+//!
+//! With the `ssrf` feature, `UrlPolicy` validation is applied to the initial
+//! URL and to every manually followed redirect. Hostnames are resolved through
+//! the injectable `DnsResolver` (the operating-system resolver by default);
+//! every answer is validated against the policy and the same addresses are
+//! handed to reqwest's connection resolver, so the checked address is the
+//! connected address. IP-literal hosts skip DNS but are validated directly.
+//! When a policy is configured, environment and system proxies are disabled,
+//! redirects are bounded by `HttpClientBuilder::max_redirects` and revalidated
+//! per hop, `https`-to-`http` downgrades are rejected, and standard credential
+//! headers are removed on cross-origin redirects. `UrlPolicy::allow_host` and
+//! `UrlPolicy::allow_private` exemptions also apply to connection-time
+//! resolution.
+//!
+//! Without a policy, the client keeps reqwest's default redirect, DNS, and
+//! proxy behavior. See the crate README for the complete guarantees and limits.
 
 #[cfg(feature = "resilience")]
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(feature = "ssrf")]
+use std::future::Future;
+#[cfg(feature = "ssrf")]
+use std::net::{IpAddr, SocketAddr};
+#[cfg(feature = "ssrf")]
+use std::pin::Pin;
+#[cfg(any(feature = "ssrf", feature = "resilience"))]
+use std::sync::Arc;
 #[cfg(feature = "resilience")]
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(feature = "resilience")]
 use std::time::Instant;
@@ -15,6 +39,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(feature = "ssrf")]
+const DEFAULT_MAX_REDIRECTS: usize = 10;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Outbound HTTP failure. `Display` never includes request headers, bodies, or
@@ -25,7 +51,8 @@ pub enum HttpClientError {
     InvalidUrl,
     /// A request header name or value was invalid.
     InvalidHeader,
-    /// The URL was rejected by the configured SSRF policy.
+    /// The URL, redirect target, resolved address, or redirect chain was
+    /// rejected by the configured policy.
     BlockedUrl,
     /// The per-origin circuit breaker is open.
     CircuitOpen,
@@ -139,14 +166,19 @@ pub struct UrlPolicy {
 
 #[cfg(feature = "ssrf")]
 impl UrlPolicy {
-    /// Block loopback, private, link-local, multicast, and metadata addresses.
+    /// Block loopback, private, link-local, multicast, unspecified, broadcast,
+    /// carrier-grade NAT, unique-local, and IPv4-mapped private addresses.
     pub fn public_only() -> Self {
         Self::default()
     }
 
     /// Permit one host regardless of its resolved addresses.
+    ///
+    /// Host matching is ASCII case-insensitive and ignores the brackets of a
+    /// literal IPv6 host. This exception also applies to connection-time
+    /// resolution, so keep allowlists narrow.
     pub fn allow_host(mut self, host: impl Into<String>) -> Self {
-        self.allow_hosts.push(host.into().to_ascii_lowercase());
+        self.allow_hosts.push(normalize_host(&host.into()));
         self
     }
 
@@ -156,37 +188,136 @@ impl UrlPolicy {
         self
     }
 
-    async fn validate(&self, url: &Url) -> Result<(), HttpClientError> {
-        use std::net::IpAddr;
-
+    async fn validate(&self, url: &Url, resolver: &dyn DnsResolver) -> Result<(), HttpClientError> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(HttpClientError::BlockedUrl);
         }
-        if self.allow_private {
-            return Ok(());
-        }
         let host = url.host_str().ok_or(HttpClientError::BlockedUrl)?;
-        if self
-            .allow_hosts
-            .iter()
-            .any(|allowed| allowed == &host.to_ascii_lowercase())
-        {
+        if self.host_is_exempt(host) {
             return Ok(());
         }
-        let port = url.port_or_known_default().unwrap_or(80);
-        let addresses = if let Ok(ip) = host.parse::<IpAddr>() {
+        let literal_host = unbracket_host(host);
+        let addresses = if let Ok(ip) = literal_host.parse::<IpAddr>() {
             vec![ip]
         } else {
-            tokio::net::lookup_host((host, port))
-                .await
-                .map_err(|_| HttpClientError::Transport)?
-                .map(|address| address.ip())
-                .collect::<Vec<_>>()
+            resolver.resolve(host).await?
         };
         if addresses.is_empty() || addresses.iter().any(is_blocked_ip) {
             return Err(HttpClientError::BlockedUrl);
         }
         Ok(())
+    }
+
+    fn host_is_exempt(&self, host: &str) -> bool {
+        if self.allow_private {
+            return true;
+        }
+        let host = normalize_host(host);
+        self.allow_hosts.iter().any(|allowed| allowed == &host)
+    }
+}
+
+/// Future returned by [`DnsResolver::resolve`].
+#[cfg(feature = "ssrf")]
+pub type DnsResolveFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, HttpClientError>> + Send + 'a>>;
+
+/// Injectable hostname resolver used for SSRF validation and connection
+/// pinning.
+///
+/// Implementations must be safe to call concurrently. The returned addresses
+/// are validated against the configured [`UrlPolicy`] and then handed directly
+/// to the HTTP connector, so a resolver cannot change the answer between the
+/// policy check and the socket connection. Returning no addresses causes the
+/// request to fail.
+#[cfg(feature = "ssrf")]
+pub trait DnsResolver: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe {
+    /// Resolve `host` to IP addresses.
+    ///
+    /// The URL port is intentionally absent: this abstraction only supplies
+    /// addresses and the client always uses the port from the request URL.
+    fn resolve<'a>(&'a self, host: &'a str) -> DnsResolveFuture<'a>;
+}
+
+/// Default [`DnsResolver`] backed by the operating system's resolver.
+#[cfg(feature = "ssrf")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemDnsResolver;
+
+#[cfg(feature = "ssrf")]
+impl DnsResolver for SystemDnsResolver {
+    fn resolve<'a>(&'a self, host: &'a str) -> DnsResolveFuture<'a> {
+        let host = host.to_owned();
+        Box::pin(async move {
+            let host = unbracket_host(&host);
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                return Ok(vec![ip]);
+            }
+            let addresses = tokio::net::lookup_host((host, 0))
+                .await
+                .map_err(|_| HttpClientError::Transport)?
+                .map(|address| address.ip())
+                .collect::<Vec<_>>();
+            if addresses.is_empty() {
+                return Err(HttpClientError::BlockedUrl);
+            }
+            Ok(addresses)
+        })
+    }
+}
+
+#[cfg(feature = "ssrf")]
+fn normalize_host(host: &str) -> String {
+    unbracket_host(host).to_ascii_lowercase()
+}
+
+#[cfg(feature = "ssrf")]
+fn unbracket_host(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// Adapter between [`DnsResolver`] and reqwest's connection resolver hook.
+///
+/// A hostname is resolved once per connection attempt. The same addresses that
+/// pass [`UrlPolicy`] are returned to the connector, so reqwest never falls
+/// back to its built-in resolver and the checked address is the connected
+/// address.
+#[cfg(feature = "ssrf")]
+struct PolicyDnsResolver {
+    resolver: Arc<dyn DnsResolver>,
+    policy: Option<UrlPolicy>,
+}
+
+#[cfg(feature = "ssrf")]
+impl reqwest::dns::Resolve for PolicyDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let resolver = Arc::clone(&self.resolver);
+        let policy = self.policy.clone();
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addresses = resolver
+                .resolve(&host)
+                .await
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
+            if addresses.is_empty() {
+                return Err(Box::new(HttpClientError::BlockedUrl)
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            if let Some(policy) = &policy
+                && !policy.host_is_exempt(&host)
+                && addresses.iter().any(is_blocked_ip)
+            {
+                return Err(Box::new(HttpClientError::BlockedUrl)
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addresses: Vec<SocketAddr> = addresses
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, 0))
+                .collect();
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
     }
 }
 
@@ -296,6 +427,10 @@ pub struct HttpClientBuilder {
     connect_timeout: Option<Duration>,
     #[cfg(feature = "ssrf")]
     url_policy: Option<UrlPolicy>,
+    #[cfg(feature = "ssrf")]
+    dns_resolver: Option<Arc<dyn DnsResolver>>,
+    #[cfg(feature = "ssrf")]
+    max_redirects: usize,
     #[cfg(feature = "resilience")]
     circuit_breaker: Option<CircuitBreakerPolicy>,
 }
@@ -312,6 +447,10 @@ impl Default for HttpClientBuilder {
             connect_timeout: None,
             #[cfg(feature = "ssrf")]
             url_policy: None,
+            #[cfg(feature = "ssrf")]
+            dns_resolver: None,
+            #[cfg(feature = "ssrf")]
+            max_redirects: DEFAULT_MAX_REDIRECTS,
             #[cfg(feature = "resilience")]
             circuit_breaker: None,
         }
@@ -381,6 +520,26 @@ impl HttpClientBuilder {
         self
     }
 
+    /// Inject the DNS resolver used for SSRF validation and connection pinning.
+    ///
+    /// When a URL policy is configured, the resolver's answer is validated and
+    /// the same addresses are handed to the outbound connector. Without a
+    /// policy, an injected resolver still replaces the operating-system
+    /// resolver but no address policy is applied.
+    #[cfg(feature = "ssrf")]
+    pub fn dns_resolver(mut self, resolver: Arc<dyn DnsResolver>) -> Self {
+        self.dns_resolver = Some(resolver);
+        self
+    }
+
+    /// Set the maximum number of redirects followed when a URL policy is
+    /// configured. Defaults to 10. Each request attempt restarts the count.
+    #[cfg(feature = "ssrf")]
+    pub fn max_redirects(mut self, max_redirects: usize) -> Self {
+        self.max_redirects = max_redirects;
+        self
+    }
+
     /// Add a per-origin circuit breaker.
     #[cfg(feature = "resilience")]
     pub fn circuit_breaker(mut self, policy: CircuitBreakerPolicy) -> Self {
@@ -399,7 +558,24 @@ impl HttpClientBuilder {
         }
         #[cfg(feature = "ssrf")]
         if self.url_policy.is_some() {
-            builder = builder.redirect(reqwest::redirect::Policy::none());
+            // Redirects are revalidated and followed manually, and environment
+            // proxies must not resolve or fetch the target behind the policy's
+            // back.
+            builder = builder
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy();
+        }
+        #[cfg(feature = "ssrf")]
+        let resolver: Arc<dyn DnsResolver> = self
+            .dns_resolver
+            .clone()
+            .unwrap_or_else(|| Arc::new(SystemDnsResolver));
+        #[cfg(feature = "ssrf")]
+        if self.url_policy.is_some() || self.dns_resolver.is_some() {
+            builder = builder.dns_resolver(Arc::new(PolicyDnsResolver {
+                resolver: Arc::clone(&resolver),
+                policy: self.url_policy.clone(),
+            }));
         }
         let client = builder.build().map_err(|_| HttpClientError::Transport)?;
         Ok(HttpClient {
@@ -411,6 +587,10 @@ impl HttpClientBuilder {
             retry: self.retry,
             #[cfg(feature = "ssrf")]
             url_policy: self.url_policy,
+            #[cfg(feature = "ssrf")]
+            dns_resolver: resolver,
+            #[cfg(feature = "ssrf")]
+            max_redirects: self.max_redirects,
             #[cfg(feature = "resilience")]
             circuit_breaker: self
                 .circuit_breaker
@@ -474,6 +654,10 @@ pub struct HttpClient {
     retry: RetryPolicy,
     #[cfg(feature = "ssrf")]
     url_policy: Option<UrlPolicy>,
+    #[cfg(feature = "ssrf")]
+    dns_resolver: Arc<dyn DnsResolver>,
+    #[cfg(feature = "ssrf")]
+    max_redirects: usize,
     #[cfg(feature = "resilience")]
     circuit_breaker: Option<Arc<CircuitBreaker>>,
 }
@@ -602,7 +786,9 @@ impl<'a> RequestBuilder<'a> {
         let url = self.client.url(&self.path)?;
         #[cfg(feature = "ssrf")]
         if let Some(policy) = &self.client.url_policy {
-            policy.validate(&url).await?;
+            policy
+                .validate(&url, self.client.dns_resolver.as_ref())
+                .await?;
         }
         #[cfg(feature = "resilience")]
         let origin = url.origin().ascii_serialization();
@@ -627,6 +813,35 @@ impl<'a> RequestBuilder<'a> {
                 .contains_key(keldstone_trace::TRACEPARENT_HEADER))
         .then(keldstone_trace::TraceContext::current)
         .flatten();
+        let mut request_url = url.clone();
+        for (name, value) in &self.query {
+            request_url.query_pairs_mut().append_pair(name, value);
+        }
+        let mut base_headers = self.client.default_headers.clone();
+        for (name, value) in &self.headers {
+            base_headers.append(name.clone(), value.clone());
+        }
+        if let Some(request_id) = &self.request_id {
+            base_headers.append(
+                HeaderName::from_static("x-request-id"),
+                HeaderValue::from_str(request_id).map_err(|_| HttpClientError::InvalidHeader)?,
+            );
+        }
+        #[cfg(feature = "otel")]
+        if let Some(context) = &injected_trace {
+            base_headers.append(
+                HeaderName::from_static("traceparent"),
+                HeaderValue::from_str(context.traceparent())
+                    .map_err(|_| HttpClientError::InvalidHeader)?,
+            );
+            if let Some(tracestate) = context.tracestate() {
+                base_headers.append(
+                    HeaderName::from_static("tracestate"),
+                    HeaderValue::from_str(tracestate)
+                        .map_err(|_| HttpClientError::InvalidHeader)?,
+                );
+            }
+        }
         for attempt in 1..=attempts {
             #[cfg(feature = "resilience")]
             if let Some(breaker) = &self.client.circuit_breaker
@@ -634,49 +849,7 @@ impl<'a> RequestBuilder<'a> {
             {
                 return Err(HttpClientError::CircuitOpen);
             }
-            let mut request = self.client.client.request(self.method.clone(), url.clone());
-            for (name, value) in &self.client.default_headers {
-                request = request.header(name, value);
-            }
-            for (name, value) in &self.headers {
-                request = request.header(name, value);
-            }
-            if let Some(request_id) = &self.request_id {
-                request = request.header("x-request-id", request_id);
-            }
-            #[cfg(feature = "otel")]
-            if let Some(context) = &injected_trace {
-                request =
-                    request.header(keldstone_trace::TRACEPARENT_HEADER, context.traceparent());
-                if let Some(tracestate) = context.tracestate() {
-                    request = request.header(keldstone_trace::TRACESTATE_HEADER, tracestate);
-                }
-            }
-            for (name, value) in &self.query {
-                request = request.query(&[(name, value)]);
-            }
-            if let Some(body) = &self.body {
-                request = request.body(body.clone());
-            }
-            request = request.timeout(self.timeout.unwrap_or(self.client.timeout));
-            #[cfg(feature = "tracing")]
-            let span = tracing::info_span!(
-                "http.client.request",
-                method = %self.method,
-                path = url.path(),
-                attempt
-            );
-            let result = {
-                #[cfg(feature = "tracing")]
-                {
-                    use tracing::Instrument;
-                    request.send().instrument(span).await
-                }
-                #[cfg(not(feature = "tracing"))]
-                {
-                    request.send().await
-                }
-            };
+            let result = self.send_chain(&request_url, &base_headers, attempt).await;
             match result {
                 Ok(response) => {
                     let status = response.status();
@@ -709,7 +882,7 @@ impl<'a> RequestBuilder<'a> {
                         body,
                     });
                 }
-                Err(error) if error.is_timeout() => {
+                Err(HttpClientError::Timeout) => {
                     #[cfg(feature = "resilience")]
                     if let Some(breaker) = &self.client.circuit_breaker {
                         breaker.failure(&origin);
@@ -720,7 +893,7 @@ impl<'a> RequestBuilder<'a> {
                     }
                     return Err(HttpClientError::Timeout);
                 }
-                Err(_) => {
+                Err(HttpClientError::Transport) => {
                     #[cfg(feature = "resilience")]
                     if let Some(breaker) = &self.client.circuit_breaker {
                         breaker.failure(&origin);
@@ -731,10 +904,195 @@ impl<'a> RequestBuilder<'a> {
                     }
                     return Err(HttpClientError::Transport);
                 }
+                Err(error) => return Err(error),
             }
         }
         Err(HttpClientError::Transport)
     }
+
+    async fn send_chain(
+        &self,
+        initial_url: &Url,
+        initial_headers: &HeaderMap,
+        attempt: u32,
+    ) -> Result<reqwest::Response, HttpClientError> {
+        #[cfg(feature = "ssrf")]
+        {
+            let mut url = initial_url.clone();
+            let mut method = self.method.clone();
+            let mut headers = initial_headers.clone();
+            let mut body = self.body.clone();
+            let mut followed_redirects = 0_usize;
+            loop {
+                let response = self
+                    .send_one(&url, &method, &headers, body.as_deref(), attempt)
+                    .await?;
+                if let Some(policy) = &self.client.url_policy
+                    && is_redirect_status(response.status())
+                {
+                    let Some(location) = response.headers().get(reqwest::header::LOCATION) else {
+                        return Ok(response);
+                    };
+                    let Ok(location) = location.to_str() else {
+                        return Ok(response);
+                    };
+                    let Ok(next_url) = url.join(location) else {
+                        return Ok(response);
+                    };
+                    if followed_redirects >= self.client.max_redirects {
+                        return Err(HttpClientError::BlockedUrl);
+                    }
+                    reject_scheme_downgrade(&url, &next_url)?;
+                    policy
+                        .validate(&next_url, self.client.dns_resolver.as_ref())
+                        .await?;
+                    if !same_origin(&url, &next_url) {
+                        remove_sensitive_headers(&mut headers);
+                    }
+                    apply_redirect(response.status(), &mut method, &mut body, &mut headers);
+                    followed_redirects += 1;
+                    url = next_url;
+                    continue;
+                }
+                return Ok(response);
+            }
+        }
+        #[cfg(not(feature = "ssrf"))]
+        {
+            self.send_one(
+                initial_url,
+                &self.method,
+                initial_headers,
+                self.body.as_deref(),
+                attempt,
+            )
+            .await
+        }
+    }
+
+    async fn send_one(
+        &self,
+        url: &Url,
+        method: &Method,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        attempt: u32,
+    ) -> Result<reqwest::Response, HttpClientError> {
+        #[cfg(not(feature = "tracing"))]
+        let _ = attempt;
+        let mut request = self.client.client.request(method.clone(), url.clone());
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        if let Some(body) = body {
+            request = request.body(body.to_vec());
+        }
+        request = request.timeout(self.timeout.unwrap_or(self.client.timeout));
+        #[cfg(feature = "tracing")]
+        let span = tracing::info_span!(
+            "http.client.request",
+            method = %method,
+            path = url.path(),
+            attempt
+        );
+        let result = {
+            #[cfg(feature = "tracing")]
+            {
+                use tracing::Instrument;
+                request.send().instrument(span).await
+            }
+            #[cfg(not(feature = "tracing"))]
+            {
+                request.send().await
+            }
+        };
+        match result {
+            Ok(response) => Ok(response),
+            Err(error) if error.is_timeout() => Err(HttpClientError::Timeout),
+            Err(error) => {
+                #[cfg(feature = "ssrf")]
+                if error_contains_blocked_url(&error) {
+                    return Err(HttpClientError::BlockedUrl);
+                }
+                let _ = error;
+                Err(HttpClientError::Transport)
+            }
+        }
+    }
+}
+
+#[cfg(feature = "ssrf")]
+fn is_redirect_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    )
+}
+
+#[cfg(feature = "ssrf")]
+fn same_origin(previous: &Url, next: &Url) -> bool {
+    previous.scheme() == next.scheme()
+        && previous.host_str() == next.host_str()
+        && previous.port_or_known_default() == next.port_or_known_default()
+}
+
+#[cfg(feature = "ssrf")]
+fn reject_scheme_downgrade(previous: &Url, next: &Url) -> Result<(), HttpClientError> {
+    if previous.scheme() == "https" && next.scheme() == "http" {
+        return Err(HttpClientError::BlockedUrl);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ssrf")]
+fn remove_sensitive_headers(headers: &mut HeaderMap) {
+    headers.remove(reqwest::header::AUTHORIZATION);
+    headers.remove(reqwest::header::COOKIE);
+    headers.remove("cookie2");
+    headers.remove(reqwest::header::PROXY_AUTHORIZATION);
+    headers.remove(reqwest::header::WWW_AUTHENTICATE);
+}
+
+#[cfg(feature = "ssrf")]
+fn apply_redirect(
+    status: StatusCode,
+    method: &mut Method,
+    body: &mut Option<Vec<u8>>,
+    headers: &mut HeaderMap,
+) {
+    let switch_to_get = match status {
+        StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND => *method == Method::POST,
+        StatusCode::SEE_OTHER => *method != Method::HEAD,
+        _ => false,
+    };
+    if switch_to_get {
+        *method = Method::GET;
+    }
+    if switch_to_get || status == StatusCode::SEE_OTHER {
+        *body = None;
+        headers.remove(reqwest::header::CONTENT_TYPE);
+        headers.remove(reqwest::header::CONTENT_LENGTH);
+        headers.remove(reqwest::header::CONTENT_ENCODING);
+        headers.remove(reqwest::header::TRANSFER_ENCODING);
+    }
+}
+
+#[cfg(feature = "ssrf")]
+fn error_contains_blocked_url(error: &reqwest::Error) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = current {
+        if let Some(client_error) = error.downcast_ref::<HttpClientError>()
+            && matches!(client_error, HttpClientError::BlockedUrl)
+        {
+            return true;
+        }
+        current = error.source();
+    }
+    false
 }
 
 fn exponential_backoff(policy: &RetryPolicy, attempt: u32) -> Duration {
@@ -988,6 +1346,100 @@ mod tests {
             StatusCode::OK
         );
         handle.await.unwrap();
+    }
+
+    #[cfg(feature = "ssrf")]
+    struct FixedResolver(Vec<std::net::IpAddr>);
+
+    #[cfg(feature = "ssrf")]
+    impl DnsResolver for FixedResolver {
+        fn resolve<'a>(&'a self, _host: &'a str) -> DnsResolveFuture<'a> {
+            let addresses = self.0.clone();
+            Box::pin(async move { Ok(addresses) })
+        }
+    }
+
+    #[cfg(feature = "ssrf")]
+    #[tokio::test]
+    async fn policy_accepts_public_answers_and_rejects_blocked_or_empty_answers() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        let policy = UrlPolicy::public_only();
+        let url = Url::parse("http://public.test/").unwrap();
+        let public = FixedResolver(vec![
+            std::net::IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+            std::net::IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0x0808, 0x0808)),
+        ]);
+        assert!(policy.validate(&url, &public).await.is_ok());
+
+        let mixed = FixedResolver(vec![
+            std::net::IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+            std::net::IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+        ]);
+        assert!(matches!(
+            policy.validate(&url, &mixed).await,
+            Err(HttpClientError::BlockedUrl)
+        ));
+
+        let mapped_private = FixedResolver(vec![std::net::IpAddr::V6(Ipv6Addr::new(
+            0, 0, 0, 0, 0, 0xffff, 0x7f00, 0x0001,
+        ))]);
+        assert!(matches!(
+            policy.validate(&url, &mapped_private).await,
+            Err(HttpClientError::BlockedUrl)
+        ));
+
+        let empty = FixedResolver(Vec::new());
+        assert!(matches!(
+            policy.validate(&url, &empty).await,
+            Err(HttpClientError::BlockedUrl)
+        ));
+    }
+
+    #[cfg(feature = "ssrf")]
+    #[test]
+    fn redirects_may_upgrade_to_https_but_never_downgrade_to_http() {
+        let https = Url::parse("https://example.test/").unwrap();
+        let http = Url::parse("http://example.test/").unwrap();
+        assert_eq!(
+            reject_scheme_downgrade(&https, &http),
+            Err(HttpClientError::BlockedUrl)
+        );
+        assert_eq!(reject_scheme_downgrade(&http, &https), Ok(()));
+        assert_eq!(reject_scheme_downgrade(&http, &http), Ok(()));
+        assert_eq!(reject_scheme_downgrade(&https, &https), Ok(()));
+    }
+
+    #[cfg(feature = "ssrf")]
+    #[test]
+    fn redirect_method_conversion_drops_body_and_payload_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            reqwest::header::CONTENT_LENGTH,
+            HeaderValue::from_static("7"),
+        );
+        let mut method = Method::POST;
+        let mut body = Some(b"payload".to_vec());
+        apply_redirect(StatusCode::SEE_OTHER, &mut method, &mut body, &mut headers);
+        assert_eq!(method, Method::GET);
+        assert!(body.is_none());
+        assert!(!headers.contains_key(reqwest::header::CONTENT_TYPE));
+        assert!(!headers.contains_key(reqwest::header::CONTENT_LENGTH));
+
+        let mut method = Method::POST;
+        let mut body = Some(b"payload".to_vec());
+        apply_redirect(
+            StatusCode::TEMPORARY_REDIRECT,
+            &mut method,
+            &mut body,
+            &mut headers,
+        );
+        assert_eq!(method, Method::POST);
+        assert_eq!(body.as_deref(), Some(&b"payload"[..]));
     }
 
     #[cfg(feature = "resilience")]

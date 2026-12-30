@@ -25,6 +25,8 @@ pub struct LeaseStatus {
 /// respect to concurrent callers. They must also enforce that renewal and
 /// release require both the current owner credential and current fencing
 /// token, so a stale holder can never extend or clear a newer lease.
+/// Operations must fail closed: if backend state cannot be read or verified,
+/// return an error instead of reporting ownership or success.
 ///
 /// The `owner` argument is an opaque holder capability. Implementations must
 /// not log it, expose it through diagnostics, or return it from inspection.

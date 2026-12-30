@@ -237,7 +237,7 @@ pointers below `#/body`.
 Three independent opt-in features extend typed bodies beyond JSON and forms:
 
 ```toml
-keldstone = { version = "1.0.1", features = ["xml", "yaml", "messagepack"] }
+keldstone = { version = "1.1.0", features = ["xml", "yaml", "messagepack"] }
 ```
 
 ```rust
@@ -467,6 +467,13 @@ assert_eq!(response.status(), http::StatusCode::OK);
 # }
 ```
 
+Both `TestClient` and the production `InProcessClient` have an opt-in bounded
+cookie jar (`with_cookie_jar` / `with_cookie_jar_capacity`, plus `with_clock`
+for expiry and request `scheme` for `Secure` matching). The jar implements
+host/domain, path, secure, expiry, replacement, and deletion semantics but
+intentionally omits a public-suffix database and browser `SameSite`/`HttpOnly`
+enforcement; it is disabled by default.
+
 ### Raw request opt-in
 
 Typed contexts are copy-free by default. Add `.with_raw_request()` to the typed
@@ -573,10 +580,14 @@ Details response. Guard futures are boxed and count as optional allocations.
 
 ## Middleware and layers
 
-There are two middleware tiers:
+There are two middleware traits, with three attachment scopes:
 
 - `Middleware<S>` is route-agnostic and runs before input extraction. Register
-  it with `App::layer` or `Group::layer`.
+  it with `App::layer` or `Group::layer`, or scope it to one route with
+  `RouteBuilder::middleware` / `TypedRouteBuilder::middleware`.
+- Route-scoped `Middleware<S>` runs after app/group middleware and before input
+  extraction. This is the short-circuit point for middleware such as
+  idempotency or rate limiting.
 - `Layer<C, S>` is typed and runs after input extraction around the
   guard-and-handler pipeline.
 
@@ -609,12 +620,19 @@ The context carries the semantic request, shared state, typed extensions, and
 optional matched route metadata (`RouteInfo` with template and name). App-level
 middleware wraps CORS preflight, routing, unmatched routes, automatic OPTIONS,
 and 405 responses. Group middleware wraps matched group endpoints, including
-implicit HEAD for a GET route, but not automatic OPTIONS, 404, or 405.
+implicit HEAD for a GET route, but not automatic OPTIONS, 404, or 405. Route
+middleware applies only to that route and its implicit HEAD route.
+
+```rust
+app.post("/payments")
+    .middleware(Idempotency::new(IdempotencyConfig::new()))
+    .handle(create_payment)?;
+```
 
 Middleware runs in registration order, with the first layer outermost.
 Calling `next.run(ctx)` continues; not calling it short-circuits. Extensions
-inserted before `next.run` are visible to inner middleware, group middleware,
-input extraction, guards, and the handler.
+inserted before `next.run` are visible to inner middleware, group/route
+middleware, input extraction, guards, and the handler.
 
 ### Typed layers
 
@@ -639,14 +657,15 @@ The request pipeline order is:
 3. CORS preflight handling;
 4. route matching;
 5. group middleware, outermost to innermost;
-6. input extraction and validation;
-7. typed route layers, outermost to innermost;
-8. guards, in registration order;
-9. handler;
-10. CORS response headers, compression, request-id response headers, tracing,
+6. route middleware, outermost to innermost;
+7. input extraction and validation;
+8. typed route layers, outermost to innermost;
+9. guards, in registration order;
+10. handler;
+11. CORS response headers, compression, request-id response headers, tracing,
     and the error hook.
 
-The handler timeout and panic boundary cover app/group middleware, input
+The handler timeout and panic boundary cover app/group/route middleware, input
 decoding, typed layers, guards, and the handler. They do not cover response
 streaming or final response writing.
 
@@ -1133,9 +1152,13 @@ app.serve_readiness(
 ```
 
 Liveness returns `{"status":"ok"}` with 200. Readiness returns
-`{"status":"ok","checks":{...}}` with 200 when all synchronous checks pass,
-otherwise 503 with `"unavailable"`; a panicking check counts as failed. Both
-set `Cache-Control: no-store`.
+`{"status":"ok","checks":{...}}` with 200 when all synchronous and asynchronous
+checks pass, otherwise 503 with `"unavailable"`; a panicking or timed-out check
+counts as failed. Add async checks with `Health::check_async`; the `Health`
+handler awaits them and applies `with_async_timeout` (default five seconds) to
+each. The synchronous `is_ready`/`readiness_response` helpers deliberately
+report not ready while an async check is configured. Both handlers set
+`Cache-Control: no-store`.
 
 ## Streaming I/O and real-time
 
@@ -1459,6 +1482,14 @@ Handlers and upgrade callbacks can capture the token and select on
 running is not automatically an abort signal (ADR 0006), and server shutdown
 continues to use graceful drain/abort behavior.
 
+Transport-level cancellation is separate from this cooperative token. HTTP/2
+peer `RST_STREAM` drops an already-running pipeline future and stops response
+delivery; HTTP/3 propagates remote stream termination while a streaming request
+body is being pumped. Local body-limit and body-timeout failures still reach
+the handler. Peer cancellation does not fire the cooperative
+`CancellationToken`; timeout, panic, and streaming-response drop do. HTTP/3
+cancellation after a fully completed request body is not observed.
+
 ## Raw routes
 
 ```rust
@@ -1677,7 +1708,7 @@ web surface:
 
 ```toml
 [dependencies]
-keldstone = { version = "1.0.1", features = ["batteries"] }
+keldstone = { version = "1.1.0", features = ["batteries"] }
 ```
 
 It enables the Wave 2–4 web features plus TLS, HTTP/2, HTTP/3, validation, and
@@ -1720,7 +1751,8 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 
 - Group middleware applies only to routes registered after the layer call and
   not to automatic OPTIONS, 404, or 405 responses; app-level middleware covers
-  those cases.
+  those cases. Route-scoped middleware runs after group middleware and before
+  input extraction.
 - Input constraints cover numeric `min`/`max`, `String`/`Vec` length, and the
   `in` allow-list by default. `pattern`, `format`, and nested body validation
   require the optional `validation` feature.
@@ -1732,10 +1764,10 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   16 ranges are honored, and directory listings are opt-in.
 - Sessions support absolute or sliding TTLs and previous-key rotation; the
   bundled store is in-process and bounded by entry count. `keldstone-redis`
-  provides opt-in shared session, rate-limit, idempotency, and response-cache
-  stores over one `ConnectionManager` (not Cluster/Sentinel discovery). CSRF
-  uses a session token via the configured request header or an optional
-  buffered URL-encoded form field.
+  provides opt-in shared session, rate-limit, idempotency, response-cache, and
+  login-lockout stores over one `ConnectionManager` (not Cluster/Sentinel
+  discovery). CSRF uses a session token via the configured request header or an
+  optional buffered URL-encoded form field.
 - Trusted-proxy support accepts exact peer IPs, CIDRs, RFC 7239 `Forwarded`,
   and legacy `X-Forwarded-For`/`X-Forwarded-Proto` fallback. Rate limits support
   fixed-window, sliding-window-counter, and token-bucket policies in memory
@@ -1758,9 +1790,10 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   see the [panel guide](panel.md) for access, CSP, browser header/cookie
   limits, and deferred operational views.
   Metrics are in-process route-template Prometheus metrics. Health checks are
-  synchronous, and the `otel` feature requires an application-configured meter
-  provider. Tracing spans can be bridged with `tracing-opentelemetry`; no
-  OpenTelemetry SDK/exporter is bundled.
+  synchronous or async with a per-check timeout; the synchronous helpers report
+  not ready while an async check is configured. The `otel` feature requires an
+  application-configured meter provider. Tracing spans can be bridged with
+  `tracing-opentelemetry`; no OpenTelemetry SDK/exporter is bundled.
 - `batteries` is opt-in and pulls the full web dependency surface. The CLI
   `dev` command runs `cargo run` rather than watching files; export commands
   use an explicit file or the starter `src/bin/export.rs` convention. Client

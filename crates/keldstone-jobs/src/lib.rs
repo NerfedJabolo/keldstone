@@ -37,6 +37,7 @@ mod cancellation;
 mod client;
 mod error;
 mod job;
+mod limits;
 #[cfg(feature = "outbox")]
 mod outbox;
 #[cfg(feature = "cron")]
@@ -64,14 +65,18 @@ pub use worker::{Worker, WorkerHandle};
 
 #[cfg(feature = "sqlite")]
 pub use backend::sqlite::{
-    SQLITE_JOBS_INDEX_SQL, SQLITE_JOBS_TABLE_SQL, enqueue_in_sqlite_transaction, setup_sqlite,
+    SQLITE_JOBS_INDEX_SQL, SQLITE_JOBS_QUEUE_STATE_TABLE_SQL, SQLITE_JOBS_TABLE_SQL,
+    enqueue_in_sqlite_transaction, setup_sqlite,
+};
+#[cfg(feature = "mysql")]
+pub use backend::sqlx_backend::{
+    MYSQL_JOBS_QUEUE_STATE_TABLE_SQL, enqueue_in_mysql_transaction, setup_mysql,
 };
 #[cfg(feature = "postgres")]
 pub use backend::sqlx_backend::{
-    POSTGRES_JOBS_WAKEUP_CHANNEL, enqueue_in_postgres_transaction, setup_postgres,
+    POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL, POSTGRES_JOBS_WAKEUP_CHANNEL,
+    enqueue_in_postgres_transaction, setup_postgres,
 };
-#[cfg(feature = "mysql")]
-pub use backend::sqlx_backend::{enqueue_in_mysql_transaction, setup_mysql};
 #[cfg(feature = "redis")]
 pub use redis::aio::ConnectionManager;
 #[cfg(feature = "cron")]

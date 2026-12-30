@@ -3,8 +3,8 @@
 This document tracks packaging, publishing, and release automation for the
 Rust crates and the experimental Node adapter. The public project home is
 <https://github.com/NerfedJabolo/keldstone>. The current release target is
-Keldstone 1.0.1. Keldstone 1.0.0 is the published SemVer baseline; 1.0.1 is a
-backward-compatible patch release.
+Keldstone 1.1.0. Keldstone 1.0.1 is the published SemVer baseline; 1.1.0 is a
+backward-compatible minor release.
 
 ## Metadata
 
@@ -110,7 +110,6 @@ keldstone-i18n
 keldstone-jobs
 keldstone-lambda
 keldstone-pubsub
-keldstone-redis
 keldstone-seaorm
 keldstone-storage
 keldstone-templates
@@ -121,8 +120,10 @@ keldstone-auth-oauth
 keldstone-auth-passkey
 keldstone-auth-sqlx
 keldstone-panel
+keldstone-redis
 keldstone-tenancy
 keldstone-orgs
+keldstone-auth-saml
 keldstone-auth-sso
 keldstone-scim
 keldstone-sqlx
@@ -191,7 +192,7 @@ usage of:
 ```
 
 The action compares each selected crate with its latest published crates.io
-baseline. Keldstone 1.0.0 is the baseline for the 1.0.1 release. New companion
+baseline. Keldstone 1.0.1 is the baseline for the 1.1.0 release. New companion
 crates without a baseline are skipped individually; a SemVer failure for a
 published crate fails the job.
 
@@ -210,7 +211,7 @@ Build the release bundle from a clean tag checkout:
 
 ```sh
 pnpm install --frozen-lockfile
-python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.0.1
+python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.1.0
 pnpm --filter keldstone-client pack --dry-run
 ```
 
@@ -318,16 +319,17 @@ publication is requested) is missing. Protect `v*` tags with a repository
 ruleset so only authorized releases can create the tag that triggers a tag
 publish.
 
-### Release procedure for 1.0.1
+### Release procedure for 1.1.0
 
 1. Ensure `Cargo.lock` is refreshed for the release and committed.
 2. Set the shared workspace and publishable crate versions to the release
    version, keeping the Node packages on their own versioning rules below.
 3. Run `bash scripts/release-check.sh` on the final tree.
-4. Tag the release (for this cycle, `v1.0.1`) and push the tag. Approve the
+4. Tag the release (for this cycle, `v1.1.0`) and push the tag. Approve the
    `release` environment when the Rust publish batches request it. Patch
    releases update existing crate names; initial releases with many new crate
-   names are paced at crates.io's new-crate limit.
+   names are paced at crates.io's new-crate limit. `keldstone-auth-saml` is a
+   new crate name in this cycle.
 5. Inspect the `release-artifacts` workflow artifact: `SHA256SUMS`,
    `keldstone-sbom.json`, `release-order.txt`, and the npm tarballs. The
    checksums must validate before treating the release as complete. After
@@ -350,7 +352,7 @@ the pre-registered protocol for a later certification pass.
 The Node adapter is versioned for an explicit experimental channel, not as 1.0:
 
 - package: `keldstone-node` `0.3.0-experimental.0` (npm dist-tag `experimental`);
-- client package: `keldstone-client` `1.0.0` (published separately, then
+- client package: `keldstone-client` `1.1.0` (published separately, then
   `keldstone-node` with `npm publish --tag experimental`);
 - optional native transport: `keldstone-node-native` remains `0.5.0-preview.0`
   and is opt-in; publish it only through the workflow's explicit

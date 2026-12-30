@@ -54,7 +54,7 @@ jobs:
             keldstone-http-client keldstone-trace \
             keldstone-clock keldstone-auth-totp keldstone-webhooks keldstone-tower \
             keldstone-cache keldstone-lease keldstone-i18n keldstone-lambda keldstone-orgs \
-            keldstone-client-gen; do
+            keldstone-client-gen keldstone-auth-saml; do
             cargo package --list -p "$crate" >/dev/null
             path="$crate"
             case "$crate" in
@@ -248,7 +248,9 @@ jobs:
           cargo clippy -p keldstone-clock --all-targets -- -D warnings
           cargo test -p keldstone-sqlx --features migrate,sqlite
           cargo test -p keldstone-sqlx --features migrate,sqlite,tenancy
+          cargo test -p keldstone-sqlx --features spans,readiness,sqlite
           cargo clippy -p keldstone-sqlx --all-targets --features migrate,sqlite -- -D warnings
+          cargo clippy -p keldstone-sqlx --all-targets --features spans,readiness,sqlite -- -D warnings
           cargo test -p keldstone-seaorm --features sqlite
           cargo clippy -p keldstone-seaorm --all-targets --features sqlite -- -D warnings
           cargo test -p keldstone-jobs --features outbox,sqlite
@@ -265,6 +267,16 @@ jobs:
           cargo clippy -p keldstone-http-client --all-targets --all-features -- -D warnings
           cargo test -p keldstone-stack --features lifecycle,seaorm,http-client,sqlx,jobs
           cargo clippy -p keldstone-stack --all-targets --features lifecycle,seaorm,http-client,sqlx,jobs -- -D warnings
+      - name: 1.1.0 correctness matrix
+        run: |
+          cargo test -p keldstone-auth-saml --all-features
+          cargo test -p keldstone-auth-saml --no-default-features
+          cargo clippy -p keldstone-auth-saml --all-targets --all-features -- -D warnings
+          cargo test -p keldstone --features testing,in-process --test client_cookie_jar --test route_middleware
+          cargo test -p keldstone --features health --lib health
+          cargo test -p keldstone --features sessions,idempotency,response-cache --test sessions_rotation --test idempotency --test cache
+          cargo test -p keldstone-client-gen
+          cargo test -p keldstone-docs-examples --test contract_safety
       - name: Batteries follow-up matrix
         run: |
           for feature in compression-brotli compression-zstd request-decompression form response-cache authorization idempotency websocket-deflate private-cookies websocket-http2 negotiation request-limits flash; do
@@ -330,6 +342,14 @@ jobs:
         env:
           KELDSTONE_REDIS_URL: redis://127.0.0.1:6379
         run: cargo test -p keldstone-jobs --features redis --test drivers
+      - name: Redis cache singleflight tests
+        env:
+          KELDSTONE_REDIS_URL: redis://127.0.0.1:6379
+        run: cargo test -p keldstone-cache --all-features
+      - name: Redis lease tests
+        env:
+          KELDSTONE_REDIS_URL: redis://127.0.0.1:6379
+        run: cargo test -p keldstone-lease --features redis
 
   databases:
     name: SQLx database drivers
@@ -397,6 +417,10 @@ jobs:
         env:
           KELDSTONE_TEST_POSTGRES_URL: postgres://keldstone:keldstone@127.0.0.1:5432/keldstone
         run: cargo test -p keldstone-auth-sqlx --features postgres --test drivers
+      - name: PostgreSQL lease tests
+        env:
+          KELDSTONE_TEST_POSTGRES_URL: postgres://keldstone:keldstone@127.0.0.1:5432/keldstone
+        run: cargo test -p keldstone-lease --features postgres
       - name: MySQL auth-store tests
         env:
           KELDSTONE_TEST_MYSQL_URL: mysql://keldstone:keldstone@127.0.0.1:3306/keldstone

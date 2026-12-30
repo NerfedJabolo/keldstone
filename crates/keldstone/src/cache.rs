@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use http::header::{self, HeaderName, HeaderValue};
 use http::{HeaderMap, Method, StatusCode};
+use keldstone_clock::{Clock, SystemClock};
 use keldstone_http::{Bytes, Request, Response, ResponseBody};
 use sha2::{Digest, Sha256};
 
@@ -50,7 +51,11 @@ pub trait ResponseCacheStore: Send + Sync + 'static {
 pub struct MemoryResponseCacheStore {
     entries: Mutex<HashMap<String, CachedResponse>>,
     max_entries: usize,
+    clock: Arc<dyn Clock>,
 }
+
+impl std::panic::UnwindSafe for MemoryResponseCacheStore {}
+impl std::panic::RefUnwindSafe for MemoryResponseCacheStore {}
 
 impl MemoryResponseCacheStore {
     /// Create a bounded store.
@@ -58,7 +63,14 @@ impl MemoryResponseCacheStore {
         Self {
             entries: Mutex::new(HashMap::new()),
             max_entries: max_entries.max(1),
+            clock: Arc::new(SystemClock::new()),
         }
+    }
+
+    /// Use an injected clock for entry expiry and eviction.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 }
 
@@ -74,7 +86,7 @@ impl ResponseCacheStore for MemoryResponseCacheStore {
         key: &'a str,
     ) -> Pin<Box<dyn Future<Output = Option<CachedResponse>> + Send + 'a>> {
         Box::pin(async move {
-            let now = SystemTime::now();
+            let now = self.clock.now();
             let mut entries = self.entries.lock().ok()?;
             if let Some(entry) = entries.get(key)
                 && entry.expires_at > now
@@ -95,7 +107,7 @@ impl ResponseCacheStore for MemoryResponseCacheStore {
             let Ok(mut entries) = self.entries.lock() else {
                 return;
             };
-            let now = SystemTime::now();
+            let now = self.clock.now();
             entries.retain(|_, entry| entry.expires_at > now);
             if !entries.contains_key(key)
                 && entries.len() >= self.max_entries
@@ -174,18 +186,45 @@ impl ResponseCacheConfig {
 pub struct ResponseCache {
     config: ResponseCacheConfig,
     store: Arc<dyn ResponseCacheStore>,
+    clock: Arc<dyn Clock>,
+    uses_default_store: bool,
 }
 
 impl ResponseCache {
     /// Create a cache using a bounded in-memory store.
     pub fn new(config: ResponseCacheConfig) -> Self {
-        let store = Arc::new(MemoryResponseCacheStore::new(config.max_entries));
-        Self { config, store }
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+        let store = Arc::new(
+            MemoryResponseCacheStore::new(config.max_entries).with_clock(Arc::clone(&clock)),
+        );
+        Self {
+            config,
+            store,
+            clock,
+            uses_default_store: true,
+        }
+    }
+
+    /// Use an injected clock for cache expiry checks, writes, and `Age`.
+    ///
+    /// Application-provided stores manage their own clock; combine this with
+    /// [`MemoryResponseCacheStore::with_clock`] when using the built-in store
+    /// directly.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        if self.uses_default_store {
+            self.store = Arc::new(
+                MemoryResponseCacheStore::new(self.config.max_entries)
+                    .with_clock(Arc::clone(&self.clock)),
+            );
+        }
+        self
     }
 
     /// Use an application-provided cache store.
     pub fn with_store(mut self, store: Arc<dyn ResponseCacheStore>) -> Self {
         self.store = store;
+        self.uses_default_store = false;
         self
     }
 
@@ -292,7 +331,7 @@ impl ResponseCache {
                     .iter()
                     .any(|(name, _)| *name == header::SET_COOKIE);
             if is_cacheable {
-                let now = SystemTime::now();
+                let now = self.clock.now();
                 let Some(expires_at) = now.checked_add(self.config.ttl) else {
                     return response;
                 };
@@ -332,11 +371,12 @@ where
     fn call<'a>(&'a self, ctx: RequestContext<'a, S>, next: NextHttp<'a, S>) -> ResponseFuture<'a> {
         Box::pin(async move {
             let evaluation = self.evaluate(&ctx.request());
+            let now = self.clock.now();
             if let Some(key) = &evaluation.key
                 && let Some(cached) = self.store.get(key).await
-                && cached.expires_at > SystemTime::now()
+                && cached.expires_at > now
             {
-                let mut response = response_from_cached(cached, evaluation.is_head);
+                let mut response = response_from_cached(cached, evaluation.is_head, now);
                 if etag_matches(&response, &evaluation.if_none_match) {
                     response = not_modified(&response);
                 }
@@ -348,7 +388,7 @@ where
     }
 }
 
-fn response_from_cached(cached: CachedResponse, is_head: bool) -> Response {
+fn response_from_cached(cached: CachedResponse, is_head: bool, now: SystemTime) -> Response {
     let CachedResponse {
         status,
         headers,
@@ -370,10 +410,7 @@ fn response_from_cached(cached: CachedResponse, is_head: bool) -> Response {
         }
         response.headers_mut().append(name.clone(), value.clone());
     }
-    let age = SystemTime::now()
-        .duration_since(stored_at)
-        .unwrap_or_default()
-        .as_secs();
+    let age = now.duration_since(stored_at).unwrap_or_default().as_secs();
     if let Ok(value) = HeaderValue::from_str(&age.to_string()) {
         response.headers_mut().insert(header::AGE, value);
     }

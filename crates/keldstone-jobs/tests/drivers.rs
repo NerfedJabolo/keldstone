@@ -6,10 +6,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use keldstone_clock::{Clock, ManualClock};
 use keldstone_jobs::{Job, JobClient, JobFilter, JobOptions, JobStatus, Worker};
 
 #[cfg(feature = "postgres")]
 static POSTGRES_JOBS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(feature = "mysql")]
+static MYSQL_JOBS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Serialize, Deserialize)]
 struct DriverJob {
@@ -18,6 +22,178 @@ struct DriverJob {
 
 impl Job for DriverJob {
     const NAME: &'static str = "driver_job";
+}
+
+#[derive(Clone)]
+struct LiveGateState {
+    gate: Arc<tokio::sync::Semaphore>,
+    started: tokio::sync::mpsc::UnboundedSender<String>,
+    executed: Arc<AtomicUsize>,
+}
+
+async fn assert_queue_rate_limit(
+    client: JobClient,
+    second_client: JobClient,
+    manual: Arc<ManualClock>,
+) {
+    const QUEUE: &str = "rate_controls";
+    let executed = Arc::new(AtomicUsize::new(0));
+    let make_worker = |client: JobClient| {
+        Worker::new(client, Arc::clone(&executed))
+            .queues([QUEUE])
+            .queue_rate_limit(QUEUE, 2, Duration::from_secs(10))
+            .expect("valid queue rate limit")
+            .register::<DriverJob, _, _>(|context, _job| {
+                let executed = Arc::clone(context.state());
+                async move {
+                    executed.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            })
+    };
+    let first_worker = make_worker(client.clone());
+    let second_worker = make_worker(second_client);
+    let mut ids = Vec::new();
+    for value in 0..3 {
+        ids.push(
+            client
+                .enqueue_with_options(
+                    DriverJob { value },
+                    JobOptions {
+                        queue: QUEUE.to_owned(),
+                        max_attempts: 1,
+                        ..JobOptions::default()
+                    },
+                )
+                .await
+                .expect("enqueue rate controls"),
+        );
+    }
+
+    assert!(first_worker.run_once().await.expect("first rate start"));
+    assert!(first_worker.run_once().await.expect("second rate start"));
+    assert!(
+        !second_worker
+            .run_once()
+            .await
+            .expect("the shared rate window blocks another client")
+    );
+    manual.advance(Duration::from_secs(10));
+    assert!(
+        second_worker
+            .run_once()
+            .await
+            .expect("the shared rate window resets")
+    );
+    assert_eq!(executed.load(Ordering::SeqCst), 3);
+    for id in &ids {
+        assert_eq!(
+            client
+                .get(id)
+                .await
+                .expect("get rate controls")
+                .expect("rate control job")
+                .status,
+            JobStatus::Completed
+        );
+    }
+    assert_eq!(client.purge(None).await.expect("purge rate controls"), 3);
+}
+
+async fn assert_queue_concurrency_limit(client: JobClient, second_client: JobClient) {
+    const QUEUE: &str = "concurrency_controls";
+    let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let state = LiveGateState {
+        gate: Arc::new(tokio::sync::Semaphore::new(0)),
+        started: started_tx,
+        executed: Arc::new(AtomicUsize::new(0)),
+    };
+    let mut ids = Vec::new();
+    for value in 0..2 {
+        ids.push(
+            client
+                .enqueue_with_options(
+                    DriverJob { value },
+                    JobOptions {
+                        queue: QUEUE.to_owned(),
+                        max_attempts: 1,
+                        ..JobOptions::default()
+                    },
+                )
+                .await
+                .expect("enqueue concurrency controls"),
+        );
+    }
+    let blocker = Worker::new(client.clone(), state.clone())
+        .queues([QUEUE])
+        .concurrency(4)
+        .queue_concurrency(QUEUE, 1)
+        .expect("valid queue concurrency")
+        .register::<DriverJob, _, _>(|context, _job| {
+            let state = context.state().clone();
+            let id = context.job_id().to_owned();
+            async move {
+                let _ = state.started.send(id);
+                state.executed.fetch_add(1, Ordering::SeqCst);
+                let _permit = state
+                    .gate
+                    .acquire()
+                    .await
+                    .map_err(|_| std::io::Error::other("gate closed"))?;
+                Ok(())
+            }
+        });
+    let task = tokio::spawn(async move { blocker.run_once().await });
+    let started = tokio::time::timeout(Duration::from_secs(5), started_rx.recv())
+        .await
+        .expect("blocked job should start")
+        .expect("started signal");
+    assert!(ids.iter().any(|id| id.as_str() == started));
+
+    let probe = Worker::new(second_client, Arc::clone(&state.executed))
+        .queues([QUEUE])
+        .queue_concurrency(QUEUE, 1)
+        .expect("valid queue concurrency")
+        .register::<DriverJob, _, _>(|context, _job| {
+            let executed = Arc::clone(context.state());
+            async move {
+                executed.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        });
+    assert!(
+        !probe
+            .run_once()
+            .await
+            .expect("the shared queue concurrency blocks another client")
+    );
+    state.gate.add_permits(1);
+    assert!(task.await.expect("blocker task").expect("blocker run_once"));
+    assert!(
+        probe
+            .run_once()
+            .await
+            .expect("the shared queue concurrency releases another client")
+    );
+    assert_eq!(state.executed.load(Ordering::SeqCst), 2);
+    for id in &ids {
+        assert_eq!(
+            client
+                .get(id)
+                .await
+                .expect("get concurrency controls")
+                .expect("concurrency control job")
+                .status,
+            JobStatus::Completed
+        );
+    }
+    assert_eq!(
+        client
+            .purge(None)
+            .await
+            .expect("purge concurrency controls"),
+        2
+    );
 }
 
 async fn assert_backend(client: JobClient) {
@@ -154,6 +330,31 @@ async fn redis_backend_round_trips_when_url_is_available() {
         .await
         .expect("redis jobs client");
     assert_backend(client).await;
+}
+
+#[cfg(feature = "redis")]
+#[tokio::test]
+async fn redis_queue_controls_coordinate_when_url_is_available() {
+    let Ok(url) = std::env::var("KELDSTONE_REDIS_URL") else {
+        return;
+    };
+    let prefix = format!(
+        "keldstone_jobs_controls_test_{}_{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    );
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(5),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let first = JobClient::redis_with_prefix_and_clock(&url, prefix.clone(), Arc::clone(&clock))
+        .await
+        .expect("redis jobs client");
+    let second = JobClient::redis_with_prefix_and_clock(&url, prefix, clock)
+        .await
+        .expect("redis jobs client");
+    assert_queue_rate_limit(first.clone(), second.clone(), manual).await;
+    assert_queue_concurrency_limit(first, second).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -310,6 +511,7 @@ async fn mysql_backend_round_trips_when_url_is_available() {
     let Ok(url) = std::env::var("KELDSTONE_TEST_MYSQL_URL") else {
         return;
     };
+    let _guard = MYSQL_JOBS_TEST_LOCK.lock().await;
     let pool = sqlx::mysql::MySqlPoolOptions::new()
         .max_connections(2)
         .connect(&url)
@@ -336,4 +538,66 @@ async fn mysql_backend_round_trips_when_url_is_available() {
     transaction.commit().await.expect("commit");
     assert!(client.get(&id).await.expect("get").is_some());
     client.purge(None).await.expect("purge transaction job");
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_queue_controls_coordinate_when_url_is_available() {
+    let Ok(url) = std::env::var("KELDSTONE_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let _guard = POSTGRES_JOBS_TEST_LOCK.lock().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("postgres pool");
+    sqlx::query("DROP TABLE IF EXISTS keldstone_jobs")
+        .execute(&pool)
+        .await
+        .expect("drop jobs table");
+    sqlx::query("DROP TABLE IF EXISTS keldstone_jobs_queue_state")
+        .execute(&pool)
+        .await
+        .expect("drop queue state table");
+    keldstone_jobs::setup_postgres(&pool).await.expect("setup");
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(5),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let first = JobClient::postgres_with_clock(pool.clone(), Arc::clone(&clock));
+    let second = JobClient::postgres_with_clock(pool, clock);
+    assert_queue_rate_limit(first.clone(), second.clone(), manual).await;
+    assert_queue_concurrency_limit(first, second).await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_queue_controls_coordinate_when_url_is_available() {
+    let Ok(url) = std::env::var("KELDSTONE_TEST_MYSQL_URL") else {
+        return;
+    };
+    let _guard = MYSQL_JOBS_TEST_LOCK.lock().await;
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("mysql pool");
+    sqlx::query("DROP TABLE IF EXISTS keldstone_jobs")
+        .execute(&pool)
+        .await
+        .expect("drop jobs table");
+    sqlx::query("DROP TABLE IF EXISTS keldstone_jobs_queue_state")
+        .execute(&pool)
+        .await
+        .expect("drop queue state table");
+    keldstone_jobs::setup_mysql(&pool).await.expect("setup");
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(5),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let first = JobClient::mysql_with_clock(pool.clone(), Arc::clone(&clock));
+    let second = JobClient::mysql_with_clock(pool, clock);
+    assert_queue_rate_limit(first.clone(), second.clone(), manual).await;
+    assert_queue_concurrency_limit(first, second).await;
 }

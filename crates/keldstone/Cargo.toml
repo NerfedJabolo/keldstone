@@ -21,7 +21,7 @@ workspace = true
 tls = ["keldstone-http/tls"]
 http2 = ["keldstone-http/http2"]
 http3 = ["tls", "http2", "keldstone-http/http3"]
-in-process = ["keldstone-http/in-process"]
+in-process = ["keldstone-http/in-process", "dep:keldstone-clock"]
 testing = ["in-process", "keldstone-http/testing"]
 uds = ["keldstone-http/uds"]
 systemd = ["uds", "keldstone-http/systemd"]
@@ -35,13 +35,13 @@ xml = ["dep:quick-xml"]
 yaml = ["dep:yaml_serde"]
 messagepack = ["dep:rmp-serde"]
 negotiation = ["dep:mime", "dep:negotiator"]
-response-cache = ["dep:sha2"]
-idempotency = ["dep:sha2"]
+response-cache = ["dep:sha2", "dep:keldstone-clock"]
+idempotency = ["dep:sha2", "dep:keldstone-clock"]
 dev-errors = []
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
 cookies = ["cookie/signed"]
 private-cookies = ["cookies", "cookie/private"]
-sessions = ["cookies"]
+sessions = ["cookies", "dep:keldstone-clock"]
 csrf = ["sessions", "dep:subtle", "dep:form_urlencoded"]
 flash = ["sessions"]
 auth = ["dep:base64"]
@@ -118,12 +118,12 @@ yaml_serde = { workspace = true, optional = true }
 negotiator = { workspace = true, optional = true }
 multer = { version = "3", optional = true }
 opentelemetry = { version = "0.31", optional = true }
-keldstone-trace = { version = "1.0.1", path = "../keldstone-trace", optional = true, features = ["otel"] }
+keldstone-trace = { version = "1.1.0", path = "../keldstone-trace", optional = true, features = ["otel"] }
 regex = { workspace = true, optional = true }
-keldstone-clock = { version = "1.0.1", path = "../keldstone-clock", optional = true }
-keldstone-core = { version = "1.0.1", path = "../keldstone-core" }
-keldstone-derive = { version = "1.0.1", path = "../keldstone-derive" }
-keldstone-http = { version = "1.0.1", path = "../keldstone-http" }
+keldstone-clock = { version = "1.1.0", path = "../keldstone-clock", optional = true }
+keldstone-core = { version = "1.1.0", path = "../keldstone-core" }
+keldstone-derive = { version = "1.1.0", path = "../keldstone-derive" }
+keldstone-http = { version = "1.1.0", path = "../keldstone-http" }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -8,15 +8,15 @@ adapter for TypeScript-only servers.
 The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
 the M3 generated TypeScript client, the M4 Rust v1 hardening, and the M5 Node
 adapter are implemented, followed by the M6 native TLS/HTTP2 work and the
-Node adapter TLS/HTTP2 follow-up. The Rust crates are at **1.0.1**; the
-`keldstone-client` package is at **1.0.0** and `keldstone-node` is
+Node adapter TLS/HTTP2 follow-up. The Rust crates and `keldstone-client`
+package are at **1.1.0**; `keldstone-node` is
 **0.3.0-experimental.0** on the experimental npm channel.
 
 The public core package and library crate are both **`keldstone`**, so
 imports are `use keldstone::...`:
 
 ```toml
-keldstone = { version = "1.0.1", features = ["batteries"] }
+keldstone = { version = "1.1.0", features = ["batteries"] }
 ```
 
 The proc-macro package is `keldstone-derive` and the CLI package is
@@ -174,13 +174,28 @@ Platform-layer foundations add SQLx migration status/verify/rollback and DB
 admin binaries, `keldstone-seaorm`, ordered stack lifecycle hooks, API keys/PATs,
 append-only audit events, an optional outbound HTTP client, and typed
 transactional outbox events over jobs (ADR 0052).
+Keldstone 1.1.0 is the current release, with 1.0.1 as its published SemVer
+baseline. It adds the opt-in `keldstone-auth-saml` companion
+for SP-initiated SAML Web SSO; deterministic clocks for sessions, idempotency,
+response caching, jobs scheduling, and signed storage URL handlers;
+`SafeU53`/`SafeI53` (`uint53`/`int53`) integer contracts; route-scoped
+middleware; an opt-in test-client cookie jar; asynchronous readiness checks;
+HTTP/2 peer-reset and streaming HTTP/3 request cancellation; SSRF DNS pinning
+and bounded redirects; shared Redis login lockout and distributed cache
+singleflight; queue-level jobs limits; opt-in SQLx query spans and pool
+readiness; and a contract-safety sweep over public routers. See the
+[1.1.0 release roadmap](docs/roadmap-1.1.md),
+[ADR 0058](docs/adr/0058-one-point-one-correctness-foundations.md), and
+[ADR 0059](docs/adr/0059-saml-service-provider.md). Dedicated-host performance
+testing remains out of scope for this release; no new performance claim is made.
 See the [application capability roadmap](docs/application-capabilities-roadmap.md),
 the [batteries and feature reference](docs/batteries.md), the
 [recipes and playbooks](docs/recipes.md), the
 [1.0.0 release roadmap](docs/roadmap-1.0.md),
+the [1.1.0 release roadmap](docs/roadmap-1.1.md),
 [compatibility matrix](docs/compatibility.md), the
 [security checklist](docs/security.md), the
-[provider setup guide](docs/providers.md), and ADRs 0037–0046.
+[provider setup guide](docs/providers.md), and ADRs 0037–0059.
 Node adapter manifest v4/v5 export remains on a separate track; nested
 multipart file fields are deferred.
 
@@ -263,6 +278,8 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 - [ADR 0055: B2B authentication hardening and reliable outbound webhooks](docs/adr/0055-b2b-auth-and-reliable-webhooks.md)
 - [ADR 0056: Wave-three ecosystem and application services](docs/adr/0056-wave-three-ecosystem-services.md)
 - [ADR 0057: Wave-four operations adapters and gated bets](docs/adr/0057-wave-four-operations-adapters.md)
+- [ADR 0058: 1.1.0 correctness foundations](docs/adr/0058-one-point-one-correctness-foundations.md)
+- [ADR 0059: SAML 2.0 service provider companion](docs/adr/0059-saml-service-provider.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)
@@ -298,7 +315,7 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 | `crates/keldstone-http` | HTTP/1.1 engine, limits, raw dispatch, and feature-gated TLS/HTTP2/HTTP3 transports |
 | `crates/keldstone-derive` | Input contract decode and schema metadata derive (`keldstone-derive` package) |
 | `crates/keldstone-cli` | `keldstone-cli` package / `keldstone` command: project creation, dev loop, route/contract export, generators, DB/worker admin delegation, and upgrade diagnostics |
-| `crates/keldstone-jobs` | Durable background jobs, retries, scheduling, SQL/Redis backends, worker handles, and outbox events |
+| `crates/keldstone-jobs` | Durable background jobs, retries, scheduling, queue-level concurrency/rate limits, SQL/Redis backends, worker handles, and outbox events |
 | `crates/keldstone-mail` | Validated messages, SMTP/HTTP transports, queued delivery, and bounded activity summaries |
 | `crates/keldstone-notify` | Channel-neutral notification fan-out to email, signed webhooks, and Slack |
 | `crates/keldstone-auth-session` | Account sessions, verification/reset/magic-link flows, remember-me, and optional audit hooks |
@@ -311,13 +328,14 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 | `crates/keldstone-auth-api-key` | API keys/PATs, scope guards, middleware, and current-user management routes |
 | `crates/keldstone-auth-totp` | TOTP enrollment/verification, encrypted secrets, and recovery codes |
 | `crates/keldstone-auth-sso` | Enterprise per-organization OIDC SSO connections, domain discovery, JIT provisioning, and admin routes |
+| `crates/keldstone-auth-saml` | Enterprise per-organization SP-initiated SAML Web SSO, SP metadata generation, and admin routes |
 | `crates/keldstone-scim` | SCIM 2.0 user/group provisioning with per-organization bearer tokens |
 | `crates/keldstone-auth-ui` | Embedded login/account UI for the JSON auth routes |
 | `crates/keldstone-audit` | Append-only audit events with bounded memory and optional SQLx storage |
 | `crates/keldstone-pubsub` | Local/Redis/Postgres pub/sub, presence, and SSE/WebSocket bridges |
 | `crates/keldstone-storage` | Local/memory/OpenDAL object storage, signed upload/download helpers, and streaming |
 | `crates/keldstone-config` | Layered typed configuration, environment overrides, redacted secrets, and reload support |
-| `crates/keldstone-sqlx` | SQLx pool wrapper, migrations/reporting, pagination, and session store |
+| `crates/keldstone-sqlx` | SQLx pool wrapper, migrations/reporting, pagination, session store, opt-in query spans, and pool-readiness helpers |
 | `crates/keldstone-seaorm` | Optional SeaORM adapter over the application's SQLx database |
 | `crates/keldstone-stack` | Typed `AppContext`, service registry, lifecycle hooks, scopes, and companion wiring |
 | `crates/keldstone-testkit` | Temporary directories, service overrides, fixtures, redaction, and mock HTTP upstreams |
@@ -327,8 +345,8 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 | `crates/keldstone-tenancy` | Optional tenant resolution middleware |
 | `crates/keldstone-flags` | Static and runtime-reloadable feature flags with allow/deny and percentage rollouts |
 | `crates/keldstone-tower` | Optional buffered Tower service bridge for Keldstone raw routes |
-| `crates/keldstone-cache` | Typed TTL cache with tags, stale-while-revalidate, singleflight, and optional Redis |
-| `crates/keldstone-lease` | Fenced coordination leases with memory, PostgreSQL, and Redis backends |
+| `crates/keldstone-cache` | Typed TTL cache with tags, stale-while-revalidate, singleflight, and optional Redis stores plus distributed singleflight |
+| `crates/keldstone-lease` | Fenced coordination leases with memory, PostgreSQL, and Redis backends, including ownership checks |
 | `crates/keldstone-i18n` | Locale negotiation, JSON/TOML catalogs, and localized Problem Details/auth/template hooks |
 | `crates/keldstone-lambda` | Buffered AWS Lambda/API Gateway adapter over in-process app invocation |
 | `crates/keldstone-orgs` | Organizations, memberships, invitations, role guards, lifecycle operations, and SQLx/memory stores |
@@ -337,8 +355,8 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 | `crates/keldstone-templates` | Askama/MiniJinja response helpers and Vite asset integration |
 | `crates/keldstone-panel` | Optional embedded developer panel for route exploration and request testing |
 | `crates/keldstone-acme` | Optional experimental HTTP-01 ACME provisioning for the native TLS reloader |
-| `crates/keldstone-redis` | Official opt-in Redis stores for sessions, rate limits, idempotency, and response caching |
-| `crates/keldstone-http-client` | Optional outbound HTTP client with bounded responses, retries, and safe errors |
+| `crates/keldstone-redis` | Official opt-in Redis stores for sessions, rate limits, idempotency, response caching, and login lockout |
+| `crates/keldstone-http-client` | Optional outbound HTTP client with bounded responses, retries, safe errors, and opt-in SSRF URL policy |
 | `crates/keldstone-trace` | Small W3C Trace Context helpers shared across Keldstone crates |
 | `crates/keldstone-clock` | Injectable system/manual clock for deterministic expiry and throttle tests |
 | `crates/keldstone-node` | Experimental N-API bridge from the M5 Node adapter spike |

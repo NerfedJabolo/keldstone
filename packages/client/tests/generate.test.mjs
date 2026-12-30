@@ -102,6 +102,14 @@ test("rejects unsupported or unsafe manifests instead of approximating them", ()
     /outside the JavaScript safe integer range/,
   );
 
+  const safeUnsigned53 = structuredClone(complexManifest);
+  routeById(safeUnsigned53, "getUser").input.path[0].schema.format = "uint53";
+  assert.match(generateClient(safeUnsigned53), /id: number/);
+
+  const safeSigned53 = structuredClone(complexManifest);
+  routeById(safeSigned53, "getUser").input.path[0].schema.format = "int53";
+  assert.match(generateClient(safeSigned53), /id: number/);
+
   const unknownSchema = structuredClone(complexManifest);
   routeById(unknownSchema, "getUser").input.query[0].schema = { kind: "any" };
   assertGenerationError(unknownSchema, /unsupported schema kind/);

@@ -7,9 +7,11 @@
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use http::{HeaderValue, Method, StatusCode};
-use keldstone_http::ResponseHeaders;
+use keldstone_clock::Clock;
+use keldstone_http::{ResponseHeaders, Scheme};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::task::JoinHandle;
@@ -32,6 +34,32 @@ impl<S> TestClient<S> {
             // byte budget. The production client keeps its bounded default.
             client: InProcessClient::new(app).with_max_response_body_bytes(usize::MAX),
         }
+    }
+
+    /// Enable a bounded cookie jar for this test client.
+    #[must_use]
+    pub fn with_cookie_jar(mut self) -> Self {
+        self.client = self.client.with_cookie_jar();
+        self
+    }
+
+    /// Enable a cookie jar with an explicit maximum cookie count.
+    #[must_use]
+    pub fn with_cookie_jar_capacity(mut self, capacity: usize) -> Self {
+        self.client = self.client.with_cookie_jar_capacity(capacity);
+        self
+    }
+
+    /// Use an injected clock for cookie expiry.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.client = self.client.with_clock(clock);
+        self
+    }
+
+    /// Clear all cookies currently held by the cookie jar.
+    pub fn clear_cookies(&self) {
+        self.client.clear_cookies();
     }
 
     /// Start a request for an arbitrary method.
@@ -108,6 +136,12 @@ where
     /// Add one Cookie header value.
     pub fn cookie(mut self, name: &str, value: &str) -> Self {
         self.inner = self.inner.cookie(name, value);
+        self
+    }
+
+    /// Set the synthetic listener scheme used for secure-cookie matching.
+    pub fn scheme(mut self, scheme: Scheme) -> Self {
+        self.inner = self.inner.scheme(scheme);
         self
     }
 

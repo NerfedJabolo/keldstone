@@ -20,6 +20,12 @@
 //! incoming token. Callers must also stop work when renewal reports that the
 //! lease was lost.
 //!
+//! [`Lease::is_current`] asks the backend whether this handle still matches the
+//! active token without extending the lease. It is advisory: ownership can be
+//! lost immediately afterwards, so protected writes still have to compare the
+//! fencing token in the same transaction. Backend errors are returned rather
+//! than treated as ownership; the check never fails open.
+//!
 //! # Bounds and safety
 //!
 //! Lease names are limited to 200 printable ASCII bytes, namespaces/prefixes to
@@ -39,7 +45,8 @@
 //!   use short-lived pool connections.
 //!
 //! See the crate README and backend documentation for durability, failover,
-//! connection, and operational caveats.
+//! connection, and operational caveats. Renewal, release, and acquisition fail
+//! closed when the backend cannot verify ownership or state.
 
 #![warn(missing_docs)]
 

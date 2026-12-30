@@ -304,9 +304,17 @@ fn system_time_from_unix_millis(millis: i64) -> Option<SystemTime> {
 mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use crate::{LeaseError, LeaseManager};
+    use crate::{LeaseBackend, LeaseError, LeaseManager};
 
     use super::PostgresLeaseBackend;
+
+    fn unique_namespace(label: &str) -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        format!("keldstone_lease_{label}_{}_{nanos}", std::process::id())
+    }
 
     #[tokio::test]
     async fn invalid_namespace_is_rejected_before_connecting() {
@@ -428,5 +436,105 @@ mod tests {
             .expect("purged lease reacquired");
         assert!(reacquired.fencing_token() > purged_token);
         assert!(reacquired.release().await.expect("release"));
+    }
+
+    #[tokio::test]
+    async fn postgres_lease_rejects_wrong_owner_and_stale_token() {
+        let Ok(url) = std::env::var("KELDSTONE_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let backend = PostgresLeaseBackend::connect_with_namespace(&url, unique_namespace("stale"))
+            .await
+            .expect("postgres lease backend");
+        let ttl = Duration::from_secs(2);
+        let active = backend
+            .try_acquire("protected", "owner-a", ttl)
+            .await
+            .expect("acquire")
+            .expect("lease available");
+        let token = active.fencing_token;
+        assert!(
+            backend
+                .renew("protected", "owner-b", token, ttl)
+                .await
+                .expect("renew")
+                .is_none()
+        );
+        assert!(
+            backend
+                .renew("protected", "owner-a", token + 1, ttl)
+                .await
+                .expect("renew")
+                .is_none()
+        );
+        assert!(
+            !backend
+                .release("protected", "owner-b", token)
+                .await
+                .expect("release")
+        );
+        assert!(
+            !backend
+                .release("protected", "owner-a", token + 1)
+                .await
+                .expect("release")
+        );
+        let current = backend
+            .inspect("protected")
+            .await
+            .expect("inspect")
+            .expect("still active");
+        assert_eq!(current.fencing_token, token);
+        assert!(
+            backend
+                .release("protected", "owner-a", token)
+                .await
+                .expect("release")
+        );
+        assert!(
+            backend
+                .inspect("protected")
+                .await
+                .expect("inspect")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn postgres_concurrent_acquisitions_have_one_winner() {
+        let Ok(url) = std::env::var("KELDSTONE_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let backend =
+            PostgresLeaseBackend::connect_with_namespace(&url, unique_namespace("concurrent"))
+                .await
+                .expect("postgres lease backend");
+        let manager = LeaseManager::new(backend);
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let manager = manager.clone();
+            tasks.push(tokio::spawn(async move {
+                manager
+                    .try_acquire("contended", Duration::from_secs(2))
+                    .await
+            }));
+        }
+        let mut winners = Vec::new();
+        for task in tasks {
+            if let Some(lease) = task.await.expect("join").expect("acquire") {
+                winners.push(lease);
+            }
+        }
+        assert_eq!(winners.len(), 1, "exactly one acquisition may win");
+        let winner = winners.pop().expect("winner");
+        let token = winner.fencing_token();
+        assert!(winner.release().await.expect("release"));
+        let next = manager
+            .try_acquire("contended", Duration::from_secs(2))
+            .await
+            .expect("reacquire")
+            .expect("released lease available");
+        assert!(next.fencing_token() > token);
+        assert!(next.release().await.expect("release"));
     }
 }

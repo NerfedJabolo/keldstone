@@ -29,7 +29,7 @@ mounted.
 | Request-limit middleware | Off | `request-limits` feature plus `ConcurrencyLimit`, `BodyLimit`, `Timeout` |
 | Idempotency and response cache | Off | Features plus middleware; custom Redis stores for replicas |
 | Audit log | Off | `keldstone-audit` and auth/API-key/org hooks |
-| SSRF and circuit breaker | Off | `ssrf`/`resilience` features plus `UrlPolicy`/`CircuitBreakerPolicy`. Outbound customer webhooks default to public-only URLs. |
+| SSRF and circuit breaker | Off | `ssrf`/`resilience` features plus `UrlPolicy`/`CircuitBreakerPolicy`. A policy validates and pins resolved addresses, revalidates redirects, and disables environment proxies. Outbound customer webhooks default to public-only URLs. |
 | Dev error pages | Off, even when `dev-errors` is compiled | Explicit `with_dev_error_page` call; keep loopback-only |
 | OTLP telemetry | Off | `keldstone-telemetry` features plus `Telemetry::init` and an endpoint |
 | Panel | Not present unless mounted | `keldstone-panel`; loopback-only by default |
@@ -186,9 +186,10 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   reset, magic links, remember-me, and logout-everywhere over server-side
   sessions. Mount `CookieManager`, `Sessions`, `AuthLayer`, and `AuthRouter` in
   the documented order. Keep `with_login_throttle` enabled for password login
-  and use a shared lockout store when replicas must agree. Lockout is
-  per-account, not per-IP, and SQL lockout writes are last-write-wins. Pair it
-  with edge/IP rate limiting.
+  and use a shared lockout store when replicas must agree; `keldstone-redis`
+  provides `RedisLoginLockoutStore` behind its `auth-lockout` feature. Lockout
+  is per-account, not per-IP, and shared lockout writes are last-write-wins
+  under concurrent failures. Pair it with edge/IP rate limiting.
 - Locked and unknown accounts deliberately return the same safe 429/Problem
   Details shape with `Retry-After`; do not add account-existence differences
   around it. Auth stores persist verification, reset, magic-link, and
@@ -255,6 +256,18 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   SQLx store and the same 32-byte cipher key across replicas. Admin-configured
   issuer URLs are fetched server-side, so apply outbound egress policy. Never
   log authorization URLs, which can contain state.
+- **SAML SSO (`keldstone-auth-saml`)** supports per-organization SP-initiated
+  Web SSO only. IdP metadata is supplied out of band through the authenticated
+  admin API and is parsed but never fetched or signature-verified; treat it as
+  trusted configuration. Login uses one-time hashed RelayState pending state
+  and atomic assertion-id replay protection, validates signed Response and/or
+  Assertion with the injected clock, and rejects unsolicited or IdP-initiated
+  responses. Use a shared SQLx store and synchronized clocks across replicas,
+  require HTTPS IdP/ACS URLs except for loopback development hosts, and rate
+  limit the public start/ACS endpoints. The crate does not provide SLO,
+  artifact/ECP bindings, encrypted assertions, SP-signed AuthnRequests,
+  metadata-signature verification, group/role mapping, or UI; see [SAML Web
+  SSO](integrations.md#saml-web-sso).
 - **SCIM (`keldstone-scim`)** stores only SHA-256 token digests and scopes tokens
   per organization. Issue and revoke tokens through the authenticated admin
   API, protect that route with your CSRF/policy layer, and never log raw
@@ -277,9 +290,9 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   cleans up only the organization tables owned by `keldstone-orgs`, and ownership
   transfer demotes the current owner to admin while promoting an existing member
   in one transactional conditional update. Applications using
-  `keldstone-auth-sso` or `keldstone-scim` must remove that organization-scoped
-  state and register an `OrganizationDeletionGuard` so deletion fails closed
-  while active connections, tokens, or mappings remain.
+  `keldstone-auth-sso`, `keldstone-auth-saml`, or `keldstone-scim` must remove
+  that organization-scoped state and register an `OrganizationDeletionGuard` so
+  deletion fails closed while active connections, tokens, or mappings remain.
 - `keldstone-tenancy` resolves tenant context from a header, path, subdomain, or
   principal claim. Resolution is not authorization: authenticate the caller
   and verify that the principal belongs to the tenant. For PostgreSQL RLS, the
@@ -334,7 +347,11 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   lease expires and the job may run again, so handlers must be idempotent and
   use a durable dedupe key where effects are not naturally idempotent. Do not
   implement side effects only in the HTTP request path when they must survive a
-  crash; use jobs or the transactional outbox.
+  crash; use jobs or the transactional outbox. Queue concurrency and rate limits
+  are claim-time policy shared through backend state, not durable per-worker
+  configuration: every worker that consumes a queue must configure the same
+  limits, and Redis does not count pre-existing running jobs toward queue
+  concurrency until they finish or expire.
 - **Outbox:** enqueue in the business SQL transaction (SQL backends), commit
   together, and deduplicate consumer work by `event_id`. Redis enqueue is not
   coordinated with a SQL transaction. There is no second relay or workflow
@@ -368,9 +385,17 @@ exactly. The panel's browser tester is constrained to the panel's origin.
 - `keldstone-http-client` is explicit and buffered-first. Enable `ssrf` and
   configure `UrlPolicy::public_only()` or an explicit host allowlist before
   requesting user-supplied URLs. The policy blocks loopback/private/link-local
-  and metadata destinations and disables automatic redirects. DNS is validated
-  but not pinned against rebinding; redirect revalidation and DNS pinning remain
-  boundaries. Keep allowlists narrow.
+  and metadata destinations, resolves hostnames through the injectable
+  `DnsResolver`, validates every answer, and pins those exact addresses into the
+  connection resolver. Redirects are followed manually, bounded, and
+  revalidated per hop; `https`-to-`http` downgrades are rejected, standard
+  credential headers are stripped on cross-origin redirects, and environment or
+  system proxies are disabled while a policy is active. `allow_host` and
+  `allow_private` also exempt connection-time checks, so keep them narrow. The
+  policy is not an egress firewall, the injected resolver is trusted, and
+  custom credential headers (for example `x-api-key`) remain your
+  responsibility across origins. Clients without a policy keep reqwest's normal
+  redirect, DNS, and proxy behavior.
 - Retries are off by default; when enabled they apply only to idempotent
   methods or explicitly marked requests, with bounded attempts/backoff and
   `Retry-After` handling. Do not retry side-effecting requests by accident.
@@ -452,6 +477,15 @@ discipline.
   secrets out of SQL text, do not `Debug`-format SQLx `ConnectOptions` (driver
   options can contain credentials), and apply the same redaction, access, and
   retention rules as other logs. See [statement logging](integrations.md#statement-and-slow-statement-logging).
+- SQLx query spans are opt-in through `keldstone-sqlx`'s `spans` feature and
+  cover only call sites that explicitly use `QuerySpan` or `trace_query`. The
+  span fields are caller labels, optional driver/system, duration, a bucketed
+  row count, a safe error class, and an outcome; SQL text, bound parameters,
+  credentials, and error messages have no API. Use static low-cardinality
+  labels without secrets or identifiers. If SQLx statement logging is enabled
+  separately, its SQL-text events can be parented to a span; the `spans`
+  feature never enables it. See [query spans and pool
+  readiness](integrations.md#query-spans-and-pool-readiness).
 - `dev-errors` avoids request bodies, secrets, and stack traces and is
   loopback-first. The panel stores only metadata in its request log and mail
   activity view stores summaries without bodies or addresses; browser
@@ -533,8 +567,9 @@ discipline.
   drop flushes configured providers; dropping it before worker/lifecycle
   shutdown loses final spans/metrics/logs.
 - Flip readiness false as shutdown begins if the load balancer needs time to
-  remove the instance. Readiness checks are synchronous; update them from a
-  background probe. Liveness should only decide process restart.
+  remove the instance. Readiness checks can be synchronous closures or async
+  checks with per-check timeouts; update synchronous state from a background
+  probe when needed. Liveness should only decide process restart.
 
 ## Backup and recovery
 
@@ -542,7 +577,7 @@ discipline.
 | --- | --- |
 | Application SQL and fixed-schema tables | Back up the database with the application's normal encrypted, point-in-time backup. This includes auth users/tokens/sessions/remember-me, org memberships/invitations, audit events, jobs, webhook endpoint secrets/delivery records, and TOTP ciphertext. Verify restores, not just backups. |
 | PostgreSQL lease sequence and rows | Keep the lease table and `keldstone_lease_token_seq` in the same backup. Never restore below a fencing token that downstream resources have already enforced. If the old sequence cannot be proven, stop writers and reconcile before resuming; resetting a sequence breaks fencing. |
-| Redis | Sessions, rate-limit counters, idempotency records, response cache, Redis jobs, cache index entries, and lease/fence keys may need RDB/AOF/HA persistence. If they are lost, sessions are dropped, rate-limit state resets, idempotency protection can be bypassed, and lease tokens can regress. The official stores are standalone and do not supply Cluster/Sentinel discovery. |
+| Redis | Sessions, rate-limit counters, login-lockout records, idempotency records, response cache, Redis jobs and queue limits, cache index and singleflight fence/result keys, and lease/fence keys may need RDB/AOF/HA persistence. If they are lost, sessions are dropped, rate-limit and lockout state resets, idempotency protection can be bypassed, cache singleflight tokens can be reused, and lease tokens can regress. The official stores and coordinators target standalone Redis and do not supply Cluster/Sentinel discovery. |
 | Secrets and keys | Session/cookie keys, TOTP cipher keys, TLS private keys/certificates, ACME account credentials, webhook signing secrets, and JWT verification keys are not all stored in the app database. Back them up in the secret manager; a database restore without the matching encryption keys is not a recovery. Rotate/replace keys only with the documented overlap windows. |
 | Audit and observability data | Audit sinks, OTLP backends, and logs are separate stores. Back them up where they are compliance evidence; do not assume the SQLx audit sink or memory sink covers every event. |
 
@@ -585,6 +620,9 @@ Recovery considerations:
 - [ ] Auth defaults were reviewed (registration, verification, auto-link,
   public URL, password policy), lockout/rate limits are active, and OAuth state
   is replica-safe.
+- [ ] SAML admin routes are owner/admin-authorized and CSRF-protected, IdP
+  metadata is supplied and reviewed out of band, start/ACS endpoints are rate
+  limited, and replicas share a SAML store and synchronized clocks.
 - [ ] JWT issuer/audience/algorithms and JWKS transport are pinned; API keys are
   hashed and scoped; TOTP cipher keys are custodied; step-up covers sensitive
   routes; passkey RP ID/origin/stores are correct.

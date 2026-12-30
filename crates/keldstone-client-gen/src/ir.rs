@@ -148,6 +148,8 @@ pub(crate) fn integer_rust_type(format: &str) -> Option<&'static str> {
         "uint16" | "u16" | "ushort" => "u16",
         "int32" | "i32" => "i32",
         "uint32" | "u32" => "u32",
+        "int53" => "i64",
+        "uint53" => "u64",
         "int64" | "i64" | "int" | "long" => "i64",
         "uint64" | "u64" | "uint" | "ulong" => "u64",
         _ => return None,

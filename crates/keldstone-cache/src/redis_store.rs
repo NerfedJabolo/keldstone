@@ -14,6 +14,10 @@ use redis::aio::ConnectionManager;
 use crate::{CacheError, CacheRecord, CacheResult, CacheStore, CacheStoreFuture};
 
 const SET_SCRIPT: &str = r#"
+if ARGV[9] ~= '' and redis.call('GET', KEYS[#KEYS]) ~= ARGV[9] then
+  return 0
+end
+
 local function refresh(index_key)
   local top = redis.call('ZREVRANGE', index_key, 0, 0, 'WITHSCORES')
   if top[2] then
@@ -24,7 +28,7 @@ local function refresh(index_key)
 end
 
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[4])
-for i = 3, #KEYS do
+for i = 3, #KEYS - 1 do
   redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', ARGV[4])
 end
 
@@ -42,11 +46,11 @@ end
 
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3])
 redis.call('ZADD', KEYS[2], ARGV[2], ARGV[7])
-for i = 3, #KEYS do
+for i = 3, #KEYS - 1 do
   redis.call('ZADD', KEYS[i], ARGV[2], ARGV[7])
 end
 refresh(KEYS[2])
-for i = 3, #KEYS do
+for i = 3, #KEYS - 1 do
   refresh(KEYS[i])
 end
 
@@ -73,7 +77,7 @@ while redis.call('ZCARD', KEYS[2]) > max_entries do
   end
 end
 refresh(KEYS[2])
-return redis.call('ZCARD', KEYS[2])
+return 1
 "#;
 
 const DELETE_SCRIPT: &str = r#"
@@ -248,6 +252,78 @@ impl RedisCacheStore {
     fn keys_key(&self) -> String {
         format!("{}cache:keys", self.prefix)
     }
+
+    /// Write `record` only while `lock_key` still holds `fencing_token`.
+    ///
+    /// The guard check and the complete cache write and index update run in one
+    /// Lua script. A leader that lost its lease therefore cannot write at all,
+    /// even if a newer holder writes concurrently. Returns `true` when the
+    /// record was written.
+    pub(crate) fn set_if_leader<'a>(
+        &'a self,
+        key: &'a str,
+        record: CacheRecord,
+        lock_key: &'a str,
+        fencing_token: u64,
+    ) -> CacheStoreFuture<'a, bool> {
+        self.set_inner(key, record, Some((lock_key, fencing_token)))
+    }
+
+    fn set_inner<'a>(
+        &'a self,
+        key: &'a str,
+        record: CacheRecord,
+        guard: Option<(&'a str, u64)>,
+    ) -> CacheStoreFuture<'a, bool> {
+        let mut connection = self.connection.clone();
+        let value_prefix = self.value_prefix();
+        let tag_prefix = self.tag_prefix();
+        let value_key = self.value_key(key);
+        let mut keys = Vec::with_capacity(3 + record.tags.len());
+        keys.push(value_key.clone());
+        keys.push(self.keys_key());
+        for tag in &record.tags {
+            keys.push(self.tag_key(tag));
+        }
+        let guard_token = match guard {
+            Some((lock_key, token)) => {
+                keys.push(lock_key.to_owned());
+                token.to_string()
+            }
+            None => {
+                // The write script only reads the final key when ARGV[9] is
+                // non-empty. A duplicate of the value key is a harmless filler.
+                keys.push(value_key);
+                String::new()
+            }
+        };
+        let now = system_now_ms();
+        let ttl_ms = record.stale_until_ms.saturating_sub(now).max(1);
+        let stale_until_ms = record.stale_until_ms;
+        let payload = match serde_json::to_string(&record) {
+            Ok(payload) => payload,
+            Err(_) => {
+                return Box::pin(std::future::ready(Err(CacheError::new(
+                    "cache record could not be serialized",
+                ))));
+            }
+        };
+        let args = vec![
+            payload,
+            stale_until_ms.to_string(),
+            ttl_ms.to_string(),
+            now.to_string(),
+            self.max_entries.to_string(),
+            value_prefix,
+            key.to_owned(),
+            tag_prefix,
+            guard_token,
+        ];
+        Box::pin(async move {
+            let written = eval(&mut connection, SET_SCRIPT, "set", &keys, &args).await?;
+            Ok(written != 0)
+        })
+    }
 }
 
 impl CacheStore for RedisCacheStore {
@@ -277,38 +353,9 @@ impl CacheStore for RedisCacheStore {
     }
 
     fn set<'a>(&'a self, key: &'a str, record: CacheRecord) -> CacheStoreFuture<'a, ()> {
-        let mut connection = self.connection.clone();
-        let value_prefix = self.value_prefix();
-        let tag_prefix = self.tag_prefix();
-        let mut keys = Vec::with_capacity(2 + record.tags.len());
-        keys.push(self.value_key(key));
-        keys.push(self.keys_key());
-        for tag in &record.tags {
-            keys.push(self.tag_key(tag));
-        }
-        let now = system_now_ms();
-        let ttl_ms = record.stale_until_ms.saturating_sub(now).max(1);
-        let stale_until_ms = record.stale_until_ms;
-        let payload = match serde_json::to_string(&record) {
-            Ok(payload) => payload,
-            Err(_) => {
-                return Box::pin(std::future::ready(Err(CacheError::new(
-                    "cache record could not be serialized",
-                ))));
-            }
-        };
-        let args = vec![
-            payload,
-            stale_until_ms.to_string(),
-            ttl_ms.to_string(),
-            now.to_string(),
-            self.max_entries.to_string(),
-            value_prefix,
-            key.to_owned(),
-            tag_prefix,
-        ];
+        let future = self.set_inner(key, record, None);
         Box::pin(async move {
-            let _ = eval(&mut connection, SET_SCRIPT, "set", &keys, &args).await?;
+            future.await?;
             Ok(())
         })
     }
@@ -364,6 +411,10 @@ impl CacheStore for RedisCacheStore {
             .await?;
             Ok(())
         })
+    }
+
+    fn as_redis_cache_store(&self) -> Option<&RedisCacheStore> {
+        Some(self)
     }
 }
 

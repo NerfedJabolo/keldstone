@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::error::JobError;
+use crate::limits::QueueControls;
 use crate::wakeup::WakeupSubscription;
 use crate::{JobFilter, JobId, JobStatus, JobSummary};
 
@@ -51,6 +52,8 @@ pub(crate) struct ClaimRequest {
     pub(crate) queues: Vec<String>,
     pub(crate) worker_id: String,
     pub(crate) lease_ms: i64,
+    /// Per-queue concurrency and rate controls for this claim.
+    pub(crate) limits: QueueControls,
 }
 
 #[derive(Debug, Clone)]

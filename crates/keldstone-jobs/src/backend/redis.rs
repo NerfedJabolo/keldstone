@@ -71,6 +71,28 @@ local worker = ARGV[2]
 local lease_ms = tonumber(ARGV[3])
 local now = tonumber(ARGV[4])
 local running_key = prefix .. ':running'
+local queue_running_key = prefix .. ':queue_running'
+local function release_queue_running(queue)
+  local count = tonumber(redis.call('HGET', queue_running_key, queue) or '0')
+  if count <= 1 then
+    redis.call('HDEL', queue_running_key, queue)
+  else
+    redis.call('HSET', queue_running_key, queue, tostring(count - 1))
+  end
+end
+local function rate_window_start(window_ms)
+  return now - (now % window_ms)
+end
+local function rate_count(queue, window_ms)
+  local rate_key = prefix .. ':rate:' .. queue
+  local stored_start = tonumber(redis.call('HGET', rate_key, 'window_start') or '0')
+  local stored_window = tonumber(redis.call('HGET', rate_key, 'window_ms') or '0')
+  local stored_count = tonumber(redis.call('HGET', rate_key, 'count') or '0')
+  if stored_start == rate_window_start(window_ms) and stored_window == window_ms then
+    return stored_count
+  end
+  return 0
+end
 local function clear_unique(key)
   local unique_key = redis.call('HGET', key, 'unique_key')
   local unique_until = redis.call('HGET', key, 'unique_until')
@@ -86,6 +108,7 @@ local function expire_running(id, key)
   local max_attempts = tonumber(redis.call('HGET', key, 'max_attempts'))
   local queue = redis.call('HGET', key, 'queue')
   local priority = tonumber(redis.call('HGET', key, 'priority'))
+  if queue then release_queue_running(queue) end
   redis.call('HSET', key, 'worker_id', '', 'lease_until', '', 'last_error', 'worker lease expired')
   if attempts >= max_attempts then
     local retain = redis.call('HGET', key, 'retention_ms')
@@ -106,7 +129,7 @@ for _, id in ipairs(expired) do
   local key = prefix .. ':job:' .. id
   if redis.call('EXISTS', key) == 1 then expire_running(id, key) else redis.call('ZREM', running_key, id) end
 end
-for i = 5, #ARGV do
+for i = 5, #ARGV, 4 do
   local queue = ARGV[i]
   local delayed_key = prefix .. ':delayed:' .. queue
   local due = redis.call('ZRANGEBYSCORE', delayed_key, '-inf', now, 'LIMIT', 0, 100)
@@ -123,15 +146,37 @@ end
 local chosen_queue = nil
 local chosen_id = nil
 local chosen_priority = nil
-for i = 5, #ARGV do
+local chosen_rate_max = 0
+local chosen_rate_window = 0
+for i = 5, #ARGV, 4 do
   local queue = ARGV[i]
-  local top = redis.call('ZREVRANGE', prefix .. ':ready:' .. queue, 0, 0, 'WITHSCORES')
-  if #top >= 2 then
-    local priority = tonumber(top[2])
-    if chosen_priority == nil or priority > chosen_priority then
-      chosen_queue = queue
-      chosen_id = top[1]
-      chosen_priority = priority
+  local concurrency_limit = tonumber(ARGV[i + 1]) or 0
+  local rate_max = tonumber(ARGV[i + 2]) or 0
+  local rate_window = tonumber(ARGV[i + 3]) or 0
+  local allowed = true
+  if concurrency_limit > 0 then
+    local running = tonumber(redis.call('HGET', queue_running_key, queue) or '0')
+    if running >= concurrency_limit then allowed = false end
+  end
+  if allowed and rate_max > 0 then
+    if rate_window <= 0 then
+      allowed = false
+    else
+      local count = rate_count(queue, rate_window)
+      if count >= rate_max then allowed = false end
+    end
+  end
+  if allowed then
+    local top = redis.call('ZREVRANGE', prefix .. ':ready:' .. queue, 0, 0, 'WITHSCORES')
+    if #top >= 2 then
+      local priority = tonumber(top[2])
+      if chosen_priority == nil or priority > chosen_priority then
+        chosen_queue = queue
+        chosen_id = top[1]
+        chosen_priority = priority
+        chosen_rate_max = rate_max
+        chosen_rate_window = rate_window
+      end
     end
   end
 end
@@ -144,6 +189,18 @@ local lease_until = now + lease_ms
 redis.call('HSET', key, 'status', 'running', 'attempts', tostring(attempts),
   'worker_id', worker, 'lease_until', tostring(lease_until))
 redis.call('ZADD', running_key, lease_until, chosen_id)
+redis.call('HINCRBY', queue_running_key, chosen_queue, 1)
+if chosen_rate_max > 0 and chosen_rate_window > 0 then
+  local rate_key = prefix .. ':rate:' .. chosen_queue
+  local count = rate_count(chosen_queue, chosen_rate_window)
+  redis.call('HSET', rate_key,
+    'window_start', tostring(rate_window_start(chosen_rate_window)),
+    'window_ms', tostring(chosen_rate_window),
+    'count', tostring(count + 1))
+  if chosen_rate_window <= 2147483647 then
+    redis.call('PEXPIRE', rate_key, chosen_rate_window)
+  end
+end
 return redis.call('HGETALL', key)
 "#;
 
@@ -153,6 +210,7 @@ local id = ARGV[2]
 local now = tonumber(ARGV[3])
 local key = prefix .. ':job:' .. id
 if redis.call('HGET', key, 'status') ~= 'running' then return 0 end
+local queue = redis.call('HGET', key, 'queue')
 local retain = redis.call('HGET', key, 'retention_ms')
 redis.call('HSET', key, 'status', 'completed', 'finished_at', tostring(now),
   'worker_id', '', 'lease_until', '', 'last_error', '')
@@ -162,6 +220,14 @@ else
   redis.call('HSET', key, 'retain_until', '')
 end
 redis.call('ZREM', prefix .. ':running', id)
+if queue then
+  local running_count = tonumber(redis.call('HGET', prefix .. ':queue_running', queue) or '0')
+  if running_count <= 1 then
+    redis.call('HDEL', prefix .. ':queue_running', queue)
+  else
+    redis.call('HSET', prefix .. ':queue_running', queue, tostring(running_count - 1))
+  end
+end
 local unique_key = redis.call('HGET', key, 'unique_key')
 local unique_until = redis.call('HGET', key, 'unique_until')
 if unique_key and unique_key ~= '' and (not unique_until or unique_until == '') then
@@ -185,6 +251,14 @@ local queue = redis.call('HGET', key, 'queue')
 local priority = tonumber(redis.call('HGET', key, 'priority'))
 redis.call('HSET', key, 'last_error', message, 'worker_id', '', 'lease_until', '')
 redis.call('ZREM', prefix .. ':running', id)
+if queue then
+  local running_count = tonumber(redis.call('HGET', prefix .. ':queue_running', queue) or '0')
+  if running_count <= 1 then
+    redis.call('HDEL', prefix .. ':queue_running', queue)
+  else
+    redis.call('HSET', prefix .. ':queue_running', queue, tostring(running_count - 1))
+  end
+end
 if retry == '1' and attempts < max_attempts then
   local run_at = now + delay_ms
   redis.call('HSET', key, 'status', 'queued', 'run_at', tostring(run_at))
@@ -231,6 +305,7 @@ local key = prefix .. ':job:' .. id
 local status = redis.call('HGET', key, 'status')
 if not status then return -1 end
 if status ~= 'queued' and status ~= 'running' then return 0 end
+local was_running = status == 'running'
 local queue = redis.call('HGET', key, 'queue')
 local retain = redis.call('HGET', key, 'retention_ms')
 redis.call('HSET', key, 'status', 'cancelled', 'finished_at', tostring(now),
@@ -243,6 +318,14 @@ end
 redis.call('ZREM', prefix .. ':ready:' .. queue, id)
 redis.call('ZREM', prefix .. ':delayed:' .. queue, id)
 redis.call('ZREM', prefix .. ':running', id)
+if was_running and queue then
+  local running_count = tonumber(redis.call('HGET', prefix .. ':queue_running', queue) or '0')
+  if running_count <= 1 then
+    redis.call('HDEL', prefix .. ':queue_running', queue)
+  else
+    redis.call('HSET', prefix .. ':queue_running', queue, tostring(running_count - 1))
+  end
+end
 local unique_key = redis.call('HGET', key, 'unique_key')
 local unique_until = redis.call('HGET', key, 'unique_until')
 if unique_key and unique_key ~= '' and (not unique_until or unique_until == '') then
@@ -389,7 +472,28 @@ impl JobBackend for RedisBackend {
                 .arg(request.lease_ms.max(1).to_string())
                 .arg(now.to_string());
             for queue in &request.queues {
+                let limit = request.limits.for_queue(queue);
                 command.arg(queue);
+                command.arg(
+                    limit
+                        .and_then(|limit| limit.concurrency)
+                        .unwrap_or(0)
+                        .to_string(),
+                );
+                command.arg(
+                    limit
+                        .and_then(|limit| limit.rate)
+                        .map(|rate| rate.max_jobs)
+                        .unwrap_or(0)
+                        .to_string(),
+                );
+                command.arg(
+                    limit
+                        .and_then(|limit| limit.rate)
+                        .map(|rate| rate.interval_ms)
+                        .unwrap_or(0)
+                        .to_string(),
+                );
             }
             let values: Vec<String> = command
                 .query_async(&mut connection)

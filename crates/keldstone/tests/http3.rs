@@ -10,8 +10,8 @@ use h3_quinn::quinn;
 use http::header::{self, HeaderValue};
 use http::{HeaderMap, HeaderName, Method, StatusCode};
 use keldstone::{
-    App, Ctx, Http3Config, Input, RawCtx, Response, ResponseBody, ServerConfig, Timeouts,
-    TlsConfig, TransportConfig, Version,
+    App, Ctx, Http3Config, Input, RawCtx, RequestBodyError, Response, ResponseBody, ServerConfig,
+    Timeouts, TlsConfig, TransportConfig, Version,
 };
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -85,6 +85,54 @@ async fn stream_echo(ctx: RawCtx<()>) -> Response {
         output.extend_from_slice(&chunk);
     }
     Response::new(StatusCode::OK, output)
+}
+
+struct CancelState {
+    started: Notify,
+    dropped: Notify,
+}
+
+struct DropCancel(Arc<CancelState>);
+
+impl Drop for DropCancel {
+    fn drop(&mut self) {
+        self.0.dropped.notify_one();
+    }
+}
+
+async fn wait_for_cancel(ctx: RawCtx<Arc<CancelState>>) -> Response {
+    ctx.state().started.notify_one();
+    let _guard = DropCancel(Arc::clone(ctx.state()));
+    std::future::pending::<()>().await;
+    Response::new(StatusCode::OK, b"unreachable".as_slice())
+}
+
+async fn cancellation_echo(ctx: RawCtx<Arc<CancelState>>) -> Response {
+    let body = ctx
+        .request
+        .body_stream
+        .clone()
+        .expect("streaming route should have a body stream");
+    let mut output = Vec::new();
+    loop {
+        match body.next_chunk().await {
+            Ok(Some(chunk)) => output.extend_from_slice(&chunk),
+            Ok(None) => return Response::new(StatusCode::OK, output),
+            Err(RequestBodyError::TooLarge) => {
+                return Response::new(StatusCode::PAYLOAD_TOO_LARGE, b"too large".as_slice());
+            }
+            Err(RequestBodyError::TimedOut) => {
+                return Response::new(StatusCode::REQUEST_TIMEOUT, b"timed out".as_slice());
+            }
+            Err(error) => {
+                return Response::new(StatusCode::BAD_REQUEST, error.to_string().into_bytes());
+            }
+        }
+    }
+}
+
+async fn cancellation_version(_ctx: RawCtx<Arc<CancelState>>) -> Response {
+    Response::new(StatusCode::OK, b"HTTP/3".as_slice())
 }
 
 async fn streamed(_ctx: RawCtx<()>) -> Response {
@@ -197,6 +245,40 @@ async fn start_slow_server(
     let addr = handle.local_addr();
     let task = tokio::spawn(server.serve());
     (addr, handle, task, started)
+}
+
+async fn start_streaming_cancel_server(
+    config: ServerConfig,
+    transport: TransportConfig,
+) -> (
+    SocketAddr,
+    keldstone::ServerHandle,
+    JoinHandle<std::io::Result<()>>,
+    Arc<CancelState>,
+) {
+    let state = Arc::new(CancelState {
+        started: Notify::new(),
+        dropped: Notify::new(),
+    });
+    let mut app = App::new(Arc::clone(&state));
+    app.post("/wait")
+        .stream_request_body()
+        .handle_raw(wait_for_cancel)
+        .unwrap();
+    app.post("/stream-echo")
+        .stream_request_body()
+        .handle_raw(cancellation_echo)
+        .unwrap();
+    app.get("/version")
+        .handle_raw(cancellation_version)
+        .unwrap();
+    let (server, handle) = app
+        .bind_transport("127.0.0.1:0", config, transport)
+        .await
+        .expect("bind HTTP/3 server");
+    let addr = handle.local_addr();
+    let task = tokio::spawn(server.serve());
+    (addr, handle, task, state)
 }
 
 struct Client {
@@ -372,6 +454,100 @@ async fn h3_request_and_response_trailers_round_trip() {
             .and_then(|value| value.to_str().ok()),
         Some("from-response")
     );
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_peer_cancel_drops_awaiting_streaming_handler() {
+    let pki = test_pki();
+    let (addr, handle, server, state) =
+        start_streaming_cancel_server(server_config(true), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+    let request = http::Request::builder()
+        .method(Method::POST)
+        .uri(format!("https://{}/wait", client.authority))
+        .body(())
+        .expect("build HTTP/3 cancellation request");
+    let mut stream = timeout(IO_TIMEOUT, client.send.send_request(request))
+        .await
+        .expect("HTTP/3 request deadline")
+        .expect("send HTTP/3 request");
+    timeout(IO_TIMEOUT, state.started.notified())
+        .await
+        .expect("streaming handler did not start");
+    stream.stop_stream(h3::error::Code::H3_REQUEST_CANCELLED);
+    drop(stream);
+    timeout(IO_TIMEOUT, state.dropped.notified())
+        .await
+        .expect("peer cancellation did not drop the awaiting handler");
+
+    let (status, _, body) = client.request(Method::GET, "/version", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"HTTP/3");
+
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_streaming_clean_completion_returns_service_response() {
+    let pki = test_pki();
+    let (addr, handle, server, _state) =
+        start_streaming_cancel_server(server_config(true), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+    let (status, _, body) = client
+        .request(Method::POST, "/stream-echo", Some(b"streamed"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"streamed");
+
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_streaming_local_body_limit_failure_reaches_handler() {
+    let pki = test_pki();
+    let mut config = server_config(true);
+    config.limits.max_body_bytes = 4;
+    let (addr, handle, server, _state) =
+        start_streaming_cancel_server(config, transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+    let (status, _, body) = client
+        .request(Method::POST, "/stream-echo", Some(b"12345"))
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body, b"too large");
+
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_streaming_body_read_timeout_reaches_handler() {
+    let pki = test_pki();
+    let mut config = server_config(true);
+    config.timeouts.body_read = Duration::from_millis(80);
+    let (addr, handle, server, _state) =
+        start_streaming_cancel_server(config, transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+    let request = http::Request::builder()
+        .method(Method::POST)
+        .uri(format!("https://{}/stream-echo", client.authority))
+        .body(())
+        .expect("build timed-out HTTP/3 request");
+    let mut stream = timeout(IO_TIMEOUT, client.send.send_request(request))
+        .await
+        .expect("HTTP/3 request deadline")
+        .expect("send HTTP/3 request");
+    let response = timeout(IO_TIMEOUT, stream.recv_response())
+        .await
+        .expect("HTTP/3 timeout response deadline")
+        .expect("receive HTTP/3 timeout response");
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    drop(stream);
+
     drop(client);
     stop(handle, server).await;
 }

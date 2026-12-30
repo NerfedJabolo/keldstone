@@ -15,6 +15,7 @@ use tracing::Instrument;
 use crate::backend::{ClaimRequest, ClaimedJob, FailRequest, JobBackend};
 use crate::cancellation::JobCancellationToken;
 use crate::job::{Job, JobContext, JobHandlerResult};
+use crate::limits::{QueueControls, RateLimitSpec};
 use crate::util::{duration_millis, retry_delay_millis};
 use crate::{JobClient, JobError, JobResult};
 
@@ -48,6 +49,7 @@ pub struct Worker<S> {
     state: Arc<S>,
     handlers: HashMap<String, RawHandler<S>>,
     queues: Vec<String>,
+    queue_limits: QueueControls,
     concurrency: usize,
     poll_interval: Duration,
     lease_duration: Duration,
@@ -88,6 +90,7 @@ impl<S> Worker<S> {
             state: Arc::new(state),
             handlers: HashMap::new(),
             queues: vec!["default".to_owned()],
+            queue_limits: QueueControls::default(),
             concurrency: 1,
             poll_interval: Duration::from_millis(100),
             lease_duration: Duration::from_secs(30),
@@ -138,6 +141,91 @@ impl<S> Worker<S> {
     pub fn concurrency(mut self, concurrency: usize) -> Self {
         self.concurrency = concurrency.max(1);
         self
+    }
+
+    /// Limit how many jobs from `queue` may run at the same time.
+    ///
+    /// The limit is enforced by the backend claim against the queue's running
+    /// jobs, so it applies to every worker whose claims share backend state:
+    /// workers sharing an in-memory client, the same SQL database, or the same
+    /// Redis key prefix. Every worker that consumes the queue should configure
+    /// the same limits; a worker that omits them can claim past them.
+    ///
+    /// This limit and [`Worker::concurrency`] both bound a claim. Passing `0`
+    /// or a value above `u32::MAX`, an empty queue name, or a queue name above
+    /// 255 bytes returns an error rather than silently disabling the limit.
+    /// Calling this again replaces the queue's concurrency limit and preserves
+    /// any rate limit configured for the queue.
+    pub fn queue_concurrency(
+        mut self,
+        queue: impl Into<String>,
+        concurrency: usize,
+    ) -> JobResult<Self> {
+        let queue = queue.into();
+        crate::limits::validate_queue_name(&queue)?;
+        if concurrency == 0 {
+            return Err(JobError::new(format!(
+                "queue concurrency for queue \"{queue}\" must be at least 1"
+            )));
+        }
+        let concurrency = u32::try_from(concurrency).map_err(|_| {
+            JobError::new(format!(
+                "queue concurrency for queue \"{queue}\" is too large"
+            ))
+        })?;
+        self.queue_limits.set_concurrency(&queue, concurrency);
+        Ok(self)
+    }
+
+    /// Limit how many jobs from `queue` may start in each fixed interval.
+    ///
+    /// At most `max_jobs` claims start jobs from the queue in each fixed
+    /// interval aligned to the Unix epoch, using the backend's injected clock.
+    /// Windows are fixed, so a full burst can start across a window boundary.
+    /// Every claim counts as a start, including retries and jobs whose lease
+    /// later expires.
+    ///
+    /// The limit is enforced atomically by the backend claim against shared
+    /// queue state, so it applies to every worker whose claims share backend
+    /// state: workers sharing an in-memory client, the same SQL database, or
+    /// the same Redis key prefix. Every worker that consumes the queue should
+    /// configure the same limits; a worker that omits them can claim past them.
+    ///
+    /// `max_jobs` must be at least 1 and the interval must be at least 1
+    /// millisecond and fit in an `i64` millisecond count; other values return
+    /// an error. Calling this again replaces the queue's rate limit and
+    /// preserves any concurrency limit configured for the queue.
+    pub fn queue_rate_limit(
+        mut self,
+        queue: impl Into<String>,
+        max_jobs: u32,
+        interval: Duration,
+    ) -> JobResult<Self> {
+        let queue = queue.into();
+        crate::limits::validate_queue_name(&queue)?;
+        if max_jobs == 0 {
+            return Err(JobError::new(format!(
+                "queue rate limit for queue \"{queue}\" must allow at least 1 job"
+            )));
+        }
+        let interval_ms = i64::try_from(interval.as_millis()).map_err(|_| {
+            JobError::new(format!(
+                "queue rate limit interval for queue \"{queue}\" is too large"
+            ))
+        })?;
+        if interval_ms < 1 {
+            return Err(JobError::new(format!(
+                "queue rate limit interval for queue \"{queue}\" must be at least 1 millisecond"
+            )));
+        }
+        self.queue_limits.set_rate(
+            &queue,
+            RateLimitSpec {
+                max_jobs,
+                interval_ms,
+            },
+        );
+        Ok(self)
     }
 
     /// Set the idle polling interval.
@@ -191,6 +279,7 @@ impl<S> Worker<S> {
                 queues: self.queues.clone(),
                 worker_id: self.worker_id.clone(),
                 lease_ms: duration_millis(self.lease_duration),
+                limits: self.queue_limits.clone(),
             })
             .await?;
         let Some(claimed) = claimed else {
@@ -227,6 +316,7 @@ impl<S> Worker<S> {
         let backend = self.client.backend_arc();
         let state = self.state;
         let queues = self.queues;
+        let queue_limits = self.queue_limits;
         let concurrency = self.concurrency.max(1);
         let poll_interval = self.poll_interval;
         let lease_duration = self.lease_duration;
@@ -258,6 +348,7 @@ impl<S> Worker<S> {
                     queues: queues.clone(),
                     worker_id: worker_id.clone(),
                     lease_ms,
+                    limits: queue_limits.clone(),
                 })
                 .await?;
             match claimed {
@@ -285,12 +376,22 @@ impl<S> Worker<S> {
                             tokio::select! {
                                 _ = &mut shutdown => break,
                                 _ = wakeup.wait() => {}
+                                Some(result) = in_flight.join_next(), if !in_flight.is_empty() => {
+                                    if let Err(error) = result {
+                                        tracing::error!(%error, "background job task failed to join");
+                                    }
+                                }
                                 _ = poll => {}
                             }
                         }
                         None => {
                             tokio::select! {
                                 _ = &mut shutdown => break,
+                                Some(result) = in_flight.join_next(), if !in_flight.is_empty() => {
+                                    if let Err(error) = result {
+                                        tracing::error!(%error, "background job task failed to join");
+                                    }
+                                }
                                 _ = poll => {}
                             }
                         }

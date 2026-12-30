@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use cron::Schedule;
+use keldstone_clock::{Clock, SystemClock};
 
 use crate::{Job, JobClient, JobError, JobResult};
 
@@ -28,6 +29,7 @@ pub struct Scheduler {
     client: JobClient,
     names: HashSet<String>,
     registrations: Vec<Registration>,
+    clock: Arc<dyn Clock>,
 }
 
 impl Scheduler {
@@ -37,7 +39,14 @@ impl Scheduler {
             client,
             names: HashSet::new(),
             registrations: Vec::new(),
+            clock: Arc::new(SystemClock::new()),
         }
+    }
+
+    /// Use an injected clock for schedule calculations.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Register a job type and cron expression.
@@ -64,7 +73,7 @@ impl Scheduler {
         let schedule = expression
             .parse::<Schedule>()
             .map_err(|_| JobError::new("invalid cron expression"))?;
-        let next = schedule.after(&Utc::now()).next();
+        let next = schedule.after(&now_utc(self.clock.as_ref())).next();
         let key_name = name.clone();
         let enqueue: Enqueue = Arc::new(move |client, slot| {
             let job = job.clone();
@@ -93,6 +102,32 @@ impl Scheduler {
         Ok(())
     }
 
+    /// Enqueue every slot that is due at the scheduler's current clock time.
+    ///
+    /// This drains every currently due slot without waiting for a future wake.
+    /// Use it with an injected clock for deterministic scheduling tests or
+    /// application-driven polling; [`Self::run_until`] is the normal loop.
+    pub async fn run_due(&mut self) -> JobResult<usize> {
+        let client = self.client.clone();
+        let now = now_utc(self.clock.as_ref());
+        let mut enqueued = 0;
+        for registration in &mut self.registrations {
+            if registration.next.is_some_and(|next| next <= now) {
+                let slot = registration.next.expect("filtered due registration");
+                if let Err(error) = (registration.enqueue)(client.clone(), slot).await {
+                    tracing::warn!(
+                        %error,
+                        schedule = %registration.name,
+                        "scheduled job enqueue failed"
+                    );
+                }
+                registration.next = registration.schedule.after(&now).next();
+                enqueued += 1;
+            }
+        }
+        Ok(enqueued)
+    }
+
     /// Run until shutdown, enqueuing each due slot once.
     pub async fn run_until<F>(self, shutdown: F) -> JobResult<()>
     where
@@ -100,6 +135,7 @@ impl Scheduler {
     {
         let client = self.client;
         let mut registrations = self.registrations;
+        let clock = self.clock;
         tokio::pin!(shutdown);
         loop {
             let next_wake = registrations
@@ -113,7 +149,7 @@ impl Scheduler {
                 }
                 continue;
             };
-            let now = Utc::now();
+            let now = now_utc(clock.as_ref());
             if next_wake > now {
                 let wait = (next_wake - now).to_std().unwrap_or(Duration::ZERO);
                 tokio::select! {
@@ -130,7 +166,7 @@ impl Scheduler {
                 if let Err(error) = (registration.enqueue)(client.clone(), slot).await {
                     tracing::warn!(%error, schedule = %registration.name, "scheduled job enqueue failed");
                 }
-                registration.next = registration.schedule.after(&Utc::now()).next();
+                registration.next = registration.schedule.after(&now_utc(clock.as_ref())).next();
             }
         }
         Ok(())
@@ -140,4 +176,8 @@ impl Scheduler {
     pub async fn run(self) -> JobResult<()> {
         self.run_until(std::future::pending()).await
     }
+}
+
+fn now_utc(clock: &dyn Clock) -> DateTime<Utc> {
+    DateTime::<Utc>::from(clock.now())
 }

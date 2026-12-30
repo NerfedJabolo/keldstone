@@ -17,8 +17,8 @@ use http::header::{
 };
 use http::{HeaderMap, Method, Request as HttpRequest, StatusCode};
 use keldstone_http::{
-    Http2Config, Request, Response, ResponseBody, ServerConfig, Service, TransportConfig,
-    serve_transport,
+    Http2Config, Request, RequestBodyError, Response, ResponseBody, ServerConfig, Service,
+    TransportConfig, serve_transport,
 };
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -195,11 +195,14 @@ impl TestServer {
     }
 }
 
-async fn spawn_server(
+async fn spawn_server<S>(
     transport: TransportConfig,
     config: ServerConfig,
-    service: Arc<TestService>,
-) -> TestServer {
+    service: Arc<S>,
+) -> TestServer
+where
+    S: Service + Send + Sync + 'static,
+{
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind test listener");
@@ -216,6 +219,73 @@ async fn spawn_server(
         addr,
         shutdown,
         task,
+    }
+}
+
+struct CancellationService {
+    started: Arc<Notify>,
+    dropped: Arc<Notify>,
+}
+
+struct DropNotify(Arc<Notify>);
+
+impl Drop for DropNotify {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+impl Service for CancellationService {
+    async fn call<'a>(&'a self, request: Request<'a>) -> Response {
+        match request.path() {
+            b"/stream-echo" => {
+                let stream = request
+                    .body_stream()
+                    .expect("streaming route should have a body stream");
+                let mut output = Vec::new();
+                loop {
+                    match stream.next_chunk().await {
+                        Ok(Some(chunk)) => output.extend_from_slice(&chunk),
+                        Ok(None) => return Response::new(StatusCode::OK, output),
+                        Err(RequestBodyError::TooLarge) => {
+                            return Response::new(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                b"too large".as_slice(),
+                            );
+                        }
+                        Err(RequestBodyError::TimedOut) => {
+                            return Response::new(
+                                StatusCode::REQUEST_TIMEOUT,
+                                b"timed out".as_slice(),
+                            );
+                        }
+                        Err(error) => {
+                            return Response::new(
+                                StatusCode::BAD_REQUEST,
+                                error.to_string().into_bytes(),
+                            );
+                        }
+                    }
+                }
+            }
+            b"/stream-wait" => {
+                self.started.notify_one();
+                let _guard = DropNotify(Arc::clone(&self.dropped));
+                std::future::pending::<()>().await;
+                Response::new(StatusCode::OK, b"unreachable".as_slice())
+            }
+            b"/stream-wait-after-body" => {
+                let stream = request
+                    .body_stream()
+                    .expect("streaming route should have a body stream");
+                while let Some(_chunk) = stream.next_chunk().await.expect("body chunk") {}
+                self.started.notify_one();
+                let _guard = DropNotify(Arc::clone(&self.dropped));
+                std::future::pending::<()>().await;
+                Response::new(StatusCode::OK, b"unreachable".as_slice())
+            }
+            _ => Response::new(StatusCode::OK, b"HTTP/2".as_slice()),
+        }
     }
 }
 
@@ -1115,6 +1185,158 @@ async fn h2_lim_004_h1_only_limits_do_not_apply_to_http2() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, b"HTTP/2");
+
+    connection_task.abort();
+    server.stop().await;
+}
+
+fn cancellation_service() -> (Arc<CancellationService>, Arc<Notify>, Arc<Notify>) {
+    let started = Arc::new(Notify::new());
+    let dropped = Arc::new(Notify::new());
+    let service = Arc::new(CancellationService {
+        started: Arc::clone(&started),
+        dropped: Arc::clone(&dropped),
+    });
+    (service, started, dropped)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h2_streaming_peer_reset_cancels_awaiting_handler() {
+    let (service, started, dropped) = cancellation_service();
+    let server = spawn_server(
+        TransportConfig::new().http2(Http2Config::new()),
+        ServerConfig::default().with_streaming_request_bodies(),
+        service,
+    )
+    .await;
+    let (mut sender, connection_task) = h2c_client(server.addr).await;
+    let authority = format!("localhost:{}", server.addr.port());
+    let req = HttpRequest::builder()
+        .method("POST")
+        .uri(format!("http://{authority}/stream-wait"))
+        .body(())
+        .expect("build streaming h2 request");
+    let (response, mut send) = sender
+        .send_request(req, false)
+        .expect("send streaming h2 request");
+    timeout(IO_TIMEOUT, started.notified())
+        .await
+        .expect("streaming handler did not start");
+    send.send_reset(Reason::CANCEL);
+    drop(response);
+    timeout(IO_TIMEOUT, dropped.notified())
+        .await
+        .expect("peer reset did not drop the awaiting handler");
+
+    let (status, _, body) = request(
+        &mut sender,
+        "GET",
+        &format!("http://{authority}/version"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"HTTP/2");
+
+    connection_task.abort();
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h2_peer_reset_after_body_completion_cancels_handler() {
+    let (service, started, dropped) = cancellation_service();
+    let server = spawn_server(
+        TransportConfig::new().http2(Http2Config::new()),
+        ServerConfig::default().with_streaming_request_bodies(),
+        service,
+    )
+    .await;
+    let (mut sender, connection_task) = h2c_client(server.addr).await;
+    let authority = format!("localhost:{}", server.addr.port());
+    let req = HttpRequest::builder()
+        .method("POST")
+        .uri(format!("http://{authority}/stream-wait-after-body"))
+        .body(())
+        .expect("build h2 request");
+    let (response, mut send) = sender.send_request(req, false).expect("send h2 request");
+    send.send_data(Bytes::from_static(b"complete"), true)
+        .expect("send complete h2 request body");
+    timeout(IO_TIMEOUT, started.notified())
+        .await
+        .expect("handler did not start after body completion");
+    send.send_reset(Reason::CANCEL);
+    drop(response);
+    timeout(IO_TIMEOUT, dropped.notified())
+        .await
+        .expect("peer reset after body completion did not drop the handler");
+
+    connection_task.abort();
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h2_streaming_clean_completion_returns_service_response() {
+    let (service, _started, _dropped) = cancellation_service();
+    let server = spawn_server(
+        TransportConfig::new().http2(Http2Config::new()),
+        ServerConfig::default().with_streaming_request_bodies(),
+        service,
+    )
+    .await;
+    let (mut sender, connection_task) = h2c_client(server.addr).await;
+    let authority = format!("localhost:{}", server.addr.port());
+    let (status, _, body) = request(
+        &mut sender,
+        "POST",
+        &format!("http://{authority}/stream-echo"),
+        Some(b"hello"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"hello");
+
+    connection_task.abort();
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h2_streaming_local_body_failures_still_reach_handler() {
+    let (service, _started, _dropped) = cancellation_service();
+    let mut config = ServerConfig::default().with_streaming_request_bodies();
+    config.limits.max_body_bytes = 4;
+    config.timeouts.body_read = Duration::from_millis(80);
+    let server = spawn_server(
+        TransportConfig::new().http2(Http2Config::new()),
+        config,
+        service,
+    )
+    .await;
+    let (mut sender, connection_task) = h2c_client(server.addr).await;
+    let authority = format!("localhost:{}", server.addr.port());
+
+    let (status, _, body) = request(
+        &mut sender,
+        "POST",
+        &format!("http://{authority}/stream-echo"),
+        Some(b"12345"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body, b"too large");
+
+    let req = HttpRequest::builder()
+        .method("POST")
+        .uri(format!("http://{authority}/stream-echo"))
+        .body(())
+        .expect("build timed-out streaming h2 request");
+    let (response_future, _send) = sender
+        .send_request(req, false)
+        .expect("send timed-out streaming h2 request");
+    let response = timeout(IO_TIMEOUT, response_future)
+        .await
+        .expect("body timeout response deadline")
+        .expect("body timeout response");
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
 
     connection_task.abort();
     server.stop().await;

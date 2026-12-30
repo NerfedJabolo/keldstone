@@ -162,6 +162,25 @@ impl Lease {
             .unwrap_or(Duration::ZERO)
     }
 
+    /// Ask the backend whether this handle is still the current holder.
+    ///
+    /// Returns `true` only when the backend still reports this handle's
+    /// fencing token for the lease. Expired, released, or replaced handles
+    /// return `false`. This reads the backend and does not extend the lease.
+    ///
+    /// The result is advisory: ownership can still be lost immediately
+    /// afterwards. Use it to stop work early, but protected resources must
+    /// continue to compare [`fencing_token`](Self::fencing_token) with every
+    /// write transaction. A backend error is returned rather than treated as
+    /// ownership; the check never fails open.
+    pub async fn is_current(&self) -> LeaseResult<bool> {
+        Ok(self
+            .backend
+            .inspect(&self.name)
+            .await?
+            .is_some_and(|status| status.fencing_token == self.fencing_token))
+    }
+
     /// Extend this lease, keeping its fencing token.
     ///
     /// Returns `Ok(false)` when the lease has expired or another holder owns

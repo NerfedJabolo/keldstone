@@ -14,6 +14,27 @@ fn manifest_value() -> Value {
     serde_json::from_str(MANIFEST_FIXTURE).unwrap()
 }
 
+fn replace_integer_formats(value: &mut Value, format: &str) {
+    match value {
+        Value::Object(object) => {
+            if object.get("kind").and_then(Value::as_str) == Some("integer")
+                && object.contains_key("format")
+            {
+                object.insert("format".to_owned(), json!(format));
+            }
+            for value in object.values_mut() {
+                replace_integer_formats(value, format);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                replace_integer_formats(value, format);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn openapi_value() -> Value {
     serde_json::from_str(OPENAPI_FIXTURE).unwrap()
 }
@@ -61,6 +82,19 @@ fn manifest_generation_is_deterministic_and_canonical() {
     reversed["routes"].as_array_mut().unwrap().reverse();
     let reversed = generate_value(&reversed).unwrap();
     assert_eq!(first.source(), reversed.source());
+}
+
+#[test]
+fn manifest_generation_accepts_53_bit_safe_integer_formats() {
+    let mut unsigned = manifest_value();
+    replace_integer_formats(&mut unsigned, "uint53");
+    let generated = generate_value(&unsigned).unwrap();
+    assert!(generated.source().contains("u64"), "{}", generated.source());
+
+    let mut signed = manifest_value();
+    replace_integer_formats(&mut signed, "int53");
+    let generated = generate_value(&signed).unwrap();
+    assert!(generated.source().contains("i64"), "{}", generated.source());
 }
 
 #[test]

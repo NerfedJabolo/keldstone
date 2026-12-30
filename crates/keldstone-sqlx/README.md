@@ -5,7 +5,8 @@ application-owned `sqlx::Pool`, safe `DbError` conversion into a 500 Problem
 Details response, offset and cursor pagination, an optional SQLx session store,
 migration status/verify/rollback helpers, an optional SQLx idempotency store,
 an opt-in SQLx statement/slow-statement logging configuration helper, and a
-PostgreSQL tenant-transaction helper.
+PostgreSQL tenant-transaction helper. Opt-in query spans and pool-readiness
+helpers add database observability without automatic query interception.
 
 The integration is deliberately small. Drivers, pool sizing, transactions,
 migration files, and query code remain application-owned.
@@ -20,10 +21,13 @@ migration files, and query code remain application-owned.
 | `migrate` | `run_migrations`, `migration_status`, `verify_migrations`, `rollback_migrations`, and the read-only startup guards `migration_readiness`, `verify_startup`, and `ensure_migrations_up_to_date`. |
 | `tenancy` | `begin_tenant_transaction`; implies `postgres` and `keldstone-tenancy`. |
 | `telemetry` | `SqlxStatementLogging`, `StatementLogLevel`, `configure_statement_logging`, and `SQLX_QUERY_LOG_TARGET`; adds the optional `log` dependency. |
+| `spans` | Explicit `QuerySpan`/`trace_query` SQLx query spans with safe fields, `RowCountClass`, and `SQLX_QUERY_SPAN_TARGET`/`SQLX_QUERY_SPAN_NAME`; adds the optional `tracing` dependency. |
+| `readiness` | `PoolSaturation`, `PoolReadinessPolicy`, `PoolReadinessState`, `PoolReadiness`, and `check_pool_readiness`; enables `keldstone/health` (no new dependency). |
 
 There are no default features. The generic `Database<DB>` wrapper works with
 whichever SQLx driver your application enables; enable the same driver on your
-own SQLx dependency.
+own SQLx dependency. `SqlxErrorClass` is available with either `spans` or
+`readiness`.
 
 ## Quick start
 
@@ -50,7 +54,7 @@ The `telemetry` feature configures SQLx's built-in statement and
 slow-statement logging without adding query spans or changing query execution:
 
 ```toml
-keldstone-sqlx = { version = "1.0.1", features = ["telemetry"] }
+keldstone-sqlx = { version = "1.1.0", features = ["telemetry"] }
 ```
 
 ```rust
@@ -129,6 +133,130 @@ RUST_LOG=info,sqlx::query=warn cargo run
 A filter that suppresses `sqlx::query` still hides these records; configuring
 a level in `SqlxStatementLogging` does not change global filtering.
 
+## Query spans
+
+Enable `spans` for explicit, safe-by-default SQLx query spans:
+
+```toml
+keldstone-sqlx = { version = "1.1.0", features = ["spans"] }
+```
+
+SQLx has no global per-query interception hook, and this crate does not wrap
+query builders, rewrite SQL, or install automatic spans. Instrument the call
+sites you choose with `QuerySpan` (an RAII guard) or `trace_query` (a future
+wrapper):
+
+```rust
+use keldstone_sqlx::{QuerySpan, trace_query};
+
+let result = trace_query(
+    QuerySpan::for_database::<sqlx::Sqlite>("select_widget", "widgets"),
+    sqlx::query_scalar("SELECT name FROM widgets WHERE id = ?1")
+        .bind(7_i64)
+        .fetch_optional(db.pool()),
+    |row| u64::from(row.is_some()),
+)
+.await?;
+```
+
+`QuerySpan::start(operation, target)` creates a guard that records
+`duration_ms` when it drops. `QuerySpan::for_database::<DB>(operation, target)`
+also records SQLx's `Database::NAME` as `db_system`; `with_db_system` accepts
+an explicit static label. Record results with `record_rows(rows)` (which stores
+only a `RowCountClass` bucket: `zero`, `one`, `few`, or `many`) and
+`mark_ok()` or `record_error(&error)`. Dropping the guard without an outcome
+records `cancelled`. `trace_query` instruments the wrapped future and records
+the outcome and bucket automatically. The guard itself is not entered, so it
+can be held across `.await` points.
+
+Every span uses target `keldstone_sqlx::query` (`SQLX_QUERY_SPAN_TARGET`), span
+name `sqlx.query`, and `INFO` level. Its fields are:
+
+| Field | Value |
+| --- | --- |
+| `operation` | Caller-supplied static low-cardinality label such as `select_user`. |
+| `target` | Caller-supplied static low-cardinality label such as `users`. |
+| `db_system` | Optional SQLx driver name or caller-supplied static system label. |
+| `duration_ms` | Wall-clock duration of the span guard. |
+| `row_count_class` | `zero`, `one`, `few`, or `many`; the exact count is not recorded. |
+| `error_class` | A `SqlxErrorClass` label such as `database`, `io`, or `row_not_found`. |
+| `outcome` | `ok`, `error`, or `cancelled`. |
+
+The helpers have no SQL, parameter, credential, or error-message API, and the
+SQLx wrapper passes the caller's future through unchanged. `SqlxErrorClass`
+derives only from the shape of a `sqlx::Error`; it never includes the error
+message, SQLSTATE, SQL text, bound values, or connection string.
+
+If SQLx statement logging is also enabled on the connection, SQLx's own
+`sqlx::query` events can be parented to a `trace_query` span. Those events are
+separate from this crate's span fields and, as described under statement
+logging, may contain SQL text; the `spans` feature never enables SQLx statement
+logging itself. Disable or filter statement logging if SQL text must not be
+recorded.
+
+Query spans are opt-in at each call site, but the caller labels are still data.
+Use static, low-cardinality values and never put user input, SQL text, emails,
+identifiers, or secrets in `operation`, `target`, or `db_system`. This crate
+does not install a subscriber or exporter and does not control retention; the
+application's tracing filter and exporter decide whether spans are recorded,
+where they are sent, and how long they are retained. With `keldstone-telemetry`
+or another `EnvFilter`, filter the target explicitly:
+
+```sh
+RUST_LOG=info,keldstone_sqlx::query=info cargo run
+```
+
+## Pool readiness
+
+Enable `readiness` for driver-generic pool observability helpers:
+
+```rust
+use keldstone::Health;
+use keldstone_sqlx::{PoolReadinessPolicy, check_pool_readiness};
+```
+
+`PoolSaturation::from_pool(&pool)` takes a synchronous snapshot with the current
+size, idle count, in-use count, configured maximum, closed flag, utilization
+percentage, and a saturation boolean. All values are numeric or boolean and
+safe to log. The snapshot is a point-in-time observation, not a reservation.
+
+`check_pool_readiness(&pool, policy).await` returns a `PoolReadiness` with a
+`PoolReadinessState`: `Ready` after a successful `SELECT 1` probe, `Saturated`
+when utilization is at or above the policy threshold (the probe is skipped so
+readiness checks do not compete for connections), `Closed` for a closed pool,
+or `ProbeFailed` with a safe `SqlxErrorClass`. The default threshold is 90
+percent (`PoolReadinessPolicy::default()` or
+`DEFAULT_SATURATION_THRESHOLD_PERCENT`); `PoolReadinessPolicy::new(percent)`
+clamps to `1..=100`. Readiness results contain no SQL text, connection URLs,
+credentials, or database error messages.
+
+The helper does not register a `Health` check automatically. Use it from an
+async check when needed:
+
+```rust
+use std::time::Duration;
+
+use keldstone::Health;
+use keldstone_sqlx::{PoolReadinessPolicy, check_pool_readiness};
+
+let pool = db.pool().clone();
+let health = Health::new()
+    .check_async("database", move || {
+        let pool = pool.clone();
+        async move {
+            check_pool_readiness(&pool, PoolReadinessPolicy::default())
+                .await
+                .is_ready()
+        }
+    })
+    .with_async_timeout(Duration::from_secs(2));
+```
+
+`Health` applies its own timeout to async checks. Direct
+`check_pool_readiness` calls are bounded by SQLx's pool acquire timeout and by
+any timeout the application wraps around them. The helper does not change pool
+configuration, start a background probe, or alter query execution.
+
 ## Sessions
 
 Enable `sessions` and create the fixed table in an application migration:
@@ -167,7 +295,7 @@ different fixed schema: use [`keldstone-auth-sqlx`](../keldstone-auth-sqlx) for
 Enable `idempotency` to back the core `Idempotency` middleware with SQL:
 
 ```toml
-keldstone-sqlx = { version = "1.0.1", features = ["idempotency"] }
+keldstone-sqlx = { version = "1.1.0", features = ["idempotency"] }
 ```
 
 Create the fixed `keldstone_idempotency` table in an application migration, or
@@ -347,7 +475,9 @@ file or with a dirty migration.
 ## Guarantees and limits
 
 - The crate does not select a driver, configure a pool, or wrap query builders.
-  Use SQLx directly with `Database::pool()` or `Deref`.
+  It also does not intercept SQLx queries globally for spans. Use SQLx directly
+  with `Database::pool()` or `Deref`, and instrument chosen call sites with the
+  opt-in `spans` helpers.
 - Transactions and connection lifetime are application-owned. SQL details stay
   server-side; `DbError` responses are a generic 500.
 - The session table name and columns are fixed. Missing indexes or migrations
@@ -360,6 +490,15 @@ file or with a dirty migration.
   connections built from the configured options. It passes SQLx's SQL text and
   row counts through without redaction; it does not sanitize SQL literals or
   comments, and applications must keep secrets out of SQL text.
+- Query spans are opt-in through `spans` and cover only call sites that
+  explicitly use `QuerySpan` or `trace_query`. They never record SQL text,
+  bound parameters, credentials, or error messages, and bucket row counts.
+  Caller labels must be static, low-cardinality, and free of secrets; the
+  application's tracing subscriber/exporter controls retention.
+- Pool readiness is opt-in through `readiness`. Its probe runs `SELECT 1` when
+  the pool is open and below the saturation threshold, and it skips the probe
+  when saturated. It returns only counts, states, and safe error classes, and
+  does not register a health check by itself.
 - SQLx is the canonical migration layer. SeaORM applications can use
   `keldstone-seaorm` over the same SQLx pool while keeping SQLx migrations.
 - No query caching, read/write splitting, sharding, retries, or automatic
