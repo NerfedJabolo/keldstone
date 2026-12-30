@@ -38,8 +38,8 @@ importers:
         specifier: ^1.6.0
         version: 1.6.0
       content-type:
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^3.1.1
+        version: 3.1.1
       cookie:
         specifier: ^2.0.2
         version: 2.0.2
@@ -293,6 +293,10 @@ packages:
   content-type@2.1.0:
     resolution: {integrity: sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag==}
     engines: {node: '>=18'}
+
+  content-type@3.1.1:
+    resolution: {integrity: sha512-GW4qUsfFo59d0HbUibDlWv5wPz+vAAcaTWbKIuKCf0JkC7wWkSyf8f13IpXn5JkeMlB2P8iTSSIjwXljorg2vA==}
+    engines: {node: '>=22'}
 
   cookie@2.0.2:
     resolution: {integrity: sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw==}
@@ -623,6 +627,8 @@ snapshots:
       streamsearch: 1.1.0
 
   content-type@2.1.0: {}
+
+  content-type@3.1.1: {}
 
   cookie@2.0.2: {}
 
