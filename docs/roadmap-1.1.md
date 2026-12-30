@@ -1,7 +1,7 @@
 # Keldstone 1.1.0 release roadmap
 
-- Status: implementation complete on the development tree; release pending
-  (1.0.1 is the published SemVer baseline)
+- Status: released 2026-12-30 (48 Rust crates at 1.1.0 and
+  `keldstone-client` 1.1.0 on npm; 1.0.1 is the previous SemVer baseline)
 - Scope: correctness, production completeness, and one new companion crate
 - MSRV: Rust 1.95 unless a security fix requires a documented exception
 - Positioning: make the 1.0 guarantees operationally complete without expanding
