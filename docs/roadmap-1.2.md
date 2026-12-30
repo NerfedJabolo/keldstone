@@ -1,6 +1,7 @@
 # Keldstone 1.2.0 release roadmap
 
-- Status: implementation in progress
+- Status: 1.2.0 released 2026-12-30 (48 Rust crates at 1.2.0;
+  `keldstone-client` remains 1.1.0 on npm)
 - Scope: everyday ergonomics, onboarding, workbench, production operations, and
   project hygiene in one backward-compatible minor release
 - MSRV: Rust 1.95
