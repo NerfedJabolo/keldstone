@@ -14,7 +14,7 @@ KELDSTONE_ADDR=0.0.0.0:3000 ./target/release/my-api
 Use individual features when the full `batteries` surface is not needed:
 
 ```toml
-keldstone = { version = "1.1.0", features = ["tls", "http2", "security", "health", "metrics"] }
+keldstone = { version = "1.1.1", features = ["tls", "http2", "security", "health", "metrics"] }
 ```
 
 ## Container image

@@ -237,7 +237,7 @@ pointers below `#/body`.
 Three independent opt-in features extend typed bodies beyond JSON and forms:
 
 ```toml
-keldstone = { version = "1.1.0", features = ["xml", "yaml", "messagepack"] }
+keldstone = { version = "1.1.1", features = ["xml", "yaml", "messagepack"] }
 ```
 
 ```rust
@@ -439,10 +439,12 @@ Route builders record source locations for the route catalog and `explain`.
 `.deprecated()` and `.sunset(...)` mark lifecycle metadata; matching responses
 receive `Deprecation: true` and `Sunset` headers, and OpenAPI/manifest v6 carry
 the metadata. The guard/layer names attached through `.guard_named()` and
-`.layer_named()` are diagnostic labels only.
+`.layer_named()` are diagnostic labels only. Route-scoped `.middleware(...)`
+attachments are also recorded by type name for route metadata and the route
+catalog; application/group middleware remain outside that per-route list.
 
 `keldstone explain METHOD PATH` reads the route catalog and prints contract,
-error, guard/layer, and matching diagnostics. `keldstone contract diff` compares
+error, guard/layer/middleware, and matching diagnostics. `keldstone contract diff` compares
 OpenAPI/manifest pairs, and `keldstone check` composes common local and CI checks.
 
 ### Testing
@@ -1708,7 +1710,7 @@ web surface:
 
 ```toml
 [dependencies]
-keldstone = { version = "1.1.0", features = ["batteries"] }
+keldstone = { version = "1.1.1", features = ["batteries"] }
 ```
 
 It enables the Wave 2–4 web features plus TLS, HTTP/2, HTTP/3, validation, and

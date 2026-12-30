@@ -132,7 +132,11 @@ fn print_route(route: &Value) {
             println!("error: {status} {title} [{type_uri}]");
         }
     }
-    for (field, label) in [("guards", "guards"), ("layers", "layers")] {
+    for (field, label) in [
+        ("guards", "guards"),
+        ("layers", "layers"),
+        ("middleware", "middleware"),
+    ] {
         if let Some(items) = route.get(field).and_then(Value::as_array)
             && !items.is_empty()
         {

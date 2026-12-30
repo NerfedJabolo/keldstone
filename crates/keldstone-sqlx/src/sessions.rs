@@ -1,8 +1,10 @@
 //! SQLx-backed server-side session storage.
 
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use keldstone::sessions::{SessionRecord, SessionStore, SessionStoreError, StoreFuture};
+use keldstone_clock::{Clock, SystemClock};
 use sqlx::{Database as SqlxDatabase, Pool, Row};
 
 use crate::Database;
@@ -30,6 +32,7 @@ where
     DB: SqlxDatabase,
 {
     database: Database<DB>,
+    clock: Arc<dyn Clock>,
 }
 
 impl<DB> Clone for SqlxSessionStore<DB>
@@ -39,6 +42,7 @@ where
     fn clone(&self) -> Self {
         Self {
             database: self.database.clone(),
+            clock: Arc::clone(&self.clock),
         }
     }
 }
@@ -61,12 +65,24 @@ where
 {
     /// Create a store from an application-owned [`Database`].
     pub fn new(database: Database<DB>) -> Self {
-        Self { database }
+        Self {
+            database,
+            clock: Arc::new(SystemClock::new()),
+        }
     }
 
     /// Create a store directly from an application-owned SQLx pool.
     pub fn from_pool(pool: Pool<DB>) -> Self {
         Self::new(Database::new(pool))
+    }
+
+    /// Use an injected clock for expiry checks and expired-row cleanup.
+    ///
+    /// Pass the same clock to [`Sessions::with_clock`](keldstone::sessions::Sessions::with_clock)
+    /// so middleware expiry checks and this store agree on the current time.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Borrow the underlying database wrapper.
@@ -97,7 +113,7 @@ where
     /// the table and its expiry index small.
     pub async fn purge_expired(&self) -> Result<(), SessionStoreError> {
         let pool = self.database.pool().clone();
-        let now = unix_millis(SystemTime::now());
+        let now = unix_millis(self.clock.now());
         sqlx::query::<DB>(delete_expired_sql::<DB>())
             .bind(now)
             .execute(&pool)
@@ -164,6 +180,7 @@ where
     fn load<'a>(&'a self, id: &'a str) -> StoreFuture<'a, Option<SessionRecord>> {
         let id = id.to_owned();
         let pool = self.database.pool().clone();
+        let clock = Arc::clone(&self.clock);
         Box::pin(async move {
             let row = sqlx::query::<DB>(load_sql::<DB>())
                 .bind(id.as_str())
@@ -175,7 +192,7 @@ where
             };
             let data: String = row.try_get(0).map_err(|error| store_error("load", error))?;
             let expires_at: i64 = row.try_get(1).map_err(|error| store_error("load", error))?;
-            if expires_at <= unix_millis(SystemTime::now()) {
+            if expires_at <= unix_millis(clock.now()) {
                 return Ok(None);
             }
             let data = serde_json::from_str(&data).map_err(|error| {
@@ -244,8 +261,12 @@ fn time_from_millis(millis: i64) -> SystemTime {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
     use super::*;
     use keldstone::sessions::SessionRecord;
+    use keldstone_clock::{Clock, ManualClock};
     use serde_json::json;
     use sqlx::sqlite::SqlitePoolOptions;
 
@@ -321,5 +342,37 @@ mod tests {
 
         store.delete("session-a").await.unwrap();
         assert!(store.load("session-a").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_uses_the_injected_clock() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(CREATE_SESSIONS_TABLE_SQL)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let manual = Arc::new(ManualClock::new(
+            UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+        ));
+        let clock: Arc<dyn Clock> = manual.clone();
+        let store = SqlxSessionStore::from_pool(pool).with_clock(clock);
+        let expires = UNIX_EPOCH + Duration::from_secs(1_700_000_060);
+        store
+            .save(
+                "clocked",
+                SessionRecord {
+                    data: data(json!({"user": "alice"})),
+                    expires_at: expires,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(store.load("clocked").await.unwrap().is_some());
+        manual.advance(Duration::from_secs(61));
+        assert!(store.load("clocked").await.unwrap().is_none());
     }
 }

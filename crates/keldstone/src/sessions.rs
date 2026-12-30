@@ -354,8 +354,11 @@ impl Sessions {
 
     /// Use an injected clock for session expiry checks and sliding expiry.
     ///
-    /// Combine this with [`MemorySessionStore::with_clock`] when using the
-    /// built-in store so both agree on the current time.
+    /// Combine this with the store's own `with_clock` (for example
+    /// [`MemorySessionStore::with_clock`] or `SqlxSessionStore::with_clock`) so
+    /// middleware expiry checks and the store agree on the current time. A
+    /// custom store that uses the host clock must be given the same clock;
+    /// otherwise sessions can be expired or accepted at different instants.
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self

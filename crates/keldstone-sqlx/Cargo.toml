@@ -16,13 +16,13 @@ default = []
 sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql", "sqlx/mysql-rsa"]
-sessions = ["keldstone/sessions"]
-idempotency = ["keldstone/idempotency", "dep:sha2", "dep:uuid"]
+sessions = ["keldstone/sessions", "dep:keldstone-clock"]
+idempotency = ["keldstone/idempotency", "dep:sha2", "dep:uuid", "dep:keldstone-clock"]
 migrate = ["sqlx/migrate"]
 tenancy = ["postgres", "dep:keldstone-tenancy"]
 telemetry = ["dep:log"]
 spans = ["dep:tracing"]
-readiness = ["keldstone/health"]
+readiness = ["keldstone/health", "dep:tokio"]
 
 [dependencies]
 http.workspace = true
@@ -31,11 +31,13 @@ log = { version = "0.4", optional = true }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-keldstone = { version = "1.1.0", path = "../keldstone", default-features = false }
-keldstone-tenancy = { version = "1.1.0", path = "../keldstone-tenancy", optional = true }
+keldstone = { version = "1.1.1", path = "../keldstone", default-features = false }
+keldstone-clock = { version = "1.1.1", path = "../keldstone-clock", optional = true }
+keldstone-tenancy = { version = "1.1.1", path = "../keldstone-tenancy", optional = true }
 sha2 = { workspace = true, optional = true }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"] }
 tracing = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["time"] }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]

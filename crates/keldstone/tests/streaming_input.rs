@@ -1,8 +1,8 @@
 #![cfg(feature = "streaming-input")]
 
 use keldstone::{
-    App, Ctx, Input, Json, JsonSchema, NdjsonStream, ProblemDetails, ServerConfig,
-    StreamingBodyError,
+    App, Ctx, Input, Json, JsonSchema, Middleware, NdjsonStream, NextHttp, ProblemDetails,
+    RequestContext, Response, ResponseFuture, ServerConfig, StreamingBodyError,
 };
 use serde::{Deserialize, Serialize};
 use support::{TestServer, send};
@@ -57,6 +57,23 @@ fn app() -> App<()> {
     app
 }
 
+struct Reject;
+
+impl Middleware<()> for Reject {
+    fn call<'a>(
+        &'a self,
+        _ctx: RequestContext<'a, ()>,
+        _next: NextHttp<'a, ()>,
+    ) -> ResponseFuture<'a> {
+        Box::pin(async move {
+            Response::full(
+                keldstone::http::StatusCode::UNAUTHORIZED,
+                b"blocked".to_vec(),
+            )
+        })
+    }
+}
+
 #[tokio::test]
 async fn ndjson_streaming_request_parses_events_and_preserves_query_input() {
     let app = app();
@@ -94,6 +111,30 @@ async fn ndjson_streaming_request_parses_events_and_preserves_query_input() {
     assert_eq!(value["count"], 3);
     assert_eq!(value["total"], 6);
     assert_eq!(value["source"], "cli");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn ndjson_route_middleware_short_circuits_before_streaming() {
+    let mut app = App::new(());
+    app.post("/ingest")
+        .input::<IngestInput>()
+        .middleware(Reject)
+        .ndjson_body::<Event>()
+        .handle(ingest)
+        .unwrap();
+    let server =
+        TestServer::start_with_config(app, ServerConfig::default().with_streaming_request_bodies())
+            .await;
+    let response = send(
+        server.addr,
+        "POST",
+        "/ingest",
+        &[("Content-Type", "application/x-ndjson")],
+        b"{\"n\":1}\n",
+    )
+    .await;
+    assert_eq!(response.status, 401);
     server.stop().await;
 }
 

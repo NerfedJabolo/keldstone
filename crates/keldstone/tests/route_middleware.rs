@@ -93,3 +93,29 @@ async fn route_middleware_can_short_circuit_before_input_extraction() {
     assert_eq!(response.status(), 401);
     assert_eq!(*log.lock().unwrap(), vec!["app", "group"]);
 }
+
+#[test]
+fn route_scoped_middleware_is_listed_in_route_metadata_and_catalog() {
+    let app = app(Arc::new(Mutex::new(Vec::new())));
+    let with_middleware = app
+        .route_metadata()
+        .iter()
+        .find(|route| route.template() == "/api/with")
+        .expect("route metadata");
+    assert_eq!(with_middleware.middleware(), ["Mark"]);
+
+    let value: serde_json::Value =
+        serde_json::from_str(&app.route_catalog_json().expect("catalog json"))
+            .expect("valid catalog json");
+    let routes = value["routes"].as_array().expect("routes");
+    let with_middleware = routes
+        .iter()
+        .find(|route| route["path"] == "/api/with")
+        .expect("route with middleware");
+    assert_eq!(with_middleware["middleware"], serde_json::json!(["Mark"]));
+    let without_middleware = routes
+        .iter()
+        .find(|route| route["path"] == "/api/without")
+        .expect("route without middleware");
+    assert!(without_middleware.get("middleware").is_none());
+}

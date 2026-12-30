@@ -1,7 +1,7 @@
 //! Safe, version-independent route introspection.
 
 use http::Method;
-use serde::ser::SerializeStruct;
+use serde::ser::{SerializeSeq, SerializeStruct};
 use serde::{Serialize, Serializer};
 
 use crate::error_contract::ErrorResponse;
@@ -163,6 +163,15 @@ impl Serialize for RouteDescriptor {
     where
         S: Serializer,
     {
+        self.serialize_with(serializer, &[])
+    }
+}
+
+impl RouteDescriptor {
+    fn serialize_with<S>(&self, serializer: S, middleware: &[String]) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         let field_count = 6
             + usize::from(self.name.is_some())
             + usize::from(self.operation_id.is_some())
@@ -173,6 +182,7 @@ impl Serialize for RouteDescriptor {
             + usize::from(!self.errors.is_empty())
             + usize::from(!self.guards.is_empty())
             + usize::from(!self.layers.is_empty())
+            + usize::from(!middleware.is_empty())
             + usize::from(self.source.is_some())
             + usize::from(self.deprecated)
             + usize::from(self.sunset.is_some());
@@ -209,6 +219,9 @@ impl Serialize for RouteDescriptor {
         if !self.layers.is_empty() {
             state.serialize_field("layers", &self.layers)?;
         }
+        if !middleware.is_empty() {
+            state.serialize_field("middleware", middleware)?;
+        }
         if let Some(source) = &self.source {
             state.serialize_field("source", source)?;
         }
@@ -223,14 +236,18 @@ impl Serialize for RouteDescriptor {
 }
 
 /// Introspection snapshot for all routes registered in an application.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RouteCatalog {
     routes: Vec<RouteDescriptor>,
+    middleware: Vec<(Method, String, Vec<String>)>,
 }
 
 impl RouteCatalog {
-    pub(crate) fn new(routes: Vec<RouteDescriptor>) -> Self {
-        Self { routes }
+    pub(crate) fn new(
+        routes: Vec<RouteDescriptor>,
+        middleware: Vec<(Method, String, Vec<String>)>,
+    ) -> Self {
+        Self { routes, middleware }
     }
 
     /// Routes in deterministic path/method/kind order.
@@ -243,5 +260,62 @@ impl RouteCatalog {
         let mut json = serde_json::to_string_pretty(self)?;
         json.push('\n');
         Ok(json)
+    }
+}
+
+impl Serialize for RouteCatalog {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        struct RouteWithMiddleware<'a> {
+            route: &'a RouteDescriptor,
+            middleware: &'a [String],
+        }
+
+        impl Serialize for RouteWithMiddleware<'_> {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                self.route.serialize_with(serializer, self.middleware)
+            }
+        }
+
+        struct Routes<'a> {
+            routes: &'a [RouteDescriptor],
+            middleware: &'a [(Method, String, Vec<String>)],
+        }
+
+        impl Serialize for Routes<'_> {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                let mut sequence = serializer.serialize_seq(Some(self.routes.len()))?;
+                for route in self.routes {
+                    let middleware = self
+                        .middleware
+                        .iter()
+                        .find_map(|(method, path, names)| {
+                            (method == route.method && *path == route.path)
+                                .then_some(names.as_slice())
+                        })
+                        .unwrap_or(&[]);
+                    sequence.serialize_element(&RouteWithMiddleware { route, middleware })?;
+                }
+                sequence.end()
+            }
+        }
+
+        let mut state = serializer.serialize_struct("RouteCatalog", 1)?;
+        state.serialize_field(
+            "routes",
+            &Routes {
+                routes: &self.routes,
+                middleware: &self.middleware,
+            },
+        )?;
+        state.end()
     }
 }

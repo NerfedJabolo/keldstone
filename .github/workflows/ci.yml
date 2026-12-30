@@ -267,7 +267,7 @@ jobs:
           cargo clippy -p keldstone-http-client --all-targets --all-features -- -D warnings
           cargo test -p keldstone-stack --features lifecycle,seaorm,http-client,sqlx,jobs
           cargo clippy -p keldstone-stack --all-targets --features lifecycle,seaorm,http-client,sqlx,jobs -- -D warnings
-      - name: 1.1.0 correctness matrix
+      - name: 1.1 correctness matrix
         run: |
           cargo test -p keldstone-auth-saml --all-features
           cargo test -p keldstone-auth-saml --no-default-features

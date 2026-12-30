@@ -17,7 +17,7 @@ without making existing enrollments unreadable. The original single-key
 
 ```toml
 [dependencies]
-keldstone-auth-totp = { version = "1.1.0", path = "crates/keldstone-auth-totp" }
+keldstone-auth-totp = { version = "1.1.1", path = "crates/keldstone-auth-totp" }
 ```
 
 The default feature set is empty. Enable `sqlite`, `postgres`, or `mysql` to
@@ -236,7 +236,7 @@ time:
 
 ```toml
 [dependencies]
-keldstone-auth-totp = { version = "1.1.0", path = "crates/keldstone-auth-totp", features = ["postgres"] }
+keldstone-auth-totp = { version = "1.1.1", path = "crates/keldstone-auth-totp", features = ["postgres"] }
 ```
 
 Create the table once during startup with the driver-specific setup helper,

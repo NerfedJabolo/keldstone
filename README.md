@@ -8,15 +8,15 @@ adapter for TypeScript-only servers.
 The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
 the M3 generated TypeScript client, the M4 Rust v1 hardening, and the M5 Node
 adapter are implemented, followed by the M6 native TLS/HTTP2 work and the
-Node adapter TLS/HTTP2 follow-up. The Rust crates and `keldstone-client`
-package are at **1.1.0**; `keldstone-node` is
+Node adapter TLS/HTTP2 follow-up. The Rust crates are at **1.1.1**, the
+`keldstone-client` package is at **1.1.0**, and `keldstone-node` is
 **0.3.0-experimental.0** on the experimental npm channel.
 
 The public core package and library crate are both **`keldstone`**, so
 imports are `use keldstone::...`:
 
 ```toml
-keldstone = { version = "1.1.0", features = ["batteries"] }
+keldstone = { version = "1.1.1", features = ["batteries"] }
 ```
 
 The proc-macro package is `keldstone-derive` and the CLI package is
@@ -174,8 +174,12 @@ Platform-layer foundations add SQLx migration status/verify/rollback and DB
 admin binaries, `keldstone-seaorm`, ordered stack lifecycle hooks, API keys/PATs,
 append-only audit events, an optional outbound HTTP client, and typed
 transactional outbox events over jobs (ADR 0052).
-Keldstone 1.1.0 is the current release, with 1.0.1 as its published SemVer
-baseline. It adds the opt-in `keldstone-auth-saml` companion
+Keldstone 1.1.1 is the current patch release, with 1.1.0 as its published
+SemVer baseline. It closes the SQLx clock-parity gap for session and
+idempotency stores, adds a brief readiness grace window for recently returned
+connections, and records route-scoped middleware in route metadata, the route
+catalog, and `keldstone explain`. The 1.1 line adds the opt-in
+`keldstone-auth-saml` companion
 for SP-initiated SAML Web SSO; deterministic clocks for sessions, idempotency,
 response caching, jobs scheduling, and signed storage URL handlers;
 `SafeU53`/`SafeI53` (`uint53`/`int53`) integer contracts; route-scoped
@@ -186,7 +190,10 @@ singleflight; queue-level jobs limits; opt-in SQLx query spans and pool
 readiness; and a contract-safety sweep over public routers. See the
 [1.1.0 release roadmap](docs/roadmap-1.1.md),
 [ADR 0058](docs/adr/0058-one-point-one-correctness-foundations.md), and
-[ADR 0059](docs/adr/0059-saml-service-provider.md). Dedicated-host performance
+[ADR 0059](docs/adr/0059-saml-service-provider.md),
+[ADR 0060](docs/adr/0060-one-point-one-verification.md), and
+[ADR 0061](docs/adr/0061-sqlx-clock-readiness-and-middleware-introspection.md).
+Dedicated-host performance
 testing remains out of scope for this release; no new performance claim is made.
 See the [application capability roadmap](docs/application-capabilities-roadmap.md),
 the [batteries and feature reference](docs/batteries.md), the
@@ -195,7 +202,7 @@ the [batteries and feature reference](docs/batteries.md), the
 the [1.1.0 release roadmap](docs/roadmap-1.1.md),
 [compatibility matrix](docs/compatibility.md), the
 [security checklist](docs/security.md), the
-[provider setup guide](docs/providers.md), and ADRs 0037–0059.
+[provider setup guide](docs/providers.md), and ADRs 0037–0061.
 Node adapter manifest v4/v5 export remains on a separate track; nested
 multipart file fields are deferred.
 
@@ -281,6 +288,7 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 - [ADR 0058: 1.1.0 correctness foundations](docs/adr/0058-one-point-one-correctness-foundations.md)
 - [ADR 0059: SAML 2.0 service provider companion](docs/adr/0059-saml-service-provider.md)
 - [ADR 0060: 1.1.0 verification gates](docs/adr/0060-one-point-one-verification.md)
+- [ADR 0061: SQLx clock parity, readiness grace, and middleware introspection](docs/adr/0061-sqlx-clock-readiness-and-middleware-introspection.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)

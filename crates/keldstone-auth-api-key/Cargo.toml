@@ -12,10 +12,10 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-keldstone-audit = { version = "1.1.0", path = "../keldstone-audit", optional = true }
-keldstone-clock = { version = "1.1.0", path = "../keldstone-clock" }
-keldstone = { version = "1.1.0", path = "../keldstone", default-features = false }
-keldstone-auth-session = { version = "1.1.0", path = "../keldstone-auth-session" }
+keldstone-audit = { version = "1.1.1", path = "../keldstone-audit", optional = true }
+keldstone-clock = { version = "1.1.1", path = "../keldstone-clock" }
+keldstone = { version = "1.1.1", path = "../keldstone", default-features = false }
+keldstone-auth-session = { version = "1.1.1", path = "../keldstone-auth-session" }
 schemars.workspace = true
 serde.workspace = true
 sha2.workspace = true
@@ -23,7 +23,7 @@ subtle.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-keldstone = { version = "1.1.0", path = "../keldstone", features = ["testing"] }
+keldstone = { version = "1.1.1", path = "../keldstone", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [features]

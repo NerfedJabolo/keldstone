@@ -1,11 +1,21 @@
 # Keldstone 1.1.0 release roadmap
 
-- Status: released 2026-12-30 (48 Rust crates at 1.1.0 and
-  `keldstone-client` 1.1.0 on npm; 1.0.1 is the previous SemVer baseline)
+- Status: 1.1.0 released 2026-12-30 (48 Rust crates and `keldstone-client`
+  1.1.0 on npm); 1.1.1 is the follow-up patch for SQLx clock parity, pool
+  readiness grace, and route-middleware introspection
 - Scope: correctness, production completeness, and one new companion crate
 - MSRV: Rust 1.95 unless a security fix requires a documented exception
 - Positioning: make the 1.0 guarantees operationally complete without expanding
   the core default dependency graph or adding speculative product crates
+
+## 1.1.1 patch
+
+- SQLx session and idempotency stores accept the middleware clock and use it
+  for all expiry decisions.
+- Pool readiness tolerates a just-returned connection before declaring
+  saturation.
+- Route-scoped middleware appears in route metadata, route catalogs, and
+  `keldstone explain`; streaming routes preserve it.
 
 ## Correctness foundations
 

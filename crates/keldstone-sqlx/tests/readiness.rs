@@ -114,6 +114,28 @@ async fn readiness_probe_failure_is_classified_without_error_text() {
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
+async fn readiness_waits_briefly_for_a_returning_single_connection() {
+    use sqlx::sqlite::SqlitePoolOptions;
+    use std::time::Duration;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("connect to SQLite");
+    let connection = pool.acquire().await.expect("acquire SQLite connection");
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        drop(connection);
+    });
+    let readiness = check_pool_readiness(&pool, PoolReadinessPolicy::default()).await;
+    release.await.expect("release connection");
+    assert_eq!(readiness.state(), PoolReadinessState::Ready);
+    assert!(readiness.is_ready());
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
 async fn readiness_can_back_a_keldstone_health_check() {
     use std::time::Duration;
 

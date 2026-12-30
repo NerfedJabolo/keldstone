@@ -23,12 +23,12 @@ Values come from the workspace and crate manifests in this repository.
 
 | Item | Value |
 | --- | --- |
-| Workspace and crate version | `1.1.0` |
+| Workspace and crate version | `1.1.1` |
 | Rust edition | 2024 |
 | MSRV (`rust-version`) | Rust 1.95 (required by OpenDAL 0.60 / current storage stack; SQLx 0.9 and SeaORM 2.0 require 1.94) |
 | Toolchain file | `stable` with `rustfmt` and `clippy` |
 | License | MIT OR Apache-2.0 |
-| Internal path dependencies | Version `1.1.0` |
+| Internal path dependencies | Version `1.1.1` |
 | Core default features | none |
 | Publication order | [release checklist](release.md) |
 
@@ -225,7 +225,7 @@ below are the actual Cargo features. "Default" means the crate's
 
 | Crate | Default | Features and implications | Notes |
 | --- | --- | --- | --- |
-| `keldstone-sqlx` | none | `sqlite`, `postgres`, `mysql` (driver/test features); `sessions` (core session feature + `SqlxSessionStore`); `idempotency` (core idempotency feature + `SqlxIdempotencyStore`); `migrate` (status/verify/rollback/reporting and read-only startup drift guard); `tenancy` (implies `postgres`, provides `begin_tenant_transaction`); `telemetry` (opt-in SQLx statement/slow-statement logging configuration; adds optional `log`); `spans` (explicit query spans; adds optional `tracing`); `readiness` (pool saturation and probe helpers) | Driver features are mainly for tests/examples; the application owns SQLx and migrations. Startup guards inspect `_sqlx_migrations` but never auto-apply. Stored idempotency responses are unencrypted. Statement logging is disabled by default when configured and passes through SQLx's SQL text and row counts without redaction. `spans` does not intercept queries globally; `readiness` does not register a health check. `Page::total` exports `uint53`. |
+| `keldstone-sqlx` | none | `sqlite`, `postgres`, `mysql` (driver/test features); `sessions` (core session feature + `SqlxSessionStore`, with opt-in `keldstone-clock`); `idempotency` (core idempotency feature + `SqlxIdempotencyStore`, with opt-in `keldstone-clock`); `migrate` (status/verify/rollback/reporting and read-only startup drift guard); `tenancy` (implies `postgres`, provides `begin_tenant_transaction`); `telemetry` (opt-in SQLx statement/slow-statement logging configuration; adds optional `log`); `spans` (explicit query spans; adds optional `tracing`); `readiness` (pool saturation and probe helpers; adds an optional Tokio timer for the saturation grace window) | Driver features are mainly for tests/examples; the application owns SQLx and migrations. Startup guards inspect `_sqlx_migrations` but never auto-apply. Stored idempotency responses are unencrypted. Statement logging is disabled by default when configured and passes through SQLx's SQL text and row counts without redaction. `spans` does not intercept queries globally; `readiness` waits a brief grace window for returning connections and does not register a health check. `Page::total` exports `uint53`. |
 | `keldstone-seaorm` | none | `sqlite`, `postgres`, `mysql` (SeaORM driver features) | Adapter over an application-owned SQLx pool. SQLx remains the canonical migration layer. |
 | `keldstone-redis` | `sessions`, `rate-limit` | `sessions`; `rate-limit`; `idempotency`; `response-cache`; `auth-lockout` | One `redis::aio::ConnectionManager` per store. Standalone Redis semantics; no Cluster/Sentinel discovery. All stores need a shared prefix/semantics across replicas. |
 | `keldstone-cache` | none | `redis` (Redis store, tag/key indexes, `ConnectionManager`, distributed singleflight) | Memory store is the default. Redis invalidation uses explicit indexes, never request-path key scans. Distributed singleflight is an opt-in cache-fill lease, not a general lock or invalidation fence. |
@@ -329,7 +329,7 @@ A lean, direct-TLS API dependency could look like this:
 
 ```toml
 [dependencies]
-keldstone = { version = "1.1.0", default-features = false, features = [
+keldstone = { version = "1.1.1", default-features = false, features = [
   "tls", "http2", "security", "health", "metrics",
   "request-limits", "validation",
 ] }

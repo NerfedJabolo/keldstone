@@ -1,3 +1,18 @@
+## 1.1.1 — 2026-12-30
+
+### Fixed
+
+- `SqlxSessionStore` and `SqlxIdempotencyStore` now accept `with_clock` and use
+  the injected clock for session expiry/cleanup, idempotency claims,
+  completions, aborts, and cleanup. Passing the same clock to the middleware
+  and store prevents historical test epochs from expiring every session.
+- `check_pool_readiness` waits a brief 10 ms grace window before reporting
+  `Saturated`, so a just-returned single-connection SQLite pool can be probed
+  instead of producing a transient 503.
+- Route-scoped middleware is recorded in `RouteMetadata` and the route
+  catalog's additive `middleware` field, and `keldstone explain` prints it.
+  Streaming route builders now preserve and apply route-scoped middleware.
+
 ## 1.1.0 — 2026-12-30
 
 ### Added

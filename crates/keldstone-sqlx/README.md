@@ -22,7 +22,7 @@ migration files, and query code remain application-owned.
 | `tenancy` | `begin_tenant_transaction`; implies `postgres` and `keldstone-tenancy`. |
 | `telemetry` | `SqlxStatementLogging`, `StatementLogLevel`, `configure_statement_logging`, and `SQLX_QUERY_LOG_TARGET`; adds the optional `log` dependency. |
 | `spans` | Explicit `QuerySpan`/`trace_query` SQLx query spans with safe fields, `RowCountClass`, and `SQLX_QUERY_SPAN_TARGET`/`SQLX_QUERY_SPAN_NAME`; adds the optional `tracing` dependency. |
-| `readiness` | `PoolSaturation`, `PoolReadinessPolicy`, `PoolReadinessState`, `PoolReadiness`, and `check_pool_readiness`; enables `keldstone/health` (no new dependency). |
+| `readiness` | `PoolSaturation`, `PoolReadinessPolicy`, `PoolReadinessState`, `PoolReadiness`, and `check_pool_readiness`; enables `keldstone/health` and an optional Tokio timer for the saturation grace window. |
 
 There are no default features. The generic `Database<DB>` wrapper works with
 whichever SQLx driver your application enables; enable the same driver on your
@@ -54,7 +54,7 @@ The `telemetry` feature configures SQLx's built-in statement and
 slow-statement logging without adding query spans or changing query execution:
 
 ```toml
-keldstone-sqlx = { version = "1.1.0", features = ["telemetry"] }
+keldstone-sqlx = { version = "1.1.1", features = ["telemetry"] }
 ```
 
 ```rust
@@ -138,7 +138,7 @@ a level in `SqlxStatementLogging` does not change global filtering.
 Enable `spans` for explicit, safe-by-default SQLx query spans:
 
 ```toml
-keldstone-sqlx = { version = "1.1.0", features = ["spans"] }
+keldstone-sqlx = { version = "1.1.1", features = ["spans"] }
 ```
 
 SQLx has no global per-query interception hook, and this crate does not wrap
@@ -222,10 +222,15 @@ safe to log. The snapshot is a point-in-time observation, not a reservation.
 
 `check_pool_readiness(&pool, policy).await` returns a `PoolReadiness` with a
 `PoolReadinessState`: `Ready` after a successful `SELECT 1` probe, `Saturated`
-when utilization is at or above the policy threshold (the probe is skipped so
-readiness checks do not compete for connections), `Closed` for a closed pool,
-or `ProbeFailed` with a safe `SqlxErrorClass`. The default threshold is 90
-percent (`PoolReadinessPolicy::default()` or
+when utilization is still at or above the policy threshold after a short
+10 ms grace window (the probe is skipped so readiness checks do not compete for
+connections), `Closed` for a closed pool, or `ProbeFailed` with a safe
+`SqlxErrorClass`. The grace window lets a just-dropped connection return to the
+idle list before readiness declares saturation; this matters especially for a
+`max_connections(1)` SQLite pool, where a completed request can briefly leave
+the only connection checked out. A genuinely held connection still reports
+`Saturated` after the grace window. The default threshold is 90 percent
+(`PoolReadinessPolicy::default()` or
 `DEFAULT_SATURATION_THRESHOLD_PERCENT`); `PoolReadinessPolicy::new(percent)`
 clamps to `1..=100`. Readiness results contain no SQL text, connection URLs,
 credentials, or database error messages.
@@ -290,12 +295,18 @@ text and is not encrypted by this store. Account/user/token tables are a
 different fixed schema: use [`keldstone-auth-sqlx`](../keldstone-auth-sqlx) for
 `keldstone-auth-session`, API keys, and lockout stores.
 
+`SqlxSessionStore::with_clock(clock)` controls store-side expiry checks and
+cleanup. When you inject a clock into `Sessions::with_clock(clock)`, pass the
+same clock to the store so middleware expiry and store expiry agree; otherwise
+a manual clock at an older epoch can make the middleware accept a session that
+the store immediately treats as expired.
+
 ## Idempotency
 
 Enable `idempotency` to back the core `Idempotency` middleware with SQL:
 
 ```toml
-keldstone-sqlx = { version = "1.1.0", features = ["idempotency"] }
+keldstone-sqlx = { version = "1.1.1", features = ["idempotency"] }
 ```
 
 Create the fixed `keldstone_idempotency` table in an application migration, or
@@ -362,8 +373,10 @@ accordingly. Expired rows are reclaimed by the next `begin`, and
 fixed, response sizes are bounded by the core `IdempotencyConfig`, and the
 store does not retry arbitrary database failures (the middleware maps them to
 503). Times are Unix epoch milliseconds and `Duration` TTLs are clamped to at
-least one millisecond; like the core stores, time comes from the system wall
-clock.
+least one millisecond; `SqlxIdempotencyStore::with_clock(clock)` selects the
+clock used for claims, completions, aborts, and cleanup (system time by
+default). Pass the same clock to `Idempotency::with_clock(clock)` so middleware
+and store expiry windows agree.
 
 ## Migrations
 
@@ -496,9 +509,12 @@ file or with a dirty migration.
   Caller labels must be static, low-cardinality, and free of secrets; the
   application's tracing subscriber/exporter controls retention.
 - Pool readiness is opt-in through `readiness`. Its probe runs `SELECT 1` when
-  the pool is open and below the saturation threshold, and it skips the probe
-  when saturated. It returns only counts, states, and safe error classes, and
-  does not register a health check by itself.
+  the pool is open and below the saturation threshold, waits a brief grace
+  window before treating a saturated snapshot as final, and skips the probe
+  when still saturated. It returns only counts, states, and safe error classes,
+  and does not register a health check by itself. A saturated single-connection
+  pool can still return `Saturated` while another operation holds the
+  connection; treat that as expected workload, not necessarily a failed probe.
 - SQLx is the canonical migration layer. SeaORM applications can use
   `keldstone-seaorm` over the same SQLx pool while keeping SQLx migrations.
 - No query caching, read/write splitting, sharding, retries, or automatic

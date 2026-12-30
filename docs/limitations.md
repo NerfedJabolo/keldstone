@@ -273,9 +273,10 @@ The 1.1 correctness foundations and SAML companion are covered by
   explicit `QuerySpan`/`trace_query` instrumentation with safe default fields
   (no SQL text, parameters, credentials, or error messages), but SQLx has no
   global query hook, so there are no automatic query spans. The `readiness`
-  feature adds pool saturation snapshots and a `SELECT 1` probe that skips the
-  probe when saturated; it does not register a health check or start a
-  background probe.
+  feature adds pool saturation snapshots and a `SELECT 1` probe. It waits a
+  brief grace window so a just-returned single-connection SQLite pool is not
+  reported as transiently saturated, then skips the probe if still saturated;
+  it does not register a health check or start a background probe.
   Generated starters include DB admin binaries. Drivers still require application-owned
   database setup. Optional `postgres`/`mysql` Cargo features enable env-gated
   driver integration tests. `keldstone-seaorm` is an optional SeaORM adapter;

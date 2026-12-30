@@ -386,9 +386,10 @@ impl Idempotency {
 
     /// Use an injected clock for the built-in in-memory store.
     ///
-    /// Application-provided stores manage their own clock; combine this with
-    /// [`MemoryIdempotencyStore::with_clock`] when using the built-in store
-    /// directly.
+    /// Application-provided stores manage their own clock and must receive the
+    /// same clock instance when their expiry decisions use wall time; combine
+    /// this with [`MemoryIdempotencyStore::with_clock`] when using the built-in
+    /// store directly, or `SqlxIdempotencyStore::with_clock` for the SQLx store.
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         if self.uses_default_store {

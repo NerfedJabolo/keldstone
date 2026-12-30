@@ -242,8 +242,8 @@ keldstone asyncapi contract-manifest-v5.json --out asyncapi.json
 ```
 
 - `explain` reads the safe route catalog and prints a route's contract, declared
-  error responses, guard/layer labels, deprecation/sunset values, registration
-  source when available, and matching suggestions.
+  error responses, guard/layer/route-scoped middleware labels, deprecation/sunset
+  values, registration source when available, and matching suggestions.
 - `contract diff` compares OpenAPI 3.1 documents or same-family manifests with
   a conservative breaking-change subset; use `--fail-on-breaking` in CI.
 - `check` composes format, clippy, tests, optional client drift, contract diff,

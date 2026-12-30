@@ -21,11 +21,11 @@ mysql = ["sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
 
 [dependencies]
 base64.workspace = true
-keldstone = { version = "1.1.0", path = "../keldstone", default-features = false, features = ["sessions", "form"] }
-keldstone-audit = { version = "1.1.0", path = "../keldstone-audit", optional = true }
-keldstone-auth-session = { version = "1.1.0", path = "../keldstone-auth-session" }
-keldstone-clock = { version = "1.1.0", path = "../keldstone-clock" }
-keldstone-orgs = { version = "1.1.0", path = "../keldstone-orgs" }
+keldstone = { version = "1.1.1", path = "../keldstone", default-features = false, features = ["sessions", "form"] }
+keldstone-audit = { version = "1.1.1", path = "../keldstone-audit", optional = true }
+keldstone-auth-session = { version = "1.1.1", path = "../keldstone-auth-session" }
+keldstone-clock = { version = "1.1.1", path = "../keldstone-clock" }
+keldstone-orgs = { version = "1.1.1", path = "../keldstone-orgs" }
 samael = { version = "=0.1.0", default-features = false, features = ["sp"] }
 schemars.workspace = true
 serde.workspace = true
@@ -35,7 +35,7 @@ sqlx = { version = "0.9", optional = true, default-features = false, features = 
 uuid.workspace = true
 
 [dev-dependencies]
-keldstone = { version = "1.1.0", path = "../keldstone", features = ["authorization", "cookies", "sessions", "testing", "form"] }
+keldstone = { version = "1.1.1", path = "../keldstone", features = ["authorization", "cookies", "sessions", "testing", "form"] }
 samael = { version = "=0.1.0", default-features = false, features = ["sp", "idp"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

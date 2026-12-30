@@ -76,15 +76,17 @@
 //! errors are static messages and never include keys, fingerprints, response
 //! bytes, or SQL details. Times are Unix epoch milliseconds and `Duration` TTLs
 //! are clamped to at least one millisecond; like the core memory and Redis
-//! stores, the store uses the system wall clock.
+//! stores, the store uses the injected clock (system time by default).
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use keldstone::{IdempotencyClaim, IdempotencyResponse, IdempotencyStore, IdempotencyStoreError};
+use keldstone_clock::{Clock, SystemClock};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Database as SqlxDatabase, Pool, Row};
@@ -137,6 +139,7 @@ where
     DB: SqlxDatabase,
 {
     database: Database<DB>,
+    clock: Arc<dyn Clock>,
 }
 
 impl<DB> Clone for SqlxIdempotencyStore<DB>
@@ -146,6 +149,7 @@ where
     fn clone(&self) -> Self {
         Self {
             database: self.database.clone(),
+            clock: Arc::clone(&self.clock),
         }
     }
 }
@@ -168,12 +172,24 @@ where
 {
     /// Create a store from an application-owned [`Database`].
     pub fn new(database: Database<DB>) -> Self {
-        Self { database }
+        Self {
+            database,
+            clock: Arc::new(SystemClock::new()),
+        }
     }
 
     /// Create a store directly from an application-owned SQLx pool.
     pub fn from_pool(pool: Pool<DB>) -> Self {
         Self::new(Database::new(pool))
+    }
+
+    /// Use an injected clock for claim, completion, abort, and cleanup expiry.
+    ///
+    /// Pass the same clock to [`Idempotency::with_clock`](keldstone::Idempotency::with_clock)
+    /// so middleware expiry windows and this store agree on the current time.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Borrow the underlying database wrapper.
@@ -200,7 +216,7 @@ where
     /// keeps the table and its expiry index small.
     pub async fn purge_expired(&self) -> Result<(), IdempotencyStoreError> {
         let pool = self.database.pool().clone();
-        let now = unix_millis(SystemTime::now());
+        let now = unix_millis(self.clock.now());
         sqlx::query::<DB>(delete_expired_sql::<DB>())
             .bind(now)
             .execute(&pool)
@@ -215,6 +231,7 @@ async fn claim_begin<DB>(
     key_hash: String,
     fingerprint: String,
     lease_millis: i64,
+    now: i64,
 ) -> Result<IdempotencyClaim, IdempotencyStoreError>
 where
     DB: SqlxDatabase + Send + Sync + 'static,
@@ -226,7 +243,6 @@ where
     for<'r> i64: sqlx::Decode<'r, DB> + sqlx::Type<DB>,
     usize: sqlx::ColumnIndex<<DB as SqlxDatabase>::Row>,
 {
-    let now = unix_millis(SystemTime::now());
     let pending_expires_at = now.saturating_add(lease_millis);
 
     for _ in 0..BEGIN_ATTEMPTS {
@@ -296,6 +312,7 @@ async fn claim_complete<DB>(
     fingerprint: String,
     response: IdempotencyResponse,
     ttl_millis: i64,
+    now: i64,
 ) -> Result<(), IdempotencyStoreError>
 where
     DB: SqlxDatabase + Send + Sync + 'static,
@@ -308,7 +325,6 @@ where
     usize: sqlx::ColumnIndex<<DB as SqlxDatabase>::Row>,
 {
     let response = StoredResponse::encode(&response)?;
-    let now = unix_millis(SystemTime::now());
     let expires_at = now.saturating_add(ttl_millis);
     sqlx::query::<DB>(complete_sql::<DB>())
         .bind(response.as_str())
@@ -347,6 +363,7 @@ async fn claim_abort<DB>(
     pool: Pool<DB>,
     key_hash: String,
     fingerprint: String,
+    now: i64,
 ) -> Result<(), IdempotencyStoreError>
 where
     DB: SqlxDatabase + Send + Sync + 'static,
@@ -357,7 +374,6 @@ where
     for<'r> String: sqlx::Decode<'r, DB> + sqlx::Type<DB>,
     usize: sqlx::ColumnIndex<<DB as SqlxDatabase>::Row>,
 {
-    let now = unix_millis(SystemTime::now());
     sqlx::query::<DB>(abort_sql::<DB>())
         .bind(key_hash.as_str())
         .bind(fingerprint.as_str())
@@ -396,7 +412,8 @@ where
         let key_hash = key_hash(key);
         let fingerprint = fingerprint.to_owned();
         let lease_millis = duration_millis(in_progress_ttl);
-        Box::pin(async move { claim_begin(pool, key_hash, fingerprint, lease_millis).await })
+        let now = unix_millis(self.clock.now());
+        Box::pin(async move { claim_begin(pool, key_hash, fingerprint, lease_millis, now).await })
     }
 
     fn complete<'a>(
@@ -411,9 +428,10 @@ where
         let key_hash = key_hash(key);
         let fingerprint = fingerprint.to_owned();
         let ttl_millis = duration_millis(ttl);
-        Box::pin(
-            async move { claim_complete(pool, key_hash, fingerprint, response, ttl_millis).await },
-        )
+        let now = unix_millis(self.clock.now());
+        Box::pin(async move {
+            claim_complete(pool, key_hash, fingerprint, response, ttl_millis, now).await
+        })
     }
 
     fn abort<'a>(
@@ -425,7 +443,8 @@ where
         let pool = self.database.pool().clone();
         let key_hash = key_hash(key);
         let fingerprint = fingerprint.to_owned();
-        Box::pin(async move { claim_abort(pool, key_hash, fingerprint).await })
+        let now = unix_millis(self.clock.now());
+        Box::pin(async move { claim_abort(pool, key_hash, fingerprint, now).await })
     }
 }
 

@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keldstone::http::{HeaderMap, HeaderValue, StatusCode};
 use keldstone::{IdempotencyClaim, IdempotencyResponse, IdempotencyStore, MemoryIdempotencyStore};
+use keldstone_clock::{Clock, ManualClock};
 use keldstone_sqlx::{
     CREATE_IDEMPOTENCY_TABLE_MYSQL_SQL, CREATE_IDEMPOTENCY_TABLE_SQL, IDEMPOTENCY_TABLE,
     SqlxIdempotencyStore, setup_idempotency,
@@ -148,6 +149,49 @@ async fn sqlite_store() -> SqlxIdempotencyStore<sqlx::Sqlite> {
 async fn memory_and_sqlite_share_the_begin_complete_abort_lifecycle() {
     lifecycle(&MemoryIdempotencyStore::default()).await;
     lifecycle(&sqlite_store().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_store_uses_the_injected_clock() {
+    let manual = Arc::new(ManualClock::new(
+        UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    setup_idempotency(&pool).await.unwrap();
+    let store = SqlxIdempotencyStore::from_pool(pool).with_clock(clock);
+    let ttl = Duration::from_secs(60);
+    let lease = Duration::from_secs(30);
+    assert!(matches!(
+        store
+            .begin("clocked", "fingerprint", ttl, lease)
+            .await
+            .unwrap(),
+        IdempotencyClaim::Acquired
+    ));
+    store
+        .complete("clocked", "fingerprint", response(b"stored"), ttl)
+        .await
+        .unwrap();
+    assert_completed(
+        store
+            .begin("clocked", "fingerprint", ttl, lease)
+            .await
+            .unwrap(),
+        &response(b"stored"),
+    );
+    manual.advance(Duration::from_secs(61));
+    assert!(matches!(
+        store
+            .begin("clocked", "fingerprint", ttl, lease)
+            .await
+            .unwrap(),
+        IdempotencyClaim::Acquired
+    ));
 }
 
 #[tokio::test]

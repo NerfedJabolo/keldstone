@@ -115,6 +115,7 @@ pub struct RouteMetadata {
     errors: Vec<ErrorResponse>,
     guards: Vec<String>,
     layers: Vec<String>,
+    middleware: Vec<String>,
     source: Option<String>,
     deprecated: bool,
     sunset: Option<String>,
@@ -179,6 +180,14 @@ impl RouteMetadata {
     /// Layer labels attached to this route.
     pub fn layers(&self) -> &[String] {
         &self.layers
+    }
+
+    /// Route-scoped middleware labels attached to this route.
+    ///
+    /// Application- and group-level middleware run outside the matched route
+    /// and are not included here.
+    pub fn middleware(&self) -> &[String] {
+        &self.middleware
     }
 
     /// Source location of route registration, when available.
@@ -959,7 +968,19 @@ impl<S> App<S> {
                 .then_with(|| left.method.as_str().cmp(right.method.as_str()))
                 .then_with(|| left.kind.cmp(&right.kind))
         });
-        RouteCatalog::new(descriptors)
+        let middleware = self
+            .route_metadata
+            .iter()
+            .filter(|metadata| !metadata.middleware.is_empty())
+            .map(|metadata| {
+                (
+                    metadata.method.clone(),
+                    metadata.template.clone(),
+                    metadata.middleware.clone(),
+                )
+            })
+            .collect();
+        RouteCatalog::new(descriptors, middleware)
     }
 
     /// Serialize the route catalog as deterministic pretty JSON.
@@ -1260,6 +1281,7 @@ impl<S> App<S> {
             path: path.to_owned(),
             group_layers: None,
             middleware: Vec::new(),
+            middleware_names: Vec::new(),
             name: None,
             summary: None,
             description: None,
@@ -1872,6 +1894,7 @@ pub struct RouteBuilder<'a, S> {
     path: String,
     group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
     middleware: Vec<Arc<dyn Middleware<S>>>,
+    middleware_names: Vec<String>,
     name: Option<String>,
     summary: Option<String>,
     description: Option<String>,
@@ -1898,6 +1921,7 @@ impl<'a, S> RouteBuilder<'a, S> {
         M: Middleware<S>,
     {
         self.middleware.push(Arc::new(middleware));
+        self.middleware_names.push(short_type_name::<M>());
         self
     }
 
@@ -1989,6 +2013,7 @@ impl<'a, S> RouteBuilder<'a, S> {
             path: self.path,
             group_layers: self.group_layers,
             middleware: self.middleware,
+            middleware_names: self.middleware_names,
             name: self.name,
             summary: self.summary,
             description: self.description,
@@ -2062,6 +2087,7 @@ impl<'a, S> RouteBuilder<'a, S> {
             errors: Vec::new(),
             guards: Vec::new(),
             layers: Vec::new(),
+            middleware: self.middleware_names,
             source: Some(self.source),
             deprecated: self.deprecated,
             sunset: self.sunset,
@@ -2078,6 +2104,7 @@ pub struct TypedRouteBuilder<'a, S, C> {
     path: String,
     group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
     middleware: Vec<Arc<dyn Middleware<S>>>,
+    middleware_names: Vec<String>,
     name: Option<String>,
     summary: Option<String>,
     description: Option<String>,
@@ -2116,6 +2143,7 @@ where
         M: Middleware<S>,
     {
         self.middleware.push(Arc::new(middleware));
+        self.middleware_names.push(short_type_name::<M>());
         self
     }
 
@@ -2191,6 +2219,8 @@ where
             method: self.method,
             path: self.path,
             group_layers: self.group_layers,
+            middleware: self.middleware,
+            middleware_names: self.middleware_names,
             name: self.name,
             summary: self.summary,
             description: self.description,
@@ -2361,6 +2391,7 @@ where
             path,
             group_layers,
             middleware,
+            middleware_names,
             name,
             summary,
             description,
@@ -2467,6 +2498,7 @@ where
             errors,
             guards: guard_names,
             layers: layer_names,
+            middleware: middleware_names,
             source: Some(source),
             deprecated,
             sunset,
@@ -2985,6 +3017,7 @@ where
             errors: Vec::new(),
             guards: Vec::new(),
             layers: Vec::new(),
+            middleware: Vec::new(),
             source: None,
             deprecated: false,
             sunset: None,
@@ -3195,6 +3228,7 @@ where
             errors: Vec::new(),
             guards: Vec::new(),
             layers: Vec::new(),
+            middleware: Vec::new(),
             source: None,
             deprecated: false,
             sunset: None,
@@ -3493,6 +3527,8 @@ pub struct StreamingRouteBuilder<'a, S, C, T> {
     method: Method,
     path: String,
     group_layers: Option<Arc<[Arc<dyn Middleware<S>>]>>,
+    middleware: Vec<Arc<dyn Middleware<S>>>,
+    middleware_names: Vec<String>,
     name: Option<String>,
     summary: Option<String>,
     description: Option<String>,
@@ -3726,7 +3762,7 @@ where
             path_names,
             guards: self.guards,
             layers: self.layers,
-            group_layers: self.group_layers,
+            group_layers: combine_route_layers(self.group_layers, self.middleware),
             template: self.path.clone(),
             name: self.name.clone(),
             include_raw: self.include_raw,
@@ -3758,6 +3794,7 @@ where
             errors: Vec::new(),
             guards: Vec::new(),
             layers: Vec::new(),
+            middleware: self.middleware_names,
             source: None,
             deprecated: false,
             sunset: None,
@@ -4103,6 +4140,7 @@ impl<S> Group<'_, S> {
             path,
             group_layers: self.layers.clone(),
             middleware: Vec::new(),
+            middleware_names: Vec::new(),
             name: None,
             summary: None,
             description: None,

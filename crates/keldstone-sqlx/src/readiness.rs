@@ -10,7 +10,9 @@
 //! - [`check_pool_readiness`] returns a classified readiness result. It skips
 //!   the connection probe when the pool is already at or above the configured
 //!   saturation threshold, so a saturated pool is not made worse by readiness
-//!   probes. Otherwise it runs a `SELECT 1` connectivity probe through the pool.
+//!   probes. Before declaring saturation it gives recently returned connections
+//!   a short grace window to become idle again; otherwise it runs a `SELECT 1`
+//!   connectivity probe through the pool.
 //!
 //! Neither helper records or returns SQL text, connection URLs, credentials, or
 //! database error messages. Probe failures are reduced to
@@ -46,12 +48,16 @@
 //! [`check_pool_readiness`] are bounded by SQLx's pool acquire timeout and by
 //! the application's surrounding runtime timeout, if any.
 
+use std::time::Duration;
+
 use sqlx::{Database as SqlxDatabase, Pool};
 
 use crate::SqlxErrorClass;
 
 /// Default utilization percentage at or above which the pool is "saturated".
 pub const DEFAULT_SATURATION_THRESHOLD_PERCENT: u8 = 90;
+
+const SATURATION_GRACE: Duration = Duration::from_millis(10);
 
 /// Snapshot of SQLx pool capacity and current use.
 ///
@@ -218,10 +224,13 @@ impl PoolReadiness {
 
 /// Check whether a pool is ready for database traffic.
 ///
-/// The check returns [`PoolReadinessState::Closed`] for a closed pool and
-/// [`PoolReadinessState::Saturated`] when
-/// [`PoolSaturation::utilization_percent`] is at or above the policy threshold.
-/// Otherwise it runs `SELECT 1` through the pool; success is
+/// The check returns [`PoolReadinessState::Closed`] for a closed pool. When
+/// [`PoolSaturation::utilization_percent`] is at or above the policy threshold,
+/// it waits a short grace interval for a just-dropped connection to return to
+/// the idle list and takes a fresh snapshot. If the pool is still saturated it
+/// returns [`PoolReadinessState::Saturated`] without probing; this is expected
+/// for a deliberately single-connection pool while that connection is checked
+/// out. Otherwise it runs `SELECT 1` through the pool; success is
 /// [`PoolReadinessState::Ready`] and failure is
 /// [`PoolReadinessState::ProbeFailed`] with a safe [`SqlxErrorClass`].
 ///
@@ -234,12 +243,19 @@ where
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
     <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
-    let saturation = PoolSaturation::from_pool(pool);
+    let mut saturation = PoolSaturation::from_pool(pool);
     if saturation.is_closed() {
         return PoolReadiness::new(PoolReadinessState::Closed, saturation, None);
     }
     if saturation.utilization_percent() >= policy.saturation_threshold_percent() {
-        return PoolReadiness::new(PoolReadinessState::Saturated, saturation, None);
+        tokio::time::sleep(SATURATION_GRACE).await;
+        saturation = PoolSaturation::from_pool(pool);
+        if saturation.is_closed() {
+            return PoolReadiness::new(PoolReadinessState::Closed, saturation, None);
+        }
+        if saturation.utilization_percent() >= policy.saturation_threshold_percent() {
+            return PoolReadiness::new(PoolReadinessState::Saturated, saturation, None);
+        }
     }
     match sqlx::query("SELECT 1").execute(pool).await {
         Ok(_) => PoolReadiness::new(PoolReadinessState::Ready, saturation, None),

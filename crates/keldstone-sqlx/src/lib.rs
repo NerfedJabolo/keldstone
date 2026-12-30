@@ -45,8 +45,10 @@
 //! `check_pool_readiness`. The helpers are driver-generic and safe to log:
 //! they return pool counts, a saturation state, and a classified
 //! `SqlxErrorClass` on probe failure, never SQL text, connection URLs,
-//! credentials, or database error messages. `check_pool_readiness` skips its
-//! `SELECT 1` probe when utilization is at or above the configured threshold.
+//! credentials, or database error messages. Before reporting saturation,
+//! `check_pool_readiness` waits a brief grace window for recently returned
+//! connections to become idle; if utilization is still at or above the
+//! configured threshold it skips its `SELECT 1` probe.
 //! The crate does not register a `Health` check automatically; use
 //! `keldstone::Health::check_async` with the helper as shown in the readiness
 //! module documentation, or pass the boolean result to your own readiness
@@ -136,7 +138,10 @@
 //! status, headers, and base64 body and are not encrypted. Store errors are
 //! static and omit keys, fingerprints, response bytes, and SQL details. Expired
 //! rows are reclaimed by `begin`; `SqlxIdempotencyStore::purge_expired` deletes
-//! them in bulk. The table schema is fixed and not repaired automatically.
+//! them in bulk. Pass the same clock to
+//! `SqlxIdempotencyStore::with_clock(clock)` and
+//! `Idempotency::with_clock(clock)` so middleware and store expiry agree. The
+//! table schema is fixed and not repaired automatically.
 
 use std::fmt;
 use std::ops::Deref;

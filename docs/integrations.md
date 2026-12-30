@@ -7,7 +7,7 @@ template-engine, and Redis integrations.
 
 ```toml
 [dependencies]
-keldstone-sqlx = "1.1.0"
+keldstone-sqlx = "1.1.1"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
 ```
 
@@ -48,7 +48,7 @@ The optional `telemetry` feature configures SQLx's built-in statement logging
 without adding query spans or changing query execution:
 
 ```toml
-keldstone-sqlx = { version = "1.1.0", features = ["telemetry"] }
+keldstone-sqlx = { version = "1.1.1", features = ["telemetry"] }
 ```
 
 ```rust
@@ -106,8 +106,12 @@ statement logging.
 
 The opt-in `readiness` feature adds `PoolSaturation::from_pool` and
 `check_pool_readiness`. The helper reports pool counts, a saturation state, and
-a safe classified error; it skips the `SELECT 1` probe when the pool is at or
-above the configured saturation threshold. It does not change pool
+a safe classified error; it waits a short grace window for just-returned
+connections before declaring saturation and skips the `SELECT 1` probe when the
+pool is still at or above the configured saturation threshold. A delayed
+connection return is especially common on a `max_connections(1)` SQLite pool;
+if the connection is genuinely held, the result remains `Saturated`. It does
+not change pool
 configuration, start a background probe, or register a health check. Call it
 from `keldstone::Health::check_async` with an async timeout when it should
 drive readiness. See the [`keldstone-sqlx`
@@ -121,7 +125,7 @@ sessions in the fixed `keldstone_sessions` table and supports SQLite, PostgreSQL
 and MySQL placeholder styles:
 
 ```toml
-keldstone-sqlx = { version = "1.1.0", features = ["sessions"] }
+keldstone-sqlx = { version = "1.1.1", features = ["sessions"] }
 ```
 
 Create the table during application migration (applications own the schema):
@@ -158,6 +162,11 @@ it from your application's maintenance task. Database errors surface as
 session-store errors, which the sessions layer maps to a safe 500 response; SQL
 details are never sent to clients.
 
+When injecting a clock into `Sessions::with_clock(clock)`, pass the same clock
+to `SqlxSessionStore::with_clock(clock)` so middleware and store expiry agree.
+The same pairing applies to `Idempotency::with_clock(clock)` and
+`SqlxIdempotencyStore::with_clock(clock)`.
+
 PostgreSQL and MySQL integration tests are feature-gated and skip without a URL:
 
 ```sh
@@ -187,7 +196,7 @@ the core or default dependency graph. Use
 as Pebble; public ACME providers use the platform trust store by default:
 
 ```toml
-keldstone-acme = "1.1.0"
+keldstone-acme = "1.1.1"
 ```
 
 ```rust
@@ -253,7 +262,7 @@ the host running the test.
 
 ```toml
 [dependencies]
-keldstone-templates = { version = "1.1.0", features = ["askama"] }
+keldstone-templates = { version = "1.1.1", features = ["askama"] }
 # or features = ["minijinja"]
 askama = "0.15" # required when using the askama wrapper
 ```
@@ -298,7 +307,7 @@ proxy concerns.
 
 ```toml
 [dependencies]
-keldstone-redis = "1.1.0"
+keldstone-redis = "1.1.1"
 ```
 
 The crate enables both the `sessions` and `rate-limit` features by default and
@@ -331,7 +340,7 @@ Sentinel discovery are not included.
 The crate also has opt-in `idempotency` and `response-cache` features:
 
 ```toml
-keldstone-redis = { version = "1.1.0", default-features = false, features = ["idempotency", "response-cache"] }
+keldstone-redis = { version = "1.1.1", default-features = false, features = ["idempotency", "response-cache"] }
 ```
 
 `RedisIdempotencyStore` implements the `IdempotencyStore` claim/complete/abort
@@ -362,10 +371,10 @@ include crypto or HTTP client stacks:
 
 ```toml
 [dependencies]
-keldstone-auth-jwt = "1.1.0"
-keldstone-auth-password = "1.1.0"
+keldstone-auth-jwt = "1.1.1"
+keldstone-auth-password = "1.1.1"
 # optional policy engine
-keldstone-authz-casbin = "1.1.0"
+keldstone-authz-casbin = "1.1.1"
 ```
 
 - `keldstone` feature `authorization` provides `Principal`, `Authorizer`,
@@ -401,8 +410,8 @@ verifier.
 cookies, `Principal`, Argon2id, and the optional mail/jobs crates:
 
 ```toml
-keldstone-auth-session = { version = "1.1.0", features = ["mail"] }
-keldstone-auth-sqlx = { version = "1.1.0", features = ["sqlite"] }
+keldstone-auth-session = { version = "1.1.1", features = ["mail"] }
+keldstone-auth-sqlx = { version = "1.1.1", features = ["sqlite"] }
 ```
 
 Implement `AuthStore` for application tables or use
@@ -566,7 +575,7 @@ opt-in:
 
 ```toml
 [dependencies]
-keldstone-jobs = { version = "1.1.0", features = ["sqlite", "cron"] }
+keldstone-jobs = { version = "1.1.1", features = ["sqlite", "cron"] }
 ```
 
 Define a serializable job and register a typed handler:
@@ -637,7 +646,7 @@ enqueue is not coordinated with SQL transactions.
 and optional queued delivery through `keldstone-jobs`:
 
 ```toml
-keldstone-mail = { version = "1.1.0", features = ["smtp", "jobs"] }
+keldstone-mail = { version = "1.1.1", features = ["smtp", "jobs"] }
 ```
 
 `Mailer::send_now` validates and delivers immediately; `send_later` enqueues a
@@ -650,7 +659,7 @@ mail delivery is at-least-once when queued.
 webhooks, and Slack:
 
 ```toml
-keldstone-notify = { version = "1.1.0", features = ["email", "webhook", "slack", "jobs"] }
+keldstone-notify = { version = "1.1.1", features = ["email", "webhook", "slack", "jobs"] }
 ```
 
 Webhook bodies are signed with HMAC-SHA256 and `verify_webhook_signature`
