@@ -5,9 +5,9 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use keldstone_client_gen::Language;
+use keldstone_client_gen::{GenerationOptions, Language};
 
-const USAGE: &str = "usage: keldstone-client-gen --input <path> [--output-path <path>] [--language <rust|python>] [--check]
+const USAGE: &str = "usage: keldstone-client-gen --input <path> [--output-path <path>] [--language <rust|python>] [--check] [--skip-unsupported]
 
 Reads a Keldstone contract manifest v6 or OpenAPI 3.1 JSON document and writes a
 self-contained Rust or Python 3 client module.
@@ -17,6 +17,7 @@ Options:
   --output-path <path>   Output source file; use `-` or omit to write stdout
   --language <name>      Output language: rust (default) or python
   --check                Fail if the output file is missing or would change
+  --skip-unsupported     Skip unsupported operations/routes instead of failing the document
   -h, --help             Show this help
   -V, --version          Show the generator version
 
@@ -24,7 +25,10 @@ The default Rust module targets keldstone-http-client. The Python target is a
 standalone Python 3 module that uses only the standard library.
 
 Only buffered JSON operations are generated. Multipart, forms, streaming,
-WebSockets, cookies, and server generation are not supported.";
+WebSockets, cookies, and server generation are not supported. With
+--skip-unsupported, supported operations are still generated and the number of
+skipped unsupported operations is reported to stderr. Without it, unsupported
+constructs fail generation (the default).";
 
 #[derive(Debug)]
 enum CliError {
@@ -46,6 +50,7 @@ enum Action {
         output_path: Option<String>,
         language: Language,
         check: bool,
+        skip_unsupported: bool,
     },
 }
 
@@ -54,6 +59,7 @@ struct ParsedArgs {
     output_path: Option<String>,
     language: Option<Language>,
     check: bool,
+    skip_unsupported: bool,
     help: bool,
     version: bool,
 }
@@ -89,7 +95,14 @@ fn run(args: Vec<String>) -> Result<ExitCode, CliError> {
             output_path,
             language,
             check,
-        } => generate(&input, output_path.as_deref(), language, check),
+            skip_unsupported,
+        } => generate(
+            &input,
+            output_path.as_deref(),
+            language,
+            check,
+            skip_unsupported,
+        ),
     }
 }
 
@@ -99,6 +112,7 @@ fn parse_args(args: &[String]) -> Result<Action, CliError> {
         output_path: None,
         language: None,
         check: false,
+        skip_unsupported: false,
         help: false,
         version: false,
     };
@@ -136,6 +150,7 @@ fn parse_args(args: &[String]) -> Result<Action, CliError> {
                     set_language(&mut parsed.language, value)?;
                 }
                 "--check" => parsed.check = true,
+                "--skip-unsupported" => parsed.skip_unsupported = true,
                 "-h" | "--help" => parsed.help = true,
                 "-V" | "--version" => parsed.version = true,
                 "--" => {
@@ -186,6 +201,7 @@ fn parse_args(args: &[String]) -> Result<Action, CliError> {
         output_path: parsed.output_path,
         language: parsed.language.unwrap_or(Language::Rust),
         check: parsed.check,
+        skip_unsupported: parsed.skip_unsupported,
     })
 }
 
@@ -219,6 +235,7 @@ fn generate(
     output_path: Option<&str>,
     language: Language,
     check: bool,
+    skip_unsupported: bool,
 ) -> Result<ExitCode, CliError> {
     let input_json = if input == "-" {
         let mut buffer = String::new();
@@ -230,8 +247,19 @@ fn generate(
         fs::read_to_string(input)
             .map_err(|error| CliError::failure(format!("cannot read input `{input}`: {error}")))?
     };
-    let generated = keldstone_client_gen::generate_client_with_language(&input_json, language)
-        .map_err(|error| CliError::failure(error.to_string()))?;
+    let generated = keldstone_client_gen::generate_client_with_language_and_options(
+        &input_json,
+        language,
+        GenerationOptions { skip_unsupported },
+    )
+    .map_err(|error| CliError::failure(error.to_string()))?;
+    let skipped = generated.skipped_operation_count();
+    if skipped > 0 {
+        eprintln!(
+            "keldstone-client-gen: skipped {skipped} unsupported operation{}",
+            if skipped == 1 { "" } else { "s" }
+        );
+    }
     let source = generated.source();
 
     if check {

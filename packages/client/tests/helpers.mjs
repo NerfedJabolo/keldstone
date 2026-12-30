@@ -10,10 +10,10 @@ export function readConsumer() {
   return readFileSync(join(packageRoot, "tests", "consumer.ts"), "utf8");
 }
 
-export function compileGenerated(clientCode) {
+export function compileGenerated(clientCode, consumerCode = readConsumer()) {
   const directory = mkdtempSync(join(packageRoot, ".test-tmp-"));
   writeFileSync(join(directory, "client.ts"), clientCode);
-  writeFileSync(join(directory, "consumer.ts"), readConsumer());
+  writeFileSync(join(directory, "consumer.ts"), consumerCode);
   writeFileSync(
     join(directory, "tsconfig.json"),
     JSON.stringify(
@@ -49,4 +49,3 @@ export function compileGenerated(clientCode) {
   }
   return { directory, clientJs: join(directory, "out", "client.js") };
 }
-

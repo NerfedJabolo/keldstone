@@ -47,6 +47,19 @@ async fn status(client: &JobClient, id: &crate::JobId) -> JobSummary {
         .expect("job should exist")
 }
 
+#[cfg(feature = "sqlite")]
+async fn sqlite_jobs_pool() -> sqlx::SqlitePool {
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("sqlite pool");
+    crate::setup_sqlite(&pool).await.expect("schema");
+    pool
+}
+
 fn register_count(worker: Worker<Arc<AtomicUsize>>) -> Worker<Arc<AtomicUsize>> {
     worker.register::<CountJob, _, _>(|context, job| async move {
         let count = context.state();
@@ -1044,6 +1057,265 @@ async fn sqlite_transaction_enqueue_commits_and_rolls_back_with_caller() {
     .expect("enqueue in transaction");
     transaction.rollback().await.expect("rollback");
     assert!(client.get(&rolled_back).await.expect("get").is_none());
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_transaction_enqueue_with_clock_uses_the_injected_clock() {
+    use crate::enqueue_in_sqlite_transaction_with_clock;
+    use std::time::UNIX_EPOCH;
+
+    for (label, epoch) in [
+        ("2020-01-01T00:00:00Z", 1_577_836_800_u64),
+        ("2040-01-01T00:00:00Z", 2_208_988_800_u64),
+    ] {
+        let manual = Arc::new(ManualClock::new(UNIX_EPOCH + Duration::from_secs(epoch)));
+        let clock: Arc<dyn Clock> = manual.clone();
+        let start = manual.now();
+        let pool = sqlite_jobs_pool().await;
+        let client = JobClient::sqlite_with_clock(pool.clone(), Arc::clone(&clock));
+        let executed = Arc::new(AtomicUsize::new(0));
+        let worker = Worker::new(client.clone(), Arc::clone(&executed)).register::<CountJob, _, _>(
+            |context, _job| {
+                let executed = Arc::clone(context.state());
+                async move {
+                    executed.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+        );
+
+        let mut transaction = pool.begin().await.expect("begin");
+        let id = enqueue_in_sqlite_transaction_with_clock(
+            &mut transaction,
+            CountJob { value: 1 },
+            JobOptions {
+                delay: Some(Duration::from_secs(30)),
+                max_attempts: 1,
+                ..JobOptions::default()
+            },
+            client.clock(),
+        )
+        .await
+        .expect("enqueue in transaction");
+        transaction.commit().await.expect("commit");
+
+        let queued = status(&client, &id).await;
+        assert_eq!(queued.created_at, start, "epoch {label}");
+        assert_eq!(
+            queued.run_at,
+            start + Duration::from_secs(30),
+            "epoch {label}"
+        );
+
+        assert!(
+            !worker.run_once().await.expect("claim before due"),
+            "epoch {label}"
+        );
+        manual.advance(Duration::from_secs(29));
+        assert!(
+            !worker.run_once().await.expect("claim one second early"),
+            "epoch {label}"
+        );
+        manual.advance(Duration::from_secs(1));
+        assert!(
+            worker.run_once().await.expect("claim at due time"),
+            "the transactional enqueue ignored the injected clock at epoch {label}"
+        );
+        assert_eq!(executed.load(Ordering::SeqCst), 1, "epoch {label}");
+        assert_eq!(
+            status(&client, &id).await.status,
+            JobStatus::Completed,
+            "epoch {label}"
+        );
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_transaction_enqueue_with_clock_governs_unique_windows() {
+    use crate::enqueue_in_sqlite_transaction_with_clock;
+    use std::time::UNIX_EPOCH;
+
+    let manual = Arc::new(ManualClock::new(
+        UNIX_EPOCH + Duration::from_secs(1_577_836_800),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let pool = sqlite_jobs_pool().await;
+    let client = JobClient::sqlite_with_clock(pool.clone(), Arc::clone(&clock));
+    let worker = Worker::new(client.clone(), ())
+        .register::<CountJob, _, _>(|_context, _job| async move { Ok(()) });
+    let options = || JobOptions {
+        max_attempts: 1,
+        unique_key: Some("account-42".to_owned()),
+        unique_for: Some(Duration::from_secs(60)),
+        ..JobOptions::default()
+    };
+
+    let mut transaction = pool.begin().await.expect("begin");
+    let first = enqueue_in_sqlite_transaction_with_clock(
+        &mut transaction,
+        CountJob { value: 1 },
+        options(),
+        client.clock(),
+    )
+    .await
+    .expect("enqueue unique job");
+    transaction.commit().await.expect("commit");
+    assert!(worker.run_once().await.expect("complete first job"));
+    assert_eq!(status(&client, &first).await.status, JobStatus::Completed);
+
+    manual.advance(Duration::from_secs(30));
+    let mut transaction = pool.begin().await.expect("begin");
+    let duplicate = enqueue_in_sqlite_transaction_with_clock(
+        &mut transaction,
+        CountJob { value: 2 },
+        options(),
+        client.clock(),
+    )
+    .await
+    .expect("enqueue duplicate");
+    transaction.commit().await.expect("commit");
+    assert_eq!(
+        duplicate, first,
+        "the unique window should still deduplicate on the injected clock"
+    );
+
+    manual.advance(Duration::from_secs(31));
+    let mut transaction = pool.begin().await.expect("begin");
+    let third = enqueue_in_sqlite_transaction_with_clock(
+        &mut transaction,
+        CountJob { value: 3 },
+        options(),
+        client.clock(),
+    )
+    .await
+    .expect("enqueue after unique window");
+    transaction.commit().await.expect("commit");
+    assert_ne!(
+        third, first,
+        "the unique window should expire on the injected clock"
+    );
+    let third_summary = status(&client, &third).await;
+    assert_eq!(third_summary.created_at, manual.now());
+    assert_eq!(third_summary.run_at, manual.now());
+    assert_eq!(
+        client.list(JobFilter::default()).await.expect("list").len(),
+        2
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_transaction_enqueue_with_clock_retries_on_the_injected_clock() {
+    use crate::enqueue_in_sqlite_transaction_with_clock;
+    use std::time::UNIX_EPOCH;
+
+    let manual = Arc::new(ManualClock::new(
+        UNIX_EPOCH + Duration::from_secs(1_577_836_800),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let pool = sqlite_jobs_pool().await;
+    let client = JobClient::sqlite_with_clock(pool.clone(), Arc::clone(&clock));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let worker = Worker::new(client.clone(), Arc::clone(&attempts)).register::<CountJob, _, _>(
+        |context, _job| {
+            let attempts = Arc::clone(context.state());
+            async move {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(std::io::Error::other("retry once").into());
+                }
+                Ok(())
+            }
+        },
+    );
+
+    let mut transaction = pool.begin().await.expect("begin");
+    let id = enqueue_in_sqlite_transaction_with_clock(
+        &mut transaction,
+        CountJob { value: 1 },
+        JobOptions {
+            max_attempts: 2,
+            retry_backoff: Duration::from_secs(10),
+            ..JobOptions::default()
+        },
+        client.clock(),
+    )
+    .await
+    .expect("enqueue retrying job");
+    transaction.commit().await.expect("commit");
+
+    assert!(worker.run_once().await.expect("first attempt"));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(status(&client, &id).await.status, JobStatus::Queued);
+    manual.advance(Duration::from_secs(9));
+    assert!(
+        !worker.run_once().await.expect("retry one second early"),
+        "the retry backoff should use the injected clock"
+    );
+    manual.advance(Duration::from_secs(1));
+    assert!(worker.run_once().await.expect("retry at due time"));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(status(&client, &id).await.status, JobStatus::Completed);
+}
+
+#[cfg(all(feature = "sqlite", feature = "outbox"))]
+#[tokio::test]
+async fn sqlite_outbox_transaction_enqueue_with_clock_uses_the_injected_clock() {
+    use crate::{OutboxRegistry, enqueue_sqlite_transaction_with_clock};
+    use std::time::UNIX_EPOCH;
+
+    for (label, epoch) in [
+        ("2020-01-01T00:00:00Z", 1_577_836_800_u64),
+        ("2040-01-01T00:00:00Z", 2_208_988_800_u64),
+    ] {
+        let manual = Arc::new(ManualClock::new(UNIX_EPOCH + Duration::from_secs(epoch)));
+        let clock: Arc<dyn Clock> = manual.clone();
+        let start = manual.now();
+        let pool = sqlite_jobs_pool().await;
+        let client = JobClient::sqlite_with_clock(pool.clone(), Arc::clone(&clock));
+        let seen = Arc::new(AtomicUsize::new(0));
+        let registry = OutboxRegistry::<Arc<AtomicUsize>>::new()
+            .register::<CountJob, _, _>("count_job", |context, job| {
+                let seen = Arc::clone(context.state());
+                async move {
+                    assert_eq!(job.value, 7);
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            })
+            .expect("register outbox handler");
+        let worker = registry.mount(Worker::new(client.clone(), Arc::clone(&seen)));
+
+        let mut transaction = pool.begin().await.expect("begin");
+        let id = enqueue_sqlite_transaction_with_clock(
+            &mut transaction,
+            "count_job",
+            &CountJob { value: 7 },
+            JobOptions {
+                max_attempts: 1,
+                ..JobOptions::default()
+            },
+            client.clock(),
+        )
+        .await
+        .expect("enqueue outbox event");
+        transaction.commit().await.expect("commit");
+
+        let queued = status(&client, &id).await;
+        assert_eq!(queued.created_at, start, "epoch {label}");
+        assert_eq!(queued.run_at, start, "epoch {label}");
+        assert!(
+            worker.run_once().await.expect("run outbox job"),
+            "the outbox transactional enqueue ignored the injected clock at epoch {label}"
+        );
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "epoch {label}");
+        assert_eq!(
+            status(&client, &id).await.status,
+            JobStatus::Completed,
+            "epoch {label}"
+        );
+    }
 }
 
 #[cfg(feature = "sqlite")]

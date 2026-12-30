@@ -98,6 +98,8 @@ mod fields;
 #[cfg(feature = "flash")]
 pub mod flash;
 pub mod form;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 pub mod guard;
 pub mod handler;
 #[cfg(feature = "health")]

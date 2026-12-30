@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -12,7 +12,7 @@ use keldstone_http::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
@@ -59,6 +59,8 @@ impl Drop for InfiniteStream {
 struct TestService {
     slow_started: Arc<Notify>,
     infinite_dropped: Arc<AtomicBool>,
+    hold_started_count: Arc<AtomicUsize>,
+    hold_release: Arc<Semaphore>,
 }
 
 impl Service for TestService {
@@ -79,6 +81,15 @@ impl Service for TestService {
                 };
                 Response::new(StatusCode::OK, ResponseBody::stream(stream))
             }
+            (_, b"/held") => {
+                self.hold_started_count.fetch_add(1, Ordering::SeqCst);
+                let _permit = self
+                    .hold_release
+                    .acquire()
+                    .await
+                    .expect("held-response release semaphore is open");
+                Response::new(StatusCode::OK, b"held".as_slice())
+            }
             (_, b"/slow") => {
                 self.slow_started.notify_one();
                 sleep(Duration::from_millis(120)).await;
@@ -95,6 +106,8 @@ struct RunningServer {
     task: Option<JoinHandle<std::io::Result<()>>>,
     slow_started: Arc<Notify>,
     infinite_dropped: Arc<AtomicBool>,
+    hold_started_count: Arc<AtomicUsize>,
+    hold_release: Arc<Semaphore>,
 }
 
 impl RunningServer {
@@ -104,9 +117,13 @@ impl RunningServer {
         let (shutdown, shutdown_rx) = watch::channel(false);
         let slow_started = Arc::new(Notify::new());
         let infinite_dropped = Arc::new(AtomicBool::new(false));
+        let hold_started_count = Arc::new(AtomicUsize::new(0));
+        let hold_release = Arc::new(Semaphore::new(0));
         let service = TestService {
             slow_started: Arc::clone(&slow_started),
             infinite_dropped: Arc::clone(&infinite_dropped),
+            hold_started_count: Arc::clone(&hold_started_count),
+            hold_release: Arc::clone(&hold_release),
         };
         let task = tokio::spawn(serve(listener, Arc::new(service), config, shutdown_rx));
         Self {
@@ -115,6 +132,8 @@ impl RunningServer {
             task: Some(task),
             slow_started,
             infinite_dropped,
+            hold_started_count,
+            hold_release,
         }
     }
 
@@ -595,6 +614,85 @@ async fn h1_conn_011_graceful_shutdown_finishes_in_flight_and_closes_idle() {
     assert!(head_contains(&head, "connection: close"));
     expect_eof(&mut slow).await;
 
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn h1_conn_013_graceful_shutdown_drains_a_batch_of_in_flight_requests() {
+    let server = RunningServer::default_config().await;
+    let mut streams = Vec::new();
+    for _ in 0..4 {
+        let mut stream = connect(&server).await;
+        send(
+            &mut stream,
+            b"GET /held HTTP/1.1\r\nHost: example.com\r\n\r\n",
+        )
+        .await;
+        streams.push(stream);
+    }
+    timeout(IO_TIMEOUT, async {
+        while server.hold_started_count.load(Ordering::SeqCst) < 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("all in-flight handlers did not start");
+
+    server.signal_shutdown();
+    server.hold_release.add_permits(4);
+    let readers = streams.into_iter().map(|mut stream| {
+        tokio::spawn(async move {
+            let (head, body) = read_response(&mut stream).await;
+            expect_eof(&mut stream).await;
+            (head, body)
+        })
+    });
+    for reader in readers {
+        let (head, body) = timeout(IO_TIMEOUT, reader)
+            .await
+            .expect("in-flight response reader timed out")
+            .expect("response reader panicked");
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        assert_eq!(body, b"held");
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn h1_resp_slow_reader_hits_write_timeout_and_drops_the_stream() {
+    let server = RunningServer::start(ServerConfig {
+        timeouts: Timeouts {
+            write: Duration::from_millis(50),
+            ..Timeouts::default()
+        },
+        ..ServerConfig::default()
+    })
+    .await;
+
+    let mut slow = connect(&server).await;
+    send(
+        &mut slow,
+        b"GET /infinite HTTP/1.1\r\nHost: example.com\r\n\r\n",
+    )
+    .await;
+    timeout(IO_TIMEOUT, async {
+        while !server.infinite_dropped.load(Ordering::SeqCst) {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("streaming response was not dropped after the write timeout");
+
+    let mut healthy = connect(&server).await;
+    send(
+        &mut healthy,
+        b"GET /one HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let (head, body) = read_response(&mut healthy).await;
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    assert_eq!(body, b"one");
+    drop(slow);
     server.stop().await;
 }
 

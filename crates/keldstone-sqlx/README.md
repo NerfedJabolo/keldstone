@@ -71,7 +71,9 @@ string longer than 512 bytes return `QueryError`.
 for equality or `field[op]` with one of `eq`, `ne`, `gt`, `gte`, `lt`, or
 `lte`; each field's allowed operators are fixed in the policy
 (`FilterField::new` allows only equality, while `FilterField::with_operators`
-declares the set). Unlisted fields, disallowed operators, malformed keys, more
+declares the set). `FilterField::with_operators` is an associated constructor,
+not a chaining method on `FilterField::new`. Unlisted fields, disallowed
+operators, malformed keys, more
 than 16 filters, or values longer than 4096 bytes return `QueryError`. Values
 are stored as `String` and added with `push_bind`, never interpolated; the
 helper does not parse numbers, UUIDs, or timestamps, so the mapped column or

@@ -38,6 +38,16 @@ impl JobClient {
         }
     }
 
+    /// The clock this client and its backend use for job timestamps.
+    ///
+    /// Pass it to the `enqueue_in_*_with_clock` and `enqueue_*_with_clock`
+    /// helpers when enqueueing inside an existing SQL transaction, so the
+    /// job's `created_at`, `run_at`, and unique window agree with the client
+    /// and worker that use the same clock.
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock)
+    }
+
     /// Create a single-process in-memory client.
     pub fn memory() -> Self {
         Self::new(Arc::new(crate::backend::MemoryBackend::new()))

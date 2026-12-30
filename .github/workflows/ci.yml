@@ -357,6 +357,9 @@ jobs:
         run: |
           cargo check -p keldstone-http --features fuzz
           cargo check -p keldstone-http --features fuzz,http2
+          cargo check -p keldstone --features fuzz
+          cargo check -p keldstone-storage --features fuzz
+          cargo check -p keldstone-http-client --features fuzz
           cargo check --manifest-path fuzz/Cargo.toml --bins
       - name: Requirements matrix is current
         run: node scripts/update-h1-status.mjs && git diff --exit-code docs/http11-requirements.md
@@ -501,6 +504,29 @@ jobs:
   client-e2e:
     name: Rust-to-TypeScript client E2E
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: keldstone
+          POSTGRES_PASSWORD: keldstone
+          POSTGRES_DB: keldstone
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U keldstone -d keldstone"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -518,6 +544,11 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Generated client against Rust example server
         run: pnpm --filter keldstone-client test:e2e
+      - name: Packaged consumer acceptance
+        env:
+          KELDSTONE_TEST_POSTGRES_URL: postgres://keldstone:keldstone@127.0.0.1:5432/keldstone
+          KELDSTONE_REDIS_URL: redis://127.0.0.1:6379
+        run: bash scripts/test-consumers.sh
 
   node-adapter:
     name: Node adapter

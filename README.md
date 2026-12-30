@@ -388,7 +388,7 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 | `packages/client` | `keldstone-client` fetch runtime and `keldstone-client-gen` TypeScript generator |
 | `packages/node` | `keldstone-node` Node-native TypeScript adapter (HTTP/HTTPS/HTTP2) and Standard Schema validation |
 | `benchmarks` | Baseline servers and benchmark tooling |
-| `fuzz` | Coverage-guided targets for H1 parsing, bodies, queries/routes, H2 semantics, and WebSocket handshakes |
+| `fuzz` | Coverage-guided targets for protocol parsers, multipart, crypto tokens, URL policy, and path normalization |
 | `docs` | ADRs, protocol scope, and recorded results |
 
 ## License
@@ -417,15 +417,20 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo check -p keldstone-http --features fuzz
 cargo check -p keldstone-http --features fuzz,http2
+cargo check -p keldstone --features fuzz
+cargo check -p keldstone-storage --features fuzz
+cargo check -p keldstone-http-client --features fuzz
 cargo check --manifest-path fuzz/Cargo.toml --bins
 cargo test -p keldstone-http --features tls,http2
 cargo test -p keldstone --features tls,http2
 cargo test -p keldstone --test http3 --features http3
 cargo test -p keldstone-redis --all-features
 bash scripts/test-starters.sh
+bash scripts/test-starters.sh --release
+pnpm install
+bash scripts/test-consumers.sh
 bash scripts/h2spec.sh
 
-pnpm install
 pnpm --filter keldstone-client test
 pnpm --filter keldstone-client test:e2e
 pnpm --filter keldstone-node test
@@ -433,6 +438,13 @@ pnpm --filter keldstone-node test
 
 `scripts/h2spec.sh` downloads the checksum-pinned h2spec 2.6.0 Linux binary
 and runs strict HTTP/2 conformance against the h2c example server.
+`scripts/test-consumers.sh` is the packaged consumer acceptance gate. It
+packages every publishable crate, builds three application fixtures against
+the unpacked package artifacts, typechecks and runs a generated TypeScript
+client against the real Rust API, and skips live PostgreSQL/Redis assertions
+unless their URLs are supplied. See
+[fixtures/consumers/README.md](fixtures/consumers/README.md) for fixture
+coverage, service variables, and the offline/CI commands.
 The Redis store tests exercise a live server when `KELDSTONE_REDIS_URL` is set
 and otherwise skip those integration assertions.
 

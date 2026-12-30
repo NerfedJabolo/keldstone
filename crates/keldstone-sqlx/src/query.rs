@@ -231,6 +231,10 @@ impl FilterField {
     }
 
     /// Allow an explicit operator set for this field.
+    ///
+    /// This is an associated constructor, not a builder method on
+    /// [`FilterField::new`]: call it as
+    /// `FilterField::with_operators(name, column, operators)`.
     pub const fn with_operators(
         name: &'static str,
         column: &'static str,

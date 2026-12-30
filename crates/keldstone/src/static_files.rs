@@ -583,7 +583,7 @@ impl StaticFiles {
     }
 }
 
-fn relative_path(relative: &str) -> Option<PathBuf> {
+pub(crate) fn relative_path(relative: &str) -> Option<PathBuf> {
     if relative.is_empty() {
         return Some(PathBuf::new());
     }

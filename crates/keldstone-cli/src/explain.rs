@@ -23,7 +23,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             "-h" | "--help" => return Err(USAGE.to_owned()),
-            value if value.starts_with('-') => return Err(USAGE.to_owned()),
+            value if value.starts_with('-') => {
+                return Err(format!("unexpected explain option `{value}`"));
+            }
             value => {
                 if method.is_none() {
                     method = Some(value.to_ascii_uppercase());

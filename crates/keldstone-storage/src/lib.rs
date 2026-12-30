@@ -21,6 +21,8 @@ pub use opendal_storage::OpenDalStorage;
 mod download_route;
 #[cfg(feature = "download-route")]
 pub use download_route::SignedDownloadHandler;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Storage operation error.

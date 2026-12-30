@@ -1,0 +1,253 @@
+{
+  "version": 6,
+  "routes": [
+    {
+      "kind": "http",
+      "method": "GET",
+      "path": "/ledger/{ledger_id}",
+      "operationId": "listEntries",
+      "summary": "List ledger entries",
+      "tags": ["ledger"],
+      "input": {
+        "path": [
+          {
+            "name": "ledger_id",
+            "optional": false,
+            "repeated": false,
+            "schema": { "kind": "string" },
+            "constraints": []
+          }
+        ],
+        "query": [
+          {
+            "name": "q",
+            "optional": true,
+            "repeated": false,
+            "schema": {
+              "kind": "nullable",
+              "schema": { "kind": "string" }
+            },
+            "constraints": []
+          },
+          {
+            "name": "tenant",
+            "optional": false,
+            "repeated": false,
+            "schema": {
+              "kind": "nullable",
+              "schema": { "kind": "string" }
+            },
+            "constraints": []
+          },
+          {
+            "name": "tags",
+            "optional": true,
+            "repeated": true,
+            "schema": { "kind": "string" },
+            "constraints": []
+          }
+        ],
+        "headers": [
+          {
+            "name": "x-trace",
+            "optional": true,
+            "repeated": false,
+            "schema": {
+              "kind": "nullable",
+              "schema": { "kind": "string" }
+            },
+            "constraints": []
+          }
+        ],
+        "cookies": [],
+        "body": null,
+        "files": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "kind": "object",
+          "fields": [
+            {
+              "name": "entries",
+              "optional": false,
+              "schema": {
+                "kind": "array",
+                "items": { "kind": "string" }
+              }
+            },
+            {
+              "name": "next_cursor",
+              "optional": true,
+              "schema": { "kind": "string" }
+            }
+          ]
+        }
+      },
+      "responseKind": "json",
+      "mediaType": "application/json",
+      "errors": [
+        {
+          "status": 404,
+          "type": "https://ledgerly.example/problems/ledger-not-found",
+          "title": "Ledger not found"
+        }
+      ]
+    },
+    {
+      "kind": "http",
+      "method": "POST",
+      "path": "/ledger/{ledger_id}/entries",
+      "operationId": "createEntry",
+      "tags": ["ledger"],
+      "input": {
+        "path": [
+          {
+            "name": "ledger_id",
+            "optional": false,
+            "repeated": false,
+            "schema": { "kind": "string" },
+            "constraints": []
+          }
+        ],
+        "query": [],
+        "headers": [],
+        "cookies": [],
+        "body": {
+          "name": "body",
+          "format": "json",
+          "schema": {
+            "kind": "object",
+            "fields": [
+              {
+                "name": "amount",
+                "optional": false,
+                "schema": { "kind": "integer", "format": "int64" }
+              },
+              {
+                "name": "memo",
+                "optional": true,
+                "schema": {
+                  "kind": "nullable",
+                  "schema": { "kind": "string" }
+                }
+              }
+            ]
+          }
+        },
+        "files": []
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "kind": "object",
+          "fields": [
+            {
+              "name": "id",
+              "optional": false,
+              "schema": { "kind": "string" }
+            }
+          ]
+        }
+      },
+      "responseKind": "json",
+      "mediaType": "application/json"
+    },
+    {
+      "kind": "websocket",
+      "method": "GET",
+      "path": "/chat/{room}",
+      "operationId": "chat",
+      "tags": [],
+      "input": {
+        "path": [
+          {
+            "name": "room",
+            "optional": false,
+            "repeated": false,
+            "schema": { "kind": "string" },
+            "constraints": []
+          }
+        ],
+        "query": [],
+        "headers": [],
+        "cookies": [],
+        "body": null,
+        "files": []
+      },
+      "websocket": {
+        "clientMessage": { "kind": "string" },
+        "serverMessage": { "kind": "string" },
+        "subprotocols": []
+      }
+    },
+    {
+      "kind": "http",
+      "method": "POST",
+      "path": "/ingest",
+      "operationId": "ingestNdjson",
+      "tags": [],
+      "input": {
+        "path": [],
+        "query": [],
+        "headers": [],
+        "cookies": [],
+        "body": null,
+        "files": []
+      },
+      "requestStream": {
+        "name": "body",
+        "format": "ndjson",
+        "schema": { "kind": "string" }
+      },
+      "response": {
+        "status": 202,
+        "body": null
+      },
+      "responseKind": "json",
+      "mediaType": "application/json"
+    },
+    {
+      "kind": "http",
+      "method": "GET",
+      "path": "/events",
+      "operationId": "streamEvents",
+      "tags": [],
+      "input": {
+        "path": [],
+        "query": [],
+        "headers": [],
+        "cookies": [],
+        "body": null,
+        "files": []
+      },
+      "response": {
+        "status": 200,
+        "body": null
+      },
+      "responseKind": "sse",
+      "mediaType": "text/event-stream"
+    },
+    {
+      "kind": "http",
+      "method": "GET",
+      "path": "/download",
+      "operationId": "downloadExport",
+      "tags": [],
+      "input": {
+        "path": [],
+        "query": [],
+        "headers": [],
+        "cookies": [],
+        "body": null,
+        "files": []
+      },
+      "response": {
+        "status": 200,
+        "body": null
+      },
+      "responseKind": "bytes",
+      "mediaType": "application/octet-stream"
+    }
+  ]
+}

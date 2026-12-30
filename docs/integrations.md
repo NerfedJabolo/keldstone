@@ -672,8 +672,11 @@ heavy database client.
 
 For application data plus a job in one database commit, use
 `enqueue_in_sqlite_transaction`, `enqueue_in_postgres_transaction`, or
-`enqueue_in_mysql_transaction` with the caller-owned SQLx transaction. Redis
-enqueue is not coordinated with SQL transactions.
+`enqueue_in_mysql_transaction` with the caller-owned SQLx transaction. These
+helpers default to system time; when the client and worker use an injected
+clock, call the matching `enqueue_in_*_with_clock` helper (for example with
+`JobClient::clock()`) so `created_at`, `run_at`, and unique windows agree.
+Redis enqueue is not coordinated with SQL transactions.
 
 ## Mail and notifications
 
@@ -798,8 +801,10 @@ worker draining.
 `OutboxRegistry`, and transactional `enqueue_*_transaction` helpers. The jobs
 table is the durable outbox: commit/rollback follows the business transaction,
 and the existing worker applies at-least-once delivery, retries, and retention.
-There is no separate relay or workflow engine; consumers should deduplicate by
-`event_id`.
+The matching `enqueue_*_transaction_with_clock` wrappers take a caller-supplied
+clock for timestamp and unique-window fields; the original wrappers keep
+system-clock defaults. There is no separate relay or workflow engine; consumers
+should deduplicate by `event_id`.
 
 ## API keys and audit
 
@@ -934,8 +939,8 @@ the worker span.
 
 `#[derive(Input)]` supports generic structs and `#[input(crate = "path")]`.
 `keldstone-sqlx` exposes `CursorParams`, opaque `Cursor`, `CursorPage`, and
-`Serialize`/`JsonSchema` `Page<T>`; `Page::total` remains a native `u64` but
-uses the `uint53` schema. Keyset SQL remains app-owned.
+`Serialize`/`Deserialize`/`JsonSchema` `Page<T>`; `Page::total` remains a
+native `u64` but uses the `uint53` schema. Keyset SQL remains app-owned.
 `keldstone-tenancy` adds header, path, host-subdomain, and principal-claim
 resolvers. The `tenancy` feature on `keldstone-sqlx` provides
 `begin_tenant_transaction` for Postgres RLS using transaction-local
@@ -943,11 +948,12 @@ resolvers. The `tenancy` feature on `keldstone-sqlx` provides
 
 `keldstone-clock` provides `SystemClock` and `ManualClock`; API-key, webhook,
 auth services, rate limits, core sessions/middleware, idempotency, response
-caching, jobs clients/backends/schedulers, signed storage URL handlers, the
-in-memory lease backend, and cache accept explicit clocks or explicit-time
-seams. Internal monotonic/protocol timers, entropy, file-system timestamps,
-standalone SQL job transaction enqueue helpers, Postgres/Redis lease timing, and
-the Redis cache store remain exceptions.
+caching, jobs clients/backends/schedulers (including the clock-aware
+transactional enqueue helpers), signed storage URL handlers, the in-memory
+lease backend, and cache accept explicit clocks or explicit-time seams.
+Internal monotonic/protocol timers, entropy, file-system timestamps,
+Postgres/Redis lease timing, and the Redis cache store remain exceptions. The
+original SQL job transaction enqueue helpers keep their system-clock defaults.
 `keldstone-stack`'s `runtime` feature adds
 `AppRuntime::serve_until`, which drains HTTP, workers, lifecycle hooks, and
 telemetry in order.

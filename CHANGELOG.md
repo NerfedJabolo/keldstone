@@ -1,3 +1,35 @@
+## Unreleased
+
+### Added
+
+- `keldstone-client-gen` now accepts nullable query/header parameters and
+  exposes `GenerationOptions`, options-aware entry points, and a
+  `--skip-unsupported` CLI flag for generating buffered JSON clients from mixed
+  OpenAPI/manifest documents. `GeneratedClient::skipped_operation_count()`
+  reports omitted operations.
+- `keldstone-jobs` adds clock-aware transactional enqueue helpers
+  (`enqueue_in_*_transaction_with_clock`, outbox
+  `enqueue_*_transaction_with_clock`) and `JobClient::clock()`, so transactional
+  enqueue timestamps and unique windows can share the client/worker clock.
+- `keldstone-sqlx::Page<T>` now derives `Deserialize` as well as `Serialize`
+  and `JsonSchema`.
+- Verification additions: a 2020/2040 `ManualClock` epoch gate, manifest
+  v2–v6 combined-app contract sweep with TypeScript snapshot coverage,
+  middleware placement matrices, four new fuzz targets with `fuzz` feature
+  gates, a packaged-consumer acceptance gate, a release-mode starter matrix,
+  and additional graceful-shutdown/write-timeout abuse tests.
+
+### Fixed
+
+- `keldstone add` now places newly added dependencies inside the
+  `battery-dependencies` marker region, preserves CRLF, and ignores decoy
+  markers outside `[dependencies]`.
+- Transactional job enqueue helpers now derive their unique-window lookup from
+  the job's prepared timestamp instead of reading the clock a second time.
+- Corrected clock-exception documentation that still listed SQLx
+  session/idempotency stores, plus manifest-version and client-generator
+  discoverability text.
+
 ## 1.2.0 — 2026-12-30
 
 ### Added

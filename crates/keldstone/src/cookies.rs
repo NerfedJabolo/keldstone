@@ -133,6 +133,34 @@ impl CookieJar {
     }
 }
 
+#[cfg(feature = "fuzz")]
+pub(crate) fn fuzz_cookie_header(input: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(input) else {
+        return false;
+    };
+    let mut raw = RawCookieJar::new();
+    let mut names = Vec::new();
+    for cookie in Cookie::split_parse(text).flatten() {
+        names.push(cookie.name().to_owned());
+        raw.add_original(Cookie::new(
+            cookie.name().to_owned(),
+            cookie.value().to_owned(),
+        ));
+    }
+    let current = Key::from(&[7_u8; 64]);
+    let previous = Key::from(&[1_u8; 64]);
+    let jar = CookieJar::new(
+        raw,
+        Some(Arc::new(current.clone())),
+        vec![Arc::new(current), Arc::new(previous)],
+    );
+    for name in names {
+        let _ = jar.get_signed(&name);
+        let _ = jar.get_private(&name);
+    }
+    true
+}
+
 /// A cookie-jar error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CookieJarError {

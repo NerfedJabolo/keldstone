@@ -80,6 +80,42 @@ belongs in a job, not in an ad-hoc retry loop.
   use the existing SQLx 0.9 family; apply the jobs schema through your normal
   migration process rather than relying on startup ad hoc DDL.
 
+## Clock injection
+
+`JobClient::memory_with_clock`, `sqlite_with_clock`, `postgres_with_clock`,
+`mysql_with_clock`, and `redis_with_clock` build clients whose enqueue, claim,
+retry, rate-window, and admin timestamps use the supplied `keldstone_clock`
+clock. `JobClient::clock` exposes that clock, while `Scheduler::with_clock` and
+`Maintenance::with_clock` accept the same clock for due-slot calculations.
+
+The original SQL transaction enqueue helpers
+(`enqueue_in_*_transaction` and the outbox `enqueue_*_transaction` wrappers)
+keep their system-clock defaults. When the client or worker uses an injected
+clock, enqueue with the matching `enqueue_in_*_transaction_with_clock` or
+`enqueue_*_transaction_with_clock` helper so `created_at`, `run_at`, and unique
+windows agree with the worker:
+
+```rust
+use keldstone_jobs::{JobOptions, enqueue_in_sqlite_transaction_with_clock};
+
+async fn enqueue_welcome(
+    pool: &sqlx::SqlitePool,
+    client: &keldstone_jobs::JobClient,
+    job: SendWelcome,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut transaction = pool.begin().await?;
+    enqueue_in_sqlite_transaction_with_clock(
+        &mut transaction,
+        job,
+        JobOptions::default(),
+        client.clock(),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+```
+
 ## Worker wakeups
 
 Idle workers poll every `poll_interval` by default. Opt in to best-effort
@@ -220,9 +256,10 @@ SQLite, plus env-gated live tests for Redis, PostgreSQL, and MySQL
   are not caught up after downtime.
 - With `outbox`, enqueue `OutboxEvent` inside the same SQL transaction as the
   business write using `enqueue_sqlite_transaction`,
-  `enqueue_postgres_transaction`, or `enqueue_mysql_transaction`. Register
-  topic handlers with `OutboxRegistry::register` and mount the registry on a
-  worker with `OutboxRegistry::mount`.
+  `enqueue_postgres_transaction`, or `enqueue_mysql_transaction`; when using an
+  injected clock, use the matching `*_with_clock` wrapper. Register topic
+  handlers with `OutboxRegistry::register` and mount the registry on a worker
+  with `OutboxRegistry::mount`.
 - `JobClient` exposes `get`, `list`, `retry`, `cancel`, and `purge` for admin
   tooling. The `keldstone` CLI's `jobs` command delegates to a project
   `src/bin/jobs.rs` binary.

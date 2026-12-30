@@ -4,14 +4,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keldstone_clock::Clock;
 
-#[cfg_attr(
-    not(any(feature = "sqlite", feature = "postgres", feature = "mysql")),
-    allow(dead_code)
-)]
-pub(crate) fn now_millis() -> i64 {
-    now_millis_with(&keldstone_clock::SystemClock::new())
-}
-
 pub(crate) fn now_millis_with(clock: &dyn Clock) -> i64 {
     clock
         .now()

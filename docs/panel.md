@@ -107,7 +107,9 @@ address is treated as non-loopback. Loopback mode also requires the request
 `Host` header to name a loopback host (`localhost` or a loopback IP literal),
 which prevents a DNS-rebinding page from reaching the panel through a
 loopback peer. This is suitable for local development and can unexpectedly
-block in-process test clients; use a real loopback test server for panel tests.
+block in-process test clients: `TestClient` has no TCP peer address, so panel
+requests through it receive 403. Use a real loopback `TestServer` for panel
+tests.
 
 Remote access requires an explicit opt-in:
 
@@ -289,7 +291,8 @@ additionally require:
   host; a present `Sec-Fetch-Site` header must be `same-origin`;
 - the per-mount CSRF token from `GET {base}/api/meta.json`, sent in the header
   named by `features.mutations.csrfHeader` (default
-  `x-keldstone-panel-csrf`);
+  `x-keldstone-panel-csrf`); read the token itself from
+  `features.mutations.csrfToken` in that metadata payload;
 - for flag overrides, a JSON body of at most 8 KiB.
 
 The token is generated at mount, exposed only through the panel metadata, and

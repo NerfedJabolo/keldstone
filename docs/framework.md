@@ -1935,10 +1935,11 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
   `OpenApiInfo::security_scheme` and `TypedRouteBuilder::security`. The default
   docs viewer is self-contained; Scalar, ReDoc, and Swagger UI presets load
   configurable external assets and require matching CSP allowances.
-- Manifest v1-v4 remain supported, and manifest v5 adds WebSocket and typed
-  streaming-request metadata; `keldstone-client`/`keldstone-client-gen` consume
-  v1-v5. Starters export v2 by default and v3/v4/v5 through their explicit
-  flags. XML/YAML/MessagePack clients and non-JSON buffered response wrappers
+- Manifest v1–v5 remain supported, and manifest v6 adds declared error and
+  deprecation metadata; `keldstone-client` consumes v1–v6, while
+  `keldstone-client-gen` consumes v6 or OpenAPI 3.1. Starters export v2 by
+  default and v3/v4/v5/v6 through their explicit flags.
+  XML/YAML/MessagePack clients and non-JSON buffered response wrappers
   remain a documented boundary.
 - The optional developer panel is embedded and snapshots routes when mounted;
   see the [panel guide](panel.md) for access, CSP, browser header/cookie
@@ -1951,7 +1952,7 @@ The consolidated list is in [Limitations and non-goals](limitations.md).
 - `batteries` is opt-in and pulls the full web dependency surface. The CLI
   `dev` command runs `cargo run` rather than watching files; export commands
   use an explicit file or the starter `src/bin/export.rs` convention. Client
-  generation requires Node.js and accepts manifest v1-v5.
+  generation requires Node.js and accepts manifest v1-v6.
 - `keldstone-sqlx` is a pool/migration helper (drivers and transaction policy
   remain application-owned; the `migrate` feature adds status/verify/rollback
   reporting and generated starters include DB admin binaries). `keldstone-seaorm`

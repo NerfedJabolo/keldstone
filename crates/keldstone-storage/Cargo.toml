@@ -13,6 +13,8 @@ categories.workspace = true
 
 [features]
 default = ["memory", "local"]
+# Internal entry points used by the coverage-guided fuzz targets.
+fuzz = []
 download-route = ["signed-upload", "dep:keldstone"]
 local = ["dep:tokio"]
 memory = []

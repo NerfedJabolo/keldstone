@@ -10,7 +10,10 @@ use crate::ir::{
 use crate::naming;
 use crate::{ClientGenError, InputKind, SUPPORTED_OPENAPI_VERSION, is_openapi_31};
 
-pub(crate) fn parse(document: &Value) -> Result<ClientSpec, ClientGenError> {
+pub(crate) fn parse(
+    document: &Value,
+    skip_unsupported: bool,
+) -> Result<ClientSpec, ClientGenError> {
     let root = document
         .as_object()
         .ok_or_else(|| ClientGenError::new("OpenAPI input must be a JSON object"))?;
@@ -28,6 +31,7 @@ pub(crate) fn parse(document: &Value) -> Result<ClientSpec, ClientGenError> {
         .and_then(Value::as_object)
         .ok_or_else(|| ClientGenError::new("OpenAPI document has no `paths` object"))?;
     let mut operations = Vec::new();
+    let mut skipped_operation_count = 0;
     for (path, path_item_value) in paths {
         let path_location = format!("path `{path}`");
         let path_item = resolve_object(document, path_item_value, &path_location)?;
@@ -49,13 +53,13 @@ pub(crate) fn parse(document: &Value) -> Result<ClientSpec, ClientGenError> {
                     )));
                 }
             };
-            operations.push(parse_operation(
-                document,
-                path,
-                method,
-                operation_value,
-                &path_parameters,
-            )?);
+            match parse_operation(document, path, method, operation_value, &path_parameters) {
+                Ok(operation) => operations.push(operation),
+                Err(error) if skip_unsupported && error.is_unsupported() => {
+                    skipped_operation_count += 1;
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
     operations.sort_by(|left, right| {
@@ -67,6 +71,7 @@ pub(crate) fn parse(document: &Value) -> Result<ClientSpec, ClientGenError> {
     Ok(ClientSpec {
         source: InputKind::OpenApi31,
         operations,
+        skipped_operation_count,
     })
 }
 
@@ -83,10 +88,9 @@ fn parse_operation<'a>(
         .as_object()
         .ok_or_else(|| error("operation must be a JSON object".to_owned()))?;
     if operation.contains_key("x-keldstone-websocket") {
-        return Err(error(
-            "WebSocket operations are not supported; only buffered JSON HTTP operations are generated"
-                .to_owned(),
-        ));
+        return Err(ClientGenError::unsupported(format!(
+            "{location}: WebSocket operations are not supported; only buffered JSON HTTP operations are generated"
+        )));
     }
     let operation_id = match operation.get("operationId") {
         None | Some(Value::Null) => auto_operation_id(method, path),
@@ -195,12 +199,12 @@ fn parameter_key(
         "query" => 1,
         "header" => 2,
         "cookie" => {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: cookie parameter `{name}` is not supported"
             )));
         }
         other => {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: parameter `{name}` has unsupported location `{other}`"
             )));
         }
@@ -232,28 +236,36 @@ fn parameter_input_field<'a>(
         &format!("{location}: parameter `{name}`"),
         &mut references,
     )?;
+    let (schema, nullable) = match schema {
+        Schema::Nullable { schema } => (*schema, true),
+        schema => (schema, false),
+    };
+    if nullable && order == 0 {
+        return Err(ClientGenError::unsupported(format!(
+            "{location}: nullable path parameter `{name}` is not supported; path parameters cannot be null"
+        )));
+    }
+    // Query and header inputs represent nullability with `Option<T>`: `None`
+    // omits the parameter entirely. This also applies to a required nullable
+    // parameter, because a null value has no wire representation.
+    let optional = order != 0 && (!required || nullable);
     let schema = match schema {
-        Schema::Nullable { .. } => {
-            return Err(ClientGenError::new(format!(
-                "{location}: nullable parameter `{name}` is not supported"
-            )));
-        }
         Schema::Array { items } => {
             if order == 0 {
-                return Err(ClientGenError::new(format!(
+                return Err(ClientGenError::unsupported(format!(
                     "{location}: path parameter `{name}` must be a scalar"
                 )));
             }
             InputField {
                 name,
-                optional: order != 0 && !required,
+                optional,
                 repeated: true,
                 schema: *items,
             }
         }
         schema => InputField {
             name,
-            optional: order != 0 && !required,
+            optional,
             repeated: false,
             schema,
         },
@@ -277,7 +289,7 @@ fn parameter_schema<'a>(
             ))
         })?;
     let media_type = choose_json_media_type(content).ok_or_else(|| {
-        ClientGenError::new(format!(
+        ClientGenError::unsupported(format!(
             "{location}: parameter content must use a JSON media type"
         ))
     })?;
@@ -310,7 +322,7 @@ fn parse_request_body<'a>(
     }
     let request_body = resolve_object(document, request_body, location)?;
     if request_body.contains_key("x-keldstone-stream") {
-        return Err(ClientGenError::new(format!(
+        return Err(ClientGenError::unsupported(format!(
             "{location}: streaming request bodies are not supported"
         )));
     }
@@ -385,7 +397,7 @@ fn parse_responses<'a>(
             continue;
         }
         if !key.chars().all(|character| character.is_ascii_digit()) {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: response key `{key}` is not supported; use numeric status codes or `default`"
             )));
         }
@@ -402,7 +414,7 @@ fn parse_responses<'a>(
     }
     successes.sort_by_key(|(status, _)| *status);
     if successes.is_empty() {
-        return Err(ClientGenError::new(format!(
+        return Err(ClientGenError::unsupported(format!(
             "{location}: operation has no 2xx success response"
         )));
     }
@@ -412,14 +424,14 @@ fn parse_responses<'a>(
             .map(|(status, _)| status.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        return Err(ClientGenError::new(format!(
+        return Err(ClientGenError::unsupported(format!(
             "{location}: multiple 2xx success responses are not supported ({statuses})"
         )));
     }
     let (success_status, success_value) = successes[0];
     let success_response = resolve_object(document, success_value, location)?;
     if success_response.contains_key("x-keldstone-stream") {
-        return Err(ClientGenError::new(format!(
+        return Err(ClientGenError::unsupported(format!(
             "{location}: streaming success responses are not supported"
         )));
     }
@@ -518,7 +530,7 @@ fn unsupported_media_types(
 ) -> ClientGenError {
     let mut media_types = content.keys().cloned().collect::<Vec<_>>();
     media_types.sort();
-    ClientGenError::new(format!(
+    ClientGenError::unsupported(format!(
         "{location}: {part} media types [{}] are not supported; only buffered JSON is generated",
         media_types.join(", ")
     ))
@@ -590,7 +602,7 @@ fn resolve_object<'a>(
             .as_str()
             .ok_or_else(|| ClientGenError::new(format!("{location}: `$ref` must be a string")))?;
         if seen.iter().any(|entry: &String| entry == reference) {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: recursive reference `{reference}` is not supported"
             )));
         }
@@ -605,7 +617,7 @@ fn resolve_pointer<'a>(
     location: &str,
 ) -> Result<&'a Value, ClientGenError> {
     let Some(pointer) = reference.strip_prefix('#') else {
-        return Err(ClientGenError::new(format!(
+        return Err(ClientGenError::unsupported(format!(
             "{location}: external reference `{reference}` is not supported; only local `#/...` references are supported"
         )));
     };
@@ -631,25 +643,25 @@ fn convert_schema(
     references: &mut Vec<String>,
 ) -> Result<Schema, ClientGenError> {
     let object = value.as_object().ok_or_else(|| {
-        ClientGenError::new(format!(
+        ClientGenError::unsupported(format!(
             "{location}: boolean and non-object schemas are not supported"
         ))
     })?;
     if object.contains_key("allOf") {
-        return Err(ClientGenError::new(format!(
+        return Err(ClientGenError::unsupported(format!(
             "{location}: `allOf` schemas are not supported; flatten the schema before generation"
         )));
     }
     for unsupported in ["not", "if", "then", "else"] {
         if object.contains_key(unsupported) {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: JSON Schema keyword `{unsupported}` is not supported"
             )));
         }
     }
     for unsupported in ["patternProperties", "propertyNames", "prefixItems"] {
         if object.contains_key(unsupported) {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: JSON Schema keyword `{unsupported}` is not supported"
             )));
         }
@@ -686,13 +698,13 @@ fn convert_schema(
                         | "format"
                 )
             {
-                return Err(ClientGenError::new(format!(
+                return Err(ClientGenError::unsupported(format!(
                     "{location}: `$ref` with sibling schema keyword `{key}` is not supported"
                 )));
             }
         }
         if references.iter().any(|entry| entry == reference) {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: recursive schema reference `{reference}` is not supported"
             )));
         }
@@ -706,7 +718,7 @@ fn convert_schema(
 
     if object.contains_key("anyOf") || object.contains_key("oneOf") {
         if object.contains_key("anyOf") && object.contains_key("oneOf") {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: a schema cannot combine `anyOf` and `oneOf`"
             )));
         }
@@ -787,7 +799,7 @@ fn convert_schema(
         } else if constant.is_null() {
             return Ok(Schema::Null);
         } else {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: only string `const` schemas are supported"
             )));
         }
@@ -795,12 +807,12 @@ fn convert_schema(
         if values.iter().any(Value::is_string) {
             types.push("string".to_owned());
         } else {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: only string enums are supported"
             )));
         }
     } else {
-        return Err(ClientGenError::new(format!(
+        return Err(ClientGenError::unsupported(format!(
             "{location}: schema has no supported `type`"
         )));
     }
@@ -836,7 +848,7 @@ fn convert_typed_schema(
                 None | Some(Value::Null) => "int64".to_owned(),
                 Some(Value::String(format)) => {
                     if integer_rust_type(format).is_none() {
-                        return Err(ClientGenError::new(format!(
+                        return Err(ClientGenError::unsupported(format!(
                             "{location}: unsupported integer format `{format}`"
                         )));
                     }
@@ -861,7 +873,7 @@ fn convert_typed_schema(
         "null" => Ok(Schema::Null),
         "array" => {
             if object.contains_key("prefixItems") {
-                return Err(ClientGenError::new(format!(
+                return Err(ClientGenError::unsupported(format!(
                     "{location}: tuple arrays are not supported"
                 )));
             }
@@ -869,7 +881,7 @@ fn convert_typed_schema(
                 ClientGenError::new(format!("{location}: array schema has no `items`"))
             })?;
             if items.is_boolean() {
-                return Err(ClientGenError::new(format!(
+                return Err(ClientGenError::unsupported(format!(
                     "{location}: boolean array items schemas are not supported"
                 )));
             }
@@ -884,7 +896,7 @@ fn convert_typed_schema(
             })
         }
         "object" => convert_object_schema(document, object, location, references),
-        other => Err(ClientGenError::new(format!(
+        other => Err(ClientGenError::unsupported(format!(
             "{location}: unsupported schema type `{other}`"
         ))),
     }
@@ -896,7 +908,7 @@ fn reject_non_string_enum(
     location: &str,
 ) -> Result<(), ClientGenError> {
     if object.contains_key("enum") || object.contains_key("const") {
-        return Err(ClientGenError::new(format!(
+        return Err(ClientGenError::unsupported(format!(
             "{location}: only string enums are supported, not `{type_name}` enums"
         )));
     }
@@ -918,7 +930,7 @@ fn convert_string_schema(
                 values: vec![value.clone()],
             }),
             Value::Null => Ok(Schema::Null),
-            _ => Err(ClientGenError::new(format!(
+            _ => Err(ClientGenError::unsupported(format!(
                 "{location}: only string `const` schemas are supported"
             ))),
         };
@@ -941,7 +953,7 @@ fn convert_string_schema(
             Value::String(value) => strings.push(value.clone()),
             Value::Null => has_null = true,
             _ => {
-                return Err(ClientGenError::new(format!(
+                return Err(ClientGenError::unsupported(format!(
                     "{location}: only string enum values are supported"
                 )));
             }
@@ -992,7 +1004,7 @@ fn convert_object_schema(
         && !properties.is_empty()
     {
         if matches!(additional, Some(Value::Object(_))) {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: objects that combine `properties` with an `additionalProperties` schema are not supported"
             )));
         }
@@ -1029,9 +1041,11 @@ fn convert_object_schema(
             })
         }
         Some(Value::Bool(false)) => Ok(Schema::Object { fields: Vec::new() }),
-        Some(Value::Bool(true)) | Some(Value::Null) | None => Err(ClientGenError::new(format!(
-            "{location}: free-form objects are not supported; declare properties or a typed `additionalProperties` schema"
-        ))),
+        Some(Value::Bool(true)) | Some(Value::Null) | None => {
+            Err(ClientGenError::unsupported(format!(
+                "{location}: free-form objects are not supported; declare properties or a typed `additionalProperties` schema"
+            )))
+        }
         Some(_) => Err(ClientGenError::new(format!(
             "{location}: `additionalProperties` must be a schema or boolean"
         ))),

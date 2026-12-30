@@ -39,6 +39,8 @@ response-cache = ["dep:sha2", "dep:keldstone-clock"]
 idempotency = ["dep:sha2", "dep:keldstone-clock"]
 dev-errors = []
 static-files = ["dep:bytes", "dep:httpdate", "dep:mime_guess", "tokio/fs", "tokio/io-util"]
+# Internal entry points used by the coverage-guided fuzz targets.
+fuzz = ["static-files", "private-cookies"]
 cookies = ["cookie/signed"]
 private-cookies = ["cookies", "cookie/private"]
 sessions = ["cookies", "dep:keldstone-clock"]

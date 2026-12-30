@@ -262,7 +262,7 @@ impl Pagination {
 }
 
 /// One page of rows and its stable pagination coordinates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Page<T> {
     /// Rows on this page.
@@ -737,11 +737,13 @@ mod tests {
 
     #[test]
     fn page_and_cursor_page_serialize() {
-        let page = Page::new(vec!["a"], Pagination::new(1, 10), Some(1));
+        let page = Page::new(vec!["a".to_owned()], Pagination::new(1, 10), Some(1));
         let value = serde_json::to_value(&page).unwrap();
         assert_eq!(value["items"], serde_json::json!(["a"]));
         assert_eq!(value["perPage"], 10);
         assert_eq!(value["page"], 1);
+        let page_roundtrip: Page<String> = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(page_roundtrip, page);
         let cursor_page = CursorPage {
             items: vec!["a"],
             next_cursor: None,

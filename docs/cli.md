@@ -337,7 +337,7 @@ keldstone asyncapi contract-manifest-v5.json --out asyncapi.json
   DB status, and production doctor checks.
 - `asyncapi` exports WebSocket and streaming HTTP routes as AsyncAPI 3 JSON.
 - Manifest v6 adds per-route error and deprecation metadata. `--manifest-v6` is
-  explicit; v1–v5 and the default v2 exporter remain compatible. Routes can
+  explicit; v1–v6 and the default v2 exporter remain compatible. Routes can
   declare `.deprecated()`/`.sunset(...)`; the framework emits
   `Deprecation`/`Sunset` headers and carries metadata into the catalog, OpenAPI,
   manifest v6, `explain`, and generated client docs.
@@ -345,13 +345,15 @@ keldstone asyncapi contract-manifest-v5.json --out asyncapi.json
 The workspace also runs a recurring contract-safety sweep
 (`cargo test -p keldstone-docs-examples --test contract_safety`). It discovers
 public `*Router` types in workspace sources, requires each router to be covered
-by an audit registry, and checks route catalogs, manifest v6, OpenAPI 3.1,
-AsyncAPI 3, and Rust/Python client generation against a checked-in route
-inventory. New routers and typed routes require explicit registry/inventory
-updates. Documented allowlisted gaps: passkey routes using `serde_json::Value`
-fail manifest lowering; OAuth and SSO start/callback routes and SAML
-start/ACS/metadata routes have untyped `Response` handlers and produce no
-manifest operations; SCIM routes are raw handlers. See [limitations](limitations.md#rust-framework).
+by an audit registry, and checks route catalogs, manifest v2-v6, OpenAPI 3.1,
+AsyncAPI 3, Rust/Python client generation, and a combined app mounting every
+exportable representative router against a checked-in route inventory. New
+routers and typed routes require explicit registry/inventory updates. The
+client package's test suite consumes checked-in manifest snapshots to cover
+TypeScript generation. Documented allowlisted gaps: passkey routes using
+`serde_json::Value` fail manifest lowering; OAuth and SSO start/callback routes
+and SAML start/ACS/metadata routes have untyped `Response` handlers and produce
+no manifest operations; SCIM routes are raw handlers. See [limitations](limitations.md#rust-framework).
 
 `keldstone generate` creates app-owned skeletons (`route`, `resource`, `job`,
 `mailer`, `test`, `migration`, `deployment`). Route and default resource files
@@ -443,13 +445,18 @@ cargo run -p keldstone-client-gen -- \
   --input openapi.json --output-path src/api_client.rs --check
 cargo run -p keldstone-client-gen -- \
   --input openapi.json --language python --output-path client.py
+cargo run -p keldstone-client-gen -- \
+  --input openapi.json --skip-unsupported --output-path src/api_client.rs
 ```
 
 Rust output depends on `keldstone-http-client`, `serde`, and `serde_json`, not
 Keldstone core or Node. Python output is a standalone standard-library-only
 module (no pip dependency). Both support buffered JSON HTTP operations with
 path/query/header parameters, declared errors, auth-header helpers, and base
-URL configuration.
+URL configuration. Nullable query and header parameters are generated as
+`Option<T>` and omitted when `None`. `--skip-unsupported` omits WebSocket,
+streaming, multipart, and other unsupported operations instead of failing the
+whole mixed document; the default remains strict.
 
 ## Limitations
 

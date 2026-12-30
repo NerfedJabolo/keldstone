@@ -61,6 +61,14 @@ The release workflow is intentionally split between checks and publication:
   baseline exists.
 - `scripts/release_artifacts.py` builds package tarballs, the SBOM, and
   checksums without publishing.
+- `scripts/test-consumers.sh` packages every publishable crate, builds the
+  consumer fixtures against the unpacked package artifacts, and typechecks and
+  runs the generated TypeScript client. It is a separate release gate, not one
+  of the steps inside `scripts/release-check.sh`.
+- The release verification job also runs `scripts/test-starters.sh --release`
+  and `scripts/test-consumers.sh` with disposable PostgreSQL and Redis service
+  containers, so the packaged consumer and release-mode starter gates run
+  before publishing.
 - The release verification job attests the artifact bundle with
   `actions/attest@v4` before upload.
 - `scripts/publish_crates.py` plans (default) or publishes (`--execute`) Rust
@@ -184,6 +192,37 @@ cargo install cargo-semver-checks --locked
 baseline. The release workflow installs `cargo-deny` and
 `cargo-semver-checks` from source before running the checks. The release
 scripts use Python 3.11 or newer (the SBOM reader uses `tomllib`).
+
+### Consumer acceptance
+
+The packaged consumer gate runs separately from `scripts/release-check.sh`:
+
+```sh
+bash scripts/test-consumers.sh
+```
+
+It packages each publishable crate with `cargo package --no-verify`, validates
+the normalized internal dependency versions, and builds real multi-crate
+consumer applications from the unpacked `.crate` artifacts. The fullstack
+fixture also generates, typechecks, and executes its TypeScript client using
+`packages/client`. See
+[fixtures/consumers/README.md](../fixtures/consumers/README.md) for the fixture
+coverage and direct-development commands.
+
+Live PostgreSQL and Redis assertions in the service fixture are controlled by
+`KELDSTONE_TEST_POSTGRES_URL` and `KELDSTONE_REDIS_URL`; they skip cleanly when
+either URL is unset. The suite needs Node.js 22 or newer and pnpm dependencies
+installed for the TypeScript fixture; `--skip-ts` omits that part. The release
+workflow and the CI client-e2e job run the suite with those service variables
+set. For a local or other CI job that already installs Rust, Node.js, pnpm, and
+the JavaScript dependencies, add:
+
+```sh
+bash scripts/test-consumers.sh
+```
+
+For live service coverage, add the two environment variables in a job with
+PostgreSQL and Redis services (or use `--skip-ts` in a Rust-only job).
 
 ### SemVer gate
 

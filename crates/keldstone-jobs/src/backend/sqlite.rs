@@ -7,14 +7,14 @@ use sqlx::{Row, Sqlite, Transaction};
 use tokio::sync::Mutex;
 
 use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob};
-use crate::client::prepare_new_job;
+use crate::client::{prepare_new_job, prepare_new_job_with_clock};
 use crate::error::JobError;
 use crate::limits::rate_count_in_window;
 use crate::schema::{
     SQLITE_JOBS_INDEX_SQL, SQLITE_JOBS_QUEUE_STATE_TABLE_SQL, SQLITE_JOBS_TABLE_SQL,
 };
 use crate::util::now_millis_with;
-use crate::util::{now_millis, time_from_millis};
+use crate::util::time_from_millis;
 use crate::{Job, JobFilter, JobId, JobOptions, JobStatus, JobSummary};
 use keldstone_clock::Clock;
 
@@ -572,13 +572,43 @@ async fn insert_in_transaction(
 ///
 /// The caller owns commit/rollback. The job and application state can commit
 /// together; the unique lookup and insert use the same transaction.
+///
+/// This helper uses the system clock for job timestamps and unique-window
+/// checks. Use [`enqueue_in_sqlite_transaction_with_clock`] to supply the
+/// clock shared by the `JobClient` and worker.
 pub async fn enqueue_in_sqlite_transaction<J: Job>(
     transaction: &mut Transaction<'_, Sqlite>,
     job: J,
     options: JobOptions,
 ) -> Result<JobId, JobError> {
     let job = prepare_new_job(job, options, crate::client::DEFAULT_MAX_PAYLOAD_BYTES)?;
-    insert_in_transaction(transaction, &job, now_millis()).await
+    let now = job.created_at_ms;
+    insert_in_transaction(transaction, &job, now).await
+}
+
+/// Enqueue a job inside an existing SQLite transaction using an explicit clock.
+///
+/// This is the clock-aware counterpart of [`enqueue_in_sqlite_transaction`].
+/// The caller owns commit/rollback. The job and application state can commit
+/// together; the unique lookup and insert use the same transaction. The
+/// supplied `clock` determines `created_at`, `run_at`, and unique-window
+/// checks, so pass the same clock as the `JobClient`/worker (for example
+/// [`JobClient::clock`](crate::JobClient::clock)). The original helper keeps
+/// its system-clock default.
+pub async fn enqueue_in_sqlite_transaction_with_clock<J: Job>(
+    transaction: &mut Transaction<'_, Sqlite>,
+    job: J,
+    options: JobOptions,
+    clock: Arc<dyn Clock>,
+) -> Result<JobId, JobError> {
+    let job = prepare_new_job_with_clock(
+        job,
+        options,
+        crate::client::DEFAULT_MAX_PAYLOAD_BYTES,
+        clock.as_ref(),
+    )?;
+    let now = job.created_at_ms;
+    insert_in_transaction(transaction, &job, now).await
 }
 
 fn summary_from_row(row: &SqliteRow) -> Result<JobSummary, JobError> {

@@ -13,6 +13,8 @@ pub(crate) struct ClientSpec {
     pub(crate) source: InputKind,
     /// Operations sorted by path, method, and operation id.
     pub(crate) operations: Vec<Operation>,
+    /// Operations or routes omitted because they used unsupported constructs.
+    pub(crate) skipped_operation_count: usize,
 }
 
 /// One buffered JSON HTTP operation.
@@ -170,102 +172,136 @@ fn is_scalar_value(schema: &Schema) -> bool {
 pub(crate) fn validate_spec(spec: &ClientSpec) -> Result<(), ClientGenError> {
     let mut operation_ids = BTreeSet::new();
     for operation in &spec.operations {
-        let location = operation.location();
-        let operation_error =
-            |message: String| ClientGenError::new(format!("{location}: {message}"));
-        if operation.operation_id.is_empty() {
-            return Err(operation_error("operation id must not be empty".to_owned()));
-        }
+        validate_operation(operation)?;
         if !operation_ids.insert(operation.operation_id.clone()) {
-            return Err(operation_error(format!(
-                "duplicate operation id `{}`",
+            return Err(ClientGenError::new(format!(
+                "{}: duplicate operation id `{}`",
+                operation.location(),
                 operation.operation_id
             )));
         }
-        if !matches!(
-            operation.method.as_str(),
-            "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
-        ) {
+    }
+    Ok(())
+}
+
+/// Remove operations that use unsupported constructs, accumulating the
+/// skipped count on the contract.
+///
+/// Operations rejected for malformed or inconsistent contracts still fail.
+pub(crate) fn retain_supported_operations(spec: &mut ClientSpec) -> Result<(), ClientGenError> {
+    let mut kept = Vec::with_capacity(spec.operations.len());
+    let mut operation_ids = BTreeSet::new();
+    for operation in std::mem::take(&mut spec.operations) {
+        match validate_operation(&operation) {
+            Ok(()) => {
+                if !operation_ids.insert(operation.operation_id.clone()) {
+                    return Err(ClientGenError::new(format!(
+                        "{}: duplicate operation id `{}`",
+                        operation.location(),
+                        operation.operation_id
+                    )));
+                }
+                kept.push(operation);
+            }
+            Err(error) if error.is_unsupported() => {
+                spec.skipped_operation_count += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    spec.operations = kept;
+    Ok(())
+}
+
+fn validate_operation(operation: &Operation) -> Result<(), ClientGenError> {
+    let location = operation.location();
+    let operation_error = |message: String| ClientGenError::new(format!("{location}: {message}"));
+    if operation.operation_id.is_empty() {
+        return Err(operation_error("operation id must not be empty".to_owned()));
+    }
+    if !matches!(
+        operation.method.as_str(),
+        "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+    ) {
+        return Err(ClientGenError::unsupported(format!(
+            "{location}: method `{}` is not supported; expected GET, POST, PUT, PATCH, or DELETE",
+            operation.method
+        )));
+    }
+    if !(200..=299).contains(&operation.success_status) {
+        return Err(operation_error(format!(
+            "success status {} is not a 2xx status",
+            operation.success_status
+        )));
+    }
+    if operation.method == "GET" && operation.body.is_some() {
+        return Err(ClientGenError::unsupported(format!(
+            "{location}: GET operations with a JSON body are not supported"
+        )));
+    }
+    for error in &operation.errors {
+        if !(300..=599).contains(&error.status) {
             return Err(operation_error(format!(
-                "method `{}` is not supported; expected GET, POST, PUT, PATCH, or DELETE",
-                operation.method
+                "declared error status {} must be a non-success status between 300 and 599",
+                error.status
             )));
         }
-        if !(200..=299).contains(&operation.success_status) {
+    }
+    for field in &operation.path_fields {
+        validate_input_field(field, &location, "path")?;
+        if field.optional || field.repeated {
             return Err(operation_error(format!(
-                "success status {} is not a 2xx status",
-                operation.success_status
+                "path field `{}` must be required and non-repeated",
+                field.name
             )));
         }
-        if operation.method == "GET" && operation.body.is_some() {
+    }
+    for field in &operation.query_fields {
+        validate_input_field(field, &location, "query")?;
+    }
+    for field in &operation.header_fields {
+        validate_input_field(field, &location, "header")?;
+    }
+    if let Some(body) = &operation.body {
+        if body.name.is_empty() {
             return Err(operation_error(
-                "GET operations with a JSON body are not supported".to_owned(),
+                "request body field name must not be empty".to_owned(),
             ));
         }
-        for error in &operation.errors {
-            if !(300..=599).contains(&error.status) {
-                return Err(operation_error(format!(
-                    "declared error status {} must be a non-success status between 300 and 599",
-                    error.status
-                )));
-            }
-        }
-        for field in &operation.path_fields {
-            validate_input_field(field, &location, "path")?;
-            if field.optional || field.repeated {
-                return Err(operation_error(format!(
-                    "path field `{}` must be required and non-repeated",
-                    field.name
-                )));
-            }
-        }
-        for field in &operation.query_fields {
-            validate_input_field(field, &location, "query")?;
-        }
-        for field in &operation.header_fields {
-            validate_input_field(field, &location, "header")?;
-        }
-        if let Some(body) = &operation.body {
-            if body.name.is_empty() {
-                return Err(operation_error(
-                    "request body field name must not be empty".to_owned(),
-                ));
-            }
-            validate_schema(&body.schema, &format!("{location}: body `{}`", body.name))?;
-        }
-        if let Some(response) = &operation.response {
-            validate_schema(response, &format!("{location}: response"))?;
-        }
+        validate_schema(&body.schema, &format!("{location}: body `{}`", body.name))?;
+    }
+    if let Some(response) = &operation.response {
+        validate_schema(response, &format!("{location}: response"))?;
+    }
 
-        let tokens = parse_path_template(&operation.path).map_err(&operation_error)?;
-        let mut placeholders = BTreeSet::new();
-        for token in &tokens {
-            if let PathToken::Parameter(name) = token
-                && !placeholders.insert(name.as_str())
-            {
-                return Err(operation_error(format!(
-                    "duplicate path parameter `{name}`"
-                )));
-            }
+    let tokens = parse_path_template(&operation.path).map_err(&operation_error)?;
+    let mut placeholders = BTreeSet::new();
+    for token in &tokens {
+        if let PathToken::Parameter(name) = token
+            && !placeholders.insert(name.as_str())
+        {
+            return Err(operation_error(format!(
+                "duplicate path parameter `{name}`"
+            )));
         }
-        for field in &operation.path_fields {
-            if !placeholders.contains(field.name.as_str()) {
-                return Err(operation_error(format!(
-                    "path field `{}` does not appear in the route path",
-                    field.name
-                )));
-            }
+    }
+    for field in &operation.path_fields {
+        if !placeholders.contains(field.name.as_str()) {
+            return Err(operation_error(format!(
+                "path field `{}` does not appear in the route path",
+                field.name
+            )));
         }
-        for placeholder in placeholders {
-            if !operation
-                .path_fields
-                .iter()
-                .any(|field| field.name == placeholder)
-            {
-                return Err(operation_error(format!(
-                    "path parameter `{{{placeholder}}}` has no input field"
-                )));
-            }
+    }
+    for placeholder in placeholders {
+        if !operation
+            .path_fields
+            .iter()
+            .any(|field| field.name == placeholder)
+        {
+            return Err(operation_error(format!(
+                "path parameter `{{{placeholder}}}` has no input field"
+            )));
         }
     }
     Ok(())
@@ -286,7 +322,7 @@ fn validate_input_field(
         &format!("{location}: {kind} field `{}`", field.name),
     )?;
     if !is_scalar_value(&field.schema) {
-        return Err(ClientGenError::new(format!(
+        return Err(ClientGenError::unsupported(format!(
             "{location}: {kind} field `{}` must be a scalar or string enum",
             field.name
         )));
@@ -299,7 +335,7 @@ fn validate_schema(schema: &Schema, location: &str) -> Result<(), ClientGenError
         Schema::String | Schema::Number | Schema::Boolean | Schema::Null => Ok(()),
         Schema::Integer { format } => {
             if integer_rust_type(format).is_none() {
-                return Err(ClientGenError::new(format!(
+                return Err(ClientGenError::unsupported(format!(
                     "{location}: unsupported integer format `{format}`"
                 )));
             }

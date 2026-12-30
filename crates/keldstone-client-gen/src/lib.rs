@@ -7,9 +7,17 @@
 //! path/query/header inputs, declared error statuses, base URL configuration,
 //! and generic bearer/API-key header helpers.
 //!
+//! Nullable query and header parameters are accepted and rendered as
+//! `Option<T>`; `None` omits the parameter. This also applies to required
+//! nullable parameters because a null value has no wire representation.
+//! Nullable path parameters are rejected because a path value cannot be null.
+//!
 //! Multipart uploads, form bodies, streaming responses and request bodies,
 //! WebSockets, cookie inputs, and server generation are intentionally outside
-//! this crate's supported subset.
+//! this crate's supported subset. Strict generation rejects those constructs.
+//! [`GenerationOptions`] can instead skip unsupported operations so a mixed
+//! application document still yields a client for its supported buffered JSON
+//! operations.
 //!
 //! # Library example
 //!
@@ -31,7 +39,7 @@
 //! ```
 //!
 //! The command-line binary accepts `--input`, `--output-path`, `--language`,
-//! and `--check`. The default language is Rust.
+//! `--check`, and `--skip-unsupported`. The default language is Rust.
 
 mod codegen;
 mod ir;
@@ -108,6 +116,26 @@ impl std::fmt::Display for Language {
     }
 }
 
+/// Options that control client generation.
+///
+/// The default is strict generation: every operation in the input document
+/// must use the supported buffered JSON subset, and unsupported constructs
+/// fail generation with a diagnostic. Set [`skip_unsupported`] to `true` to
+/// omit operations that use unsupported constructs instead. Operations that
+/// are still generated are identical, and malformed document-level input still
+/// fails.
+///
+/// [`skip_unsupported`]: GenerationOptions::skip_unsupported
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GenerationOptions {
+    /// Skip unsupported operations or routes instead of failing the whole
+    /// document.
+    ///
+    /// The skipped count is available from
+    /// [`GeneratedClient::skipped_operation_count`].
+    pub skip_unsupported: bool,
+}
+
 /// Generated source plus deterministic metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedClient {
@@ -115,6 +143,7 @@ pub struct GeneratedClient {
     kind: InputKind,
     language: Language,
     operation_count: usize,
+    skipped_operation_count: usize,
 }
 
 impl GeneratedClient {
@@ -142,19 +171,47 @@ impl GeneratedClient {
     pub fn operation_count(&self) -> usize {
         self.operation_count
     }
+
+    /// The number of operations or routes skipped because they used
+    /// constructs outside the supported subset.
+    ///
+    /// This is always `0` unless generation used
+    /// [`GenerationOptions`] with `skip_unsupported` enabled.
+    pub fn skipped_operation_count(&self) -> usize {
+        self.skipped_operation_count
+    }
 }
 
 /// A client contract could not be parsed or generated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientGenError {
     message: String,
+    kind: ErrorKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorKind {
+    Invalid,
+    Unsupported,
 }
 
 impl ClientGenError {
     pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            kind: ErrorKind::Invalid,
         }
+    }
+
+    pub(crate) fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: ErrorKind::Unsupported,
+        }
+    }
+
+    pub(crate) fn is_unsupported(&self) -> bool {
+        self.kind == ErrorKind::Unsupported
     }
 
     /// The diagnostic message.
@@ -180,7 +237,19 @@ impl std::error::Error for ClientGenError {}
 /// This function is equivalent to
 /// [`generate_client_with_language`] with [`Language::Rust`].
 pub fn generate_client(input_json: &str) -> Result<GeneratedClient, ClientGenError> {
-    generate_client_with_language(input_json, Language::Rust)
+    generate_client_with_options(input_json, GenerationOptions::default())
+}
+
+/// Generate a Rust client with explicit generation options.
+///
+/// This is equivalent to [`generate_client_with_language_and_options`] with
+/// [`Language::Rust`]. See [`GenerationOptions`] for the default strict
+/// behavior and the opt-in skip mode.
+pub fn generate_client_with_options(
+    input_json: &str,
+    options: GenerationOptions,
+) -> Result<GeneratedClient, ClientGenError> {
+    generate_client_with_language_and_options(input_json, Language::Rust, options)
 }
 
 /// Generate a client in `language` from a manifest v6 or OpenAPI 3.1 input.
@@ -192,9 +261,22 @@ pub fn generate_client_with_language(
     input_json: &str,
     language: Language,
 ) -> Result<GeneratedClient, ClientGenError> {
+    generate_client_with_language_and_options(input_json, language, GenerationOptions::default())
+}
+
+/// Generate a client in `language` with explicit generation options.
+///
+/// The input format is detected exactly as for [`generate_client`]. The
+/// default remains strict; set [`GenerationOptions::skip_unsupported`] to skip
+/// unsupported operations instead of failing the whole document.
+pub fn generate_client_with_language_and_options(
+    input_json: &str,
+    language: Language,
+    options: GenerationOptions,
+) -> Result<GeneratedClient, ClientGenError> {
     let value = parse_json(input_json)?;
     let kind = detect_kind(&value)?;
-    generate_value(&value, kind, language)
+    generate_value(&value, kind, language, options)
 }
 
 /// Generate a Rust client from a Keldstone contract manifest version 6.
@@ -202,13 +284,35 @@ pub fn generate_client_with_language(
 /// This function is equivalent to [`generate_manifest_v6_with_language`] with
 /// [`Language::Rust`].
 pub fn generate_manifest_v6(input_json: &str) -> Result<GeneratedClient, ClientGenError> {
-    generate_manifest_v6_with_language(input_json, Language::Rust)
+    generate_manifest_v6_with_options(input_json, GenerationOptions::default())
+}
+
+/// Generate a Rust client from a manifest v6 document with explicit options.
+pub fn generate_manifest_v6_with_options(
+    input_json: &str,
+    options: GenerationOptions,
+) -> Result<GeneratedClient, ClientGenError> {
+    generate_manifest_v6_with_language_and_options(input_json, Language::Rust, options)
 }
 
 /// Generate a client in `language` from a Keldstone contract manifest version 6.
 pub fn generate_manifest_v6_with_language(
     input_json: &str,
     language: Language,
+) -> Result<GeneratedClient, ClientGenError> {
+    generate_manifest_v6_with_language_and_options(
+        input_json,
+        language,
+        GenerationOptions::default(),
+    )
+}
+
+/// Generate a client in `language` from a manifest v6 document with explicit
+/// options.
+pub fn generate_manifest_v6_with_language_and_options(
+    input_json: &str,
+    language: Language,
+    options: GenerationOptions,
 ) -> Result<GeneratedClient, ClientGenError> {
     let value = parse_json(input_json)?;
     if let Some(object) = value.as_object()
@@ -222,7 +326,7 @@ pub fn generate_manifest_v6_with_language(
                 .unwrap_or_else(|| version.to_string())
         )));
     }
-    generate_value(&value, InputKind::ManifestV6, language)
+    generate_value(&value, InputKind::ManifestV6, language, options)
 }
 
 /// Generate a Rust client from an OpenAPI 3.1 JSON document.
@@ -230,13 +334,35 @@ pub fn generate_manifest_v6_with_language(
 /// This function is equivalent to [`generate_openapi_31_with_language`] with
 /// [`Language::Rust`].
 pub fn generate_openapi_31(input_json: &str) -> Result<GeneratedClient, ClientGenError> {
-    generate_openapi_31_with_language(input_json, Language::Rust)
+    generate_openapi_31_with_options(input_json, GenerationOptions::default())
+}
+
+/// Generate a Rust client from an OpenAPI 3.1 document with explicit options.
+pub fn generate_openapi_31_with_options(
+    input_json: &str,
+    options: GenerationOptions,
+) -> Result<GeneratedClient, ClientGenError> {
+    generate_openapi_31_with_language_and_options(input_json, Language::Rust, options)
 }
 
 /// Generate a client in `language` from an OpenAPI 3.1 JSON document.
 pub fn generate_openapi_31_with_language(
     input_json: &str,
     language: Language,
+) -> Result<GeneratedClient, ClientGenError> {
+    generate_openapi_31_with_language_and_options(
+        input_json,
+        language,
+        GenerationOptions::default(),
+    )
+}
+
+/// Generate a client in `language` from an OpenAPI 3.1 document with explicit
+/// options.
+pub fn generate_openapi_31_with_language_and_options(
+    input_json: &str,
+    language: Language,
+    options: GenerationOptions,
 ) -> Result<GeneratedClient, ClientGenError> {
     let value = parse_json(input_json)?;
     let openapi = value
@@ -251,7 +377,7 @@ pub fn generate_openapi_31_with_language(
             "unsupported OpenAPI version `{openapi}`; expected {SUPPORTED_OPENAPI_VERSION}.x"
         )));
     }
-    generate_value(&value, InputKind::OpenApi31, language)
+    generate_value(&value, InputKind::OpenApi31, language, options)
 }
 
 fn parse_json(input_json: &str) -> Result<Value, ClientGenError> {
@@ -294,12 +420,17 @@ fn generate_value(
     value: &Value,
     kind: InputKind,
     language: Language,
+    options: GenerationOptions,
 ) -> Result<GeneratedClient, ClientGenError> {
-    let spec = match kind {
-        InputKind::ManifestV6 => manifest::parse(value)?,
-        InputKind::OpenApi31 => openapi::parse(value)?,
+    let mut spec = match kind {
+        InputKind::ManifestV6 => manifest::parse(value, options.skip_unsupported)?,
+        InputKind::OpenApi31 => openapi::parse(value, options.skip_unsupported)?,
     };
-    ir::validate_spec(&spec)?;
+    if options.skip_unsupported {
+        ir::retain_supported_operations(&mut spec)?;
+    } else {
+        ir::validate_spec(&spec)?;
+    }
     let source = match language {
         Language::Rust => codegen::generate(&spec)?,
         Language::Python => python::generate(&spec)?,
@@ -309,6 +440,7 @@ fn generate_value(
         kind,
         language,
         operation_count: spec.operations.len(),
+        skipped_operation_count: spec.skipped_operation_count,
     })
 }
 

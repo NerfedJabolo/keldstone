@@ -11,7 +11,7 @@ use sqlx::{Database as SqlxDatabase, Pool, Row, Transaction};
 use tokio::sync::Mutex;
 
 use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob};
-use crate::client::{DEFAULT_MAX_PAYLOAD_BYTES, prepare_new_job};
+use crate::client::{DEFAULT_MAX_PAYLOAD_BYTES, prepare_new_job, prepare_new_job_with_clock};
 use crate::error::JobError;
 use crate::limits::rate_count_in_window;
 #[cfg(feature = "mysql")]
@@ -20,7 +20,7 @@ use crate::schema::{MYSQL_JOBS_QUEUE_STATE_TABLE_SQL, MYSQL_JOBS_TABLE_SQL};
 use crate::schema::{
     POSTGRES_JOBS_INDEX_SQL, POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL, POSTGRES_JOBS_TABLE_SQL,
 };
-use crate::util::{now_millis, now_millis_with, time_from_millis};
+use crate::util::{now_millis_with, time_from_millis};
 #[cfg(feature = "postgres")]
 use crate::wakeup::WakeupHub;
 use crate::wakeup::WakeupSubscription;
@@ -860,13 +860,39 @@ where
 ///
 /// The caller owns commit/rollback. Application changes and the job can commit
 /// atomically; the unique lookup and insert share the caller's transaction.
+///
+/// This helper uses the system clock for job timestamps and unique-window
+/// checks. Use [`enqueue_in_postgres_transaction_with_clock`] to supply the
+/// clock shared by the `JobClient` and worker.
 pub async fn enqueue_in_postgres_transaction<J: Job>(
     transaction: &mut Transaction<'_, sqlx::Postgres>,
     job: J,
     options: JobOptions,
 ) -> Result<JobId, JobError> {
     let job = prepare_new_job(job, options, DEFAULT_MAX_PAYLOAD_BYTES)?;
-    insert_in_transaction::<sqlx::Postgres>(transaction, &job, now_millis()).await
+    let now = job.created_at_ms;
+    insert_in_transaction::<sqlx::Postgres>(transaction, &job, now).await
+}
+
+#[cfg(feature = "postgres")]
+/// Enqueue a job inside an existing PostgreSQL transaction using an explicit
+/// clock.
+///
+/// This is the clock-aware counterpart of
+/// [`enqueue_in_postgres_transaction`]. The caller owns commit/rollback. The
+/// supplied `clock` determines `created_at`, `run_at`, and unique-window
+/// checks, so pass the same clock as the `JobClient`/worker (for example
+/// [`JobClient::clock`](crate::JobClient::clock)). The original helper keeps
+/// its system-clock default.
+pub async fn enqueue_in_postgres_transaction_with_clock<J: Job>(
+    transaction: &mut Transaction<'_, sqlx::Postgres>,
+    job: J,
+    options: JobOptions,
+    clock: Arc<dyn Clock>,
+) -> Result<JobId, JobError> {
+    let job = prepare_new_job_with_clock(job, options, DEFAULT_MAX_PAYLOAD_BYTES, clock.as_ref())?;
+    let now = job.created_at_ms;
+    insert_in_transaction::<sqlx::Postgres>(transaction, &job, now).await
 }
 
 #[cfg(feature = "mysql")]
@@ -874,13 +900,38 @@ pub async fn enqueue_in_postgres_transaction<J: Job>(
 ///
 /// The caller owns commit/rollback. Application changes and the job can commit
 /// atomically; the unique lookup and insert share the caller's transaction.
+///
+/// This helper uses the system clock for job timestamps and unique-window
+/// checks. Use [`enqueue_in_mysql_transaction_with_clock`] to supply the clock
+/// shared by the `JobClient` and worker.
 pub async fn enqueue_in_mysql_transaction<J: Job>(
     transaction: &mut Transaction<'_, sqlx::MySql>,
     job: J,
     options: JobOptions,
 ) -> Result<JobId, JobError> {
     let job = prepare_new_job(job, options, DEFAULT_MAX_PAYLOAD_BYTES)?;
-    insert_in_transaction::<sqlx::MySql>(transaction, &job, now_millis()).await
+    let now = job.created_at_ms;
+    insert_in_transaction::<sqlx::MySql>(transaction, &job, now).await
+}
+
+#[cfg(feature = "mysql")]
+/// Enqueue a job inside an existing MySQL transaction using an explicit clock.
+///
+/// This is the clock-aware counterpart of [`enqueue_in_mysql_transaction`].
+/// The caller owns commit/rollback. The supplied `clock` determines
+/// `created_at`, `run_at`, and unique-window checks, so pass the same clock as
+/// the `JobClient`/worker (for example
+/// [`JobClient::clock`](crate::JobClient::clock)). The original helper keeps
+/// its system-clock default.
+pub async fn enqueue_in_mysql_transaction_with_clock<J: Job>(
+    transaction: &mut Transaction<'_, sqlx::MySql>,
+    job: J,
+    options: JobOptions,
+    clock: Arc<dyn Clock>,
+) -> Result<JobId, JobError> {
+    let job = prepare_new_job_with_clock(job, options, DEFAULT_MAX_PAYLOAD_BYTES, clock.as_ref())?;
+    let now = job.created_at_ms;
+    insert_in_transaction::<sqlx::MySql>(transaction, &job, now).await
 }
 
 fn summary_from_row<DB: SqlxDatabase>(

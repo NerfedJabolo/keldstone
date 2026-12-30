@@ -828,13 +828,13 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let json = args.iter().any(|argument| argument == "--json");
     let production = args.iter().any(|argument| argument == "--production");
     let fix = args.iter().any(|argument| argument == "--fix");
-    if args.iter().any(|argument| {
+    if let Some(argument) = args.iter().find(|argument| {
         !matches!(
             argument.as_str(),
             "--json" | "--production" | "--fix" | "-h" | "--help"
         )
     }) {
-        return Err(DOCTOR_USAGE.to_owned());
+        return Err(format!("unexpected doctor argument `{argument}`"));
     }
     if args
         .iter()

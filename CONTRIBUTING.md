@@ -61,6 +61,9 @@ node scripts/check-node-parity.mjs
 cargo test -p keldstone-cli
 cargo test -p keldstone-docs-examples
 bash scripts/test-starters.sh
+
+# Packaged consumer fixtures (install pnpm dependencies for the TypeScript app)
+bash scripts/test-consumers.sh
 ```
 
 Documentation builds are warning-clean in CI for the workspace and for all features:
@@ -72,13 +75,26 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 
 When a change touches a feature flag, check the affected features and documented combinations. When a change is platform-neutral, keep Unix-only code and tests appropriately gated; CI runs the platform-neutral core crates on Windows and macOS.
 
-The complete pre-release gate is:
+The core pre-release command is:
 
 ```sh
 bash scripts/release-check.sh
 ```
 
 It runs formatting, all-feature tests, all-target/all-feature clippy, the MSRV check, supply-chain policy, package manifests, the release-order snapshot, and SemVer checks when a crates.io baseline exists. Maintainers run it before a release; use `--skip-deny` or `--skip-semver` only as an explicit local shortcut and say so in the pull request.
+
+The release workflow additionally runs the release-mode starter matrix and the
+packaged consumer acceptance gate before publishing:
+
+```sh
+bash scripts/test-starters.sh --release
+bash scripts/test-consumers.sh
+```
+
+Together with `release-check.sh`, these are the complete pre-release gates. The
+consumer gate needs Node.js 22+, pnpm-installed dependencies for the
+TypeScript fixture, and optionally `KELDSTONE_TEST_POSTGRES_URL` and
+`KELDSTONE_REDIS_URL` for its live service assertions.
 
 If you could not run a check, say which one and why. Do not claim verification that you did not perform.
 

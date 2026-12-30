@@ -3,11 +3,14 @@ mod common;
 use std::ffi::OsString;
 use std::process::Command;
 
-use common::{MANIFEST_FIXTURE, OPENAPI_FIXTURE, PYTHON_RUNTIME_TEST, TempDir};
+use common::{
+    MANIFEST_FIXTURE, MIXED_MANIFEST_FIXTURE, MIXED_OPENAPI_FIXTURE, OPENAPI_FIXTURE,
+    PYTHON_RUNTIME_TEST, TempDir,
+};
 use keldstone_client_gen::{
-    ClientGenError, GeneratedClient, InputKind, Language, generate_client,
-    generate_client_with_language, generate_manifest_v6, generate_manifest_v6_with_language,
-    generate_openapi_31, generate_openapi_31_with_language,
+    ClientGenError, GeneratedClient, GenerationOptions, InputKind, Language, generate_client,
+    generate_client_with_language, generate_client_with_language_and_options, generate_manifest_v6,
+    generate_manifest_v6_with_language, generate_openapi_31, generate_openapi_31_with_language,
 };
 use serde_json::{Value, json};
 
@@ -381,15 +384,34 @@ fn python_generated_modules_compile_and_run_when_python_is_available() {
     let mut optional_openapi = openapi_value();
     optional_openapi["paths"]["/items"]["post"]["requestBody"]["required"] = json!(false);
     let optional_source = generate_python_value(&optional_openapi).unwrap();
+    let mixed_options = GenerationOptions {
+        skip_unsupported: true,
+    };
+    let mixed_manifest_source = generate_client_with_language_and_options(
+        MIXED_MANIFEST_FIXTURE,
+        Language::Python,
+        mixed_options,
+    )
+    .unwrap();
+    let mixed_openapi_source = generate_client_with_language_and_options(
+        MIXED_OPENAPI_FIXTURE,
+        Language::Python,
+        mixed_options,
+    )
+    .unwrap();
     temp.write("manifest_client.py", manifest_source.source());
     temp.write("openapi_client.py", openapi_source.source());
     temp.write("openapi_optional_client.py", optional_source.source());
+    temp.write("mixed_manifest_client.py", mixed_manifest_source.source());
+    temp.write("mixed_openapi_client.py", mixed_openapi_source.source());
 
     let compiled = Command::new(&python)
         .args(["-m", "py_compile"])
         .arg(temp.join("manifest_client.py"))
         .arg(temp.join("openapi_client.py"))
         .arg(temp.join("openapi_optional_client.py"))
+        .arg(temp.join("mixed_manifest_client.py"))
+        .arg(temp.join("mixed_openapi_client.py"))
         .output()
         .expect("cannot run Python");
     assert!(

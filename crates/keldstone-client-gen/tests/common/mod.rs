@@ -7,6 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MANIFEST_FIXTURE: &str = include_str!("../fixtures/manifest-v6.json");
 pub const OPENAPI_FIXTURE: &str = include_str!("../fixtures/openapi-3.1.json");
+pub const MIXED_MANIFEST_FIXTURE: &str = include_str!("../fixtures/mixed-manifest-v6.json");
+pub const MIXED_OPENAPI_FIXTURE: &str = include_str!("../fixtures/mixed-openapi-3.1.json");
 pub const RUNTIME_TEST: &str = include_str!("../fixtures/runtime_test.rs");
 pub const PYTHON_RUNTIME_TEST: &str = include_str!("../fixtures/python_runtime_test.py");
 

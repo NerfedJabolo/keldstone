@@ -16,8 +16,10 @@ keldstone = { version = "1.2.0", path = "../keldstone", features = [
     "cookies",
     "csrf",
     "health",
+    "idempotency",
     "in-process",
     "metrics",
+    "response-cache",
     "sessions",
     "static-files",
     "testing",
@@ -31,7 +33,7 @@ keldstone-cache = { version = "1.2.0", path = "../keldstone-cache" }
 keldstone-client-gen = { version = "1.2.0", path = "../keldstone-client-gen" }
 keldstone-clock = { version = "1.2.0", path = "../keldstone-clock" }
 keldstone-flags = { version = "1.2.0", path = "../keldstone-flags" }
-keldstone-http-client = { version = "1.2.0", path = "../keldstone-http-client" }
+keldstone-http-client = { version = "1.2.0", path = "../keldstone-http-client", features = ["ssrf"] }
 keldstone-i18n = { version = "1.2.0", path = "../keldstone-i18n" }
 keldstone-jobs = { version = "1.2.0", path = "../keldstone-jobs", features = ["outbox", "sqlite"] }
 keldstone-lambda = { version = "1.2.0", path = "../keldstone-lambda" }
@@ -45,7 +47,7 @@ keldstone-sqlx = { version = "1.2.0", path = "../keldstone-sqlx", features = [
     "sessions",
     "sqlite",
 ] }
-keldstone-stack = { version = "1.2.0", path = "../keldstone-stack", features = ["jobs", "lifecycle", "runtime"] }
+keldstone-stack = { version = "1.2.0", path = "../keldstone-stack", features = ["jobs", "lifecycle", "runtime", "scope"] }
 keldstone-telemetry = { version = "1.2.0", path = "../keldstone-telemetry" }
 keldstone-testkit = { version = "1.2.0", path = "../keldstone-testkit", features = ["http"] }
 keldstone-tower = { version = "1.2.0", path = "../keldstone-tower" }
@@ -61,6 +63,7 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 [dev-dependencies]
 keldstone-audit = { version = "1.2.0", path = "../keldstone-audit" }
 keldstone-auth-api-key = { version = "1.2.0", path = "../keldstone-auth-api-key" }
+keldstone-auth-jwt = { version = "1.2.0", path = "../keldstone-auth-jwt" }
 keldstone-auth-oauth = { version = "1.2.0", path = "../keldstone-auth-oauth" }
 keldstone-auth-passkey = { version = "1.2.0", path = "../keldstone-auth-passkey" }
 keldstone-auth-saml = { version = "1.2.0", path = "../keldstone-auth-saml", features = ["sqlx"] }
@@ -69,6 +72,11 @@ keldstone-auth-sso = { version = "1.2.0", path = "../keldstone-auth-sso", featur
 keldstone-auth-totp = { version = "1.2.0", path = "../keldstone-auth-totp", features = ["sqlx"] }
 keldstone-pubsub = { version = "1.2.0", path = "../keldstone-pubsub" }
 keldstone-scim = { version = "1.2.0", path = "../keldstone-scim", features = ["sqlx"] }
+keldstone-storage = { version = "1.2.0", path = "../keldstone-storage", features = [
+    "download-route",
+    "upload-route",
+] }
+keldstone-tenancy = { version = "1.2.0", path = "../keldstone-tenancy" }
 
 [build-dependencies]
 keldstone-client-gen = { version = "1.2.0", path = "../keldstone-client-gen" }

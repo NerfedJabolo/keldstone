@@ -54,7 +54,7 @@ members = [
     "crates/keldstone-sqlx",
     "crates/keldstone-templates",
 ]
-exclude = ["fuzz"]
+exclude = ["fuzz", "fixtures/consumers"]
 
 [workspace.package]
 version = "1.2.0"

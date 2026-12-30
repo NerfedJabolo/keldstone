@@ -5,9 +5,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use common::{
-    MANIFEST_FIXTURE, OPENAPI_FIXTURE, RUNTIME_TEST, TempDir, shared_cargo_target, workspace_crate,
+    MANIFEST_FIXTURE, MIXED_MANIFEST_FIXTURE, MIXED_OPENAPI_FIXTURE, OPENAPI_FIXTURE, RUNTIME_TEST,
+    TempDir, shared_cargo_target, workspace_crate,
 };
-use keldstone_client_gen::generate_client;
+use keldstone_client_gen::{GenerationOptions, generate_client, generate_client_with_options};
 
 fn cargo() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
@@ -73,7 +74,7 @@ fn generated_clients_compile_in_a_temporary_cargo_project() {
     write_project_manifest(&temp, "generated-client-compile", false);
     temp.write(
         "src/lib.rs",
-        "#![deny(missing_docs, warnings)]\n//! Generated-client compile fixture.\n\n/// Manifest-generated client module.\npub mod manifest_client;\n/// OpenAPI-generated client module.\npub mod openapi_client;\n",
+        "#![deny(missing_docs, warnings)]\n//! Generated-client compile fixture.\n\n/// Manifest-generated client module.\npub mod manifest_client;\n/// OpenAPI-generated client module.\npub mod openapi_client;\n/// Mixed manifest-generated client module.\npub mod mixed_manifest_client;\n/// Mixed OpenAPI-generated client module.\npub mod mixed_openapi_client;\n",
     );
     temp.write(
         "src/manifest_client.rs",
@@ -82,6 +83,21 @@ fn generated_clients_compile_in_a_temporary_cargo_project() {
     temp.write(
         "src/openapi_client.rs",
         generate_client(OPENAPI_FIXTURE).unwrap().source(),
+    );
+    let mixed_options = GenerationOptions {
+        skip_unsupported: true,
+    };
+    temp.write(
+        "src/mixed_manifest_client.rs",
+        generate_client_with_options(MIXED_MANIFEST_FIXTURE, mixed_options)
+            .unwrap()
+            .source(),
+    );
+    temp.write(
+        "src/mixed_openapi_client.rs",
+        generate_client_with_options(MIXED_OPENAPI_FIXTURE, mixed_options)
+            .unwrap()
+            .source(),
     );
     assert_cargo_succeeds(temp.path(), &shared_cargo_target(), "check");
 }

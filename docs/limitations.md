@@ -200,14 +200,13 @@ The 1.1 correctness foundations and SAML companion are covered by
   Route builders support `produces`/`consumes` constraints, 406/415 rejection,
   `Vary: Accept`, and route-scoped `Accepted`; handlers remain responsible for
   selecting among multiple response representations.
-- Manifest v1–v4 remain supported; manifest v5 adds WebSocket and typed
-  streaming-request metadata and is consumed by `keldstone-client` and
-  `keldstone-client-gen`. Version 2 adds
+- Manifest v1–v5 remain supported; manifest v6 adds declared error and
+  deprecation metadata and is required by `keldstone-client-gen`. Version 2 adds
   header/cookie fields, constraints, and route summary/description/tags. File
   fields require manifest v3; v1/v2 export rejects file-bearing routes. Manifest
   v4 adds response framing/media metadata; v5 adds `kind`, `requestStream`, and
   WebSocket message contracts. Starter templates export v2 by default and
-  v3/v4/v5 through their flags; generated clients accept v1–v5. Group tags are
+  v3/v4/v5/v6 through their flags; generated clients accept v1–v6. Group tags are
   inherited by later routes;
   group prefixes remain flattened into route paths.
 - Manifest export and generated Rust/Python/TypeScript clients only accept
@@ -223,12 +222,26 @@ The 1.1 correctness foundations and SAML companion are covered by
   full manifest, so unrelated REST schema errors do not block those commands.
 - The nonpublished `keldstone-docs-examples` crate carries the recurring
   contract-safety sweep. It discovers public `*Router` types and checks route
-  catalogs, manifest v6, OpenAPI, AsyncAPI, and Rust/Python client generation
-  against a checked-in route inventory. Recorded gaps: passkey routes using
-  `serde_json::Value` fail manifest lowering; OAuth and SSO start/callback
-  routes and SAML start/ACS/metadata routes have untyped `Response` handlers
-  and produce no manifest operations; SCIM routes are raw handlers with no
-  typed contracts.
+  catalogs, manifest v2-v6, OpenAPI, AsyncAPI, and Rust/Python client generation
+  against a checked-in route inventory. A combined application mounts every
+  representative router that does not make manifest export fail, and its route
+  catalog and manifests must equal the union of the individual fixture catalogs
+  and manifests. Older manifest versions are checked against catalog-derived route
+  sets: v2/v3 omit non-JSON responses and request streaming, v4 adds response
+  framing but omits WebSocket and request streaming, v5 adds both, and v6 adds
+  error/deprecation metadata. Version-specific failures require a reviewed
+  allowlist entry. TypeScript generation is covered by a checked-in manifest
+  snapshot consumed by `packages/client/tests/contract_safety.test.mjs`, which
+  runs with the existing `pnpm --filter keldstone-client test`; the Rust sweep
+  itself does not require Node. Recorded gaps: passkey routes using
+  `serde_json::Value` fail manifest lowering, so passkey is excluded from the
+  combined app and has no TypeScript manifest (the snapshot records the export
+  error and reason); OAuth and SSO start/callback routes and SAML
+  start/ACS/metadata routes have untyped `Response` handlers and produce no
+  manifest operations; SCIM routes are raw handlers with no typed contracts. No
+  registry fixture uses multipart file fields or NDJSON request streaming, so
+  the TypeScript generator's manifest v3/v5 branches for those constructs are
+  covered by the client package unit tests rather than by this sweep.
 - Metrics are route-template Prometheus metrics held in-process; they are not a
   multi-process aggregation store. Readiness supports synchronous closures and
   asynchronous checks with a per-check timeout; the synchronous helpers report
@@ -257,8 +270,8 @@ The 1.1 correctness foundations and SAML companion are covered by
   `RECOMMENDED_CSP`.
 - `keldstone routes`/`openapi`/`client` rely on an explicit file or the starter
   `src/bin/export.rs` convention. Client generation requires Node.js and the
-  `keldstone-client` CLI; starters export manifest v2 by default and v3/v4/v5
-  through their flags, while v1-v5 manifests remain accepted.
+  `keldstone-client` CLI; starters export manifest v2 by default and v3/v4/v5/v6
+  through their flags, while v1-v6 manifests remain accepted.
 - `keldstone dev` watches the documented project inputs by polling and restarts
   the selected binary; it does not watch arbitrary sibling crates or
   environment values. `keldstone new --with-panel` mounts the panel only in
@@ -317,11 +330,12 @@ The 1.1 correctness foundations and SAML companion are covered by
   webhooks, auth services, rate limits, core sessions, idempotency, response
   caching, jobs clients/backends/schedulers, signed storage URL handlers,
   the in-memory lease backend, cache, and core service tests. It is not
-  universal: standalone SQL transaction job enqueue helpers, Postgres/Redis
-  lease timing, the Redis cache store, and static-file metadata still read
-  system or server time, and internal
+  universal: Postgres/Redis lease timing, the Redis cache store, and
+  static-file metadata still read system or server time, and internal
   monotonic/protocol timers, entropy, and file-system timestamps remain outside
-  the clock abstraction.
+  the clock abstraction. The original SQL transaction job enqueue helpers keep
+  their system-clock defaults; use the matching `*_with_clock` helper to enqueue
+  with the injected client/worker clock.
   Generic `Input` derive has compile-pass/fail trybuild coverage.
 - With the opt-in `keldstone-http-client` `ssrf` policy, hostnames resolve
   through the injectable `DnsResolver` (system resolver by default), every

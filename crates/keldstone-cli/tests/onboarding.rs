@@ -143,6 +143,57 @@ fn add_is_idempotent_and_dry_run_does_not_write() {
 }
 
 #[test]
+fn add_places_new_dependencies_inside_manifest_markers() {
+    let root = temp_dir("add-marker-placement");
+    run_ok(
+        cli()
+            .args(["new", "demo", "--template", "stack"])
+            .current_dir(&root),
+    );
+    let project = root.join("demo");
+    run_ok(cli().args(["add", "audit"]).current_dir(&project));
+    run_ok(cli().args(["add", "auth-session"]).current_dir(&project));
+
+    let cargo = fs::read_to_string(project.join("Cargo.toml")).unwrap();
+    let lines: Vec<&str> = cargo.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| *line == "# keldstone:battery-dependencies:start")
+        .unwrap();
+    let end = lines
+        .iter()
+        .position(|line| *line == "# keldstone:battery-dependencies:end")
+        .unwrap();
+    for dependency in ["keldstone-audit", "keldstone-auth-session"] {
+        let prefix = format!("{dependency} =");
+        let positions: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with(&prefix))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(
+            positions.len(),
+            1,
+            "{dependency} should appear once:\n{cargo}"
+        );
+        assert!(
+            start < positions[0] && positions[0] < end,
+            "{dependency} was added outside the battery marker region:\n{cargo}"
+        );
+    }
+    let outside = lines
+        .iter()
+        .position(|line| line.starts_with("keldstone-sqlx ="))
+        .unwrap();
+    assert!(
+        end < outside,
+        "existing dependency outside the markers moved:\n{cargo}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn add_rejects_incompatible_batteries_and_missing_markers() {
     let root = temp_dir("add-reject");
     run_ok(cli().args(["new", "demo"]).current_dir(&root));

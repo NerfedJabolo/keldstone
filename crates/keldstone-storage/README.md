@@ -19,6 +19,7 @@ driver and own credentials, buckets, retention, and public-serving policy.
 | `signed-upload` | HMAC-SHA256 `sign_upload`/`verify_upload` and `sign_download`/`verify_download` helpers. |
 | `upload-route` | `upload_route::SignedUploadHandler`; implies `signed-upload`. |
 | `download-route` | `SignedDownloadHandler`; implies `signed-upload`. |
+| `fuzz` | Internal fuzz-target entry points for key/prefix validation; not for production use. |
 
 ## Quick start
 

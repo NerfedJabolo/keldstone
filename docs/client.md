@@ -9,8 +9,12 @@ generates typed request/response structs and Rust async methods targeting
 dataclass models and synchronous `urllib` methods. The supported subset is
 path/query/header parameters, buffered JSON, declared errors, base URL
 configuration, and bearer/API-key helpers. Use `--language rust|python`, plus
-`--output-path` and `--check`, to keep generated code in sync in CI.
-Multipart, streaming, WebSocket, cookies, and server generation are deferred;
+`--output-path` and `--check`, to keep generated code in sync in CI. Nullable
+query and header parameters are generated as `Option<T>` and omitted when
+`None`. `--skip-unsupported` can generate the buffered JSON subset of a mixed
+document by omitting WebSocket, streaming, multipart, and other unsupported
+operations; strict generation remains the default. Multipart, streaming,
+WebSocket, cookies, and server generation are deferred for generated clients;
 the TypeScript/OpenAPI workflow below remains fully supported.
 
 The client pipeline has three parts:
@@ -324,9 +328,13 @@ routes, operation id validation, and rejection of unsafe integers, untagged
 unions, non-string maps, recursion, and GET bodies. The Rust/Python generator
 tests accept `int53`/`uint53`, and TypeScript generator tests accept both while
 still rejecting 64-bit and pointer-width formats. The workspace contract-safety
-sweep checks manifest, OpenAPI, AsyncAPI, and Rust/Python client generation for
-each registered router; its current allowlisted contract gaps (passkey,
-OAuth/SSO login and SAML login/metadata routes, and raw SCIM routes) are recorded in
+sweep checks manifest v2-v6, OpenAPI, AsyncAPI, and Rust/Python client
+generation for each registered router and for a combined app; its checked-in
+manifest snapshots are consumed by
+`packages/client/tests/contract_safety.test.mjs` to cover TypeScript generation
+for every router with an exportable manifest. Its current allowlisted contract
+gaps (passkey, OAuth/SSO login and SAML login/metadata routes, and raw SCIM
+routes) are recorded in
 [limitations](limitations.md#rust-framework).
 
 The TypeScript tests cover:

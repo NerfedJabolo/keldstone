@@ -32,6 +32,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(feature = "resilience")]
 use std::time::Instant;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode, Url};

@@ -89,6 +89,25 @@ The generated module is exported as `keldstone_docs_examples::generated_client`.
 The runtime round trip starts a local `TestServer`, so it needs no outbound
 network, but it does bind a loopback socket like the other server-based demos.
 
+## Contract-safety snapshots
+
+The `contract_safety` test target audits every public `*Router` type, verifies
+manifest v2-v6, OpenAPI, AsyncAPI, Rust/Python client generation, and a combined
+app that mounts every representative router whose contracts can be exported. It
+keeps two reviewed snapshots in sync:
+
+- `tests/contract_safety/route-inventory.txt` by rerunning
+  `cargo test -p keldstone-docs-examples --test contract_safety -- --ignored regenerate_route_inventory`.
+- `tests/contract_safety/typescript-fixtures.json` by rerunning
+  `cargo test -p keldstone-docs-examples --test contract_safety -- --ignored regenerate_typescript_fixtures`.
+  The TypeScript client package consumes this snapshot in
+  `packages/client/tests/contract_safety.test.mjs`; the Rust target itself
+  never requires Node.
+
+Passkey is excluded from the combined app because its recorded contract errors
+make every manifest version fail; the registry records that reason and the
+TypeScript snapshot records the missing manifest.
+
 ## CI command list
 
 No feature flags are required; the examples' companion features are declared on
@@ -106,6 +125,14 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p keldstone-docs-examples --no-deps
 `cargo test` is the primary gate: it runs the library integration tests, the
 separate telemetry-shutdown test binary, and the generated-client round trip.
 The gallery command is a fast smoke test for the same code paths.
+
+`tests/clock_epochs.rs` is a dedicated epoch matrix: it runs the same
+`ManualClock` scenarios at 2020-01-01 and 2040-01-01 for sessions and the SQLx
+session store, idempotency and the SQLx idempotency store, signed storage
+download/upload handlers, cache TTL/stale windows, response caching, SQLite job
+delay/rate timing, fenced leases, inbound webhook verification, and the webhook
+dispatcher. A surface that silently reads the host clock fails at one of the
+two epochs; the scenarios never sleep on wall time.
 
 ## Coverage and limitations
 

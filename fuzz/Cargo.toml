@@ -13,8 +13,12 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 keldstone-core = { path = "../crates/keldstone-core" }
 keldstone-http = { path = "../crates/keldstone-http", features = ["fuzz", "http2"] }
-keldstone = { path = "../crates/keldstone", features = ["websocket"] }
+keldstone = { path = "../crates/keldstone", features = ["fuzz", "multipart", "websocket"] }
+keldstone-http-client = { path = "../crates/keldstone-http-client", features = ["fuzz"] }
+keldstone-storage = { path = "../crates/keldstone-storage", default-features = false, features = ["fuzz", "local", "signed-upload"] }
+keldstone-webhook = { path = "../crates/keldstone-webhook" }
 samael = { version = "=0.1.0", default-features = false, features = ["sp"] }
+tokio = { version = "1", default-features = false, features = ["rt"] }
 
 [[bin]]
 name = "request_head"
@@ -54,6 +58,34 @@ bench = false
 [[bin]]
 name = "saml_metadata"
 path = "fuzz_targets/saml_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multipart_parser"
+path = "fuzz_targets/multipart_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto_tokens"
+path = "fuzz_targets/crypto_tokens.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "url_policy"
+path = "fuzz_targets/url_policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "path_normalization"
+path = "fuzz_targets/path_normalization.rs"
 test = false
 doc = false
 bench = false

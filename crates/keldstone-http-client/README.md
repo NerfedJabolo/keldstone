@@ -22,6 +22,8 @@ requests, and avoids putting credentials or bodies in error messages.
   address validation and pinning, and manual redirect handling with policy
   revalidation. The default system resolver uses the already-declared
   `tokio/net` feature.
+- `fuzz`: internal fuzz-target entry points for URL parsing and policy
+  decisions (implies `ssrf`); not for production use.
 - `resilience`: per-origin circuit breaker.
 - `tracing`: request spans.
 - `otel`: trace-context propagation.

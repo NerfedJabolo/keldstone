@@ -9,7 +9,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{BoxError, Job, JobContext, JobError, JobHandlerResult, JobId, JobOptions, Worker};
+use crate::{BoxError, Job, JobContext, JobError, JobHandlerResult, Worker};
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+use crate::{JobId, JobOptions};
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+use keldstone_clock::Clock;
 
 /// A topic-dispatched event stored in the jobs table for transactional outbox
 /// delivery. Delivery is at-least-once; consumers should deduplicate by
@@ -145,6 +149,11 @@ impl<S> OutboxRegistry<S> {
 }
 
 #[cfg(feature = "sqlite")]
+/// Enqueue an outbox event inside an existing SQLite transaction.
+///
+/// This helper uses the system clock for job timestamps and unique-window
+/// checks; use [`enqueue_sqlite_transaction_with_clock`] to supply the clock
+/// shared by the `JobClient` and worker.
 pub async fn enqueue_sqlite_transaction<T: Serialize>(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     topic: &str,
@@ -155,7 +164,35 @@ pub async fn enqueue_sqlite_transaction<T: Serialize>(
         .await
 }
 
+#[cfg(feature = "sqlite")]
+/// Enqueue an outbox event inside an existing SQLite transaction using an
+/// explicit clock.
+///
+/// The supplied `clock` determines `created_at`, `run_at`, and unique-window
+/// checks for the stored outbox job, so pass the same clock as the
+/// `JobClient`/worker (for example [`JobClient::clock`](crate::JobClient::clock)).
+pub async fn enqueue_sqlite_transaction_with_clock<T: Serialize>(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    topic: &str,
+    payload: &T,
+    options: JobOptions,
+    clock: Arc<dyn Clock>,
+) -> Result<JobId, JobError> {
+    crate::enqueue_in_sqlite_transaction_with_clock(
+        transaction,
+        OutboxEvent::new(topic, payload)?,
+        options,
+        clock,
+    )
+    .await
+}
+
 #[cfg(feature = "postgres")]
+/// Enqueue an outbox event inside an existing PostgreSQL transaction.
+///
+/// This helper uses the system clock for job timestamps and unique-window
+/// checks; use [`enqueue_postgres_transaction_with_clock`] to supply the clock
+/// shared by the `JobClient` and worker.
 pub async fn enqueue_postgres_transaction<T: Serialize>(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     topic: &str,
@@ -166,7 +203,35 @@ pub async fn enqueue_postgres_transaction<T: Serialize>(
         .await
 }
 
+#[cfg(feature = "postgres")]
+/// Enqueue an outbox event inside an existing PostgreSQL transaction using an
+/// explicit clock.
+///
+/// The supplied `clock` determines `created_at`, `run_at`, and unique-window
+/// checks for the stored outbox job, so pass the same clock as the
+/// `JobClient`/worker (for example [`JobClient::clock`](crate::JobClient::clock)).
+pub async fn enqueue_postgres_transaction_with_clock<T: Serialize>(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    topic: &str,
+    payload: &T,
+    options: JobOptions,
+    clock: Arc<dyn Clock>,
+) -> Result<JobId, JobError> {
+    crate::enqueue_in_postgres_transaction_with_clock(
+        transaction,
+        OutboxEvent::new(topic, payload)?,
+        options,
+        clock,
+    )
+    .await
+}
+
 #[cfg(feature = "mysql")]
+/// Enqueue an outbox event inside an existing MySQL transaction.
+///
+/// This helper uses the system clock for job timestamps and unique-window
+/// checks; use [`enqueue_mysql_transaction_with_clock`] to supply the clock
+/// shared by the `JobClient` and worker.
 pub async fn enqueue_mysql_transaction<T: Serialize>(
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     topic: &str,
@@ -175,6 +240,29 @@ pub async fn enqueue_mysql_transaction<T: Serialize>(
 ) -> Result<JobId, JobError> {
     crate::enqueue_in_mysql_transaction(transaction, OutboxEvent::new(topic, payload)?, options)
         .await
+}
+
+#[cfg(feature = "mysql")]
+/// Enqueue an outbox event inside an existing MySQL transaction using an
+/// explicit clock.
+///
+/// The supplied `clock` determines `created_at`, `run_at`, and unique-window
+/// checks for the stored outbox job, so pass the same clock as the
+/// `JobClient`/worker (for example [`JobClient::clock`](crate::JobClient::clock)).
+pub async fn enqueue_mysql_transaction_with_clock<T: Serialize>(
+    transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
+    topic: &str,
+    payload: &T,
+    options: JobOptions,
+    clock: Arc<dyn Clock>,
+) -> Result<JobId, JobError> {
+    crate::enqueue_in_mysql_transaction_with_clock(
+        transaction,
+        OutboxEvent::new(topic, payload)?,
+        options,
+        clock,
+    )
+    .await
 }
 
 #[cfg(test)]

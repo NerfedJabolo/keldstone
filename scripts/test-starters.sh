@@ -3,8 +3,60 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 
-cargo build --manifest-path "$root/Cargo.toml" -p keldstone-cli
-cli="$root/target/debug/keldstone"
+usage() {
+    cat <<'EOF'
+Usage: scripts/test-starters.sh [--debug|--release]
+
+Builds generated starter templates and runs the CLI smoke checks.
+The default debug mode is the fast PR gate. --release builds the CLI and the
+same template/battery matrix in release mode, then verifies release-only
+behavior (the developer panel is mounted only in debug builds, and the full
+starter requires KELDSTONE_SESSION_KEY in release builds).
+
+Covered matrix:
+  - all templates (api, web, full, stack, fullstack) with default batteries
+  - api with the panel battery
+  - stack with lifecycle
+  - fullstack with sqlx + lifecycle
+EOF
+}
+
+mode=debug
+while (($# > 0)); do
+    case "$1" in
+        --debug)
+            mode=debug
+            ;;
+        --release)
+            mode=release
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "test-starters: unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+# Bash 3.2 (the default on macOS) treats an empty array expansion as unbound
+# under `set -u`; the `${cargo_flags[@]+...}` form at each call site is safe
+# on both older and newer Bash.
+cargo_flags=()
+if [[ "$mode" == "release" ]]; then
+    cargo_flags+=(--release)
+    # Release builds of the full starter require a session key. Use a
+    # disposable smoke-test value here; the dedicated release check below
+    # verifies that the same build fails when the key is absent.
+    export KELDSTONE_SESSION_KEY="keldstone-release-smoke-session-key-0123456789abcdefghijklmnopqrstuvwxyz"
+fi
+
+cargo build ${cargo_flags[@]+"${cargo_flags[@]}"} --manifest-path "$root/Cargo.toml" -p keldstone-cli
+cli="$root/target/$mode/keldstone"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -78,15 +130,15 @@ manifest.write_text(text)
 PY
     (
         cd "$tmp/$name"
-        CARGO_TARGET_DIR="$root/target" cargo check --quiet
+        CARGO_TARGET_DIR="$root/target" cargo check --quiet ${cargo_flags[@]+"${cargo_flags[@]}"}
         routes=$(CARGO_TARGET_DIR="$root/target" "$cli" routes)
         echo "$routes" | grep -q "METHOD"
         routes=$(CARGO_TARGET_DIR="$root/target" "$cli" routes --catalog)
         echo "$routes" | grep -q "KIND"
         CARGO_TARGET_DIR="$root/target" "$cli" openapi
         grep -q '"openapi": "3.1.0"' openapi.json
-        CARGO_TARGET_DIR="$root/target" cargo run --quiet --bin export -- --manifest-v5 >/dev/null
-        CARGO_TARGET_DIR="$root/target" cargo run --quiet --bin export -- --catalog >/dev/null
+        CARGO_TARGET_DIR="$root/target" cargo run --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin export -- --manifest-v5 >/dev/null
+        CARGO_TARGET_DIR="$root/target" cargo run --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin export -- --catalog >/dev/null
     )
 done
 
@@ -117,8 +169,8 @@ manifest.write_text(text)
 PY
 (
     cd "$tmp/starter-panel"
-    CARGO_TARGET_DIR="$root/target" cargo check --quiet
-    catalog=$(CARGO_TARGET_DIR="$root/target" cargo run --quiet --bin export -- --catalog)
+    CARGO_TARGET_DIR="$root/target" cargo check --quiet ${cargo_flags[@]+"${cargo_flags[@]}"}
+    catalog=$(CARGO_TARGET_DIR="$root/target" cargo run --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin export -- --catalog)
     echo "$catalog" | grep -q '"/hello/{name}"'
     if echo "$catalog" | grep -q '/_keldstone'; then
         echo "panel routes leaked into the starter exporter catalog" >&2
@@ -175,12 +227,12 @@ PY
 for project in starter-lifecycle starter-sqlx-fullstack; do
     (
         cd "$tmp/$project"
-        CARGO_TARGET_DIR="$root/target" cargo check --quiet
+        CARGO_TARGET_DIR="$root/target" cargo check --quiet ${cargo_flags[@]+"${cargo_flags[@]}"}
     )
 done
 (
     cd "$tmp/starter-sqlx-fullstack"
-    CARGO_TARGET_DIR="$root/target" cargo run --quiet --bin db -- status --json \
+    CARGO_TARGET_DIR="$root/target" cargo run --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin db -- status --json \
         | grep -q '"verified"'
 )
 
@@ -205,4 +257,117 @@ EOF
     fi
 )
 
-echo "starter and CLI smoke checks passed"
+if [[ "$mode" == "release" ]]; then
+    (
+        cd "$tmp/starter-stack"
+        CARGO_TARGET_DIR="$root/target" cargo build --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin starter-stack
+    )
+    (
+        cd "$tmp/starter-panel"
+        CARGO_TARGET_DIR="$root/target" cargo build --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin starter-panel
+    )
+    (
+        cd "$tmp/starter-full"
+        CARGO_TARGET_DIR="$root/target" cargo build --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin starter-full
+    )
+    # Keep the debug-only panel wiring in the generated sources; the release
+    # binaries below prove that the guarded branch is compiled out.
+    grep -qF '#[cfg(debug_assertions)]' "$tmp/starter-stack/src/main.rs"
+    grep -qF 'mount_panel' "$tmp/starter-stack/src/main.rs"
+    grep -qF '#[cfg(debug_assertions)]' "$tmp/starter-panel/src/main.rs"
+    grep -qF 'keldstone_panel::Panel::new()' "$tmp/starter-panel/src/main.rs"
+    python3 - "$root/target/release" "$tmp" <<'PY'
+from pathlib import Path
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+target = Path(sys.argv[1])
+tmp = Path(sys.argv[2])
+
+
+def wait_for_url(process, log_path):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        text = log_path.read_text() if log_path.exists() else ""
+        for line in text.splitlines():
+            if line.startswith("listening on http://"):
+                return line[len("listening on ") :].strip()
+        if process.poll() is not None:
+            raise SystemExit(f"server exited before listening:\n{text}")
+        time.sleep(0.1)
+    raise SystemExit(f"server did not start:\n{log_path.read_text()}")
+
+
+def request_status(url):
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def check_release_server(binary, route, label):
+    log = tmp / f"{label}.log"
+    with log.open("w") as output:
+        environment = dict(os.environ, KELDSTONE_ADDR="127.0.0.1:0")
+        process = subprocess.Popen(
+            [str(binary)],
+            cwd=tmp,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            env=environment,
+        )
+        try:
+            url = wait_for_url(process, log)
+            status = request_status(url + route)
+            assert status == 200, f"{label}: {route} returned {status}"
+            panel_status = request_status(url + "/_keldstone/")
+            assert panel_status == 404, (
+                f"{label}: release build exposed the developer panel "
+                f"(GET /_keldstone/ -> {panel_status})"
+            )
+            text = log.read_text()
+            assert "developer panel:" not in text, (
+                f"{label}: release build printed a developer panel URL:\n{text}"
+            )
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+    print(f"release developer panel check passed for {label}")
+
+
+check_release_server(target / "starter-stack", "/", "starter-stack")
+check_release_server(target / "starter-panel", "/hello/world", "starter-panel")
+
+# The full starter has a development session key only in debug builds.
+full = target / "starter-full"
+environment = {
+    key: value for key, value in os.environ.items() if key != "KELDSTONE_SESSION_KEY"
+}
+environment["KELDSTONE_ADDR"] = "127.0.0.1:0"
+result = subprocess.run(
+    [str(full)],
+    cwd=tmp,
+    env=environment,
+    capture_output=True,
+    text=True,
+    timeout=60,
+)
+combined = result.stdout + result.stderr
+assert result.returncode != 0, (
+    f"starter-full started without KELDSTONE_SESSION_KEY:\n{combined}"
+)
+assert "KELDSTONE_SESSION_KEY must be set in release builds" in combined, combined
+print("release session-key check passed for starter-full")
+PY
+fi
+
+echo "starter and CLI smoke checks passed (${mode})"

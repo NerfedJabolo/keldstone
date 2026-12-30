@@ -361,9 +361,10 @@ storage/panel/sqlx/lifecycle/runtime/seaorm/http-client; the optional
 
 **`keldstone-client-gen`** — library/CLI generating typed buffered JSON clients
 from manifest v6 or OpenAPI 3.1: Rust targeting `keldstone-http-client` (default)
-or standalone stdlib-only Python; supports `--language`, `--output-path`, and
-`--check`. TypeScript generation and streaming/WebSocket clients remain
-separate.
+or standalone stdlib-only Python; supports `--language`, `--output-path`,
+`--check`, and `--skip-unsupported` (skip unsupported operations in mixed
+documents). Nullable query/header parameters become optional fields.
+TypeScript generation and streaming/WebSocket clients remain separate.
 
 **`keldstone-panel`** — loopback embedded developer panel with route catalog,
 schemas, same-origin HTTP/WebSocket request testing, request-log aggregates,
@@ -381,10 +382,12 @@ redaction, mock HTTP upstreams, and storage/mail/job test helpers.
 
 **`keldstone-docs-examples`** — nonpublished compile-tested examples and the
 contract-safety sweep: it discovers public `*Router` types and checks route
-catalogs, manifest v6, OpenAPI, AsyncAPI, and Rust/Python client generation
-against a checked-in route inventory. Known allowlisted gaps are passkey
-`serde_json::Value` lowering failures, untyped OAuth/SSO start/callback and
-SAML start/ACS/metadata responses, and raw SCIM handlers.
+catalogs, manifest v2-v6, OpenAPI, AsyncAPI, Rust/Python client generation,
+and a combined app mounting every exportable representative router against a
+checked-in route inventory. TypeScript generation consumes checked-in manifest
+snapshots in the `keldstone-client` package test suite. Known allowlisted gaps
+are passkey `serde_json::Value` lowering failures, untyped OAuth/SSO
+start/callback and SAML start/ACS/metadata responses, and raw SCIM handlers.
 
 **`keldstone-acme`** — optional HTTP-01 ACME provisioning for the native TLS
 certificate reloader.

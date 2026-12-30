@@ -48,6 +48,29 @@ jobs:
   verify:
     name: Verify release tree
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: keldstone
+          POSTGRES_PASSWORD: keldstone
+          POSTGRES_DB: keldstone
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U keldstone -d keldstone"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     permissions:
       contents: read
       id-token: write
@@ -121,6 +144,9 @@ jobs:
       - name: Run pre-release checks
         run: bash scripts/release-check.sh
 
+      - name: Release-mode starter matrix
+        run: bash scripts/test-starters.sh --release
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -133,6 +159,12 @@ jobs:
 
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Packaged consumer acceptance
+        env:
+          KELDSTONE_TEST_POSTGRES_URL: postgres://keldstone:keldstone@127.0.0.1:5432/keldstone
+          KELDSTONE_REDIS_URL: redis://127.0.0.1:6379
+        run: bash scripts/test-consumers.sh
 
       - name: Node release checks
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_npm == 'true'

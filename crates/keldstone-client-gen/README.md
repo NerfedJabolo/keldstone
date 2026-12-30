@@ -39,7 +39,8 @@ buffered JSON HTTP operations. They support:
   `App::contract_manifest_v6_json()`;
 - OpenAPI 3.1 JSON documents using local `#/components/...` references;
 - `GET`, `POST`, `PUT`, `PATCH`, and `DELETE`;
-- required/optional path, query, and header parameters;
+- required/optional path, query, and header parameters, including nullable
+  query/header schemas (rendered as `Option<T>`; `None` omits the parameter);
 - JSON request bodies and JSON success responses;
 - schema kinds `string`, `integer`, `number`, `boolean`, `null`, string
   `enum`, `array`, `object`, `map`, `nullable`, and untagged `union`;
@@ -48,10 +49,25 @@ buffered JSON HTTP operations. They support:
   generated documentation (rustdoc or Python docstrings);
 - base URL configuration and generic bearer/API-key header helpers.
 
+Nullable query and header parameters are accepted whether or not they are
+marked `required`. The generated input field is `Option<T>`, and `None` omits
+the parameter from the request; `required: true` does not force a client-side
+value because a JSON `null` has no wire representation. Nullable path
+parameters are rejected: a path parameter always needs a non-null value.
+Nullable query/header schemas are unwrapped before generation, so the input
+field is never `Option<Option<T>>` (or the Python equivalent).
+
 The following are explicitly deferred for both targets. Unsupported inputs that
 can be represented in a manifest or OpenAPI document are rejected with a clear
-error; raw routes and operations excluded by the input formats are omitted as
-noted:
+error by default. Pass `GenerationOptions { skip_unsupported: true }` (or
+`--skip-unsupported` on the command line) to omit operations or routes that use
+them instead, while continuing to generate every supported buffered JSON
+operation in the same document. Malformed document-level input still fails;
+skip mode is operation/route-level, so unsupported path-level constructs such
+as an external `$ref` on a path item or path-level parameter errors still fail
+the document. The skipped count is reported through
+`GeneratedClient::skipped_operation_count()`. Raw routes and operations excluded
+by the input formats are omitted as noted:
 
 - multipart file uploads and `file` schemas;
 - `urlencoded`, `multipart`, XML, YAML, and MessagePack request bodies;
@@ -281,6 +297,13 @@ keldstone-client-gen \
   --input contract-manifest.json \
   --output-path src/api_client.rs \
   --check
+
+# Generate from a full mixed app document, skipping WebSockets, streaming,
+# non-JSON, and other unsupported operations.
+keldstone-client-gen \
+  --input openapi.json \
+  --output-path src/api_client.rs \
+  --skip-unsupported
 ```
 
 The binary is built with the workspace:
@@ -303,6 +326,11 @@ Options:
   accepted.
 - `--check` compares regenerated output with an existing file without
   modifying it. It exits `1` when the file is missing or stale.
+- `--skip-unsupported` keeps generating the supported buffered JSON operations
+  in a mixed document instead of failing on WebSocket, streaming, non-JSON,
+  multipart, cookie, or other unsupported operations. The skipped count is
+  reported to stderr; stdout source output is unchanged. The default remains
+  strict.
 - `-h`/`--help` and `-V`/`--version` print help and the crate version.
 
 For convenience, the first two positional arguments are accepted as input and
@@ -346,6 +374,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+Skip unsupported operations in a mixed application document:
+
+```rust
+use keldstone_client_gen::{GenerationOptions, generate_client_with_options};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let input = std::fs::read_to_string("openapi.json")?;
+    let generated = generate_client_with_options(
+        &input,
+        GenerationOptions {
+            skip_unsupported: true,
+        },
+    )?;
+    println!(
+        "{} generated operations, {} skipped",
+        generated.operation_count(),
+        generated.skipped_operation_count()
+    );
+    std::fs::write("src/api_client.rs", generated.source())?;
+    Ok(())
+}
+```
+
 Public entry points:
 
 - `generate_client(&str) -> Result<GeneratedClient, ClientGenError>` detects
@@ -356,8 +407,16 @@ Public entry points:
   `generate_openapi_31_with_language` select both format and language.
 - `generate_manifest_v6(&str)` and `generate_openapi_31(&str)` select the
   format explicitly and keep the default Rust target.
+- `generate_client_with_options(&str, GenerationOptions)` and
+  `generate_client_with_language_and_options(&str, Language, GenerationOptions)`
+  add the skip mode without changing any default. Matching
+  `generate_manifest_v6_with_options`,
+  `generate_manifest_v6_with_language_and_options`,
+  `generate_openapi_31_with_options`, and
+  `generate_openapi_31_with_language_and_options` entry points are available.
+- `GenerationOptions { skip_unsupported: bool }` defaults to strict generation.
 - `GeneratedClient` exposes `source()`, `into_source()`, `kind()`,
-  `language()`, and `operation_count()`.
+  `language()`, `operation_count()`, and `skipped_operation_count()`.
 - `Language` has `Rust`, `Python`, `ALL`, `parse()`, `Default`, and implements
   `Display`; `InputKind` identifies the source format.
 - `ClientGenError` exposes `message()` and implements `Display`/`Error`.
@@ -413,7 +472,12 @@ The test suite covers:
 - manifest v6 and OpenAPI 3.1 parsing, including `$ref` resolution and
   operation id derivation;
 - explicit rejection of unsupported inputs and name/path collisions;
-- CLI `--check` drift, stdin/stdout modes, and exit codes;
+- mixed OpenAPI and manifest fixtures that combine nullable query/header
+  parameters, WebSockets, streaming, and non-JSON operations; strict generation
+  rejects them, while `skip_unsupported` generates the buffered JSON subset and
+  reports the skipped count for both Rust and Python;
+- CLI `--check` drift, stdin/stdout modes, `--skip-unsupported` diagnostics on
+  stderr, and exit codes;
 - compiling generated clients in a temporary Cargo project with a path
   dependency on the workspace `keldstone-http-client` (the first attempt is
   offline);

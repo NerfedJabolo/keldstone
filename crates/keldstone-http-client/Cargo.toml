@@ -18,6 +18,8 @@ tracing = ["dep:tracing"]
 otel = ["tracing", "dep:keldstone-trace"]
 ssrf = ["tokio/net"]
 resilience = []
+# Internal entry points used by the coverage-guided fuzz targets.
+fuzz = ["ssrf", "tokio/rt"]
 
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }

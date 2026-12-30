@@ -130,7 +130,7 @@ struct ManifestSchemaField {
     schema: ManifestSchema,
 }
 
-pub(crate) fn parse(value: &Value) -> Result<ClientSpec, ClientGenError> {
+pub(crate) fn parse(value: &Value, skip_unsupported: bool) -> Result<ClientSpec, ClientGenError> {
     let document = serde_json::from_value::<ManifestFile>(value.clone())
         .map_err(|error| ClientGenError::new(format!("invalid contract manifest: {error}")))?;
     if document.version != SUPPORTED_MANIFEST_VERSION_V6 {
@@ -140,8 +140,15 @@ pub(crate) fn parse(value: &Value) -> Result<ClientSpec, ClientGenError> {
         )));
     }
     let mut operations = Vec::with_capacity(document.routes.len());
+    let mut skipped_operation_count = 0;
     for route in document.routes {
-        operations.push(convert_route(route)?);
+        match convert_route(route) {
+            Ok(operation) => operations.push(operation),
+            Err(error) if skip_unsupported && error.is_unsupported() => {
+                skipped_operation_count += 1;
+            }
+            Err(error) => return Err(error),
+        }
     }
     operations.sort_by(|left, right| {
         left.path
@@ -152,44 +159,49 @@ pub(crate) fn parse(value: &Value) -> Result<ClientSpec, ClientGenError> {
     Ok(ClientSpec {
         source: InputKind::ManifestV6,
         operations,
+        skipped_operation_count,
     })
 }
 
 fn convert_route(route: ManifestRoute) -> Result<Operation, ClientGenError> {
     let location = format!("{} {}", route.method, route.path);
     let error = |message: String| ClientGenError::new(format!("{location}: {message}"));
+    let unsupported =
+        |message: String| ClientGenError::unsupported(format!("{location}: {message}"));
     if route.kind != "http" {
         if route.kind == "websocket" {
-            return Err(error(
+            return Err(unsupported(
                 "WebSocket operations are not supported; only buffered JSON HTTP operations are generated"
                     .to_owned(),
             ));
         }
-        return Err(error(format!(
+        return Err(unsupported(format!(
             "unsupported route kind `{}`; expected `http`",
             route.kind
         )));
     }
     if route.websocket.is_some() {
-        return Err(error(
+        return Err(unsupported(
             "WebSocket message contracts are not supported".to_owned(),
         ));
     }
     if route.request_stream.is_some() {
-        return Err(error(
+        return Err(unsupported(
             "streaming request bodies are not supported".to_owned(),
         ));
     }
     if !route.input.cookies.is_empty() {
-        return Err(error(
+        return Err(unsupported(
             "cookie input parameters are not supported".to_owned(),
         ));
     }
     if !route.input.files.is_empty() {
-        return Err(error("multipart file uploads are not supported".to_owned()));
+        return Err(unsupported(
+            "multipart file uploads are not supported".to_owned(),
+        ));
     }
     if route.response_kind != "json" {
-        return Err(error(format!(
+        return Err(unsupported(format!(
             "response kind `{}` is not supported; only buffered JSON responses are generated",
             route.response_kind
         )));
@@ -197,13 +209,16 @@ fn convert_route(route: ManifestRoute) -> Result<Operation, ClientGenError> {
     if let Some(media_type) = &route.media_type
         && !is_json_media_type(media_type)
     {
-        return Err(error(format!(
+        return Err(unsupported(format!(
             "response media type `{media_type}` is not supported; only JSON responses are generated"
         )));
     }
     let method = route.method.to_ascii_uppercase();
     if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
-        return Err(error(format!("method `{}` is not supported", route.method)));
+        return Err(unsupported(format!(
+            "method `{}` is not supported",
+            route.method
+        )));
     }
     let path = route.path;
     let response = route
@@ -241,7 +256,7 @@ fn convert_route(route: ManifestRoute) -> Result<Operation, ClientGenError> {
         .body
         .map(|body| {
             if body.format != "json" {
-                return Err(error(format!(
+                return Err(unsupported(format!(
                     "`{}` request bodies are not supported; only JSON request bodies are generated",
                     body.format
                 )));
@@ -299,13 +314,22 @@ fn convert_field(
     location: &str,
     kind: &str,
 ) -> Result<InputField, ClientGenError> {
-    let schema = convert_schema(
-        field.schema,
-        &format!("{location}: {kind} field `{}`", field.name),
-    )?;
+    let name = field.name;
+    let schema = convert_schema(field.schema, &format!("{location}: {kind} field `{name}`"))?;
+    let (schema, nullable) = match schema {
+        Schema::Nullable { schema } => (*schema, true),
+        schema => (schema, false),
+    };
+    if nullable && kind == "path" {
+        return Err(ClientGenError::unsupported(format!(
+            "{location}: nullable path field `{name}` is not supported; path fields cannot be null"
+        )));
+    }
     Ok(InputField {
-        name: field.name,
-        optional: field.optional,
+        name,
+        // A nullable query/header field is represented as `Option<T>` and
+        // omitted when `None`, matching the OpenAPI parameter behavior.
+        optional: field.optional || (kind != "path" && nullable),
         repeated: field.repeated,
         schema,
     })
@@ -318,7 +342,7 @@ fn convert_schema(schema: ManifestSchema, location: &str) -> Result<Schema, Clie
         ManifestSchema::Number => Schema::Number,
         ManifestSchema::Boolean => Schema::Boolean,
         ManifestSchema::File => {
-            return Err(ClientGenError::new(format!(
+            return Err(ClientGenError::unsupported(format!(
                 "{location}: multipart file schemas are not supported"
             )));
         }

@@ -56,24 +56,29 @@ pub use job::{
     Job, JobContext, JobFilter, JobHandlerFuture, JobHandlerResult, JobId, JobOptions, JobStatus,
     JobSummary,
 };
-#[cfg(all(feature = "outbox", feature = "mysql"))]
-pub use outbox::enqueue_mysql_transaction;
-#[cfg(all(feature = "outbox", feature = "postgres"))]
-pub use outbox::enqueue_postgres_transaction;
-#[cfg(all(feature = "outbox", feature = "sqlite"))]
-pub use outbox::enqueue_sqlite_transaction;
 #[cfg(feature = "outbox")]
 pub use outbox::{OutboxEvent, OutboxRegistry};
+#[cfg(all(feature = "outbox", feature = "mysql"))]
+pub use outbox::{enqueue_mysql_transaction, enqueue_mysql_transaction_with_clock};
+#[cfg(all(feature = "outbox", feature = "postgres"))]
+pub use outbox::{enqueue_postgres_transaction, enqueue_postgres_transaction_with_clock};
+#[cfg(all(feature = "outbox", feature = "sqlite"))]
+pub use outbox::{enqueue_sqlite_transaction, enqueue_sqlite_transaction_with_clock};
 pub use worker::{Worker, WorkerHandle};
 
 #[cfg(feature = "sqlite")]
-pub use backend::sqlite::{enqueue_in_sqlite_transaction, setup_sqlite};
+pub use backend::sqlite::{
+    enqueue_in_sqlite_transaction, enqueue_in_sqlite_transaction_with_clock, setup_sqlite,
+};
 #[cfg(feature = "postgres")]
 pub use backend::sqlx_backend::{
-    POSTGRES_JOBS_WAKEUP_CHANNEL, enqueue_in_postgres_transaction, setup_postgres,
+    POSTGRES_JOBS_WAKEUP_CHANNEL, enqueue_in_postgres_transaction,
+    enqueue_in_postgres_transaction_with_clock, setup_postgres,
 };
 #[cfg(feature = "mysql")]
-pub use backend::sqlx_backend::{enqueue_in_mysql_transaction, setup_mysql};
+pub use backend::sqlx_backend::{
+    enqueue_in_mysql_transaction, enqueue_in_mysql_transaction_with_clock, setup_mysql,
+};
 #[cfg(feature = "maintenance")]
 pub use maintenance::{MAINTENANCE_JOB_NAME, MAINTENANCE_QUEUE, Maintenance, MaintenanceMode};
 #[cfg(feature = "redis")]

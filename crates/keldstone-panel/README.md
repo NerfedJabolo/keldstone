@@ -21,6 +21,8 @@ Open `/_keldstone/` in a browser while developing. The panel:
 - defaults to loopback-only access;
 - rejects non-loopback Host headers in loopback mode to mitigate DNS rebinding
   (and offers an explicit host allowlist for remote use);
+- rejects in-process `TestClient` requests because they have no peer address;
+  use a loopback `TestServer` for panel tests;
 - uses only same-origin browser requests and never proxies application traffic;
 - is an explicit opt-in and adds no dependencies to core `keldstone`;
 - keeps request bodies, endpoint URLs, signing secrets, credentials, and

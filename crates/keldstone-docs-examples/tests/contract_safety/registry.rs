@@ -9,6 +9,74 @@ use keldstone::App;
 
 use crate::fixtures;
 
+/// Stable id used by the combined-app fixture and its inventory/manifest entries.
+pub const COMBINED_APP_ID: &str = "combined-app";
+
+/// Registry fixtures mounted together by the combined-app fixture.
+///
+/// Every registry fixture must appear in either this list or
+/// [`COMBINED_APP_EXCLUDED`]; the combination test rejects silent omissions.
+pub const COMBINED_APP_INCLUDED: &[&str] = &[
+    "auth-api-key",
+    "auth-oauth",
+    "auth-saml",
+    "auth-saml-admin",
+    "auth-session",
+    "auth-sso",
+    "auth-sso-admin",
+    "core-items",
+    "core-streaming",
+    "core-websocket",
+    "orgs",
+    "scim",
+    "scim-admin",
+];
+
+/// A registry fixture deliberately left out of the combined application.
+pub struct CombinedAppExclusion {
+    /// Registry fixture id.
+    pub fixture: &'static str,
+    /// Exact reason the fixture cannot participate in the combined app.
+    pub reason: &'static str,
+}
+
+/// Fixtures that the combined app cannot mount without invalidating its purpose.
+pub const COMBINED_APP_EXCLUDED: &[CombinedAppExclusion] = &[CombinedAppExclusion {
+    fixture: "auth-passkey",
+    reason: "All four passkey routes have recorded contract lowering errors (see PASSKEY_CONTRACT_ERROR_REASON), so mounting PasskeyRouter would make every combined manifest export v2-v6 fail. The router remains covered by the per-router fixture; the combined app is the manifest/OpenAPI/AsyncAPI/client baseline for every router that does not make manifest export fail.",
+}];
+
+/// How an older manifest version is expected to differ from the current one.
+#[allow(dead_code)]
+pub enum ManifestVersionGapKind {
+    /// Export must fail with a message containing this fragment.
+    ExportFails(&'static str),
+    /// Export may succeed because the version's route filter drops the
+    /// routes whose contracts failed to lower.
+    OmitsContractErrors,
+}
+
+/// An explicit, reviewed gap for a manifest version older than v6.
+pub struct ManifestVersionGap {
+    /// Registry fixture id (or [`COMBINED_APP_ID`]).
+    pub fixture: &'static str,
+    /// Manifest version covered by this gap.
+    pub version: u32,
+    /// Expected export behavior.
+    pub kind: ManifestVersionGapKind,
+    /// Why the older version legitimately differs.
+    pub reason: &'static str,
+}
+
+/// Reviewed per-version export gaps.
+///
+/// The route sweep derives the v2-v5 route sets from the catalog, so ordinary
+/// "older versions omit newer route kinds" gaps need no entry here. Add an
+/// entry only for unsupported constructs (for example v2 rejecting multipart
+/// file fields) or for a version whose route filter silently drops recorded
+/// contract-error routes. Each entry must be reviewed and carry a reason.
+pub const MANIFEST_VERSION_GAPS: &[ManifestVersionGap] = &[];
+
 /// How client generation is expected to behave for a fixture's manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientSupport {

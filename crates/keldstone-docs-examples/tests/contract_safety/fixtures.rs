@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use keldstone::cookies::CookieManager;
 use keldstone::sessions::{Key, MemorySessionStore, Sessions};
-use keldstone::{App, Ctx, JsonSchema, NoContent};
+use keldstone::{
+    App, Created, Ctx, Json, JsonSchema, MessagePackCodec, NoContent, WebSocketCodecSession,
+    WebSocketOptions,
+};
 use keldstone_auth_api_key::{ApiKeyRouter, ApiKeyService, MemoryApiKeyStore};
 use keldstone_auth_oauth::{OAuthClient, OAuthRouter, ProviderConfig};
 use keldstone_auth_passkey::{MemoryPasskeyStore, PasskeyRouter, PasskeyService};
@@ -226,5 +229,128 @@ pub fn scim_admin() -> BuildResult {
     ScimAdminRouter::new(service)
         .mount(&mut app)
         .map_err(|error| error.to_string())?;
+    Ok(app)
+}
+
+async fn combined_get_item(
+    ctx: Ctx<client_workflow::GetItemInput, ()>,
+) -> Result<Json<client_workflow::Item>, client_workflow::ItemError> {
+    Ok(Json(client_workflow::Item {
+        id: ctx.id.clone(),
+        name: format!("item-{}", ctx.id),
+    }))
+}
+
+async fn combined_create_item(
+    ctx: Ctx<client_workflow::CreateItemInput, ()>,
+) -> Result<Created<client_workflow::Item>, client_workflow::ItemError> {
+    Ok(Created(client_workflow::Item {
+        id: "item-1".to_owned(),
+        name: ctx.draft.name.clone(),
+    }))
+}
+
+async fn combined_chat(
+    _session: WebSocketCodecSession<
+        adapters::RoomInput,
+        (),
+        adapters::ClientMessage,
+        adapters::ServerMessage,
+        MessagePackCodec,
+    >,
+) {
+}
+
+/// Mount every representative public router that can coexist in one app.
+///
+/// This is the combined baseline for route catalogs, manifest v2-v6, OpenAPI,
+/// AsyncAPI, and client generation. `PasskeyRouter` is deliberately excluded;
+/// see `COMBINED_APP_EXCLUDED` in the audit registry for the exact reason.
+pub fn combined_app() -> BuildResult {
+    let auth = auth_service();
+    let mut app = auth_layer_app(&auth);
+
+    // Core typed JSON routes mirror `client_workflow::items_app`.
+    app.get("/items/{id}")
+        .input::<client_workflow::GetItemInput>()
+        .operation_id("getItem")
+        .summary("Get an item")
+        .tag("items")
+        .errors::<client_workflow::ItemError>()
+        .handle(combined_get_item)
+        .map_err(|error| error.to_string())?;
+    app.post("/items")
+        .input::<client_workflow::CreateItemInput>()
+        .operation_id("createItem")
+        .summary("Create an item")
+        .tag("items")
+        .errors::<client_workflow::ItemError>()
+        .handle(combined_create_item)
+        .map_err(|error| error.to_string())?;
+
+    // Core typed SSE and WebSocket routes mirror the core streaming/WebSocket
+    // fixtures so the combined app exercises every manifest transport.
+    app.get("/events")
+        .input::<()>()
+        .operation_id("streamEvents")
+        .summary("Stream events")
+        .tag("events")
+        .response_sse::<StreamEvent>()
+        .handle(stream_events)
+        .map_err(|error| error.to_string())?;
+    app.websocket("/chat/{room}")
+        .name("chat")
+        .summary("Chat room")
+        .tag("chat")
+        .operation_id("chat")
+        .input::<adapters::RoomInput>()
+        .codec(MessagePackCodec::new().max_message_size(4096))
+        .messages::<adapters::ClientMessage, adapters::ServerMessage>()
+        .options(WebSocketOptions::new().protocols(["chat"]))
+        .handle(combined_chat)
+        .map_err(|error| error.to_string())?;
+
+    AuthRouter::new(Arc::clone(&auth))
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+    ApiKeyRouter::new(Arc::new(ApiKeyService::new(MemoryApiKeyStore::new())))
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+    let oauth_client = OAuthClient::new().with_provider(
+        "example",
+        ProviderConfig::github("client", "secret", "https://app.example.test/callback"),
+    );
+    OAuthRouter::new(Arc::new(oauth_client), Arc::clone(&auth))
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+
+    let sso = sso_service();
+    SsoRouter::new(Arc::clone(&sso))
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+    SsoAdminRouter::new(sso)
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+
+    let saml = saml_service();
+    SamlRouter::new(Arc::clone(&saml))
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+    SamlAdminRouter::new(saml)
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+
+    OrgRouter::new(Arc::new(OrgService::new(MemoryOrgStore::new())))
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+
+    let scim = scim_service();
+    ScimRouter::new(Arc::clone(&scim))
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+    ScimAdminRouter::new(scim)
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+
     Ok(app)
 }
