@@ -22,19 +22,19 @@ otel = ["dep:keldstone-trace"]
 [dependencies]
 hmac = { version = "0.12", optional = true }
 http = { workspace = true, optional = true }
-keldstone-http-client = { version = "1.1.1", path = "../keldstone-http-client", optional = true, features = ["ssrf", "resilience"] }
-keldstone-webhook = { version = "1.1.1", path = "../keldstone-webhook", optional = true }
-keldstone-jobs = { version = "1.1.1", path = "../keldstone-jobs", optional = true, default-features = false }
-keldstone-mail = { version = "1.1.1", path = "../keldstone-mail", optional = true, default-features = false }
+keldstone-http-client = { version = "1.2.0", path = "../keldstone-http-client", optional = true, features = ["ssrf", "resilience"] }
+keldstone-webhook = { version = "1.2.0", path = "../keldstone-webhook", optional = true }
+keldstone-jobs = { version = "1.2.0", path = "../keldstone-jobs", optional = true, default-features = false }
+keldstone-mail = { version = "1.2.0", path = "../keldstone-mail", optional = true, default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
-keldstone-trace = { version = "1.1.1", path = "../keldstone-trace", optional = true, features = ["otel"] }
+keldstone-trace = { version = "1.2.0", path = "../keldstone-trace", optional = true, features = ["otel"] }
 
 [dev-dependencies]
-keldstone-jobs = { version = "1.1.1", path = "../keldstone-jobs", default-features = false }
-keldstone-mail = { version = "1.1.1", path = "../keldstone-mail", default-features = false }
+keldstone-jobs = { version = "1.2.0", path = "../keldstone-jobs", default-features = false }
+keldstone-mail = { version = "1.2.0", path = "../keldstone-mail", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

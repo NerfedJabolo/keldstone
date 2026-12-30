@@ -21,8 +21,18 @@ pub use lifecycle::{
     Lifecycle, LifecycleError, LifecycleFailure, LifecycleFuture, LifecycleHook, LifecycleState,
     StackModule,
 };
+#[cfg(feature = "housekeeping-core")]
+mod housekeeping;
 #[cfg(feature = "runtime")]
 mod runtime;
+#[cfg(feature = "housekeeping-audit")]
+pub use housekeeping::AuditRetention;
+#[cfg(feature = "housekeeping-core")]
+pub use housekeeping::{
+    DEFAULT_AUDIT_SCHEDULE, DEFAULT_IDEMPOTENCY_SCHEDULE, DEFAULT_JOB_RETENTION,
+    DEFAULT_JOBS_SCHEDULE, DEFAULT_SAML_REPLAY_SCHEDULE, DEFAULT_SESSIONS_SCHEDULE,
+    DEFAULT_WEBHOOKS_SCHEDULE, Housekeeping, HousekeepingConfig,
+};
 #[cfg(feature = "runtime")]
 pub use runtime::{AppRuntime, RuntimeError};
 

@@ -3,8 +3,12 @@
 This document tracks packaging, publishing, and release automation for the
 Rust crates and the experimental Node adapter. The public project home is
 <https://github.com/NerfedJabolo/keldstone>. The current release target is
-Keldstone 1.1.1. Keldstone 1.1.0 is the published SemVer baseline; 1.1.1 is a
-backward-compatible patch release.
+Keldstone 1.2.0. Keldstone 1.1.1 is the published SemVer baseline; 1.2.0 is a
+backward-compatible minor release.
+
+The compatibility and support commitments for a release are defined in the
+[stability policy](stability.md). Security reporting and supported-version
+details are in the [security policy](../SECURITY.md).
 
 ## Metadata
 
@@ -57,6 +61,8 @@ The release workflow is intentionally split between checks and publication:
   baseline exists.
 - `scripts/release_artifacts.py` builds package tarballs, the SBOM, and
   checksums without publishing.
+- The release verification job attests the artifact bundle with
+  `actions/attest@v4` before upload.
 - `scripts/publish_crates.py` plans (default) or publishes (`--execute`) Rust
   crates in order.
 - `.github/workflows/semver.yml` is the PR SemVer gate.
@@ -119,7 +125,6 @@ keldstone-auth-api-key
 keldstone-auth-oauth
 keldstone-auth-passkey
 keldstone-auth-sqlx
-keldstone-panel
 keldstone-redis
 keldstone-tenancy
 keldstone-orgs
@@ -127,12 +132,13 @@ keldstone-auth-saml
 keldstone-auth-sso
 keldstone-scim
 keldstone-sqlx
-keldstone-stack
-keldstone-testkit
 keldstone-tower
 keldstone-webhook
 keldstone-notify
 keldstone-webhooks
+keldstone-panel
+keldstone-stack
+keldstone-testkit
 ```
 <!-- release-order:end -->
 
@@ -192,7 +198,7 @@ usage of:
 ```
 
 The action compares each selected crate with its latest published crates.io
-baseline. Keldstone 1.1.0 is the baseline for the 1.1.1 release. New companion
+baseline. Keldstone 1.1.1 is the baseline for the 1.2.0 release. New companion
 crates without a baseline are skipped individually; a SemVer failure for a
 published crate fails the job.
 
@@ -211,7 +217,7 @@ Build the release bundle from a clean tag checkout:
 
 ```sh
 pnpm install --frozen-lockfile
-python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.1.1
+python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.2.0
 pnpm --filter keldstone-client pack --dry-run
 ```
 
@@ -263,13 +269,14 @@ and is not a publication step.
 The verification job checks out the tag, validates it and all publishable
 crate versions with `scripts/verify_release_tag.py`, runs
 `scripts/release-check.sh`, sets up Node/pnpm, packs the npm tarballs, builds
-the SBOM and checksums, and uploads `release-artifacts`. The Rust publication
-is split into three sequential matrix batches of at most 20 new crates each;
-each batch checks out the exact verified commit, verifies the artifact
-checksums, requires the registry token, and publishes in generated dependency
-order with `scripts/publish_crates.py --execute --max-new-crates 20
---new-crate-interval 600`. The npm publication is a separate job that runs
-after the Rust batches only when explicitly requested. The Rust publisher:
+the SBOM and checksums, attests the artifact bundle, and uploads
+`release-artifacts`. The Rust publication is split into three sequential
+matrix batches of at most 20 new crates each; each batch checks out the exact
+verified commit, verifies the artifact checksums, requires the registry token,
+and publishes in generated dependency order with
+`scripts/publish_crates.py --execute --max-new-crates 20 --new-crate-interval
+600`. The npm publication is a separate job that runs after the Rust batches
+only when explicitly requested. The Rust publisher:
 
 - skips a crate version that is already in the crates.io index, making reruns
   resumable;
@@ -293,6 +300,33 @@ already published. After a dependency is live, use
 The ordered publisher above handles that sequencing by publishing and waiting
 for each crate before moving to its dependants.
 
+### Release artifact attestations
+
+The verification job produces a GitHub artifact attestation for the release
+bundle with `actions/attest@v4`. The job is granted the narrowly scoped
+`id-token: write`, `attestations: write`, and `artifact-metadata: write`
+permissions needed for signing and storing the attestation; the workflow's
+other jobs keep `contents: read`. The attestation binds every file in
+`target/release-artifacts` (the npm tarballs, `keldstone-sbom.json`,
+`release-order.txt`, and `SHA256SUMS`) to the verification workflow run using a
+Sigstore-backed SLSA build-provenance predicate.
+
+Attestation verification requires a public repository (the project home is
+public) or GitHub Enterprise Cloud for private repositories. After downloading
+the `release-artifacts` workflow artifact, verify a subject with the GitHub
+CLI:
+
+```sh
+gh attestation verify target/release-artifacts/SHA256SUMS \
+  --repo NerfedJabolo/keldstone
+```
+
+The attestation covers the pre-publication bundle. It does not replace the
+checksums and SBOM, and it does not cover the `.crate` snapshots generated
+after publication with the archive mode of `scripts/release_artifacts.py`.
+The npm publication job still uses `NPM_TOKEN`; npm registry provenance is not
+enabled by this step.
+
 ### Required GitHub configuration
 
 Create a protected GitHub environment named `release` (Settings →
@@ -311,7 +345,7 @@ Environments) and configure:
 | --- | --- |
 | `CARGO_REGISTRY_TOKEN` | `cargo publish` for the Rust crates; a crates.io API token with publish permission (including `publish-new` for first-time crates) for the `keldstone-*` packages |
 | `NPM_TOKEN` | npm publication of `keldstone-client`, `keldstone-node`, and optionally `keldstone-node-native`; use an automation or granular token allowed to publish those packages without interactive 2FA |
-| `GITHUB_TOKEN` | automatic; checkout and the SemVer action's precompiled-binary download. The workflow only grants `contents: read`. |
+| `GITHUB_TOKEN` | automatic; checkout and workflow steps that need the token. The verify job grants `contents: read`, `id-token: write`, `attestations: write`, and `artifact-metadata: write` for artifact attestation; every other job grants only `contents: read`. |
 
 The workflow can also use repository secrets for the same names, but environment
 secrets are preferred so approval and secret access are coupled. It fails with
@@ -320,36 +354,38 @@ publication is requested) is missing. Protect `v*` tags with a repository
 ruleset so only authorized releases can create the tag that triggers a tag
 publish.
 
-### Release procedure for 1.1.1
+### Release procedure for 1.2.0
 
 1. Ensure `Cargo.lock` is refreshed for the release and committed.
 2. Set the shared workspace and publishable crate versions to the release
    version, keeping the Node packages on their own versioning rules below.
 3. Run `bash scripts/release-check.sh` on the final tree.
-4. Tag the release (for this cycle, `v1.1.1`) and push the tag. Approve the
-   `release` environment when the Rust publish batches request it. Patch
+4. Tag the release (for this cycle, `v1.2.0`) and push the tag. Approve the
+   `release` environment when the Rust publish batches request it. Normal
    releases update existing crate names; initial releases with many new crate
-   names are paced at crates.io's new-crate limit. This patch has no new crate
+   names are paced at crates.io's new-crate limit. This minor has no new crate
    names.
 5. Inspect the `release-artifacts` workflow artifact: `SHA256SUMS`,
    `keldstone-sbom.json`, `release-order.txt`, and the npm tarballs. The
-   checksums must validate before treating the release as complete. After
-   publication, run `python3 scripts/release_artifacts.py --skip-npm` on the
-   clean tag checkout to archive the `.crate` snapshots.
+   checksums must validate before treating the release as complete. Verify the
+   bundle attestation with the `gh attestation verify` command shown above.
+   After publication, run `python3 scripts/release_artifacts.py --skip-npm` on
+   the clean tag checkout to archive the `.crate` snapshots.
 6. For npm, dispatch the Release workflow on the tag with `confirm_publish` and
    `publish_npm` enabled. The client is published first; `keldstone-node` is
    published with dist-tag `experimental` unless `publish_node=false` is
-   selected. For 1.1.1 no npm dispatch is required: the Rust patch fixes do not
+   selected. For 1.2.0 no npm dispatch is required: the Rust changes do not
    change the client package, which remains at 1.1.0. Enable
    `publish_node_native` only when the preview package is intentionally being
    published.
-7. Verify `cargo doc --workspace --all-features --no-deps` and the published
-   API reference, then create/update the GitHub release notes from the tag and
-   artifact evidence as needed.
+7. Verify `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features
+   --no-deps` and the published API reference, then create/update the GitHub
+   release notes from the tag and artifact evidence as needed.
 
-Dedicated-host performance certification is intentionally not part of this
-release. No throughput/p99 parity claim is published; the benchmarks retain
-the pre-registered protocol for a later certification pass.
+Dedicated-host performance certification is not available for this release.
+The benchmark harness and release-report procedure are included, but no
+throughput/p99 parity claim is published; the pre-registered protocols remain
+the basis for a later certification pass.
 
 ## Node adapter experimental release
 

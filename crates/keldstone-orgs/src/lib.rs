@@ -78,7 +78,7 @@ pub use sqlx_store::setup_postgres;
 #[cfg(feature = "sqlite")]
 pub use sqlx_store::setup_sqlite;
 #[cfg(feature = "sqlx")]
-pub use sqlx_store::{SqlxOrgStore, setup};
+pub use sqlx_store::{ORG_SCHEMA_SQL, SqlxOrgStore, setup};
 pub use store::{MemoryOrgStore, OrgStore, OrgStoreFuture, OrganizationDeletionGuard};
 
 #[cfg(test)]

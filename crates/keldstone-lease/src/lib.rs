@@ -59,6 +59,7 @@ mod memory;
 mod postgres;
 #[cfg(feature = "redis")]
 mod redis;
+pub mod schema;
 mod validation;
 
 pub use backend::{LeaseBackend, LeaseFuture, LeaseStatus};
@@ -71,9 +72,13 @@ pub use validation::{
 #[cfg(feature = "memory")]
 pub use memory::MemoryLeaseBackend;
 #[cfg(feature = "postgres")]
-pub use postgres::{POSTGRES_LEASE_SEQUENCE_SQL, POSTGRES_LEASE_TABLE_SQL, PostgresLeaseBackend};
+pub use postgres::PostgresLeaseBackend;
 #[cfg(feature = "redis")]
 pub use redis::RedisLeaseBackend;
+#[cfg(feature = "postgres")]
+pub use schema::{
+    POSTGRES_LEASE_SCHEMA_SQL, POSTGRES_LEASE_SEQUENCE_SQL, POSTGRES_LEASE_TABLE_SQL,
+};
 
 #[cfg(all(test, feature = "memory"))]
 mod tests;

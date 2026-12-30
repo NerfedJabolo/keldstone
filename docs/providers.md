@@ -4,7 +4,8 @@ These are concrete wiring recipes for the official Rust server crates. API
 names, Cargo features, and environment variables below were checked against
 the crate manifests, source, and guides in this checkout. Pair this page with
 the [compatibility matrix](compatibility.md), the [security
-checklist](security.md), and the [deployment guide](deployment.md).
+checklist](security.md), the [deployment guide](deployment.md), and
+[which crate do I use?](which-crate.md).
 
 Keldstone library constructors take a URL, key, or transport as an argument; they
 do not read Redis, SMTP, mail-gateway, TLS, or database endpoints from the
@@ -14,19 +15,22 @@ environment implicitly. The generated starters read a small set of variables:
 | --- | --- | --- |
 | `KELDSTONE_ADDR` | Generated starter `main`; CLI `doctor` | The starter binds this socket; it is not a framework variable. Default is `127.0.0.1:3000`. |
 | `DATABASE_URL` | Full/stack starter SQLx code and generated DB/admin binaries | The full/stack starters use SQLite and default to `sqlite::memory:`; set it to a persistent file for real deployments. PostgreSQL/MySQL applications normally pass their own configured URL to their pool. |
-| `KELDSTONE_PUBLIC_URL` | Full starter's `AuthConfig.public_url` | Defaults to `http://127.0.0.1:3000` in generated code. Set the public HTTPS origin in production. The starter also uses a development session key and disables secure cookies; replace both. |
+| `KELDSTONE_PUBLIC_URL` | Full starter's `AuthConfig.public_url` | Defaults to `http://127.0.0.1:3000` in generated code. Set the public HTTPS origin in production. |
+| `KELDSTONE_SESSION_KEY` | Generated auth wiring | At least 64 ASCII bytes of random key material. Development builds have a clearly marked fallback; release builds require the variable. Use a secret manager and a shared session store in production. |
+| `KELDSTONE_SSO_SECRET_KEY` | Generated SSO battery wiring | Exactly 32 ASCII bytes for the SSO client-secret cipher. Development builds have a clearly marked fallback; release builds require the variable. |
 | `KELDSTONE_CLIENT_GEN` | `keldstone` CLI | Overrides the TypeScript generator executable. |
 | `OTEL_EXPORTER_OTLP_*` | `keldstone-telemetry` | OTLP/HTTP endpoint selection; see [OTLP endpoints](#otlp-endpoints). |
 | `RUST_LOG` | `keldstone-telemetry`'s tracing subscriber | `EnvFilter` value; defaults to `info` when absent. A custom subscriber may use something else. |
 | `KELDSTONE_REDIS_URL`, `KELDSTONE_TEST_POSTGRES_URL`, `KELDSTONE_TEST_MYSQL_URL`, `KELDSTONE_TEST_PEBBLE_*` | Repository integration tests | Not runtime configuration. |
 
-Example environment for a generated full starter (replace its development
-session key and its `secure_cookies = false` setting in code before production):
+Example environment for a generated full starter (replace the development
+session key before production):
 
 ```sh
 KELDSTONE_ADDR=127.0.0.1:3000
 DATABASE_URL=sqlite://app.db
 KELDSTONE_PUBLIC_URL=https://app.example.com
+KELDSTONE_SESSION_KEY=replace-with-a-random-secret-of-at-least-64-bytes
 ```
 
 The `keldstone-config` environment override is opt-in: set an explicit
@@ -110,10 +114,10 @@ move to that deploy step in production.
 ```toml
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate"] }
-keldstone-sqlx = { version = "1.1.1", features = ["sqlite", "migrate", "sessions"] }
-keldstone-jobs = { version = "1.1.1", features = ["sqlite"] }
-keldstone-auth-sqlx = { version = "1.1.1", features = ["sqlite", "lockout", "api-keys"] }
-keldstone-auth-session = "1.1.1"
+keldstone-sqlx = { version = "1.2.0", features = ["sqlite", "migrate", "sessions"] }
+keldstone-jobs = { version = "1.2.0", features = ["sqlite"] }
+keldstone-auth-sqlx = { version = "1.2.0", features = ["sqlite", "lockout", "api-keys"] }
+keldstone-auth-session = "1.2.0"
 ```
 
 ```rust
@@ -162,10 +166,10 @@ let sessions = Sessions::new(SqlxSessionStore::new(db), Key::from(&session_key))
 ```toml
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "tls-rustls"] }
-keldstone-sqlx = { version = "1.1.1", features = ["postgres", "migrate", "sessions", "tenancy"] }
-keldstone-jobs = { version = "1.1.1", features = ["postgres"] }
-keldstone-auth-sqlx = { version = "1.1.1", features = ["postgres", "lockout", "api-keys"] }
-keldstone-auth-session = "1.1.1"
+keldstone-sqlx = { version = "1.2.0", features = ["postgres", "migrate", "sessions", "tenancy"] }
+keldstone-jobs = { version = "1.2.0", features = ["postgres"] }
+keldstone-auth-sqlx = { version = "1.2.0", features = ["postgres", "lockout", "api-keys"] }
+keldstone-auth-session = "1.2.0"
 ```
 
 ```rust
@@ -217,10 +221,10 @@ let sessions = Sessions::new(SqlxSessionStore::new(db), Key::from(&session_key))
 ```toml
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "migrate", "tls-rustls"] }
-keldstone-sqlx = { version = "1.1.1", features = ["mysql", "migrate", "sessions"] }
-keldstone-jobs = { version = "1.1.1", features = ["mysql"] }
-keldstone-auth-sqlx = { version = "1.1.1", features = ["mysql", "lockout", "api-keys"] }
-keldstone-auth-session = "1.1.1"
+keldstone-sqlx = { version = "1.2.0", features = ["mysql", "migrate", "sessions"] }
+keldstone-jobs = { version = "1.2.0", features = ["mysql"] }
+keldstone-auth-sqlx = { version = "1.2.0", features = ["mysql", "lockout", "api-keys"] }
+keldstone-auth-session = "1.2.0"
 ```
 
 ```rust
@@ -260,10 +264,10 @@ let sessions = Sessions::new(SqlxSessionStore::new(db), Key::from(&session_key))
 
 ```toml
 [dependencies]
-keldstone-redis = { version = "1.1.1", features = ["sessions", "rate-limit", "idempotency", "response-cache", "auth-lockout"] }
-keldstone-jobs = { version = "1.1.1", default-features = false, features = ["redis"] }
-keldstone-cache = { version = "1.1.1", features = ["redis"] }
-keldstone-lease = { version = "1.1.1", default-features = false, features = ["redis"] }
+keldstone-redis = { version = "1.2.0", features = ["sessions", "rate-limit", "idempotency", "response-cache", "auth-lockout"] }
+keldstone-jobs = { version = "1.2.0", default-features = false, features = ["redis"] }
+keldstone-cache = { version = "1.2.0", features = ["redis"] }
+keldstone-lease = { version = "1.2.0", default-features = false, features = ["redis"] }
 ```
 
 ```rust
@@ -404,9 +408,9 @@ configuration, so review allowlists and credential headers carefully.
 
 ```toml
 [dependencies]
-keldstone-mail = { version = "1.1.1", features = ["smtp", "jobs", "activity", "tracing"] }
+keldstone-mail = { version = "1.2.0", features = ["smtp", "jobs", "activity", "tracing"] }
 # Or replace smtp with http for a generic JSON mail gateway.
-keldstone-jobs = { version = "1.1.1", features = ["sqlite"] } # or postgres/mysql/redis/memory
+keldstone-jobs = { version = "1.2.0", features = ["sqlite"] } # or postgres/mysql/redis/memory
 ```
 
 ```rust
@@ -463,8 +467,8 @@ mailer.send_later(&jobs, &message).await?;
 
 ```toml
 [dependencies]
-keldstone = { version = "1.1.1", features = ["otel"] } # `otel` implies metrics
-keldstone-telemetry = { version = "1.1.1", features = ["otlp", "otlp-metrics", "otlp-logs"] }
+keldstone = { version = "1.2.0", features = ["otel"] } # `otel` implies metrics
+keldstone-telemetry = { version = "1.2.0", features = ["otlp", "otlp-metrics", "otlp-logs"] }
 ```
 
 ```rust
@@ -524,9 +528,9 @@ with `Telemetry::metrics_interval(...)` when `otlp-metrics` is enabled.
 
 ```toml
 [dependencies]
-keldstone = { version = "1.1.1", features = ["uds"] }
+keldstone = { version = "1.2.0", features = ["uds"] }
 # For inherited systemd listeners, replace with:
-# keldstone = { version = "1.1.1", features = ["systemd"] } # implies uds
+# keldstone = { version = "1.2.0", features = ["systemd"] } # implies uds
 ```
 
 Direct Unix-domain socket:
@@ -625,7 +629,7 @@ REST proxy v1 events and is not a Lambda runtime.
 
 ```toml
 [dependencies]
-keldstone-lambda = "1.1.1"
+keldstone-lambda = "1.2.0"
 # Your Lambda runtime crate supplies the event loop and JSON event value.
 ```
 
@@ -658,9 +662,9 @@ let response = adapter
 
 ```toml
 [dependencies]
-keldstone-tower = { version = "1.1.1" }
+keldstone-tower = { version = "1.2.0" }
 # Optional version pass-throughs:
-# keldstone-tower = { version = "1.1.1", features = ["http2", "http3"] }
+# keldstone-tower = { version = "1.2.0", features = ["http2", "http3"] }
 ```
 
 ```rust

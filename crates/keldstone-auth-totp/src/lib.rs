@@ -73,7 +73,7 @@ pub use service::{
     DEFAULT_SKEW_STEPS, Enrollment, MAX_SKEW_STEPS, RewrapOutcome, TotpConfig, TotpService,
 };
 #[cfg(feature = "sqlx")]
-pub use sqlx_store::{SqlxRowsAffected, SqlxTotpStore, migrate_totp, setup_totp};
+pub use sqlx_store::{SqlxRowsAffected, SqlxTotpStore, TOTP_SCHEMA_SQL, migrate_totp, setup_totp};
 #[cfg(all(feature = "sqlx", feature = "mysql"))]
 pub use sqlx_store::{migrate_totp_mysql, setup_totp_mysql};
 #[cfg(all(feature = "sqlx", feature = "postgres"))]

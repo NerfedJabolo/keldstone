@@ -5,7 +5,7 @@
 //! SQLite, PostgreSQL, and MySQL using the workspace SQLx 0.9 family.
 //!
 //! The optional `lockout` feature adds a fixed `keldstone_auth_lockouts` table,
-//! setup helpers, and [`SqlxLoginLockoutStore`] for per-account login
+//! setup helpers, and `SqlxLoginLockoutStore` for per-account login
 //! throttling. Account keys are opaque SHA-256 hashes; the table stores only
 //! failure counters and timestamps.
 
@@ -27,7 +27,7 @@ pub use api_keys::setup_api_keys_postgres;
 #[cfg(all(feature = "api-keys", feature = "sqlite"))]
 pub use api_keys::setup_api_keys_sqlite;
 #[cfg(feature = "api-keys")]
-pub use api_keys::{SqlxApiKeyStore, setup_api_keys};
+pub use api_keys::{API_KEYS_SCHEMA_SQL, SqlxApiKeyStore, setup_api_keys};
 #[cfg(all(feature = "lockout", feature = "mysql"))]
 pub use lockout::setup_lockout_mysql;
 #[cfg(all(feature = "lockout", feature = "postgres"))]
@@ -35,7 +35,7 @@ pub use lockout::setup_lockout_postgres;
 #[cfg(all(feature = "lockout", feature = "sqlite"))]
 pub use lockout::setup_lockout_sqlite;
 #[cfg(feature = "lockout")]
-pub use lockout::{SqlxLoginLockoutStore, setup_lockout};
+pub use lockout::{AUTH_LOCKOUT_SCHEMA_SQL, SqlxLoginLockoutStore, setup_lockout};
 
 const USERS_DDL: &str = "CREATE TABLE IF NOT EXISTS keldstone_auth_users (\
 id VARCHAR(64) PRIMARY KEY NOT NULL, \
@@ -66,6 +66,21 @@ subject VARCHAR(255) NOT NULL, \
 user_id VARCHAR(64) NOT NULL, \
 PRIMARY KEY (provider, subject))";
 
+/// Fixed auth table DDL in creation order.
+///
+/// The same statements work on SQLite, PostgreSQL, and MySQL. Applications
+/// that manage migrations themselves can append these statements or execute
+/// them through [`setup`]; lockout and API-key tables are exposed by their
+/// feature-gated setup helpers as `AUTH_LOCKOUT_SCHEMA_SQL` and
+/// `API_KEYS_SCHEMA_SQL`.
+pub const AUTH_SCHEMA_SQL: &[&str] = &[
+    USERS_DDL,
+    TOKENS_DDL,
+    REMEMBER_DDL,
+    SESSIONS_DDL,
+    IDENTITIES_DDL,
+];
+
 /// Create the fixed auth tables for any supported SQLx database.
 pub async fn setup<DB>(pool: &Pool<DB>) -> AuthResult<()>
 where
@@ -73,14 +88,8 @@ where
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
     <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
-    for ddl in [
-        USERS_DDL,
-        TOKENS_DDL,
-        REMEMBER_DDL,
-        SESSIONS_DDL,
-        IDENTITIES_DDL,
-    ] {
-        sqlx::query(ddl)
+    for ddl in AUTH_SCHEMA_SQL {
+        sqlx::query(*ddl)
             .execute(pool)
             .await
             .map_err(|_| AuthError::internal("auth schema setup failed"))?;

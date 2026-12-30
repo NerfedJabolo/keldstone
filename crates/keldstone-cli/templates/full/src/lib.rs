@@ -12,9 +12,23 @@ use sqlx::Sqlite;
 
 mod routes;
 
+fn session_key() -> Key {
+    let value = std::env::var("KELDSTONE_SESSION_KEY").unwrap_or_else(|_| {
+        if cfg!(debug_assertions) {
+            "keldstone-development-session-key-change-before-production-0123456789".to_owned()
+        } else {
+            panic!("KELDSTONE_SESSION_KEY must be set in release builds")
+        }
+    });
+    Key::try_from(value.as_bytes()).expect("KELDSTONE_SESSION_KEY must be at least 64 bytes")
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Database<Sqlite>,
+    // keldstone:battery-state-fields:start
+    __BATTERY_STATE_FIELDS__
+    // keldstone:battery-state-fields:end
 }
 
 #[derive(Clone, Serialize, JsonSchema)]
@@ -55,22 +69,44 @@ async fn api_users(ctx: Ctx<(), AppState>) -> Result<Json<Vec<User>>, DbError> {
 
 /// Build the starter application.
 pub fn app(db: Database<Sqlite>) -> App<AppState> {
+    // keldstone:battery-pre-auth:start
+    __BATTERY_PRE_AUTH__
+    // keldstone:battery-pre-auth:end
     let auth = Arc::new(
         AuthService::new(SqlxAuthStore::new(db.pool().clone())).with_config(AuthConfig {
             public_url: std::env::var("KELDSTONE_PUBLIC_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:3000".to_owned()),
-            secure_cookies: false,
+            secure_cookies: !cfg!(debug_assertions),
             ..AuthConfig::default()
-        }),
+        })
+        // keldstone:battery-auth-audit:start
+        __BATTERY_AUTH_AUDIT__
+        // keldstone:battery-auth-audit:end
+        ,
     );
-    let auth_router = AuthRouter::new(auth);
-    let mut app = App::new(AppState { db })
+    let auth_router = AuthRouter::new(auth.clone());
+    // keldstone:battery-preamble:start
+    __BATTERY_PREAMBLE__
+    // keldstone:battery-preamble:end
+    let state = AppState {
+        db,
+        // keldstone:battery-state-init:start
+        __BATTERY_STATE_INIT__
+        // keldstone:battery-state-init:end
+    };
+    let mut app = App::new(state)
         .layer(CookieManager::new())
-        .layer(Sessions::new(MemorySessionStore::new(), Key::from(&[7u8; 64])).secure(false))
+        .layer(
+            Sessions::new(MemorySessionStore::new(), session_key())
+                .secure(!cfg!(debug_assertions)),
+        )
         .layer(auth_router.layer());
     auth_router
         .mount(&mut app)
         .expect("register auth routes");
+    // keldstone:battery-routes:start
+__BATTERY_ROUTES__
+    // keldstone:battery-routes:end
     app.get("/")
         .input::<()>()
         .handle(index)

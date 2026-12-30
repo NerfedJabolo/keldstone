@@ -12,8 +12,11 @@ their `keldstone-*` names.
 
 - Core facade: [keldstone](../crates/keldstone)
 - Batteries quick-start: [README](../README.md)
+- Choose between look-alike crates: [which crate do I use?](which-crate.md)
+- Place auth, API-key, and organization layers: [middleware ordering and placement](middleware-ordering.md)
 - Wiring details and examples: [integrations](integrations.md)
 - End-to-end product shapes: [recipes](recipes.md)
+- Billing and subscription entitlements: [billing](billing.md)
 - Exact behavior and non-goals: [limitations](limitations.md)
 - Compatibility and feature matrix: [compatibility](compatibility.md)
 - Security and operations checklist: [security](security.md)
@@ -38,7 +41,7 @@ their `keldstone-*` names.
 | Email/Slack/dev notifications | `keldstone-notify` |
 | Reliable customer webhooks | `keldstone-webhooks` |
 | Verify inbound signed webhooks | `keldstone-webhook` |
-| SQLx pool, migrations, pagination, tenant transactions, statement logging, query spans, pool readiness | `keldstone-sqlx` |
+| SQLx pool, migrations, pagination, allowlisted sort/filter query helpers, tenant transactions, statement logging, query spans, pool readiness | `keldstone-sqlx` |
 | SeaORM over the SQLx pool | `keldstone-seaorm` |
 | Redis sessions, rate limits, login lockout, idempotency, response cache | `keldstone-redis` |
 | SQL storage for sessions, rate limits, idempotency, migrations, tenant RLS | `keldstone-sqlx` + `keldstone-auth-sqlx` |
@@ -62,6 +65,7 @@ their `keldstone-*` names.
 | Rust-generated clients | `keldstone-client-gen` |
 | Scaffolding, dev loop, contracts, checks | `keldstone-cli` |
 | HTTP-01 ACME certificates | `keldstone-acme` |
+| Large NDJSON/CSV streaming exports | core feature `streaming-response` |
 
 ## Core feature flags
 
@@ -78,7 +82,7 @@ The default feature set remains empty.
 | `uds` | Unix-domain listeners with explicit permissions and cleanup. HTTP/3 is rejected on UDS. |
 | `systemd` | Inherited systemd TCP/Unix stream listeners via `listenfd`; implies `uds`. |
 | `in-process` | Production buffered app invocation (`InProcessClient`/`App::invoke`) without the testing gate. |
-| `testing` | Test client/server helpers, including an opt-in bounded cookie jar; implies `in-process`. |
+| `testing` | Test client/server helpers, case-insensitive header accessors, an opt-in bounded cookie jar, and SSE test streams; with `websocket`, a typed WebSocket test client. Implies `in-process`. |
 | `request-limits` | Request deadlines and body/header limits. |
 
 ### Input, validation, and encoding
@@ -124,6 +128,7 @@ The default feature set remains empty.
 | `otel` | W3C trace propagation and OpenTelemetry integration. |
 | `sse` | Server-sent event responses. |
 | `streaming-input` | Typed NDJSON request bodies. |
+| `streaming-response` | Typed NDJSON and CSV response streaming for large exports; pairs with `.response_ndjson::<T>()`/`.response_bytes()` and pulls in the `csv` dependency. |
 | `websocket` | Managed typed and raw WebSocket sessions. |
 | `websocket-deflate` | Opt-in permessage-deflate for managed/typed routes and the raw API. |
 | `websocket-http2` | HTTP/2 extended-CONNECT WebSocket transport. |
@@ -138,8 +143,9 @@ The default feature set remains empty.
 MySQL, or Redis. In addition to typed handlers and worker loops it owns
 leases/heartbeats, retries/backoff, delayed/priority/unique jobs, timeouts,
 per-queue concurrency and rate limits, admin get/list/retry/cancel/purge, the
-`cron` scheduler, the `outbox` event registry, additive wakeup hints on
-memory/PostgreSQL (polling remains the fallback), optional trace fields, and
+`cron` scheduler, the `maintenance` task runner, the `outbox` event registry,
+additive wakeup hints on memory/PostgreSQL (polling remains the fallback),
+optional trace fields, and
 injectable clocks. Queue limits are shared claim-time policy per backend state,
 not durable queue configuration; every worker consuming a limited queue must
 set the same limits. Use it for any work that must survive a request; do not
@@ -253,6 +259,8 @@ that already use Casbin authorization models.
 **`keldstone-sqlx`** — official SQLx pool wrapper with safe `DbError` mapping,
 migration status/verify/rollback reporting, generated DB admin helpers,
 offset and cursor pagination (`Page<T>`, `CursorParams`, `CursorPage`),
+unconditional allowlisted sort/filter query helpers (`SortPolicy`/`FilterPolicy`
+append safe `ORDER BY`/`WHERE` fragments with bound filter values),
 `sessions`, optional SQLx statement/slow-statement logging (`telemetry`,
 disabled by default), explicit query spans (`spans`, with safe default fields
 and no automatic query interception), pool saturation/readiness helpers
@@ -341,7 +349,9 @@ bridge.
 **`keldstone-stack`** — typed `AppContext`/service registry, lifecycle hooks,
 request scopes, readiness, and `AppRuntime::serve_until` ordered shutdown
 (HTTP, workers, lifecycle, telemetry). Feature flags wire config/jobs/mail/
-storage/panel/sqlx/lifecycle/runtime/seaorm/http-client.
+storage/panel/sqlx/lifecycle/runtime/seaorm/http-client; the optional
+`housekeeping` bundle registers common cleanup handles on a
+`keldstone-jobs` maintenance runner with explicit retention choices.
 
 ## Tooling and testing
 

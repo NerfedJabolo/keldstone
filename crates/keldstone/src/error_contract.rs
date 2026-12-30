@@ -52,7 +52,8 @@ impl ErrorResponse {
 ///
 /// Implement this manually for dynamic Problem Details. The
 /// `#[derive(ApiError)]` macro covers unit variants and unit structs with
-/// static metadata and generates [`IntoResponse`] through [`ProblemDetails`].
+/// static metadata and generates [`IntoResponse`] through
+/// [`ProblemDetails`](crate::ProblemDetails).
 pub trait ApiError: IntoResponse + Send + Sync + 'static {
     /// Error responses declared by this type.
     const RESPONSES: &'static [ErrorResponse];

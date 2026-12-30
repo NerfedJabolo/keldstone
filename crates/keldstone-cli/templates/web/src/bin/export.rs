@@ -1,5 +1,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = __CRATE__::app();
+    // keldstone:battery-app:start
+    __APP_SETUP__
+    // keldstone:battery-app:end
     let args = std::env::args().collect::<Vec<_>>();
     if args.iter().any(|arg| arg == "--openapi") {
         print!("{}", app.openapi_json()?);

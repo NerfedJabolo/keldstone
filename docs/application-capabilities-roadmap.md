@@ -24,8 +24,10 @@ MCP/agent gateway work is deferred and is not part of this roadmap.
 - `keldstone-jobs`: memory, SQLite, PostgreSQL, MySQL, and Redis backends; typed
   handlers; at-least-once worker loop with leases/heartbeats; retries/backoff;
   delayed/priority/unique jobs; bounded payloads; timeout cancellation; admin
-  get/list/retry/cancel/purge; SQL transactional enqueue helpers; and an opt-in
-  `cron` UTC scheduler with slot-key deduplication.
+  get/list/retry/cancel/purge; SQL transactional enqueue helpers; an opt-in
+  `cron` UTC scheduler with slot-key deduplication; and the optional
+  `maintenance` runner for named cleanup closures with explicit in-process or
+  job-backed execution semantics.
 - `keldstone-mail`: validated messages/attachments, capture/SMTP/HTTP transports,
   template rendering, and queued delivery through `keldstone-jobs`.
 - `keldstone-notify`: email, signed webhook, and Slack fan-out with queued
@@ -170,7 +172,9 @@ export remains an explicit follow-up on the separate Node parity track.
   admin binaries; `keldstone-seaorm` SeaORM adapter (SQLx remains the canonical
   migration layer).
 - `keldstone-stack` lifecycle hooks/modules, readiness integration, the
-  `lifecycle` starter battery, and `keldstone-jobs` worker shutdown handles.
+  `lifecycle` starter battery, `keldstone-jobs` worker shutdown handles, and the
+  optional `housekeeping` bundle that registers common cleanup handles on a
+  maintenance runner.
 - API keys/PATs in `keldstone-auth-api-key` (memory + SQLx storage, middleware,
   scope guard, current-user management routes) and safe append-only audit
   events in `keldstone-audit` with auth-session/key hooks.

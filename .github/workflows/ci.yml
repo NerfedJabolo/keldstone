@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   deny:
     name: Supply-chain and license policy
@@ -27,6 +31,47 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check workspace on declared MSRV
         run: cargo check --workspace --all-features --locked
+
+  platforms:
+    name: Platform portability (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Platform-neutral core crates
+        run: cargo test --locked -p keldstone-core -p keldstone-derive -p keldstone-clock -p keldstone-flags -p keldstone-config
+      - name: HTTP engine and facade subset
+        run: |
+          cargo test --locked -p keldstone-http --lib --test wire
+          cargo test --locked -p keldstone --lib \
+            --test framework --test middleware --test manifest \
+            --test route_catalog --test error_contract --test constraints \
+            --test derive_generics --test wave1
+
+  features:
+    name: Feature independence
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-hack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack@0.6.48
+      - name: Check each keldstone-http feature
+        run: cargo hack check -p keldstone-http --each-feature --locked
+      - name: Check each keldstone feature
+        run: cargo hack check -p keldstone --each-feature --locked
 
   rust:
     name: Rust checks
@@ -75,7 +120,7 @@ jobs:
         run: |
           cargo test --workspace --all-features
           cargo clippy --workspace --all-targets --all-features -- -D warnings
-          cargo doc --workspace --no-deps --all-features
+          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
       - name: M6 feature matrix
         run: |
           cargo test -p keldstone-http --features tls
@@ -140,7 +185,10 @@ jobs:
           cargo test -p keldstone-jobs --features sqlite
           cargo test -p keldstone-jobs --features cron
           cargo test -p keldstone-jobs --features sqlite,cron
+          cargo test -p keldstone-jobs --features maintenance
+          cargo test -p keldstone-jobs --features maintenance,sqlite
           cargo clippy -p keldstone-jobs --all-targets --features sqlite,cron -- -D warnings
+          cargo clippy -p keldstone-jobs --all-targets --features maintenance,sqlite -- -D warnings
           cargo clippy -p keldstone-jobs --all-targets \
             --features sqlite,postgres,mysql,redis,cron -- -D warnings
           cargo test -p keldstone-mail --features jobs
@@ -267,6 +315,9 @@ jobs:
           cargo clippy -p keldstone-http-client --all-targets --all-features -- -D warnings
           cargo test -p keldstone-stack --features lifecycle,seaorm,http-client,sqlx,jobs
           cargo clippy -p keldstone-stack --all-targets --features lifecycle,seaorm,http-client,sqlx,jobs -- -D warnings
+          cargo test -p keldstone-stack --features housekeeping-core
+          cargo test -p keldstone-stack --features housekeeping
+          cargo clippy -p keldstone-stack --all-targets --features housekeeping -- -D warnings
       - name: 1.1 correctness matrix
         run: |
           cargo test -p keldstone-auth-saml --all-features
@@ -310,7 +361,7 @@ jobs:
       - name: Requirements matrix is current
         run: node scripts/update-h1-status.mjs && git diff --exit-code docs/http11-requirements.md
       - name: Docs
-        run: cargo doc --workspace --no-deps
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
   redis:
     name: Redis stores

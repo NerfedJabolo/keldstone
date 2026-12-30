@@ -19,3 +19,7 @@ captured mail transport (`mail`), memory jobs/storage services, and typed
 service overrides. `http` adds `MockUpstream`: an explicit loopback HTTP server
 that records requests and serves queued scripted responses/faults. Fake clocks
 remain follow-ups.
+
+`RecordedRequest` exposes case-insensitive `header`, `header_str`,
+`header_values`, `header_strs`, and `header_contains` helpers; the lookup
+methods accept both `&str` and owned `String` header names.

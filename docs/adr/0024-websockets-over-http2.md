@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-26
 - Scope: RFC 8441 extended CONNECT WebSocket transport
-- Related: [ADR 0009](0009-http2-transport.md) (HTTP/2 baseline), [ADR 0023](0023-private-cookies.md)
+- Related: [ADR 0011](0011-tls-http2-foundations.md) (TLS/HTTP/2 foundations), [ADR 0023](0023-private-cookies.md)
 
 ## Context
 

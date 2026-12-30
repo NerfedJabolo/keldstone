@@ -38,10 +38,13 @@ mod client;
 mod error;
 mod job;
 mod limits;
+#[cfg(feature = "maintenance")]
+mod maintenance;
 #[cfg(feature = "outbox")]
 mod outbox;
 #[cfg(feature = "cron")]
 mod scheduler;
+pub mod schema;
 mod util;
 mod wakeup;
 mod worker;
@@ -64,23 +67,31 @@ pub use outbox::{OutboxEvent, OutboxRegistry};
 pub use worker::{Worker, WorkerHandle};
 
 #[cfg(feature = "sqlite")]
-pub use backend::sqlite::{
-    SQLITE_JOBS_INDEX_SQL, SQLITE_JOBS_QUEUE_STATE_TABLE_SQL, SQLITE_JOBS_TABLE_SQL,
-    enqueue_in_sqlite_transaction, setup_sqlite,
-};
-#[cfg(feature = "mysql")]
-pub use backend::sqlx_backend::{
-    MYSQL_JOBS_QUEUE_STATE_TABLE_SQL, enqueue_in_mysql_transaction, setup_mysql,
-};
+pub use backend::sqlite::{enqueue_in_sqlite_transaction, setup_sqlite};
 #[cfg(feature = "postgres")]
 pub use backend::sqlx_backend::{
-    POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL, POSTGRES_JOBS_WAKEUP_CHANNEL,
-    enqueue_in_postgres_transaction, setup_postgres,
+    POSTGRES_JOBS_WAKEUP_CHANNEL, enqueue_in_postgres_transaction, setup_postgres,
 };
+#[cfg(feature = "mysql")]
+pub use backend::sqlx_backend::{enqueue_in_mysql_transaction, setup_mysql};
+#[cfg(feature = "maintenance")]
+pub use maintenance::{MAINTENANCE_JOB_NAME, MAINTENANCE_QUEUE, Maintenance, MaintenanceMode};
 #[cfg(feature = "redis")]
 pub use redis::aio::ConnectionManager;
 #[cfg(feature = "cron")]
 pub use scheduler::Scheduler;
+#[cfg(feature = "mysql")]
+pub use schema::{MYSQL_JOBS_QUEUE_STATE_TABLE_SQL, MYSQL_JOBS_SCHEMA_SQL, MYSQL_JOBS_TABLE_SQL};
+#[cfg(feature = "postgres")]
+pub use schema::{
+    POSTGRES_JOBS_INDEX_SQL, POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL, POSTGRES_JOBS_SCHEMA_SQL,
+    POSTGRES_JOBS_TABLE_SQL,
+};
+#[cfg(feature = "sqlite")]
+pub use schema::{
+    SQLITE_JOBS_INDEX_SQL, SQLITE_JOBS_QUEUE_STATE_TABLE_SQL, SQLITE_JOBS_SCHEMA_SQL,
+    SQLITE_JOBS_TABLE_SQL,
+};
 #[cfg(feature = "sqlite")]
 pub use sqlx::SqlitePool;
 

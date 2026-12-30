@@ -3,11 +3,15 @@
 The main Keldstone crate stays lean. Separate opt-in crates provide official SQLx,
 template-engine, and Redis integrations.
 
+Use [which crate do I use?](which-crate.md) to select a crate and
+[middleware ordering and placement](middleware-ordering.md) before wiring
+session, JWT, API-key, organization, or tenancy layers.
+
 ## SQLx
 
 ```toml
 [dependencies]
-keldstone-sqlx = "1.1.1"
+keldstone-sqlx = "1.2.0"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
 ```
 
@@ -48,7 +52,7 @@ The optional `telemetry` feature configures SQLx's built-in statement logging
 without adding query spans or changing query execution:
 
 ```toml
-keldstone-sqlx = { version = "1.1.1", features = ["telemetry"] }
+keldstone-sqlx = { version = "1.2.0", features = ["telemetry"] }
 ```
 
 ```rust
@@ -118,6 +122,25 @@ drive readiness. See the [`keldstone-sqlx`
 README](../crates/keldstone-sqlx/README.md#query-spans) for the API and
 redaction guidance.
 
+### Allowlisted sorting and filtering
+
+`keldstone-sqlx` also provides unconditional (no Cargo feature) helpers for
+list queries. `SortPolicy`/`SortParams` parse the `sort` and `order` query
+inputs into an allowlisted `ORDER BY`: `sort` is a comma-separated field list
+with optional `-`/`+` prefixes, and `order` supplies the default `asc`/`desc`
+direction. `FilterPolicy` parses decoded `field` or `field[op]` query pairs
+into a `WHERE` fragment, with `eq`, `ne`, `gt`, `gte`, `lt`, and `lte`
+operators allowed per field. Filter values are always bound as strings; the
+field names and operators allowed are fixed in the policy. The parsed
+`Sort`/`Filter` values append fragments to an application-owned
+`sqlx::QueryBuilder` and compose with `Pagination`/`Page` and
+`CursorParams`/`CursorPage` (the base query, keyset predicate, and
+`LIMIT`/`OFFSET` stay application-owned). Unlisted fields, disallowed
+operators, or malformed input return `QueryError`, whose static message is safe
+for a client response. See the [`keldstone-sqlx`
+README](../crates/keldstone-sqlx/README.md#allowlisted-sort-and-filter-queries)
+for the API, input limits, and parameter-type caveats.
+
 ### Sessions
 
 Enable the optional `sessions` feature to use `SqlxSessionStore`. It stores
@@ -125,7 +148,7 @@ sessions in the fixed `keldstone_sessions` table and supports SQLite, PostgreSQL
 and MySQL placeholder styles:
 
 ```toml
-keldstone-sqlx = { version = "1.1.1", features = ["sessions"] }
+keldstone-sqlx = { version = "1.2.0", features = ["sessions"] }
 ```
 
 Create the table during application migration (applications own the schema):
@@ -196,7 +219,7 @@ the core or default dependency graph. Use
 as Pebble; public ACME providers use the platform trust store by default:
 
 ```toml
-keldstone-acme = "1.1.1"
+keldstone-acme = "1.2.0"
 ```
 
 ```rust
@@ -262,7 +285,7 @@ the host running the test.
 
 ```toml
 [dependencies]
-keldstone-templates = { version = "1.1.1", features = ["askama"] }
+keldstone-templates = { version = "1.2.0", features = ["askama"] }
 # or features = ["minijinja"]
 askama = "0.15" # required when using the askama wrapper
 ```
@@ -307,7 +330,7 @@ proxy concerns.
 
 ```toml
 [dependencies]
-keldstone-redis = "1.1.1"
+keldstone-redis = "1.2.0"
 ```
 
 The crate enables both the `sessions` and `rate-limit` features by default and
@@ -340,7 +363,7 @@ Sentinel discovery are not included.
 The crate also has opt-in `idempotency` and `response-cache` features:
 
 ```toml
-keldstone-redis = { version = "1.1.1", default-features = false, features = ["idempotency", "response-cache"] }
+keldstone-redis = { version = "1.2.0", default-features = false, features = ["idempotency", "response-cache"] }
 ```
 
 `RedisIdempotencyStore` implements the `IdempotencyStore` claim/complete/abort
@@ -371,10 +394,10 @@ include crypto or HTTP client stacks:
 
 ```toml
 [dependencies]
-keldstone-auth-jwt = "1.1.1"
-keldstone-auth-password = "1.1.1"
+keldstone-auth-jwt = "1.2.0"
+keldstone-auth-password = "1.2.0"
 # optional policy engine
-keldstone-authz-casbin = "1.1.1"
+keldstone-authz-casbin = "1.2.0"
 ```
 
 - `keldstone` feature `authorization` provides `Principal`, `Authorizer`,
@@ -410,8 +433,8 @@ verifier.
 cookies, `Principal`, Argon2id, and the optional mail/jobs crates:
 
 ```toml
-keldstone-auth-session = { version = "1.1.1", features = ["mail"] }
-keldstone-auth-sqlx = { version = "1.1.1", features = ["sqlite"] }
+keldstone-auth-session = { version = "1.2.0", features = ["mail"] }
+keldstone-auth-sqlx = { version = "1.2.0", features = ["sqlite"] }
 ```
 
 Implement `AuthStore` for application tables or use
@@ -423,7 +446,10 @@ cookie into typed `CurrentUser` and `Principal` extensions.
 
 Install layers in order: `CookieManager`, `Sessions`, then `AuthLayer`, and
 mount `AuthRouter`. Session regeneration (`Session::regenerate()`) invalidates
-the old session id and issues a new cookie. Set session and cookie keys from
+the old session id and issues a new cookie. The ordering and failure modes are
+summarized in
+[middleware ordering and placement](middleware-ordering.md#session-accounts).
+Set session and cookie keys from
 secret configuration in production; the full starter uses development keys and
 an in-memory session store. Email delivery uses the `AuthMailer` trait, with
 `MailAuthMailer` available behind the `mail` feature; `keldstone-auth-ui` provides
@@ -575,7 +601,7 @@ opt-in:
 
 ```toml
 [dependencies]
-keldstone-jobs = { version = "1.1.1", features = ["sqlite", "cron"] }
+keldstone-jobs = { version = "1.2.0", features = ["sqlite", "cron"] }
 ```
 
 Define a serializable job and register a typed handler:
@@ -611,6 +637,15 @@ at-least-once: handlers must be idempotent. `JobClient` provides get/list,
 retry, cancel, and terminal-record purge operations. The optional `cron`
 feature adds `Scheduler`, which uses UTC cron expressions and unique slot keys
 to avoid duplicate runs across workers. No missed-slot catch-up is promised.
+The optional `maintenance` feature adds a `Maintenance` runner for named async
+cleanup closures. It never starts work automatically: the application calls
+`run_until(shutdown)` or polls `run_due()`. In-process mode executes tasks
+directly with no cross-instance deduplication; job-backed mode schedules slots
+through `Scheduler`, so runners sharing the backend and registering the same
+task names/schedules deduplicate a slot, and a worker on the dedicated
+`keldstone_maintenance` queue dispatches each job. Task failures are isolated;
+tasks run one at a time and must bound their own work. See the
+[`keldstone-jobs` README](../crates/keldstone-jobs/README.md#maintenance-tasks).
 
 `Worker::queue_concurrency(queue, limit)` and
 `Worker::queue_rate_limit(queue, max_jobs, interval)` bound one queue across
@@ -646,7 +681,7 @@ enqueue is not coordinated with SQL transactions.
 and optional queued delivery through `keldstone-jobs`:
 
 ```toml
-keldstone-mail = { version = "1.1.1", features = ["smtp", "jobs"] }
+keldstone-mail = { version = "1.2.0", features = ["smtp", "jobs"] }
 ```
 
 `Mailer::send_now` validates and delivers immediately; `send_later` enqueues a
@@ -659,7 +694,7 @@ mail delivery is at-least-once when queued.
 webhooks, and Slack:
 
 ```toml
-keldstone-notify = { version = "1.1.1", features = ["email", "webhook", "slack", "jobs"] }
+keldstone-notify = { version = "1.2.0", features = ["email", "webhook", "slack", "jobs"] }
 ```
 
 Webhook bodies are signed with HMAC-SHA256 and `verify_webhook_signature`
@@ -671,8 +706,9 @@ mail, bounce processing, or provider-specific SDK integration is included.
 
 - `keldstone-stack`: optional `AppContext<C>` with a type-keyed service registry,
   configuration loader integration, feature-gated jobs/mail/storage/panel/SQLx
-  helpers, explicit request-scoped `ScopeLayer`/`RequestScope` extensions, and a
-  `stack` starter template.
+  helpers, explicit request-scoped `ScopeLayer`/`RequestScope` extensions, the
+  optional `housekeeping` bundle for common cleanup handles on a jobs
+  `Maintenance` runner, and a `stack` starter template.
 - `keldstone-testkit`: temporary directories, service replacement, optional
   in-memory SQLite + migration fixtures, mail capture, and snapshot redaction
   patterns.
@@ -774,6 +810,11 @@ storage, `ApiKeyLayer` middleware (`x-api-key` or `Authorization: Bearer`),
 high-entropy secret is stored. `keldstone-auth-sqlx`'s `api-keys` feature adds the
 fixed SQLx store and setup helpers. The optional `audit` feature records key
 issue/revoke and rejected authentication events without key material.
+
+Attach `ApiKeyLayer` to the machine-facing group or route, not globally. It
+rejects requests without a key, so it should not be stacked over session routes
+and must not run for CORS preflight. See
+[middleware ordering and placement](middleware-ordering.md#api-keys-jwt-and-mixed-authentication).
 
 `keldstone-audit` defines safe `AuditEvent`/`AuditSink` types, a bounded memory
 sink, `AuditLog`, and optional SQLx storage (`sqlx`, `sqlite`, `postgres`,

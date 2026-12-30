@@ -162,6 +162,11 @@ pub use migrations::{
     MigrationStartupReport, MigrationState, MigrationStatus, ensure_migrations_up_to_date,
     migration_readiness, migration_status, rollback_migrations, verify_migrations, verify_startup,
 };
+mod query;
+pub use query::{
+    Filter, FilterField, FilterOperator, FilterPolicy, QueryError, Sort, SortDirection, SortField,
+    SortParams, SortPolicy,
+};
 #[cfg(feature = "tenancy")]
 mod tenancy;
 #[cfg(feature = "tenancy")]
@@ -200,8 +205,8 @@ pub use idempotency::setup_idempotency_postgres;
 pub use idempotency::setup_idempotency_sqlite;
 #[cfg(feature = "idempotency")]
 pub use idempotency::{
-    CREATE_IDEMPOTENCY_TABLE_MYSQL_SQL, CREATE_IDEMPOTENCY_TABLE_SQL, IDEMPOTENCY_TABLE,
-    SqlxIdempotencyStore, setup_idempotency,
+    CREATE_IDEMPOTENCY_TABLE_MYSQL_SQL, CREATE_IDEMPOTENCY_TABLE_SQL, IDEMPOTENCY_SCHEMA_MYSQL_SQL,
+    IDEMPOTENCY_SCHEMA_SQL, IDEMPOTENCY_TABLE, SqlxIdempotencyStore, setup_idempotency,
 };
 
 use keldstone::{IntoResponse, ProblemDetails, Response};
@@ -210,7 +215,9 @@ use sqlx::{Database as SqlxDatabase, Pool, Transaction};
 #[cfg(feature = "sessions")]
 mod sessions;
 #[cfg(feature = "sessions")]
-pub use sessions::{CREATE_SESSIONS_TABLE_SQL, SESSIONS_TABLE, SqlxSessionStore};
+pub use sessions::{
+    CREATE_SESSIONS_TABLE_SQL, SESSIONS_SCHEMA_SQL, SESSIONS_TABLE, SqlxSessionStore,
+};
 
 /// Safe offset/limit pagination for query helpers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

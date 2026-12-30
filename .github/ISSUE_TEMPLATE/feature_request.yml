@@ -1,0 +1,73 @@
+name: Feature request
+description: Propose a new capability, an extension of an existing API, or a documentation improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing an improvement. Keldstone keeps the core default dependency graph lean and prefers new capabilities to be opt-in Cargo features or companion crates. Explain the problem first, then the smallest API or behavior that would solve it.
+
+        **Security vulnerabilities must not be reported here.** Use [GitHub private vulnerability reporting](https://github.com/NerfedJabolo/keldstone/security/advisories/new).
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I searched existing issues and pull requests for this request.
+          required: true
+        - label: I read the relevant documentation and limitations.
+          required: true
+        - label: This request does not contain vulnerability details or secrets.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what blocks you today? Include the application shape and relevant feature or deployment constraints.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the API, feature flag, companion crate, documentation, or behavior you would like. Explain why it should be opt-in or enabled by default.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds, existing crates or APIs, or smaller alternatives you considered.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected surface
+      options:
+        - Core crate (keldstone)
+        - Core engine or contract crate (keldstone-http, keldstone-core, keldstone-derive)
+        - Companion crate (keldstone-*)
+        - CLI (keldstone-cli)
+        - JavaScript client (keldstone-client)
+        - Experimental Node adapter (keldstone-node / native preview)
+        - Documentation, examples, or release tooling
+    validations:
+      required: true
+
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility and security considerations
+      description: Does this affect public API, feature flags, MSRV, supported platforms, security defaults, or the contract manifest versions? If unsure, say so.
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Links, prior art, examples, or anything else that helps evaluate the request.
+

@@ -1,9 +1,11 @@
+mod common;
+
 use std::time::Duration;
 
+use common::{MockResponse, MockUpstream};
 use http::StatusCode;
 use keldstone_http_client::UrlPolicy;
 use keldstone_jobs::JobClient;
-use keldstone_testkit::{MockResponse, MockUpstream};
 use keldstone_webhooks::{
     DeliveryFilter, DeliveryRetentionPolicy, DeliveryStatus, EndpointFilter, NewWebhookEndpoint,
     WebhookAdminAction, WebhookAdminService, WebhookConfig, WebhookDispatcher, WebhookError,

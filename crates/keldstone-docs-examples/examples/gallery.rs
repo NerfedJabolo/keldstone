@@ -9,7 +9,7 @@ use std::error::Error;
 use std::future::Future;
 
 use keldstone_docs_examples::{
-    adapters, auth, cache_lease, client_workflow, database, flags_i18n, http, jobs, mail,
+    adapters, auth, billing, cache_lease, client_workflow, database, flags_i18n, http, jobs, mail,
     observability, orgs, webhooks,
 };
 
@@ -28,6 +28,7 @@ async fn run_all() -> Result<(), Box<dyn Error>> {
     report("jobs", jobs::run()).await?;
     report("mail", mail::run()).await?;
     report("webhooks", webhooks::run()).await?;
+    report("billing", billing::billing_demo()).await?;
     report("sqlx", database::run()).await?;
     report("cache-lease", cache_lease::run()).await?;
     report("flags-i18n", flags_i18n::run()).await?;
@@ -53,6 +54,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "jobs" => report("jobs", jobs::run()).await?,
         "mail" => report("mail", mail::run()).await?,
         "webhooks" => report("webhooks", webhooks::run()).await?,
+        "billing" => report("billing", billing::billing_demo()).await?,
         "sqlx" => report("sqlx", database::run()).await?,
         "cache-lease" => report("cache-lease", cache_lease::run()).await?,
         "flags-i18n" => report("flags-i18n", flags_i18n::run()).await?,
@@ -69,7 +71,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "help" | "--help" | "-h" => {
             println!(
                 "usage: cargo run -p keldstone-docs-examples --example gallery -- <command>\n\
-                 commands: all, http, auth, orgs, jobs, mail, webhooks, sqlx, cache-lease, \
+                 commands: all, http, auth, billing, orgs, jobs, mail, webhooks, sqlx, cache-lease, \
                  flags-i18n, observability, adapters, client, help"
             );
         }

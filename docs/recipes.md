@@ -5,12 +5,22 @@ Each recipe points at the official capability instead of asking you to invent
 auth, job, cache, webhook, flag, translation, or observability plumbing.
 
 - Capability map: [batteries](batteries.md)
+- Choose the right crate: [which crate do I use?](which-crate.md)
+- Middleware placement and ordering: [middleware ordering and placement](middleware-ordering.md)
 - Exhaustive wiring guide: [integrations](integrations.md)
 - Core framework guide: [framework](framework.md)
 - Compatibility and feature matrix: [compatibility](compatibility.md)
 - Security and operations checklist: [security](security.md)
 - Provider and backend recipes: [providers](providers.md)
+- Billing and subscription entitlements: [billing](billing.md)
 - Compile-tested/runnable examples: [keldstone-docs-examples](../crates/keldstone-docs-examples/README.md)
+
+Most recipes have an offline, compile-tested counterpart in
+`keldstone-docs-examples`. Run
+`cargo run -p keldstone-docs-examples --example gallery` to execute the gallery,
+or pass a command such as `jobs`, `webhooks`, `cache-lease`, `flags-i18n`,
+`adapters`, `billing`, or `client` to isolate a recipe. The example README
+maps each gallery command to its guide and states what the test exercises.
 
 ## Multi-tenant SaaS
 
@@ -58,8 +68,8 @@ role are checked by the service/guard.
 
 ## Durable work, outbox, and customer webhooks
 
-**Use:** `keldstone-jobs` (`sqlite|postgres|mysql|redis`, `outbox`, `cron`) and
-`keldstone-webhooks` (`sqlite|postgres|mysql`).
+**Use:** `keldstone-jobs` (`sqlite|postgres|mysql|redis`, `outbox`, `cron`,
+`maintenance`) and `keldstone-webhooks` (`sqlite|postgres|mysql`).
 
 1. Set up the jobs schema/store and create one `JobClient`.
 2. Keep the business write and outbox enqueue in one SQL transaction.
@@ -69,6 +79,10 @@ role are checked by the service/guard.
    and spawn it with the shutdown signal.
 5. Enqueue domain events through `dispatcher.dispatch`; the dispatcher persists
    delivery records and signs each attempt.
+6. Enable webhook retention explicitly with `purge_deliveries` or
+   `purge_deliveries_with_defaults`, or register it on a jobs `Maintenance`
+   runner (the `keldstone-stack` `housekeeping` bundle wires the common cleanup
+   handles with explicit retention choices). Nothing is purged automatically.
 
 ```rust
 let jobs = JobClient::sqlite(pool.clone());
@@ -286,7 +300,10 @@ clients remain the path for streaming and WebSocket methods.
 
 1. Use `app.test_client()` for route tests and `InProcessClient` where the app
    is production code.
-2. Use `TestServer` only when the listener/socket is part of the contract.
+2. Use `TestServer` only when the listener/socket is part of the contract;
+   `connect_ws` (`testing` + `websocket`) and `connect_sse` (`testing`) drive
+   real WebSocket and SSE routes without extra test dependencies or hand-built
+   upgrade/framing headers.
 3. Inject `ManualClock` into auth/cache/memory leases/jobs/webhooks/rate limits.
    Core sessions, idempotency, response caching, the jobs scheduler, signed
    storage URL handlers, and the in-process test client also accept clocks.

@@ -19,6 +19,7 @@ SQLite, PostgreSQL, MySQL, and Redis backends are opt-in features.
 | `mysql` | MySQL backend, `setup_mysql`, and transaction enqueue helpers. |
 | `redis` | Redis backend with atomic Lua operations and prefix support. |
 | `cron` | `Scheduler` for UTC cron expressions. |
+| `maintenance` | `Maintenance` runner for named cleanup closures on UTC cron schedules; implies `cron`. |
 | `outbox` | `OutboxEvent`, `OutboxRegistry`, and transactional enqueue helpers (with a SQL backend). |
 | `otel` | W3C trace-context fields on jobs via `keldstone-trace`. |
 
@@ -228,6 +229,62 @@ SQLite, plus env-gated live tests for Redis, PostgreSQL, and MySQL
 - Workers stop claiming when their shutdown future resolves and drain in-flight
   jobs. A `WorkerHandle` from `spawn_until` does not stop its worker when
   dropped; call `shutdown` during application shutdown.
+
+## Maintenance tasks
+
+The optional `maintenance` feature (it implies `cron`) adds `Maintenance`, a
+small runner for named async cleanup closures. Registering a task validates its
+name and UTC cron expression; nothing runs until the application explicitly
+starts the runner with `run_until(shutdown)` (or polls it with `run_due` for
+application-driven loops and deterministic tests).
+
+```rust
+use keldstone_jobs::{BoxError, Maintenance};
+
+let mut maintenance = Maintenance::job_backed(jobs.clone()).with_clock(clock);
+maintenance.task("sessions", "0 15 * * * *", move || {
+    let store = session_store.clone();
+    async move {
+        store
+            .purge_expired()
+            .await
+            .map_err(|error| Box::new(error) as BoxError)
+    }
+})?;
+maintenance.run_until(shutdown).await?;
+```
+
+`run_due` handles at most one due slot per task per call; missed slots are not
+caught up. Every task receives an injected clock through `with_clock` (used for
+schedule calculations and due checks), and `Maintenance::clock` exposes it to
+cleanup code. For job-backed runners, build the `JobClient` with the same clock
+when job timestamps and due-slot timing must agree. A task that returns an error or panics is logged and isolated;
+remaining due tasks still run. Tasks execute one at a time, and the runner
+provides no per-task timeout, so cleanup code must bound its own work. On
+shutdown the in-process runner waits for the currently running task to finish.
+
+### Execution modes and multi-instance behavior
+
+- `Maintenance::in_process()` executes due closures directly in this process.
+  It has no cross-instance deduplication: every started runner executes every
+  due task. Use it for a single instance, or for tasks that are safe to run
+  concurrently and are idempotent.
+- `Maintenance::job_backed(client)` registers every task with `Scheduler`. Each
+  due slot enqueues one `keldstone_maintenance_task` job on the dedicated
+  `keldstone_maintenance` queue with the scheduler's slot unique key. Runners
+  that share the job backend and register the same task names and schedules
+  therefore deduplicate a slot across instances (the scheduler's unique window
+  is 24 hours). The runner also owns a worker for that queue with concurrency
+  one; all instances whose worker may claim maintenance jobs must register the
+  same task names, or an unknown task fails as an unhandled job. Jobs use one
+  attempt per slot (`max_attempts = 1`), so a failed cleanup is retried by the
+  next scheduled slot rather than by job retries; terminal maintenance job
+  records use the ordinary seven-day retention. Execution is still
+  at-least-once through worker crashes or lease expiry, so tasks must be
+  idempotent.
+- `run_until(shutdown)` stops scheduling when shutdown resolves and drains the
+  worker's in-flight jobs. Dropping the future does not start or stop anything
+  implicitly.
 
 ## Guarantees and limits
 

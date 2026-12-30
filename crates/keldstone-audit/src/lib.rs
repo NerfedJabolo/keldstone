@@ -611,31 +611,62 @@ outcome VARCHAR(16) NOT NULL, \
 request_id VARCHAR(128), \
 metadata TEXT NOT NULL)";
 
+const AUDIT_TIMESTAMP_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS \
+     keldstone_audit_events_timestamp_idx ON keldstone_audit_events (timestamp, id)";
+const AUDIT_ACTOR_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS \
+     keldstone_audit_events_actor_idx ON keldstone_audit_events (actor_kind, actor_id, timestamp)";
+const AUDIT_ACTION_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS \
+     keldstone_audit_events_action_idx ON keldstone_audit_events (action, timestamp)";
+const AUDIT_REQUEST_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS \
+     keldstone_audit_events_request_idx ON keldstone_audit_events (request_id)";
+
 /// Additive query/retention index statements for SQLite and PostgreSQL.
 pub const CREATE_AUDIT_INDEXES_SQL: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS keldstone_audit_events_timestamp_idx \
-     ON keldstone_audit_events (timestamp, id)",
-    "CREATE INDEX IF NOT EXISTS keldstone_audit_events_actor_idx \
-     ON keldstone_audit_events (actor_kind, actor_id, timestamp)",
-    "CREATE INDEX IF NOT EXISTS keldstone_audit_events_action_idx \
-     ON keldstone_audit_events (action, timestamp)",
-    "CREATE INDEX IF NOT EXISTS keldstone_audit_events_request_idx \
-     ON keldstone_audit_events (request_id)",
+    AUDIT_TIMESTAMP_INDEX_SQL,
+    AUDIT_ACTOR_INDEX_SQL,
+    AUDIT_ACTION_INDEX_SQL,
+    AUDIT_REQUEST_INDEX_SQL,
 ];
+
+/// Fixed audit table and index DDL for SQLite and PostgreSQL.
+pub const AUDIT_SCHEMA_SQL: &[&str] = &[
+    CREATE_AUDIT_TABLE_SQL,
+    AUDIT_TIMESTAMP_INDEX_SQL,
+    AUDIT_ACTOR_INDEX_SQL,
+    AUDIT_ACTION_INDEX_SQL,
+    AUDIT_REQUEST_INDEX_SQL,
+];
+
+const AUDIT_TIMESTAMP_INDEX_MYSQL_SQL: &str = "CREATE INDEX \
+     keldstone_audit_events_timestamp_idx ON keldstone_audit_events (timestamp, id)";
+const AUDIT_ACTOR_INDEX_MYSQL_SQL: &str = "CREATE INDEX \
+     keldstone_audit_events_actor_idx ON keldstone_audit_events (actor_kind, actor_id, timestamp)";
+const AUDIT_ACTION_INDEX_MYSQL_SQL: &str = "CREATE INDEX \
+     keldstone_audit_events_action_idx ON keldstone_audit_events (action, timestamp)";
+const AUDIT_REQUEST_INDEX_MYSQL_SQL: &str = "CREATE INDEX \
+     keldstone_audit_events_request_idx ON keldstone_audit_events (request_id)";
 
 /// Additive query/retention index statements for MySQL.
 ///
 /// MySQL does not support `CREATE INDEX IF NOT EXISTS`; the setup helper
 /// ignores the duplicate-index error when an index already exists.
 pub const CREATE_AUDIT_INDEXES_MYSQL_SQL: &[&str] = &[
-    "CREATE INDEX keldstone_audit_events_timestamp_idx \
-     ON keldstone_audit_events (timestamp, id)",
-    "CREATE INDEX keldstone_audit_events_actor_idx \
-     ON keldstone_audit_events (actor_kind, actor_id, timestamp)",
-    "CREATE INDEX keldstone_audit_events_action_idx \
-     ON keldstone_audit_events (action, timestamp)",
-    "CREATE INDEX keldstone_audit_events_request_idx \
-     ON keldstone_audit_events (request_id)",
+    AUDIT_TIMESTAMP_INDEX_MYSQL_SQL,
+    AUDIT_ACTOR_INDEX_MYSQL_SQL,
+    AUDIT_ACTION_INDEX_MYSQL_SQL,
+    AUDIT_REQUEST_INDEX_MYSQL_SQL,
+];
+
+/// Fixed audit table and index DDL for MySQL.
+///
+/// The same statements as [`AUDIT_SCHEMA_SQL`], except MySQL index statements
+/// cannot use `IF NOT EXISTS`.
+pub const AUDIT_SCHEMA_MYSQL_SQL: &[&str] = &[
+    CREATE_AUDIT_TABLE_SQL,
+    AUDIT_TIMESTAMP_INDEX_MYSQL_SQL,
+    AUDIT_ACTOR_INDEX_MYSQL_SQL,
+    AUDIT_ACTION_INDEX_MYSQL_SQL,
+    AUDIT_REQUEST_INDEX_MYSQL_SQL,
 ];
 
 fn unix_now() -> u64 {

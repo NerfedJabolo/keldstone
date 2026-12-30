@@ -148,7 +148,7 @@ pub use sqlx_store::setup_postgres;
 #[cfg(feature = "sqlite")]
 pub use sqlx_store::setup_sqlite;
 #[cfg(feature = "sqlx")]
-pub use sqlx_store::{SqlxRowsAffected, SqlxSsoStore, setup};
+pub use sqlx_store::{SSO_SCHEMA_SQL, SqlxRowsAffected, SqlxSsoStore, setup};
 pub use store::{
     DEFAULT_CONNECTION_CAPACITY, DEFAULT_PENDING_CAPACITY, MemorySsoStore, SsoConnectionStore,
     SsoPendingStore, SsoStore, SsoStoreFuture,

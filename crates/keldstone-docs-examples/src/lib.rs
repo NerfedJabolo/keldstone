@@ -8,6 +8,7 @@
 
 pub mod adapters;
 pub mod auth;
+pub mod billing;
 pub mod cache_lease;
 pub mod client_workflow;
 pub mod database;

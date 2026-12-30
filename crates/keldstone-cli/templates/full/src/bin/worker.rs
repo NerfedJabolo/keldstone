@@ -39,9 +39,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::migrate!("./migrations").run(&pool).await?;
     keldstone_jobs::setup_sqlite(&pool).await?;
 
-    let jobs = JobClient::sqlite(pool);
+    let jobs = JobClient::sqlite(pool.clone());
     let mailer = Mailer::new(MemoryTransport::new()).with_default_from("noreply@example.com");
-    let worker = Worker::new(jobs, ())
+    let worker = Worker::new(jobs.clone(), ())
         .queues(["default", "mail"])
         .concurrency(2)
         .register::<WelcomeJob, _, _>(|_context, job| async move {
@@ -49,6 +49,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         });
     let worker = register_mail_worker(worker, mailer);
+    // keldstone:battery-worker:start
+    __BATTERY_WORKER__
+    // keldstone:battery-worker:end
     worker
         .run_until(async {
             shutdown_signal().await;

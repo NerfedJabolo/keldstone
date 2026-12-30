@@ -117,6 +117,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .execute(&pool)
             .await?;
             keldstone_auth_sqlx::setup_sqlite(&pool).await?;
+            // keldstone:battery-db-setup:start
+            __BATTERY_DB_SETUP__
+            // keldstone:battery-db-setup:end
             println!("seed applied");
         }
         "reset" => {

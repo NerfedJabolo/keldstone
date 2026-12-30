@@ -2,7 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) const USAGE: &str = "usage: keldstone generate <route|resource|job|mailer|test|migration|deployment> <name> [--path <path>] [--template-dir <dir>] [--crud] [--admin] [--down]";
+mod dev_compose;
+mod migrations;
+
+pub(crate) const USAGE: &str = "\
+usage: keldstone generate <route|resource|job|mailer|test|migration|deployment> <name> [--path <path>] [--template-dir <dir>] [--crud] [--admin] [--down]
+       keldstone generate migration <name> --companions <a,b> --dialect <sqlite|postgres|mysql> [--name <name>] [--out <path>]
+       keldstone generate deployment dev-compose [--out <dir>]";
 
 struct GenerateArgs {
     kind: String,
@@ -12,10 +18,14 @@ struct GenerateArgs {
     crud: bool,
     admin: bool,
     down: bool,
+    companions: Vec<String>,
+    dialect: Option<String>,
+    output: Option<PathBuf>,
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let parsed = parse(args)?;
+    validate_kind_flags(&parsed)?;
     let template = load_override(&parsed)?;
     match parsed.kind.as_str() {
         "route" => generate_route(&parsed, template.as_deref()),
@@ -31,6 +41,27 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn validate_kind_flags(args: &GenerateArgs) -> Result<(), String> {
+    if (!args.companions.is_empty() || args.dialect.is_some()) && args.kind != "migration" {
+        return Err(
+            "`--companions` and `--dialect` are only valid with `generate migration`".to_owned(),
+        );
+    }
+    if args.output.is_some() && !matches!(args.kind.as_str(), "migration" | "deployment") {
+        return Err("`--output` is only valid with `generate migration` and `generate deployment dev-compose`".to_owned());
+    }
+    if args.kind == "migration" && args.companions.is_empty() && args.dialect.is_some() {
+        return Err("`--dialect` requires at least one `--companions` value".to_owned());
+    }
+    if args.kind == "migration"
+        && args.companions.is_empty()
+        && (args.output.is_some() || args.route_path.is_some())
+    {
+        return Err("output paths require the companion migration generator (`--companions` and `--dialect`)".to_owned());
+    }
+    Ok(())
+}
+
 fn parse(args: &[String]) -> Result<GenerateArgs, String> {
     let mut positional = Vec::new();
     let mut route_path = None;
@@ -38,6 +69,10 @@ fn parse(args: &[String]) -> Result<GenerateArgs, String> {
     let mut crud = false;
     let mut admin = false;
     let mut down = false;
+    let mut name_option = None;
+    let mut companions = Vec::new();
+    let mut dialect = None;
+    let mut output = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -47,6 +82,45 @@ fn parse(args: &[String]) -> Result<GenerateArgs, String> {
                     args.get(index)
                         .ok_or_else(|| "`--path` needs a value".to_owned())?
                         .clone(),
+                );
+            }
+            "--name" => {
+                index += 1;
+                name_option = Some(
+                    args.get(index)
+                        .ok_or_else(|| "`--name` needs a value".to_owned())?
+                        .clone(),
+                );
+            }
+            "--output" | "--out" | "--out-dir" => {
+                index += 1;
+                output =
+                    Some(PathBuf::from(args.get(index).ok_or_else(|| {
+                        format!("`{}` needs a value", args[index - 1])
+                    })?));
+            }
+            "--companions" | "--companion" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "`--companions` needs a value".to_owned())?;
+                for companion in value.split(',') {
+                    let companion = companion.trim();
+                    if companion.is_empty() {
+                        return Err("`--companions` contains an empty name".to_owned());
+                    }
+                    companions.push(companion.to_owned());
+                }
+            }
+            "--dialect" => {
+                index += 1;
+                if dialect.is_some() {
+                    return Err("`--dialect` may only be given once".to_owned());
+                }
+                dialect = Some(
+                    args.get(index)
+                        .ok_or_else(|| "`--dialect` needs a value".to_owned())?
+                        .to_ascii_lowercase(),
                 );
             }
             "--template-dir" => {
@@ -68,11 +142,21 @@ fn parse(args: &[String]) -> Result<GenerateArgs, String> {
         }
         index += 1;
     }
-    if positional.len() < 2 {
+    if positional.is_empty() {
         return Err(USAGE.to_owned());
     }
     let kind = positional[0].to_ascii_lowercase();
-    let name = positional[1].clone();
+    let positional_name = positional.get(1).cloned();
+    let name = match (positional_name, name_option) {
+        (Some(positional), Some(option)) if positional != option => {
+            return Err(format!(
+                "`--name {option}` conflicts with positional name `{positional}`"
+            ));
+        }
+        (Some(positional), _) => positional,
+        (None, Some(option)) => option,
+        (None, None) => return Err(USAGE.to_owned()),
+    };
     Ok(GenerateArgs {
         kind,
         name,
@@ -81,6 +165,9 @@ fn parse(args: &[String]) -> Result<GenerateArgs, String> {
         crud,
         admin,
         down,
+        companions,
+        dialect,
+        output,
     })
 }
 
@@ -643,6 +730,9 @@ fn generate_test(args: &GenerateArgs) -> Result<(), String> {
 }
 
 fn generate_migration(args: &GenerateArgs) -> Result<(), String> {
+    if !args.companions.is_empty() || args.dialect.is_some() {
+        return migrations::run(args);
+    }
     validate_name(&args.name)?;
     let snake = to_snake(&args.name);
     let timestamp = SystemTime::now()
@@ -670,6 +760,17 @@ fn generate_migration(args: &GenerateArgs) -> Result<(), String> {
 }
 
 fn generate_deployment(args: &GenerateArgs) -> Result<(), String> {
+    if matches!(
+        args.name.as_str(),
+        "dev-compose" | "devcompose" | "dev_compose"
+    ) {
+        return dev_compose::run(args);
+    }
+    if args.output.is_some() || args.route_path.is_some() {
+        return Err(
+            "output paths are only valid with `generate deployment dev-compose`".to_owned(),
+        );
+    }
     match args.name.as_str() {
         "docker" => write_file(
             Path::new("Dockerfile"),
@@ -696,7 +797,7 @@ fn generate_deployment(args: &GenerateArgs) -> Result<(), String> {
             "[Unit]\nDescription=Keldstone application\nAfter=network.target\n\n[Service]\nExecStart=/usr/local/bin/app\nRestart=on-failure\nEnvironment=KELDSTONE_ADDR=127.0.0.1:3000\n\n[Install]\nWantedBy=multi-user.target\n",
         ),
         other => Err(format!(
-            "unknown deployment target `{other}`; expected docker, fly, railway, k8s, nginx, or systemd"
+            "unknown deployment target `{other}`; expected docker, fly, railway, k8s, nginx, systemd, or dev-compose"
         )),
     }
 }

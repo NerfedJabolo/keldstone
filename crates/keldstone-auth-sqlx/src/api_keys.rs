@@ -16,6 +16,9 @@ expires_at BIGINT, \
 last_used_at BIGINT, \
 revoked_at BIGINT)";
 
+/// Fixed API-key table DDL.
+pub const API_KEYS_SCHEMA_SQL: &[&str] = &[API_KEYS_DDL];
+
 /// Create the fixed API-key table for any supported SQLx database.
 pub async fn setup_api_keys<DB>(pool: &Pool<DB>) -> ApiKeyResult<()>
 where
@@ -23,10 +26,12 @@ where
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
     <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
-    sqlx::query(API_KEYS_DDL)
-        .execute(pool)
-        .await
-        .map_err(|_| ApiKeyError::new("api key schema setup failed"))?;
+    for ddl in API_KEYS_SCHEMA_SQL {
+        sqlx::query(*ddl)
+            .execute(pool)
+            .await
+            .map_err(|_| ApiKeyError::new("api key schema setup failed"))?;
+    }
     Ok(())
 }
 

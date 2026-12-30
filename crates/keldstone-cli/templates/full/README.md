@@ -35,3 +35,4 @@ Set `DATABASE_URL` to use a persistent SQLite URL; the default is an in-memory
 database. `KELDSTONE_ADDR` selects the listen address (default
 `127.0.0.1:3000`).
 __PANEL_NOTE__
+__BATTERY_NOTE__

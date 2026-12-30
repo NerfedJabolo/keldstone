@@ -44,6 +44,14 @@ user_id VARCHAR(64) PRIMARY KEY NOT NULL, \
 organization_id VARCHAR(64) NOT NULL, \
 selected_at BIGINT NOT NULL)";
 
+/// Fixed organization table DDL in creation order.
+pub const ORG_SCHEMA_SQL: &[&str] = &[
+    ORGANIZATIONS_DDL,
+    MEMBERSHIPS_DDL,
+    INVITATIONS_DDL,
+    ACTIVE_DDL,
+];
+
 /// Create the fixed organization tables for any supported SQLx database.
 ///
 /// The schema contains `keldstone_organizations`, `keldstone_org_memberships`,
@@ -54,13 +62,8 @@ where
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
     <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
-    for ddl in [
-        ORGANIZATIONS_DDL,
-        MEMBERSHIPS_DDL,
-        INVITATIONS_DDL,
-        ACTIVE_DDL,
-    ] {
-        sqlx::query(ddl)
+    for ddl in ORG_SCHEMA_SQL {
+        sqlx::query(*ddl)
             .execute(pool)
             .await
             .map_err(|_| OrgError::internal("organization schema setup failed"))?;

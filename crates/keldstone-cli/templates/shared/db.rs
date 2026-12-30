@@ -113,6 +113,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "seed" => {
             let pool = pool().await?;
             run_migrations(&pool, "./migrations").await?;
+            // keldstone:battery-db-setup:start
+            __BATTERY_DB_SETUP__
+            // keldstone:battery-db-setup:end
             println!("seed applied (add project-specific seed data here)");
         }
         "reset" => {

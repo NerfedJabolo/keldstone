@@ -26,8 +26,8 @@ at rest with a caller-provided AES-256-GCM key and versioned key ring (see
 
 ```toml
 [dependencies]
-keldstone-jobs = { version = "1.1.1", path = "../keldstone-jobs" }
-keldstone-webhooks = { version = "1.1.1", path = "../keldstone-webhooks" }
+keldstone-jobs = { version = "1.2.0", path = "../keldstone-jobs" }
+keldstone-webhooks = { version = "1.2.0", path = "../keldstone-webhooks" }
 serde_json = "1"
 ```
 
@@ -240,7 +240,7 @@ Enable the optional store with a SQLx driver:
 
 ```toml
 [dependencies]
-keldstone-webhooks = { version = "1.1.1", path = "../keldstone-webhooks", features = ["sqlx", "postgres"] }
+keldstone-webhooks = { version = "1.2.0", path = "../keldstone-webhooks", features = ["sqlx", "postgres"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
 ```
 
@@ -981,8 +981,8 @@ of scope:
 
 ## Tests
 
-The offline test suite uses the in-memory jobs backend and
-`keldstone_testkit::MockUpstream` on an ephemeral loopback port with an explicit
+The offline test suite uses the in-memory jobs backend and a local scripted HTTP
+upstream on an ephemeral loopback port with an explicit
 `allow_host("127.0.0.1")` policy. Coverage includes endpoint creation and
 rotation, dual-signature verification with
 `keldstone_webhook::verify_timestamped_signature`, default SSRF rejection of

@@ -7,21 +7,30 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+mod add;
 mod asyncapi;
+mod battery;
 mod check;
 mod contract;
 mod db;
 mod dev;
+mod dotenv;
 mod explain;
 mod generate;
+mod manifest;
 mod upgrade;
+mod wizard;
+
+use battery::Battery;
 
 const HELP: &str = "\
 Keldstone developer CLI
 
 Usage:
   keldstone new <name> [--template api|web|full|stack|fullstack] [--with <battery>]
-  keldstone dev [--bin <name>] [--no-watch] [--frontend|--no-frontend] [-- <app args...>]
+  keldstone new --wizard|--interactive
+  keldstone add <battery>... [--dry-run]
+  keldstone dev [--bin <name>] [--no-watch] [--frontend|--no-frontend] [--env-file <path>] [-- <app args...>]
   keldstone jobs [-- <jobs args...>]
   keldstone db [migrate|status|verify|rollback|seed|reset] [-- <args>]
   keldstone doctor [--json]
@@ -33,11 +42,15 @@ Usage:
   keldstone contract diff --base <old.json> --head <new.json> [--json] [--fail-on-breaking]
   keldstone check [--client <path>] [--manifest-v6] [--base <contract.json>] [--db] [--production]
   keldstone generate <route|resource|job|mailer|test|migration|deployment> <name> [--crud] [--admin]
+  keldstone generate migration <name> --companions <a,b> --dialect <sqlite|postgres|mysql> [--name <name>] [--out <path>]
+  keldstone generate deployment dev-compose [--out <dir>]
   keldstone upgrade [--check|--apply] [--json]
 
 Commands:
-  new       Create a starter project (api, web, full, stack, or fullstack; optional debug panel)
-  dev       Run the project, rebuilding and restarting on source changes
+  new       Create a starter project (api, web, full, stack, or fullstack; optional debug panel);
+            `--wizard` prompts interactively for name, template, and compatible batteries
+  add       Enable a battery in a generated project and refresh marked generated wiring
+  dev       Run the project, rebuilding and restarting on source changes; loads `.env` (or --env-file)
   jobs      Run the project `src/bin/jobs.rs` job-admin binary
   db        Run the project `src/bin/db.rs` database-admin binary
   doctor    Run project doctor checks or built-in environment checks (--production, --fix)
@@ -60,8 +73,17 @@ current directory. `routes` and `asyncapi` default to the route catalog;
 file fields; the default remains v2.
 
 Battery names: panel, auth-ui, jobs, mail, storage, flags, tenancy, webhook,
-telemetry, sqlx, lifecycle. Each template accepts a documented subset. Existing
-`--with-panel` and `--with-auth-ui` flags remain aliases.
+telemetry, sqlx, lifecycle, orgs, auth-session, auth-sqlx, auth-saml, auth-sso,
+scim, audit, webhooks. Each template accepts a documented subset; missing
+prerequisites are enabled automatically. Existing `--with-panel` and
+`--with-auth-ui` flags remain aliases. `keldstone add` edits only projects
+generated with `[package.metadata.keldstone]` and marker regions, and is
+idempotent.
+
+`keldstone dev` loads `.env` for the spawned application by default; process
+environment variables take precedence over file values. `--env-file <path>`
+selects another file. `.env` loading is dev-only and is not part of application
+startup or `keldstone-config`.
 ";
 
 const API_FILES: &[(&str, &str)] = &[
@@ -306,32 +328,7 @@ impl Template {
     }
 
     fn supports(self, battery: Battery) -> bool {
-        matches!(
-            (self, battery),
-            (_, Battery::Panel)
-                | (Self::Full, Battery::AuthUi)
-                | (
-                    Self::Stack,
-                    Battery::Flags
-                        | Battery::Tenancy
-                        | Battery::Webhook
-                        | Battery::Telemetry
-                        | Battery::Sqlx
-                        | Battery::Lifecycle
-                )
-                | (
-                    Self::Fullstack,
-                    Battery::Jobs
-                        | Battery::Mail
-                        | Battery::Storage
-                        | Battery::Flags
-                        | Battery::Tenancy
-                        | Battery::Webhook
-                        | Battery::Telemetry
-                        | Battery::Sqlx
-                        | Battery::Lifecycle
-                )
-        )
+        battery::supports(self.name(), battery)
     }
 }
 
@@ -369,6 +366,7 @@ fn main() -> ExitCode {
 
     let result = match args[0].as_str() {
         "new" => cmd_new(&args[1..]),
+        "add" => add::run(&args[1..]),
         "dev" => cmd_dev(&args[1..]),
         "jobs" => cmd_jobs(&args[1..]),
         "db" => db::run(&args[1..]),
@@ -396,6 +394,7 @@ fn main() -> ExitCode {
 fn command_usage(command: &str) -> Option<&'static str> {
     Some(match command {
         "new" => NEW_USAGE,
+        "add" => add::USAGE,
         "dev" => dev::USAGE,
         "jobs" => JOBS_USAGE,
         "db" => db::USAGE,
@@ -413,71 +412,22 @@ fn command_usage(command: &str) -> Option<&'static str> {
     })
 }
 
-const NEW_USAGE: &str =
-    "usage: keldstone new <name> [--template api|web|full|stack|fullstack] [--with <battery>]";
+const NEW_USAGE: &str = "usage: keldstone new <name> [--template api|web|full|stack|fullstack] [--with <battery>] [--wizard|--interactive]";
 const JOBS_USAGE: &str = "usage: keldstone jobs [-- <list|get|retry|cancel|purge> ...]";
 const DOCTOR_USAGE: &str = "usage: keldstone doctor [--json] [--production] [--fix]";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Battery {
-    Panel,
-    AuthUi,
-    Jobs,
-    Mail,
-    Storage,
-    Flags,
-    Tenancy,
-    Webhook,
-    Telemetry,
-    Sqlx,
-    Lifecycle,
-}
-
-impl Battery {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Panel => "panel",
-            Self::AuthUi => "auth-ui",
-            Self::Jobs => "jobs",
-            Self::Mail => "mail",
-            Self::Storage => "storage",
-            Self::Flags => "flags",
-            Self::Tenancy => "tenancy",
-            Self::Webhook => "webhook",
-            Self::Telemetry => "telemetry",
-            Self::Sqlx => "sqlx",
-            Self::Lifecycle => "lifecycle",
-        }
-    }
-
-    fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "panel" => Ok(Self::Panel),
-            "auth-ui" => Ok(Self::AuthUi),
-            "jobs" => Ok(Self::Jobs),
-            "mail" => Ok(Self::Mail),
-            "storage" => Ok(Self::Storage),
-            "flags" => Ok(Self::Flags),
-            "tenancy" => Ok(Self::Tenancy),
-            "webhook" => Ok(Self::Webhook),
-            "telemetry" => Ok(Self::Telemetry),
-            "sqlx" => Ok(Self::Sqlx),
-            "lifecycle" => Ok(Self::Lifecycle),
-            other => Err(format!("unknown battery `{other}`")),
-        }
-    }
-}
 
 struct NewArgs {
     name: String,
     template: Template,
     batteries: Vec<Battery>,
+    wizard: bool,
 }
 
 fn parse_new_args(args: &[String]) -> Result<NewArgs, String> {
     let mut name = None;
     let mut template = Template::Api;
     let mut batteries = Vec::new();
+    let mut wizard = false;
     let mut index = 0;
     while index < args.len() {
         let argument = &args[index];
@@ -489,6 +439,8 @@ fn parse_new_args(args: &[String]) -> Result<NewArgs, String> {
             template = Template::parse(value)?;
         } else if let Some(value) = argument.strip_prefix("--template=") {
             template = Template::parse(value)?;
+        } else if argument == "--wizard" || argument == "--interactive" {
+            wizard = true;
         } else if argument == "--with-panel" {
             batteries.push(Battery::Panel);
         } else if argument == "--with-auth-ui" {
@@ -510,22 +462,32 @@ fn parse_new_args(args: &[String]) -> Result<NewArgs, String> {
         }
         index += 1;
     }
-    let name = name.ok_or_else(|| NEW_USAGE.to_owned())?;
+    let name = if wizard {
+        name.unwrap_or_default()
+    } else {
+        name.ok_or_else(|| NEW_USAGE.to_owned())?
+    };
     batteries.sort_unstable();
     batteries.dedup();
-    for battery in &batteries {
-        if !template.supports(*battery) {
-            return Err(format!(
-                "battery `{}` is not supported by the `{}` template; run `keldstone new --help`",
-                battery.as_str(),
-                template.name()
-            ));
+    if !wizard {
+        let expanded = battery::expand(&batteries);
+        for battery in &expanded {
+            if !template.supports(*battery) {
+                return Err(format!(
+                    "battery `{}` is not supported by the `{}` template; run `keldstone new --help` (supported: {})",
+                    battery.as_str(),
+                    template.name(),
+                    battery::battery_list(&battery::supported_for(template.name()))
+                ));
+            }
         }
+        batteries = expanded;
     }
     Ok(NewArgs {
         name,
         template,
         batteries,
+        wizard,
     })
 }
 
@@ -534,7 +496,14 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         name,
         template,
         batteries,
+        wizard,
     } = parse_new_args(args)?;
+    let (name, template, batteries) = if wizard {
+        let answers = wizard::run(&name, template, &batteries)?;
+        (answers.name, answers.template, answers.batteries)
+    } else {
+        (name, template, batteries)
+    };
     validate_package_name(&name)?;
     let target = PathBuf::from(&name);
     create_project(&target, &name, template, &batteries)?;
@@ -548,6 +517,9 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
             Template::Fullstack => "fullstack",
         }
     );
+    if !batteries.is_empty() {
+        println!("Batteries: {}", battery::battery_list(&batteries));
+    }
     println!("Next:");
     println!("  cd {name}");
     println!("  keldstone dev");
@@ -595,12 +567,20 @@ fn create_project(
             fs::create_dir_all(parent)
                 .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
         }
-        let rendered =
+        let mut rendered =
             render_template_file(relative, source, package, &crate_name, template, batteries);
+        if *relative == "Cargo.toml" {
+            rendered = manifest::update_manifest(
+                &rendered,
+                template.name(),
+                batteries,
+                Some(env!("CARGO_PKG_VERSION")),
+            )?;
+        }
         fs::write(&path, rendered)
             .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     }
-    if template == Template::Fullstack && batteries.contains(&Battery::Sqlx) {
+    if template == Template::Fullstack && battery::fullstack_uses_database(batteries) {
         for (relative, source) in [
             ("src/bin/db.rs", include_str!("../templates/shared/db.rs")),
             (
@@ -633,71 +613,18 @@ fn render_template_file(
 ) -> String {
     let with_panel = template == Template::Stack || batteries.contains(&Battery::Panel);
     let with_auth_ui = batteries.contains(&Battery::AuthUi);
-    let mut battery_dependencies = String::new();
-    for (battery, dependency) in [
-        (Battery::Flags, "keldstone-flags = \"1.1.0\"\n"),
-        (Battery::Tenancy, "keldstone-tenancy = \"1.1.0\"\n"),
-        (Battery::Webhook, "keldstone-webhook = \"1.1.0\"\n"),
-        (Battery::Telemetry, "keldstone-telemetry = \"1.1.0\"\n"),
-    ] {
-        if batteries.contains(&battery) {
-            battery_dependencies.push_str(dependency);
-        }
-    }
-    if template == Template::Fullstack && batteries.contains(&Battery::Sqlx) {
-        battery_dependencies.push_str(
-            "keldstone-sqlx = { version = \"1.1.0\", features = [\"sqlite\", \"migrate\"] }\nsqlx = { version = \"0.9\", default-features = false, features = [\"runtime-tokio\", \"sqlite\"] }\nserde_json = \"1\"\n",
-        );
-    }
-    let stack_features = [
-        (Battery::Jobs, "jobs"),
-        (Battery::Mail, "mail"),
-        (Battery::Storage, "storage"),
-        (Battery::Sqlx, "sqlx"),
-        (Battery::Lifecycle, "lifecycle"),
-    ]
-    .into_iter()
-    .filter(|(battery, _)| batteries.contains(battery))
-    .map(|(_, name)| format!("\"{name}\""))
-    .collect::<Vec<_>>()
-    .join(", ");
     let mut rendered = source
         .replace("__PACKAGE__", package)
-        .replace("__CRATE__", crate_name);
+        .replace("__CRATE__", crate_name)
+        .replace("__KELDSTONE_VERSION__", env!("CARGO_PKG_VERSION"));
     match relative {
-        "Cargo.toml" => {
-            rendered = rendered.replace(
-                "__PANEL_DEPENDENCY__\n",
-                if with_panel {
-                    "keldstone-panel = \"1.1.0\"\n"
-                } else {
-                    ""
-                },
-            );
-            rendered = rendered.replace(
-                "__AUTH_UI_DEPENDENCY__\n",
-                if with_auth_ui {
-                    "keldstone-auth-ui = \"1.1.0\"\n"
-                } else {
-                    ""
-                },
-            );
-            rendered = rendered.replace("__BATTERY_DEPENDENCIES__\n", &battery_dependencies);
-            rendered = rendered.replace("__STACK_FEATURES__", &stack_features);
-            rendered = rendered.replace(
-                "__STACK_EXTRA_FEATURES__",
-                if batteries.contains(&Battery::Lifecycle) {
-                    ", \"lifecycle\""
-                } else {
-                    ""
-                },
-            );
-        }
         "src/main.rs" => {
-            let app_call = if template == Template::Full {
-                format!("{crate_name}::app(db)")
-            } else {
-                format!("{crate_name}::app()")
+            let app_call = match template {
+                Template::Full => format!("{crate_name}::app(db)"),
+                Template::Fullstack if battery::fullstack_uses_database(batteries) => {
+                    format!("{crate_name}::app(database)")
+                }
+                _ => format!("{crate_name}::app()"),
             };
             let app_setup = if with_panel || with_auth_ui {
                 let mut setup = format!("    let mut app = {app_call};\n");
@@ -727,14 +654,18 @@ fn render_template_file(
                     ""
                 },
             );
-            let battery_main = if batteries.contains(&Battery::Telemetry) {
-                format!(
-                    "    let _telemetry = keldstone_telemetry::Telemetry::builder(\"{package}\")\n        .init()\n        .ok();\n"
-                )
-            } else {
-                String::new()
-            };
-            rendered = rendered.replace("    __BATTERY_MAIN__\n", &battery_main);
+            rendered = rendered.replace(
+                "    __BATTERY_MAIN__\n",
+                &battery::main_battery(batteries, package),
+            );
+            rendered = rendered.replace(
+                "    __BATTERY_DB_SETUP__\n",
+                &battery::main_db_setup(template.name(), batteries),
+            );
+            rendered = rendered.replace(
+                "    __BATTERY_WORKER__\n",
+                &battery::main_worker(template.name(), batteries),
+            );
             let lifecycle_setup = if batteries.contains(&Battery::Lifecycle) {
                 if template == Template::Stack {
                     "    let lifecycle = keldstone_stack::Lifecycle::new().with_callbacks(\n        \"database\",\n        || Box::pin(async { Ok(()) }),\n        {\n            let pool = pool.clone();\n            move || {\n                let pool = pool.clone();\n                Box::pin(async move {\n                    pool.close().await;\n                    Ok(())\n                })\n            }\n        },\n    );\n    lifecycle.start().await?;\n"
@@ -754,51 +685,94 @@ fn render_template_file(
                 },
             );
         }
-        "src/lib.rs" => {
+        "src/bin/export.rs" => {
+            let app_setup = if template == Template::Fullstack
+                && battery::fullstack_uses_database(batteries)
+            {
+                format!(
+                    "    let pool = sqlx::sqlite::SqlitePool::connect_lazy(\"sqlite::memory:\")?;\n    let app = {crate_name}::app(keldstone_sqlx::Database::new(pool));\n"
+                )
+            } else {
+                format!("    let app = {crate_name}::app();\n")
+            };
+            rendered = rendered.replace("    __APP_SETUP__\n", &app_setup);
+        }
+        "src/bin/db.rs" => {
             rendered = rendered.replace(
-                "__BATTERY_FUNCTIONS__\n",
-                if batteries.contains(&Battery::Webhook) {
-                    "#[derive(serde::Serialize, JsonSchema)]\nstruct WebhookAccepted {\n    ok: bool,\n}\n\nasync fn webhook_accepted(_ctx: Ctx<(), AppContext<()>>) -> Json<WebhookAccepted> {\n    Json(WebhookAccepted { ok: true })\n}\n"
-                } else {
-                    ""
-                },
+                "    __BATTERY_DB_SETUP__\n",
+                &battery::db_seed_setup(template.name(), batteries),
             );
-            let mut services = String::new();
-            if template == Template::Fullstack {
-                for (battery, method) in [
-                    (Battery::Jobs, ".with_memory_jobs()"),
-                    (Battery::Mail, ".with_memory_mail()"),
-                    (Battery::Storage, ".with_memory_storage()"),
-                ] {
-                    if batteries.contains(&battery) {
-                        services.push_str(&format!("        {method}\n"));
-                    }
+        }
+        "src/lib.rs" => {
+            if template == Template::Full {
+                rendered = rendered.replace(
+                    "    __BATTERY_PRE_AUTH__\n",
+                    &battery::lib_pre_auth(batteries),
+                );
+                rendered = rendered.replace(
+                    "        __BATTERY_AUTH_AUDIT__\n",
+                    &battery::lib_auth_audit(batteries),
+                );
+                rendered = rendered.replace(
+                    "    __BATTERY_PREAMBLE__\n",
+                    &battery::lib_preamble(template.name(), batteries),
+                );
+                rendered = rendered.replace(
+                    "    __BATTERY_STATE_FIELDS__\n",
+                    &battery::lib_state_fields(batteries),
+                );
+                rendered = rendered.replace(
+                    "        __BATTERY_STATE_INIT__\n",
+                    &battery::lib_state_init(batteries),
+                );
+                rendered = rendered.replace(
+                    "__BATTERY_ROUTES__\n",
+                    &battery::lib_routes(template.name(), batteries),
+                );
+            } else {
+                rendered = rendered.replace(
+                    "__BATTERY_FUNCTIONS__\n",
+                    &battery::lib_functions(batteries),
+                );
+                rendered = rendered.replace(
+                    "    __BATTERY_PREAMBLE__\n",
+                    &battery::lib_preamble(template.name(), batteries),
+                );
+                rendered = rendered.replace(
+                    "__BATTERY_SERVICES__\n",
+                    &battery::lib_services(template.name(), batteries),
+                );
+                let mut layers = battery::lib_layers(template.name(), batteries);
+                if batteries.contains(&Battery::Tenancy) {
+                    layers.push_str(
+                        "    app = app.layer(keldstone_tenancy::TenantLayer::new(\n        |ctx: &keldstone::RequestContext<'_, AppContext<()>>| {\n            let value = ctx\n                .headers()\n                .get(\"x-tenant-id\")\n                .and_then(|value| std::str::from_utf8(value).ok())\n                .unwrap_or(\"default\");\n            keldstone_tenancy::TenantId::new(value)\n        },\n    ));\n",
+                    );
                 }
-                if batteries.contains(&Battery::Sqlx) {
-                    services.push_str(
-                        "        .with_service(keldstone_sqlx::Database::new(\n            sqlx::SqlitePool::connect_lazy(\"sqlite::memory:\").expect(\"sqlite pool\"),\n        ))\n",
+                rendered = rendered.replace("__BATTERY_LAYERS__\n", &layers);
+                let mut routes = battery::lib_routes(template.name(), batteries);
+                if batteries.contains(&Battery::Webhook) {
+                    routes.push_str(
+                        "    let webhook_secret =\n        std::env::var(\"WEBHOOK_SECRET\").unwrap_or_else(|_| \"change-me\".to_owned());\n    app.group(\"/webhooks\", |group| {\n        group.layer(keldstone_webhook::WebhookVerifier::new(webhook_secret));\n        group\n            .post(\"/example\")\n            .input::<()>()\n            .operation_id(\"webhookExample\")\n            .handle(webhook_accepted)?;\n        Ok(())\n    })\n    .expect(\"register webhook routes\");\n",
+                    );
+                }
+                rendered = rendered.replace("__BATTERY_ROUTES__\n", &routes);
+                if template == Template::Fullstack {
+                    rendered = rendered.replace(
+                        "__BATTERY_APP_SIGNATURE__",
+                        &battery::lib_app_signature(template.name(), batteries),
+                    );
+                    rendered = rendered.replace(
+                        "        __BATTERY_DATABASE_ATTACH__\n",
+                        &battery::lib_database_attach(template.name(), batteries),
                     );
                 }
             }
-            if batteries.contains(&Battery::Flags) {
-                services.push_str(
-                    "        .with_service(keldstone_flags::FlagSet::from_file(\"config/flags.json\").unwrap_or_default())\n",
-                );
-            }
-            rendered = rendered.replace("__BATTERY_SERVICES__\n", &services);
-            let mut layers = String::new();
-            if batteries.contains(&Battery::Tenancy) {
-                layers.push_str(
-                    "    app = app.layer(keldstone_tenancy::TenantLayer::new(\n        |ctx: &keldstone::RequestContext<'_, AppContext<()>>| {\n            let value = ctx\n                .headers()\n                .get(\"x-tenant-id\")\n                .and_then(|value| std::str::from_utf8(value).ok())\n                .unwrap_or(\"default\");\n            keldstone_tenancy::TenantId::new(value)\n        },\n    ));\n",
-                );
-            }
-            rendered = rendered.replace("__BATTERY_LAYERS__\n", &layers);
-            let routes = if batteries.contains(&Battery::Webhook) {
-                "    let webhook_secret =\n        std::env::var(\"WEBHOOK_SECRET\").unwrap_or_else(|_| \"change-me\".to_owned());\n    app.group(\"/webhooks\", |group| {\n        group.layer(keldstone_webhook::WebhookVerifier::new(webhook_secret));\n        group\n            .post(\"/example\")\n            .input::<()>()\n            .operation_id(\"webhookExample\")\n            .handle(webhook_accepted)?;\n        Ok(())\n    })\n    .expect(\"register webhook routes\");\n"
-            } else {
-                ""
-            };
-            rendered = rendered.replace("__BATTERY_ROUTES__\n", routes);
+        }
+        "src/bin/worker.rs" => {
+            rendered = rendered.replace(
+                "    __BATTERY_WORKER__\n",
+                &battery::worker_extension(batteries),
+            );
         }
         "README.md" => {
             rendered = rendered.replace(
@@ -809,27 +783,10 @@ fn render_template_file(
                     ""
                 },
             );
-            let notes = batteries
-                .iter()
-                .filter_map(|battery| match battery {
-                    Battery::Jobs => Some("- in-memory jobs service (`AppContext`)."),
-                    Battery::Mail => Some("- in-memory mailer service (`AppContext`)."),
-                    Battery::Storage => Some("- in-memory storage service (`AppContext`)."),
-                    Battery::Sqlx => Some("- SQLx SQLite service (`AppContext`)."),
-                    Battery::Flags => Some("- `config/flags.json` and a typed `FlagSet` service."),
-                    Battery::Tenancy => {
-                        Some("- `TenantLayer` reading `x-tenant-id` (default `default`).")
-                    }
-                    Battery::Webhook => Some(
-                        "- `/webhooks/example` guarded by `WebhookVerifier`; set `WEBHOOK_SECRET`.",
-                    ),
-                    Battery::Telemetry => Some("- `keldstone-telemetry` initialized in `main`."),
-                    Battery::Lifecycle => Some("- ordered startup/shutdown `Lifecycle` in `main`."),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            rendered = rendered.replace("__BATTERY_NOTE__\n", &notes);
+            rendered = rendered.replace(
+                "__BATTERY_NOTE__\n",
+                &battery::battery_note(template.name(), batteries),
+            );
         }
         _ => {}
     }
@@ -1717,6 +1674,89 @@ mod tests {
     }
 
     #[test]
+    fn new_projects_emit_keldstone_metadata_and_managed_markers() {
+        for template in [
+            Template::Api,
+            Template::Web,
+            Template::Full,
+            Template::Stack,
+            Template::Fullstack,
+        ] {
+            let target = temp_target(&format!("metadata-{}", template.name()));
+            create_project(&target, "demo-meta", template, &[]).unwrap();
+            let cargo = fs::read_to_string(target.join("Cargo.toml")).unwrap();
+            assert!(cargo.contains("[package.metadata.keldstone]"), "{cargo}");
+            assert!(
+                cargo.contains(&format!("template = \"{}\"", template.name())),
+                "{cargo}"
+            );
+            assert!(cargo.contains("batteries = []"), "{cargo}");
+            assert!(
+                cargo.contains(&format!("version = \"{}\"", env!("CARGO_PKG_VERSION"))),
+                "{cargo}"
+            );
+            assert!(cargo.contains("# keldstone:managed"), "{cargo}");
+            assert!(
+                cargo.contains("# keldstone:battery-dependencies:start"),
+                "{cargo}"
+            );
+            let lib = fs::read_to_string(target.join("src/lib.rs")).unwrap();
+            assert!(lib.contains("// keldstone:battery-"), "{lib}");
+            let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
+            assert!(main.contains("// keldstone:battery-"), "{main}");
+            assert!(!lib.contains("__BATTERY_"), "{lib}");
+            assert!(!main.contains("__BATTERY_"), "{main}");
+            fs::remove_dir_all(target).unwrap();
+        }
+    }
+
+    #[test]
+    fn new_expands_battery_prerequisites_and_writes_new_battery_wiring() {
+        let parsed = parse_new_args(&[
+            "demo-orgs".to_owned(),
+            "--template".to_owned(),
+            "fullstack".to_owned(),
+            "--with".to_owned(),
+            "orgs".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed.batteries,
+            vec![Battery::Orgs, Battery::AuthSession, Battery::AuthSqlx]
+        );
+        let target = temp_target("fullstack-orgs");
+        create_project(&target, "demo-orgs", Template::Fullstack, &parsed.batteries).unwrap();
+        let cargo = fs::read_to_string(target.join("Cargo.toml")).unwrap();
+        for battery in ["orgs", "auth-session", "auth-sqlx"] {
+            assert!(
+                cargo.contains(&format!("\"{battery}\"")),
+                "missing {battery}: {cargo}"
+            );
+        }
+        let lib = fs::read_to_string(target.join("src/lib.rs")).unwrap();
+        assert!(
+            lib.contains("SqlxAuthStore::new(battery_pool.clone())"),
+            "{lib}"
+        );
+        assert!(lib.contains(".with_database(database)"), "{lib}");
+        assert!(
+            lib.contains("pub fn app(database: keldstone_sqlx::Database<sqlx::Sqlite>)"),
+            "{lib}"
+        );
+        let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
+        assert!(main.contains("keldstone_auth_sqlx::setup_sqlite"), "{main}");
+        assert!(main.contains("keldstone_orgs::setup_sqlite"), "{main}");
+        assert!(main.contains("::app(database)"), "{main}");
+        let export = fs::read_to_string(target.join("src/bin/export.rs")).unwrap();
+        assert!(export.contains("connect_lazy"), "{export}");
+        assert!(
+            export.contains("::app(keldstone_sqlx::Database::new(pool))"),
+            "{export}"
+        );
+        fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
     fn new_with_panel_adds_dependency_debug_mount_and_readme_note() {
         for (template, name) in [
             (Template::Api, "demo-panel-api"),
@@ -1726,7 +1766,7 @@ mod tests {
             let target = temp_target(name);
             create_project(&target, name, template, &[Battery::Panel]).unwrap();
             let cargo = fs::read_to_string(target.join("Cargo.toml")).unwrap();
-            assert!(cargo.contains("keldstone-panel = \"1.1.0\""), "{name}");
+            assert!(cargo.contains("keldstone-panel = \"1.2.0\""), "{name}");
             assert!(!cargo.contains("__PANEL_DEPENDENCY__"), "{name}");
             let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
             assert!(main.contains("keldstone_panel::Panel::new()"), "{name}");

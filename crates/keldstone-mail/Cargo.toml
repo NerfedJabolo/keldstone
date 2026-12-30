@@ -24,13 +24,13 @@ activity = []
 [dependencies]
 lettre = { version = "0.11", optional = true, default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls"] }
 reqwest = { version = "0.12", optional = true, default-features = false, features = ["json", "rustls-tls"] }
-keldstone-jobs = { version = "1.1.1", path = "../keldstone-jobs", optional = true, default-features = false }
-keldstone-templates = { version = "1.1.1", path = "../keldstone-templates", optional = true, default-features = false, features = ["minijinja"] }
+keldstone-jobs = { version = "1.2.0", path = "../keldstone-jobs", optional = true, default-features = false }
+keldstone-templates = { version = "1.2.0", path = "../keldstone-templates", optional = true, default-features = false, features = ["minijinja"] }
 serde = { workspace = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
-keldstone-jobs = { version = "1.1.1", path = "../keldstone-jobs", default-features = false }
+keldstone-jobs = { version = "1.2.0", path = "../keldstone-jobs", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

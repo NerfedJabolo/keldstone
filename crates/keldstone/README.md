@@ -41,7 +41,7 @@ The default build is lean. Enable individual features or the `batteries`
 meta-feature:
 
 ```toml
-keldstone = { version = "1.1.1", features = ["batteries"] }
+keldstone = { version = "1.2.0", features = ["batteries"] }
 ```
 
 WebSocket routes are available with the opt-in `websocket` feature. The
@@ -50,6 +50,28 @@ typed JSON and codec routes through `WebSocketOptions::permessage_deflate` or
 the matching route-builder method. Compression is disabled by default; clients
 that do not offer a supported alternative keep using the ordinary uncompressed
 session.
+
+The optional `testing` feature adds the in-process `TestClient` and
+real-listener `TestServer` helpers. `TestResponse` exposes case-insensitive
+string and duplicate header accessors, and `TestServer` can open typed
+WebSocket clients (`testing` + `websocket`) and parsed SSE streams (`testing`
+alone) for end-to-end route tests without adding test-only client dependencies.
+
+The opt-in `streaming-response` feature (included in `batteries`) adds
+`NdjsonResponse` and `CsvResponse` for large exports. Both wrap a
+`Stream<Item = Result<T, E>>`; register the route with
+`.response_ndjson::<T>()` for NDJSON or `.response_bytes()` for CSV (the
+existing opaque-byte contract). NDJSON writes one JSON value per line as
+`application/x-ndjson`; CSV writes a header row plus `csv`-serialized records
+as `text/csv; charset=utf-8`. Both send `Cache-Control: no-store` and
+`X-Accel-Buffering: no`, and neither adds a filename/`Content-Disposition`
+header. Headers are committed before items are polled, so a stream or encoding
+error aborts the response instead of becoming a Problem Details response (this
+also applies to the first item): open or validate potentially failing queries
+before returning the stream. CSV cells are emitted verbatim; apply
+`neutralize_csv_formula` to untrusted text cells that may start with a
+spreadsheet formula marker. Tests use the `testing` feature and `TestClient`;
+see `tests/streaming_response.rs`.
 
 Core features and companion crates are documented in:
 

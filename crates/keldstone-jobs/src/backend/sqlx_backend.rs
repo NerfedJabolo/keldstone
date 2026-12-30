@@ -14,6 +14,12 @@ use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBa
 use crate::client::{DEFAULT_MAX_PAYLOAD_BYTES, prepare_new_job};
 use crate::error::JobError;
 use crate::limits::rate_count_in_window;
+#[cfg(feature = "mysql")]
+use crate::schema::{MYSQL_JOBS_QUEUE_STATE_TABLE_SQL, MYSQL_JOBS_TABLE_SQL};
+#[cfg(feature = "postgres")]
+use crate::schema::{
+    POSTGRES_JOBS_INDEX_SQL, POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL, POSTGRES_JOBS_TABLE_SQL,
+};
 use crate::util::{now_millis, now_millis_with, time_from_millis};
 #[cfg(feature = "postgres")]
 use crate::wakeup::WakeupHub;
@@ -40,94 +46,6 @@ const POSTGRES_JOBS_WAKEUP_INITIAL_BACKOFF: Duration = Duration::from_millis(200
 const POSTGRES_JOBS_WAKEUP_MAX_BACKOFF: Duration = Duration::from_secs(5);
 #[cfg(feature = "postgres")]
 const POSTGRES_JOBS_WAKEUP_STABLE_CONNECTION: Duration = Duration::from_secs(30);
-
-/// PostgreSQL jobs DDL.
-#[cfg(feature = "postgres")]
-pub const POSTGRES_JOBS_TABLE_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS keldstone_jobs (
-    id VARCHAR(64) PRIMARY KEY NOT NULL,
-    name VARCHAR(255) NOT NULL,
-    queue VARCHAR(255) NOT NULL,
-    payload TEXT NOT NULL,
-    trace_parent TEXT,
-    trace_state TEXT,
-    priority BIGINT NOT NULL,
-    status VARCHAR(16) NOT NULL,
-    run_at BIGINT NOT NULL,
-    attempts BIGINT NOT NULL,
-    max_attempts BIGINT NOT NULL,
-    retry_backoff_ms BIGINT NOT NULL,
-    timeout_ms BIGINT,
-    unique_key VARCHAR(255),
-    unique_until BIGINT,
-    worker_id VARCHAR(255),
-    lease_until BIGINT,
-    last_error TEXT,
-    created_at BIGINT NOT NULL,
-    finished_at BIGINT,
-    retention_ms BIGINT,
-    retain_until BIGINT
-)
-"#;
-
-/// PostgreSQL jobs index.
-#[cfg(feature = "postgres")]
-pub const POSTGRES_JOBS_INDEX_SQL: &str = r#"
-CREATE INDEX IF NOT EXISTS keldstone_jobs_claim
-ON keldstone_jobs (status, queue, priority DESC, run_at, id)
-"#;
-
-/// PostgreSQL per-queue rate-limit state DDL.
-#[cfg(feature = "postgres")]
-pub const POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (
-    queue VARCHAR(255) PRIMARY KEY NOT NULL,
-    rate_window_start BIGINT NOT NULL DEFAULT 0,
-    rate_window_ms BIGINT NOT NULL DEFAULT 0,
-    rate_count BIGINT NOT NULL DEFAULT 0
-)
-"#;
-
-/// MySQL jobs DDL (including the claim index).
-#[cfg(feature = "mysql")]
-pub const MYSQL_JOBS_TABLE_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS keldstone_jobs (
-    id VARCHAR(64) PRIMARY KEY NOT NULL,
-    name VARCHAR(255) NOT NULL,
-    queue VARCHAR(255) NOT NULL,
-    payload LONGTEXT NOT NULL,
-    trace_parent TEXT,
-    trace_state TEXT,
-    priority BIGINT NOT NULL,
-    status VARCHAR(16) NOT NULL,
-    run_at BIGINT NOT NULL,
-    attempts BIGINT NOT NULL,
-    max_attempts BIGINT NOT NULL,
-    retry_backoff_ms BIGINT NOT NULL,
-    timeout_ms BIGINT,
-    unique_key VARCHAR(255),
-    unique_until BIGINT,
-    worker_id VARCHAR(255),
-    lease_until BIGINT,
-    last_error TEXT,
-    created_at BIGINT NOT NULL,
-    finished_at BIGINT,
-    retention_ms BIGINT,
-    retain_until BIGINT,
-    INDEX keldstone_jobs_claim (status, queue, priority, run_at, id)
-)
-"#;
-
-/// MySQL per-queue rate-limit state DDL.
-#[cfg(feature = "mysql")]
-pub const MYSQL_JOBS_QUEUE_STATE_TABLE_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (
-    queue VARCHAR(255) PRIMARY KEY NOT NULL,
-    rate_window_start BIGINT NOT NULL DEFAULT 0,
-    rate_window_ms BIGINT NOT NULL DEFAULT 0,
-    rate_count BIGINT NOT NULL DEFAULT 0
-)
-"#;
 
 #[derive(Clone)]
 pub(crate) struct SqlxBackend<DB>

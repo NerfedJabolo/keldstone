@@ -287,3 +287,16 @@ The performance gates and fallback rules are defined in
 - [2026-12-26 performance Phase 0 readiness](results/2026-12-26-performance-phase0-readiness.md)
 - [TLS/HTTP2 performance protocol](tls-http2-performance-protocol.md)
 - [TLS/HTTP2 tooling readiness](results/2026-12-26-tls-http2-readiness.md)
+
+## Release reporting
+
+A release report is a curated Markdown file under `benchmarks/results/`, not
+the raw output directory. It must include the host metadata from the relevant
+protocol, the exact command and environment overrides, the Rust/Node/pnpm/oha
+versions, paired-trial ratios, and links to the retained raw run. The H1
+cleartext and TLS/HTTP2 reports use their separate pre-registered protocols.
+
+Shared-host runs remain diagnostic. A release may include the report scaffold
+and this procedure when a dedicated host is not yet available, but must mark
+the performance gate as pending and must not publish throughput or p99 claims
+from a shared development machine.

@@ -6,33 +6,11 @@ use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{PgPool, Row};
 
 use crate::backend::{LeaseBackend, LeaseFuture, LeaseStatus};
+use crate::schema::{POSTGRES_LEASE_SEQUENCE_SQL, POSTGRES_LEASE_TABLE_SQL};
 use crate::validation::{
     DEFAULT_NAMESPACE, normalize_namespace, ttl_millis, validate_name, validate_owner,
 };
 use crate::{LeaseError, LeaseResult};
-
-/// SQL that creates the PostgreSQL lease table when missing.
-///
-/// The table stores one row per active lease. Fencing tokens come from
-/// [`POSTGRES_LEASE_SEQUENCE_SQL`], so deleting released or expired rows does
-/// not reset token monotonicity.
-pub const POSTGRES_LEASE_TABLE_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS keldstone_leases (
-    namespace VARCHAR(64) NOT NULL,
-    name VARCHAR(200) NOT NULL,
-    owner VARCHAR(64) NOT NULL,
-    fencing_token BIGINT NOT NULL,
-    expires_at BIGINT NOT NULL,
-    PRIMARY KEY (namespace, name)
-)
-"#;
-
-/// SQL that creates the PostgreSQL fencing-token sequence when missing.
-///
-/// Do not drop or reset this sequence while old fencing tokens may still be
-/// recognized by downstream resources.
-pub const POSTGRES_LEASE_SEQUENCE_SQL: &str =
-    "CREATE SEQUENCE IF NOT EXISTS keldstone_lease_token_seq";
 
 const ACQUIRE_SQL: &str = r#"
 INSERT INTO keldstone_leases (namespace, name, owner, fencing_token, expires_at)

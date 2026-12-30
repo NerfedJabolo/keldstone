@@ -179,11 +179,33 @@ const MYSQL_RETENTION_INDEX_DDL: &str = r#"
 CREATE INDEX keldstone_webhook_deliveries_retention
     ON keldstone_webhook_deliveries (status, endpoint_id, created_at, id)"#;
 
+/// Fixed webhook table and index DDL for SQLite and PostgreSQL.
+///
+/// Index statements use `CREATE INDEX IF NOT EXISTS`. The additive retention
+/// index is exposed separately as [`WEBHOOK_RETENTION_INDEX_SQL`] and is
+/// created by [`setup_retention_indexes`].
+pub const WEBHOOK_SCHEMA_SQL: &[&str] = STANDARD_SCHEMA_DDL;
+
+/// Fixed webhook table DDL for MySQL.
+///
+/// MySQL uses inline index definitions in the table DDL. The additive
+/// retention index is exposed as [`WEBHOOK_RETENTION_INDEX_MYSQL_SQL`].
+pub const WEBHOOK_SCHEMA_MYSQL_SQL: &[&str] = MYSQL_SCHEMA_DDL;
+
+/// Additive webhook delivery retention index for SQLite and PostgreSQL.
+pub const WEBHOOK_RETENTION_INDEX_SQL: &str = STANDARD_RETENTION_INDEX_DDL;
+
+/// Additive webhook delivery retention index for MySQL.
+///
+/// MySQL does not support `CREATE INDEX IF NOT EXISTS`; the setup helper
+/// treats a duplicate-index error as success.
+pub const WEBHOOK_RETENTION_INDEX_MYSQL_SQL: &str = MYSQL_RETENTION_INDEX_DDL;
+
 fn schema_ddl<DB: SqlxDatabase>() -> &'static [&'static str] {
     if DB::NAME == "MySQL" {
-        MYSQL_SCHEMA_DDL
+        WEBHOOK_SCHEMA_MYSQL_SQL
     } else {
-        STANDARD_SCHEMA_DDL
+        WEBHOOK_SCHEMA_SQL
     }
 }
 
@@ -244,9 +266,9 @@ where
 {
     let mysql = DB::NAME == "MySQL";
     let ddl = if mysql {
-        MYSQL_RETENTION_INDEX_DDL
+        WEBHOOK_RETENTION_INDEX_MYSQL_SQL
     } else {
-        STANDARD_RETENTION_INDEX_DDL
+        WEBHOOK_RETENTION_INDEX_SQL
     };
     if let Err(error) = sqlx::query(ddl).execute(pool).await {
         if mysql && is_duplicate_mysql_index(&error) {

@@ -11,8 +11,8 @@ fn top_level_and_subcommand_help_succeed() {
     assert!(String::from_utf8_lossy(&top.stdout).contains("Keldstone developer CLI"));
 
     for command in [
-        "new", "dev", "jobs", "db", "doctor", "explain", "routes", "openapi", "asyncapi", "client",
-        "contract", "check", "generate", "upgrade",
+        "new", "add", "dev", "jobs", "db", "doctor", "explain", "routes", "openapi", "asyncapi",
+        "client", "contract", "check", "generate", "upgrade",
     ] {
         let output = keldstone()
             .args([command, "--help"])

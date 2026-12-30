@@ -14,7 +14,7 @@ KELDSTONE_ADDR=0.0.0.0:3000 ./target/release/my-api
 Use individual features when the full `batteries` surface is not needed:
 
 ```toml
-keldstone = { version = "1.1.1", features = ["tls", "http2", "security", "health", "metrics"] }
+keldstone = { version = "1.2.0", features = ["tls", "http2", "security", "health", "metrics"] }
 ```
 
 ## Container image
@@ -55,6 +55,42 @@ variables read by your application.
 The `full` starter adds SQLx and Askama. It defaults to an in-memory SQLite
 database for local use; set `DATABASE_URL` to a persistent SQLite file for a
 small single-host deployment.
+
+## Local development services
+
+Generate local infrastructure files with the CLI:
+
+```sh
+keldstone generate deployment dev-compose
+cp .env.example .env
+docker compose -f compose.dev.yml up -d
+```
+
+The first command writes three files and does not start containers; the
+`docker compose` line is a manual next step. Existing target files are refused
+rather than overwritten, so review and regenerate in a clean directory if you
+want the latest defaults.
+
+- `compose.dev.yml` defines PostgreSQL (`postgres:17-alpine`), Redis
+  (`redis:7-alpine`), Mailpit (`axllent/mailpit:v1.35`), and the OpenTelemetry
+  Collector (`otel/opentelemetry-collector-contrib:0.167.0`). Publishing is
+  limited to `127.0.0.1`; Postgres, Redis, and Mailpit use named volumes.
+  The Postgres password defaults to an obvious local placeholder, overridable
+  with `KELDSTONE_DEV_POSTGRES_PASSWORD`.
+- `.env.example` contains local placeholders and port overrides for the compose
+  file, `DATABASE_URL`, `KELDSTONE_ADDR`, `KELDSTONE_PUBLIC_URL`, Mailpit's SMTP
+  and UI addresses, and the OTLP/HTTP trace, metric, and log endpoints read by
+  `keldstone-telemetry`. It contains no real secrets. Copy it to `.env` and
+  change values as needed. `keldstone dev` loads `.env` (or `--env-file`) for
+  the spawned application; production processes do not load `.env` implicitly.
+- `otel-collector.yaml` receives OTLP/HTTP on 4318 and OTLP/gRPC on 4317 and
+  uses the collector's debug exporter so local telemetry is visible without an
+  external backend. Replace it for shared environments.
+
+Mailpit's SMTP listener is plaintext on 1025 and its UI is on 8025; use
+`SmtpTls::None` only for that local listener. Redis has no password by default
+but is loopback-only. For shared or production environments use the secret and
+network controls described in the [security guide](security.md).
 
 ## Health probes
 
@@ -204,6 +240,26 @@ every replica. The `full` starter runs its bundled demo migration at startup
 only to make local development zero-config; move that step to deployment
 migrations for production.
 
+For the fixed companion schemas, generate reviewable forward-only SQL with:
+
+```sh
+keldstone generate migration --companions auth,orgs,jobs,webhooks --dialect postgres --name companions
+```
+
+The generated file is numbered and idempotent (it uses `CREATE ... IF NOT
+EXISTS`), is never applied by the CLI, and can be committed alongside
+application-owned migrations. `--dialect` is required: `sqlite`, `postgres`, or
+`mysql`. On MySQL, the audit query indexes and webhook delivery retention index
+use plain `CREATE INDEX` because MySQL has no `IF NOT EXISTS` form; the
+generator records them as comments, so apply those additive indexes with
+`setup_audit_indexes` and `setup_retention_indexes` (or create them once by
+hand). `lease` and `presence` are PostgreSQL-only and fail for other dialects.
+Generated DDL creates the current fixed schema; additive upgrades already
+handled by companion setup helpers (for example the TOTP `key_id` column, job
+trace columns, and MySQL indexes) are not inferred from live tables. The CLI
+and companion crates do not remove columns, tables, or data as part of this
+workflow.
+
 ## Background workers
 
 - Run the worker as its own process (the full starter uses `keldstone dev --bin
@@ -224,6 +280,11 @@ migrations for production.
   verify TLS. Use capture transports only in tests.
 - Drain workers on SIGTERM; size the deployment grace period for in-flight
   jobs.
+- Schedule retention with `keldstone-jobs`'s `maintenance` runner or the
+  `keldstone-stack` `housekeeping` bundle. Job-backed maintenance deduplicates
+  due slots across runners sharing the job backend, while in-process
+  maintenance runs every task in every instance. The runner does not start
+  itself; call `run_until` with the same shutdown signal used for the worker.
 
 ## Operational checklist
 

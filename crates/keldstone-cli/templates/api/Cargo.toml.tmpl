@@ -4,9 +4,16 @@ version = "0.1.0"
 edition = "2024"
 default-run = "__PACKAGE__"
 
+# keldstone:managed - keep this marker; `keldstone add` edits generated projects only
+[package.metadata.keldstone]
+template = "api"
+batteries = []
+version = "__KELDSTONE_VERSION__"
+
 [dependencies]
-keldstone = { version = "1.1.0", features = ["batteries"] }
-__PANEL_DEPENDENCY__
+keldstone = { version = "1.2.0", features = ["batteries"] }
+# keldstone:battery-dependencies:start
+# keldstone:battery-dependencies:end
 schemars = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }

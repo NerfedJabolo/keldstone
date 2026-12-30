@@ -78,7 +78,8 @@ async fn send(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> RawResponse {
-    let mut wire = format!("{method} {target} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n");
+    let mut wire =
+        format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
     for (name, value) in headers {
         wire.push_str(&format!("{name}: {value}\r\n"));
     }

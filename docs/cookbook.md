@@ -5,6 +5,10 @@ Short recipes that combine the framework features covered in the
 [integration guide](integrations.md) cover the developer workflow and official
 SQLx/template crates.
 
+For crate selection see [which crate do I use?](which-crate.md); for
+global-vs-group-vs-route placement of auth, API-key, and organization context
+see [middleware ordering and placement](middleware-ordering.md).
+
 ## Start a project
 
 ```sh
@@ -138,7 +142,7 @@ let limiter = RateLimit::new(100, std::time::Duration::from_secs(60))
 
 ```toml
 [dependencies]
-keldstone = { version = "1.1.1", features = ["batteries"] }
+keldstone = { version = "1.2.0", features = ["batteries"] }
 ```
 
 ```rust
@@ -264,8 +268,8 @@ Use the optional companion crates for durable work instead of blocking a
 request handler:
 
 ```toml
-keldstone-jobs = { version = "1.1.1", features = ["sqlite", "cron"] }
-keldstone-mail = { version = "1.1.1", features = ["smtp", "jobs"] }
+keldstone-jobs = { version = "1.2.0", features = ["sqlite", "cron"] }
+keldstone-mail = { version = "1.2.0", features = ["smtp", "jobs"] }
 ```
 
 The full starter includes `src/bin/worker.rs` and `src/bin/jobs.rs`:
@@ -283,6 +287,14 @@ SQLite, PostgreSQL, or MySQL. Workers stop claiming when their shutdown future
 resolves and drain in-flight jobs. Queued mail and notifications use job
 retries; use capture transports without external network in tests and never
 log message bodies or provider credentials.
+
+For recurring cleanup, enable `keldstone-jobs`'s `maintenance` feature (or
+`keldstone-stack`'s `housekeeping` bundle) and register the cleanup handles on
+a `Maintenance` runner. Nothing runs until the application explicitly starts
+`run_until(shutdown)`; audit retention needs an explicit `AuditRetention`, and
+webhook retention uses the bounded recommended policy. Prefer job-backed
+maintenance when multiple instances serve traffic so a due slot is not run once
+per instance. Never put secrets or message bodies in cleanup errors or logs.
 
 See [the integrations guide](integrations.md#background-jobs-and-scheduling)
 for backend setup, Redis scripts, and mail/notification transports.
@@ -339,6 +351,10 @@ For API keys, build an `ApiKeyService` with a store, mount
 `ApiKeyLayer` plus `ScopeGuard` to machine-facing routes. Record safe auth/key
 events through `keldstone-audit`; never add credentials or request bodies to
 audit metadata.
+
+Keep `ApiKeyLayer` on the machine-facing group or route rather than the whole
+app, and use separate groups for session and API-key authentication. See
+[middleware ordering and placement](middleware-ordering.md#api-keys-jwt-and-mixed-authentication).
 
 For ordered resource initialization, use `keldstone_stack::Lifecycle` hooks
 (including `with_callbacks`) and `Lifecycle::readiness()`; generated stack

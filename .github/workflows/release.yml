@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to verify and publish (for example v1.1.1)"
+        description: "Existing release tag to verify and publish (for example v1.2.0)"
         required: true
         type: string
       confirm_publish:
@@ -48,6 +48,11 @@ jobs:
   verify:
     name: Verify release tree
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     outputs:
       sha: ${{ steps.meta.outputs.sha }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -155,6 +160,11 @@ jobs:
             args+=(--include-native)
           fi
           python3 scripts/release_artifacts.py "${args[@]}"
+
+      - name: Attest release artifact bundle
+        uses: actions/attest@v4
+        with:
+          subject-path: target/release-artifacts/*
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4

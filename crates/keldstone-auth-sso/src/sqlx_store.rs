@@ -45,6 +45,9 @@ const CONNECTION_COLUMNS: &str = "id, organization_id, display_name, issuer_url,
 client_secret_ciphertext, client_secret_nonce, redirect_uri, scopes, allowed_email_domains, \
 auto_join, default_role, enabled, created_at, updated_at";
 
+/// Fixed SSO table DDL in creation order.
+pub const SSO_SCHEMA_SQL: &[&str] = &[CONNECTIONS_DDL, PENDING_DDL];
+
 /// Row-count access for SQLx query results.
 ///
 /// SQLx 0.9 exposes `rows_affected` only on each driver's concrete
@@ -90,8 +93,8 @@ where
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
     <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
-    for ddl in [CONNECTIONS_DDL, PENDING_DDL] {
-        sqlx::query(ddl)
+    for ddl in SSO_SCHEMA_SQL {
+        sqlx::query(*ddl)
             .execute(pool)
             .await
             .map_err(|_| store_error())?;

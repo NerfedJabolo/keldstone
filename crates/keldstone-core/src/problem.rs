@@ -102,7 +102,7 @@ pub struct ProblemDetails {
     detail: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     instance: Option<Box<str>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     errors: Vec<ValidationIssue>,
 }
 
@@ -117,6 +117,144 @@ impl ProblemDetails {
             instance: None,
             errors: Vec::new(),
         }
+    }
+
+    /// Create a canonical problem for an HTTP status without a detail message.
+    fn canonical(status: StatusCode, detail: impl Into<String>) -> Self {
+        Self::new(status, status.canonical_reason().unwrap_or("Error")).with_detail(detail)
+    }
+
+    /// Create a 400 Bad Request problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. Do not include secrets, request bodies,
+    /// or raw internal error values.
+    pub fn bad_request(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::BAD_REQUEST, detail)
+    }
+
+    /// Create a 401 Unauthorized problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. Do not include secrets, credentials, or
+    /// raw internal error values.
+    pub fn unauthorized(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::UNAUTHORIZED, detail)
+    }
+
+    /// Create a 403 Forbidden problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. Do not include secrets or internal
+    /// authorization policy details.
+    pub fn forbidden(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::FORBIDDEN, detail)
+    }
+
+    /// Create a 404 Not Found problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. Do not include request bodies, secrets,
+    /// or internal lookup errors.
+    pub fn not_found(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::NOT_FOUND, detail)
+    }
+
+    /// Create a 405 Method Not Allowed problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text.
+    pub fn method_not_allowed(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::METHOD_NOT_ALLOWED, detail)
+    }
+
+    /// Create a 408 Request Timeout problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text.
+    pub fn request_timeout(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::REQUEST_TIMEOUT, detail)
+    }
+
+    /// Create a 409 Conflict problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. Do not include raw database or internal
+    /// conflict errors.
+    pub fn conflict(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::CONFLICT, detail)
+    }
+
+    /// Create a 413 Payload Too Large problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text.
+    pub fn payload_too_large(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::PAYLOAD_TOO_LARGE, detail)
+    }
+
+    /// Create a 415 Unsupported Media Type problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text.
+    pub fn unsupported_media_type(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::UNSUPPORTED_MEDIA_TYPE, detail)
+    }
+
+    /// Create a 422 Unprocessable Entity problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. For field-level validation issues, use
+    /// [`ProblemDetails::validation`] instead and attach
+    /// [`ProblemDetails::with_errors`].
+    pub fn unprocessable_entity(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::UNPROCESSABLE_ENTITY, detail)
+    }
+
+    /// Create a 429 Too Many Requests problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. Do not include account identifiers,
+    /// tokens, or internal rate-limit state.
+    pub fn too_many_requests(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::TOO_MANY_REQUESTS, detail)
+    }
+
+    /// Create a 500 Internal Server Error problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member.
+    /// Prefer generic, safe text; never include secrets, tokens, request
+    /// bodies, or raw internal error values. Development diagnostics belong in
+    /// the optional `dev-errors` feature or logs, not in this message.
+    pub fn internal(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::INTERNAL_SERVER_ERROR, detail)
+    }
+
+    /// Create a 502 Bad Gateway problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. Do not include upstream URLs,
+    /// credentials, or raw upstream errors.
+    pub fn bad_gateway(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::BAD_GATEWAY, detail)
+    }
+
+    /// Create a 503 Service Unavailable problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. Do not include dependency credentials,
+    /// hostnames, or raw connection errors.
+    pub fn service_unavailable(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::SERVICE_UNAVAILABLE, detail)
+    }
+
+    /// Create a 504 Gateway Timeout problem.
+    ///
+    /// `detail` is returned to clients as the Problem Details `detail` member,
+    /// so pass safe, user-facing text. Do not include upstream URLs,
+    /// credentials, or raw transport errors.
+    pub fn gateway_timeout(detail: impl Into<String>) -> Self {
+        Self::canonical(StatusCode::GATEWAY_TIMEOUT, detail)
     }
 
     /// Create a 400 Bad Request problem from validation errors.
@@ -188,3 +326,132 @@ impl fmt::Display for ProblemDetails {
 }
 
 impl std::error::Error for ProblemDetails {}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProblemDetails, ValidationErrors, ValidationIssue};
+    use http::StatusCode;
+
+    #[test]
+    fn canonical_constructors_set_status_title_and_detail() {
+        let cases = [
+            (
+                ProblemDetails::bad_request("bad input"),
+                StatusCode::BAD_REQUEST,
+                "Bad Request",
+            ),
+            (
+                ProblemDetails::unauthorized("sign in first"),
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized",
+            ),
+            (
+                ProblemDetails::forbidden("not allowed"),
+                StatusCode::FORBIDDEN,
+                "Forbidden",
+            ),
+            (
+                ProblemDetails::not_found("no such user"),
+                StatusCode::NOT_FOUND,
+                "Not Found",
+            ),
+            (
+                ProblemDetails::method_not_allowed("use POST"),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "Method Not Allowed",
+            ),
+            (
+                ProblemDetails::request_timeout("deadline exceeded"),
+                StatusCode::REQUEST_TIMEOUT,
+                "Request Timeout",
+            ),
+            (
+                ProblemDetails::conflict("already exists"),
+                StatusCode::CONFLICT,
+                "Conflict",
+            ),
+            (
+                ProblemDetails::payload_too_large("body is too large"),
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Payload Too Large",
+            ),
+            (
+                ProblemDetails::unsupported_media_type("send JSON"),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Unsupported Media Type",
+            ),
+            (
+                ProblemDetails::unprocessable_entity("semantically invalid"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Unprocessable Entity",
+            ),
+            (
+                ProblemDetails::too_many_requests("slow down"),
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too Many Requests",
+            ),
+            (
+                ProblemDetails::internal("something went wrong"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+            ),
+            (
+                ProblemDetails::bad_gateway("upstream failed"),
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+            ),
+            (
+                ProblemDetails::service_unavailable("try again later"),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Service Unavailable",
+            ),
+            (
+                ProblemDetails::gateway_timeout("upstream timed out"),
+                StatusCode::GATEWAY_TIMEOUT,
+                "Gateway Timeout",
+            ),
+        ];
+
+        for (problem, status, title) in cases {
+            assert_eq!(problem.status(), status);
+            assert_eq!(problem.title(), title);
+            assert!(problem.detail().is_some());
+            assert_eq!(problem.type_uri(), "about:blank");
+            assert!(problem.errors().is_empty());
+        }
+    }
+
+    #[test]
+    fn validation_constructor_keeps_existing_shape() {
+        let problem =
+            ProblemDetails::validation(ValidationErrors::new(vec![ValidationIssue::new(
+                "#/body/name",
+                "too_short",
+                "name is too short",
+            )]));
+        assert_eq!(problem.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(problem.title(), "Bad Request");
+        assert_eq!(problem.errors().len(), 1);
+        assert_eq!(problem.errors()[0].code(), "too_short");
+    }
+
+    #[test]
+    fn serialized_problems_without_errors_round_trip() {
+        let problem = ProblemDetails::internal("something went wrong");
+        let json = serde_json::to_string(&problem).unwrap();
+        assert!(!json.contains("\"errors\""));
+        let decoded: ProblemDetails = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, problem);
+
+        let validation =
+            ProblemDetails::validation(ValidationErrors::new(vec![ValidationIssue::new(
+                "#/body/name",
+                "too_short",
+                "name is too short",
+            )]));
+        let json = serde_json::to_string(&validation).unwrap();
+        assert!(json.contains("\"errors\""));
+        let decoded: ProblemDetails = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, validation);
+    }
+}

@@ -21,8 +21,8 @@ i18n = ["dep:keldstone-i18n"]
 [dependencies]
 http.workspace = true
 minijinja = { version = "2", optional = true }
-keldstone = { version = "1.1.1", path = "../keldstone", default-features = false }
-keldstone-i18n = { version = "1.1.1", path = "../keldstone-i18n", default-features = false, optional = true }
+keldstone = { version = "1.2.0", path = "../keldstone", default-features = false }
+keldstone-i18n = { version = "1.2.0", path = "../keldstone-i18n", default-features = false, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 askama = { version = "0.15", optional = true }

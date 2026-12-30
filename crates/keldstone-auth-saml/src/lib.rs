@@ -173,7 +173,9 @@ pub use sqlx_store::setup_postgres;
 #[cfg(feature = "sqlite")]
 pub use sqlx_store::setup_sqlite;
 #[cfg(feature = "sqlx")]
-pub use sqlx_store::{SqlxRowsAffected, SqlxSamlStore, setup};
+pub use sqlx_store::{
+    SAML_SCHEMA_MYSQL_SQL, SAML_SCHEMA_SQL, SqlxRowsAffected, SqlxSamlStore, setup,
+};
 pub use store::{
     DEFAULT_CONNECTION_CAPACITY, DEFAULT_PENDING_CAPACITY, DEFAULT_REPLAY_CAPACITY,
     MemorySamlStore, SamlConnectionStore, SamlPendingStore, SamlReplayStore, SamlStore,

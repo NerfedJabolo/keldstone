@@ -33,14 +33,7 @@ const REPLAY_DDL: &str = "CREATE TABLE IF NOT EXISTS keldstone_saml_replay (\
 assertion_id VARCHAR(256) PRIMARY KEY NOT NULL, \
 expires_at BIGINT NOT NULL)";
 
-fn connections_ddl<DB: SqlxDatabase>() -> String {
-    let metadata_type = if DB::NAME == "MySQL" {
-        "LONGTEXT"
-    } else {
-        "TEXT"
-    };
-    format!(
-        "CREATE TABLE IF NOT EXISTS keldstone_saml_connections (\
+const CONNECTIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS keldstone_saml_connections (\
 id VARCHAR(64) PRIMARY KEY NOT NULL, \
 organization_id VARCHAR(64) NOT NULL, \
 display_name VARCHAR(128) NOT NULL, \
@@ -56,9 +49,37 @@ name_id_format VARCHAR(256), \
 enabled BIGINT NOT NULL, \
 created_at BIGINT NOT NULL, \
 updated_at BIGINT NOT NULL, \
-idp_metadata_xml {metadata_type} NOT NULL)"
-    )
-}
+idp_metadata_xml TEXT NOT NULL)";
+
+const CONNECTIONS_MYSQL_DDL: &str = "CREATE TABLE IF NOT EXISTS keldstone_saml_connections (\
+id VARCHAR(64) PRIMARY KEY NOT NULL, \
+organization_id VARCHAR(64) NOT NULL, \
+display_name VARCHAR(128) NOT NULL, \
+idp_entity_id VARCHAR(1024) NOT NULL, \
+idp_sso_url VARCHAR(512) NOT NULL, \
+sp_entity_id VARCHAR(1024) NOT NULL, \
+acs_url VARCHAR(512) NOT NULL, \
+allowed_email_domains TEXT NOT NULL, \
+auto_join BIGINT NOT NULL, \
+default_role VARCHAR(16) NOT NULL, \
+email_attribute VARCHAR(128) NOT NULL, \
+name_id_format VARCHAR(256), \
+enabled BIGINT NOT NULL, \
+created_at BIGINT NOT NULL, \
+updated_at BIGINT NOT NULL, \
+idp_metadata_xml LONGTEXT NOT NULL)";
+
+/// Fixed SAML table DDL in creation order.
+///
+/// This variant uses `TEXT` for the IdP metadata column and applies to SQLite
+/// and PostgreSQL. MySQL uses [`SAML_SCHEMA_MYSQL_SQL`].
+pub const SAML_SCHEMA_SQL: &[&str] = &[CONNECTIONS_DDL, PENDING_DDL, REPLAY_DDL];
+
+/// Fixed SAML table DDL for MySQL.
+///
+/// MySQL uses `LONGTEXT` so the full validated IdP metadata bound is
+/// representable.
+pub const SAML_SCHEMA_MYSQL_SQL: &[&str] = &[CONNECTIONS_MYSQL_DDL, PENDING_DDL, REPLAY_DDL];
 
 /// Row-count access for SQLx query results.
 ///
@@ -104,9 +125,13 @@ where
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
     <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
-    let connections_ddl = connections_ddl::<DB>();
-    for ddl in [connections_ddl.as_str(), PENDING_DDL, REPLAY_DDL] {
-        sqlx::query::<DB>(sqlx::AssertSqlSafe(ddl))
+    let ddl = if DB::NAME == "MySQL" {
+        SAML_SCHEMA_MYSQL_SQL
+    } else {
+        SAML_SCHEMA_SQL
+    };
+    for statement in ddl {
+        sqlx::query::<DB>(sqlx::AssertSqlSafe(*statement))
             .execute(pool)
             .await
             .map_err(|_| store_error())?;

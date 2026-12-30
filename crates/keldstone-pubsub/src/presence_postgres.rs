@@ -8,16 +8,8 @@ use tokio::sync::mpsc;
 
 use crate::error::{PubSubError, PubSubResult};
 use crate::presence::{PresenceDiff, PresenceMember};
+use crate::schema::POSTGRES_PRESENCE_TABLE_SQL;
 use crate::{PubSub, Subscription};
-
-const PRESENCE_DDL: &str = "CREATE TABLE IF NOT EXISTS keldstone_presence (\
-prefix VARCHAR(120) NOT NULL, \
-topic VARCHAR(255) NOT NULL, \
-connection_id VARCHAR(64) NOT NULL, \
-key VARCHAR(255) NOT NULL, \
-metadata TEXT NOT NULL, \
-expires_at BIGINT NOT NULL, \
-PRIMARY KEY (prefix, topic, connection_id))";
 
 /// Multi-node presence shared through PostgreSQL rows and LISTEN/NOTIFY diffs.
 #[derive(Clone)]
@@ -45,7 +37,7 @@ impl PostgresPresence {
             .connect(url)
             .await
             .map_err(|_| PubSubError::new("could not connect Postgres presence backend"))?;
-        sqlx::query(PRESENCE_DDL)
+        sqlx::query(POSTGRES_PRESENCE_TABLE_SQL)
             .execute(&pool)
             .await
             .map_err(|_| PubSubError::new("could not initialize Postgres presence table"))?;

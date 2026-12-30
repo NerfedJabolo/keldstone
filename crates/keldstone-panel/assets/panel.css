@@ -541,6 +541,51 @@ a {
   color: var(--ok);
 }
 
+.badge.warn {
+  border-color: rgba(244, 201, 93, 0.28);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.badge.error {
+  border-color: rgba(255, 123, 123, 0.28);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.workbench-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: flex-end;
+  margin-top: 0.75rem;
+}
+
+.workbench-field {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 10rem;
+  min-width: 8rem;
+}
+
+.workbench-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.workbench-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.75rem;
+}
+
+.workbench-table {
+  overflow-x: auto;
+}
+
 .route-description {
   margin: 14px 0 0;
   color: var(--muted);

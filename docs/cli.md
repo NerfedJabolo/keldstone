@@ -1,7 +1,7 @@
 # Keldstone CLI
 
 The `keldstone` binary lives in the `keldstone-cli` crate and depends only on
-`serde_json` plus the standard library.
+`serde_json`, `toml_edit`, and the standard library.
 
 ```sh
 cargo install keldstone-cli
@@ -21,6 +21,8 @@ keldstone new my-web-app --template fullstack
 keldstone new my-auth-app --template full --with-auth-ui
 keldstone new my-api-panel --with-panel
 keldstone new my-composed --template fullstack --with panel,jobs,flags,sqlx
+keldstone new my-b2b-app --template stack --with orgs,auth-saml,scim
+keldstone new --wizard
 ```
 
 The `api` template creates a typed JSON route with OpenAPI metadata and an
@@ -28,11 +30,17 @@ exporter. The `web` template adds a static `public/` site, health endpoints,
 and a typed status API. The `full` template adds SQLx SQLite, a migration,
 Askama rendering, a page route, and a typed users API. All templates include:
 
-- `Cargo.toml` using `keldstone` with the opt-in `batteries` feature;
+- `Cargo.toml` using `keldstone` with the opt-in `batteries` feature and explicit
+  `[package.metadata.keldstone]` metadata (`template`, `batteries`, `version`);
 - `src/lib.rs` with an app builder (the full template takes a SQLx database);
 - `src/main.rs` with `ServerConfig`, graceful shutdown, and `KELDSTONE_ADDR`;
 - `src/bin/export.rs` exporting manifest v2 by default and supporting `--manifest-v3`, `--manifest-v4`, `--manifest-v5`, `--manifest-v6`, `--catalog`, and `--openapi`;
 - `README.md`, `.gitignore`, `.dockerignore`, and a multi-stage `Dockerfile`.
+
+Generated manifests and source files also contain `// keldstone:battery-*`
+marker regions and manifest dependency markers. `keldstone add` edits only
+those marked regions; do not remove the markers from a project you intend to
+extend with `keldstone add`.
 
 The full template runs its demo migration and seed row at startup and defaults
 to an in-memory SQLite database. Set `DATABASE_URL` for a persistent SQLite
@@ -54,11 +62,40 @@ the full template.
 Battery flags use the canonical `--with <name>` form (comma-separated names are
 accepted) and keep `--with-panel` / `--with-auth-ui` as compatibility aliases:
 `panel`, `auth-ui`, `jobs`, `mail`, `storage`, `flags`, `tenancy`, `webhook`,
-`telemetry`, `sqlx`, and `lifecycle`. Supported combinations are validated per
-template; `stack` supports
-`panel,flags,tenancy,webhook,telemetry,sqlx,lifecycle`, and `fullstack`
-supports `panel,jobs,mail,storage,flags,tenancy,webhook,telemetry,sqlx,lifecycle`.
-Unsupported combinations fail before writing files.
+`telemetry`, `sqlx`, `lifecycle`, `orgs`, `auth-session`, `auth-sqlx`,
+`auth-saml`, `auth-sso`, `scim`, `audit`, and `webhooks`. Missing prerequisites
+are enabled automatically: `orgs` also enables `auth-session` and `auth-sqlx`,
+`auth-saml`/`auth-sso`/`scim` also enable `auth-session`, `auth-sqlx`, and
+`orgs`, `webhooks` also enables `jobs`, and `auth-ui` also enables
+`auth-session`. Unsupported combinations fail before writing files.
+
+Template compatibility:
+
+- `api`, `web`: `panel`, `auth-session`.
+- `full`: `panel`, `auth-ui`, `jobs`, `mail`, `sqlx`, `auth-session`,
+  `auth-sqlx`, `orgs`, `auth-saml`, `auth-sso`, `scim`, `audit`, `webhooks`.
+- `stack`, `fullstack`: `panel`, `jobs`, `mail`, `storage`, `flags`, `tenancy`,
+  `webhook`, `telemetry`, `sqlx`, `lifecycle`, `auth-session`, `auth-sqlx`,
+  `orgs`, `auth-saml`, `auth-sso`, `scim`, `audit`, `webhooks`.
+
+The `stack` and `fullstack` templates support the SQLx-backed org, SSO, SAML,
+SCIM, audit, and outbound webhook batteries. The `full` template already has
+auth-session/auth-sqlx and SQLx; its org/SSO/SAML/SCIM/audit/webhooks wiring
+builds on that baseline. `api`/`web` are intentionally limited to the lightweight
+panel and auth-session batteries. `auth-ui` remains specific to `full`.
+
+Generated `auth-session` wiring reads `KELDSTONE_SESSION_KEY` (at least 64 ASCII
+bytes; development builds have a clearly marked fallback) and automatically
+uses secure cookies in release builds. Generated SSO wiring reads
+`KELDSTONE_SSO_SECRET_KEY` (exactly 32 ASCII bytes; development fallback).
+Set production values from a secret manager and replace the in-memory session
+store where the starter uses one. The generated auth routes use JSON requests
+and default SameSite cookies; add `Csrf` for browser form mutations.
+
+Pass `--wizard` (or `--interactive`) to `keldstone new` to prompt for the project
+name, template, and compatible battery list. The wizard requires an interactive
+terminal; with redirected stdin it fails cleanly and changes nothing. You can
+still supply positional/flag defaults to prefill the prompts.
 
 `keldstone new` refuses to overwrite an existing target directory. `JsonSchema`
 derives need `schemars` in the generated project, which the templates include.
@@ -68,6 +105,45 @@ builds mount the panel at `/_keldstone/` in `main` and print its URL; release
 builds do not mount it. The generated `src/lib.rs` remains unchanged so export
 and test binaries do not include panel routes.
 
+## Add a battery to a generated project
+
+```sh
+cd my-stack
+keldstone add audit
+keldstone add orgs --dry-run
+keldstone add orgs
+```
+
+`keldstone add <battery>...` reads the template and current battery list from
+`[package.metadata.keldstone]`, resolves and adds any missing prerequisites,
+updates `Cargo.toml` dependencies/features through `toml_edit` (preserving user
+versions, path dependencies, and unrelated formatting), and refreshes only the
+`// keldstone:battery-*` marker regions in generated source files. It is
+idempotent: a second invocation for an enabled battery changes nothing and
+reports that the battery is already enabled. `--dry-run` computes the same
+changes and prints what would be updated without writing any file.
+
+`add` refuses to guess at user code:
+
+- a missing `[package.metadata.keldstone]` table, `template`, `batteries`, or
+  `version` fails with instructions to restore the generated metadata;
+- a missing `# keldstone:managed` / dependency marker in `Cargo.toml`, or a
+  missing source marker region, fails with instructions to restore the marker
+  or regenerate the starter;
+- a battery that the project template does not support fails before writing
+  files and lists the compatible batteries.
+
+Battery wiring includes schema setup calls in the generated startup when a
+battery owns fixed tables (`auth-sqlx`, `orgs`, `auth-saml`, `auth-sso`, `scim`,
+`audit`, and outbound `webhooks`). The command prints the exact setup helpers it
+added and reminds you to move the DDL into SQLx migrations for production; it
+never silently omits the schema. The migration generator can scaffold those
+files with `keldstone generate migration <name> --companions <a,b> --dialect
+sqlite`. Adding a database-backed battery to `fullstack` also switches its
+generated `app`/exporter to the SQLite database argument, adds the
+`keldstone-sqlx`/`sqlx` wiring through the same marker regions, and ensures the
+SQLx `db` binary and baseline migration exist.
+
 ## Develop
 
 ```sh
@@ -75,6 +151,7 @@ keldstone dev
 keldstone dev --no-watch
 keldstone dev --bin my-api
 keldstone dev --no-frontend
+keldstone dev --env-file .env.local
 keldstone dev -- --some-app-argument
 ```
 
@@ -84,6 +161,16 @@ the application. It forwards application arguments after `--` and honors
 `--bin`. Use `--no-watch` for the previous one-shot `cargo run` behavior.
 Build errors keep the watcher alive for the next edit, and the current server
 process is replaced rather than left running on the old port.
+
+`keldstone dev` loads `.env` from the project directory for the spawned
+application by default and accepts `--env-file <path>` for another file. A
+missing automatic `.env` is ignored; an explicitly requested `--env-file` must
+exist. Process environment variables always win over values from the file.
+The parser supports `#` comments, blank lines, optional `export KEY=value`,
+single-quoted literal values, double-quoted values with `\n`/`\r`/`\t`/`\"`/`\\`/`\$`
+escapes, and trailing comments after values. `.env` loading is intentionally
+dev-only: it is not added to `keldstone-config`, production startup, or any
+other CLI command.
 
 When `frontend/package.json` exists, `keldstone dev` also starts the frontend dev
 server once for the session, detecting pnpm/yarn/bun/npm from lockfiles.
@@ -275,6 +362,64 @@ migration <name> --down` creates SQLx reversible `.up.sql`/`.down.sql` files.
 `src/bin/db.rs` binary, and `keldstone upgrade --check|--apply` reports/applies
 small generated-file migrations. `keldstone new --with-auth-ui` adds the optional
 embedded account UI to the full starter.
+
+### Companion schema migrations
+
+`generate migration` can also produce SQL for the fixed tables and indexes owned
+by the SQLx-backed companions:
+
+```sh
+keldstone generate migration --companions auth,orgs,jobs,webhooks --dialect postgres --name companions
+keldstone generate migration --companions sessions,idempotency,audit --dialect mysql --name companions --out migrations
+keldstone generate migration --companions api_keys,auth-saml,sso,scim --dialect sqlite --name identity
+```
+
+`--companions` accepts a comma-separated list and may be repeated. Supported
+batteries are `sessions`, `idempotency`, `auth`, `api-keys`, `lockout`, `totp`,
+`orgs`, `jobs`, `webhooks`, `audit`, `saml`, `sso`, `scim`, `lease`, and
+`presence`; the common aliases (`api_keys`, `organizations`, `auth-sqlx`,
+`auth-saml`, `pubsub`, and crate names) are accepted. `lease` and `presence`
+only have fixed PostgreSQL schemas; selecting them for SQLite or MySQL fails
+instead of emitting unverified SQL. `--dialect` is required and must be
+`sqlite`, `postgres`, or `mysql` (aliases include `sqlite3`, `postgresql`, and
+`pg`); the CLI never guesses a default dialect. Use `--name <name>` or the
+positional name. Output defaults to `migrations/`; `--out`, `--output`, and
+`--out-dir` accept a directory or a `.sql` file path, and `--path` is an alias
+for companion migrations. Existing migration files are never overwritten: a
+directory target gets the next leading numeric version, and an explicit file
+target must not exist.
+
+The generated file starts with a header naming the dialect, selected companions,
+generator version, and inventory format. Executable statements are restricted to
+idempotent `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, and
+`CREATE SEQUENCE IF NOT EXISTS` forms; the command writes the file and never
+applies it or starts a database. Overlapping selections are deduplicated. The
+file contents come from a checked-in inventory
+generated from the companions' public schema declarations, with a drift test in
+`keldstone-docs-examples`. MySQL cannot express standalone indexes with
+`CREATE INDEX IF NOT EXISTS`; the audit indexes and webhook retention index are
+rendered as comments for that dialect. Create them with the companion setup
+helpers (`setup_audit_indexes`, `setup_retention_indexes`) or by hand. Companion
+migrations are forward-only, so `--down` is rejected for this mode. The legacy
+blank app-owned `generate migration <name>` scaffold is unchanged.
+
+These companion migrations are fresh-schema DDL. They intentionally contain only
+idempotent `CREATE TABLE`/`INDEX`/`SEQUENCE` statements, so additive upgrade
+steps performed by companion setup helpers (for example jobs trace columns or
+TOTP key-rotation columns) are not included. Applications upgrading an
+existing database must run the relevant companion setup/migration helper or add
+reviewed `ALTER` migrations separately; the generator never applies SQL.
+
+### Local development services
+
+`keldstone generate deployment dev-compose [--out <dir>]` (alias `devcompose`)
+writes `compose.dev.yml`, `.env.example`, and `otel-collector.yaml` for
+PostgreSQL, Redis, Mailpit, and an OpenTelemetry Collector. It only writes files
+and never starts containers. Every published port binds to `127.0.0.1`, and the
+environment example contains local placeholders rather than real credentials.
+Existing target files are refused rather than overwritten. See the
+[deployment guide](deployment.md#local-development-services) for details and
+the manual startup workflow.
 
 `keldstone generate resource <name> --crud` targets stack/fullstack projects with
 an `AppContext<()>` and SQLite service (select `--with sqlx` on fullstack). It writes a migration and list/get/

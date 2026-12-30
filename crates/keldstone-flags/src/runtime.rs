@@ -55,6 +55,20 @@ impl StoreInner {
         };
     }
 
+    fn update<F>(&self, update: F) -> Result<(), FlagError>
+    where
+        F: FnOnce(&FlagRules) -> Result<FlagRules, FlagError>,
+    {
+        let mut snapshot = self
+            .snapshot
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let next = update(&snapshot.rules)?;
+        snapshot.rules = Arc::new(next);
+        snapshot.last_error = None;
+        Ok(())
+    }
+
     fn record_error(&self, error: &FlagError) {
         self.snapshot
             .write()
@@ -193,6 +207,20 @@ impl FlagStore {
         self.inner.install(rules);
     }
 
+    /// Atomically derive and install a new rule set from the current snapshot.
+    ///
+    /// The callback runs while the store's write lock is held, so concurrent
+    /// reloads, replacements, and other updates cannot interleave with the
+    /// derivation. Returning an error leaves the current rules and last-error
+    /// state unchanged. The configured reload source is kept. The callback
+    /// must not call back into the store or its handles.
+    pub fn update<F>(&self, update: F) -> Result<(), FlagError>
+    where
+        F: FnOnce(&FlagRules) -> Result<FlagRules, FlagError>,
+    {
+        self.inner.update(update)
+    }
+
     /// Parse and atomically replace the rules from JSON.
     ///
     /// Invalid JSON leaves the last-known-good rules installed, records the
@@ -294,6 +322,16 @@ impl FlagHandle {
     /// Atomically install a complete rule set and clear the last error.
     pub fn replace(&self, rules: FlagRules) {
         self.store.replace(rules);
+    }
+
+    /// Atomically derive and install a new rule set from the current snapshot.
+    ///
+    /// The callback must not call back into the store or its handles.
+    pub fn update<F>(&self, update: F) -> Result<(), FlagError>
+    where
+        F: FnOnce(&FlagRules) -> Result<FlagRules, FlagError>,
+    {
+        self.store.update(update)
     }
 
     /// Parse and atomically replace the rules from JSON.

@@ -66,6 +66,13 @@ revision BIGINT NOT NULL)";
 
 const TOTP_KEY_ID_MIGRATION: &str = "ALTER TABLE keldstone_auth_totp ADD COLUMN key_id VARCHAR(64)";
 
+/// Fixed TOTP table DDL.
+///
+/// The schema includes the nullable `key_id` column added for Keldstone 1.0
+/// upgrades. Legacy tables are upgraded additively by [`setup_totp`] or
+/// [`migrate_totp`].
+pub const TOTP_SCHEMA_SQL: &[&str] = &[TOTP_DDL];
+
 /// Create the fixed TOTP table for any supported SQLx database.
 ///
 /// The table stores encrypted secrets and recovery-code digests only. It is
@@ -78,10 +85,9 @@ where
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
     <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
-    sqlx::query(TOTP_DDL)
-        .execute(pool)
-        .await
-        .map_err(store_error)?;
+    for ddl in TOTP_SCHEMA_SQL {
+        sqlx::query(*ddl).execute(pool).await.map_err(store_error)?;
+    }
     migrate_totp(pool).await
 }
 

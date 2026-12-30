@@ -1,3 +1,70 @@
+## 1.2.0 — 2026-12-30
+
+### Added
+
+- Core handler ergonomics: `Ctx::into_parts()`/`CtxParts`, typed extension
+  helpers (`extension`, `require_ext`, `require_ext_or`,
+  `require_ext_cloned`), canonical `ProblemDetails` shorthand constructors,
+  case-insensitive string/duplicate header accessors, and `TestServer`
+  WebSocket/SSE client helpers.
+- Opt-in `streaming-response` core feature with typed `NdjsonResponse` and
+  `CsvResponse` helpers, including explicit after-header failure semantics.
+- Allowlisted SQLx sort/filter policies (`SortPolicy`, `SortParams`,
+  `FilterPolicy`, `FilterField`, `FilterOperator`) with bound filter values and
+  `ORDER BY`/`WHERE`-clause application helpers.
+- CLI onboarding: `keldstone add <battery>`, interactive `keldstone new
+  --wizard`, battery metadata/marker regions, dev-only `.env` loading,
+  companion migration generation with a checked-in inventory and drift guard,
+  and a generated local dev-compose stack for PostgreSQL, Redis, Mailpit, and
+  OTel Collector.
+- `keldstone-panel` optional webhook, audit, feature-flag, and migration views,
+  plus opt-in webhook redelivery and temporary flag overrides protected by
+  loopback/authorizer checks, same-origin validation, and per-mount CSRF
+  tokens.
+- Jobs `maintenance` runner and the `keldstone-stack` `housekeeping` bundle for
+  sessions, idempotency, SAML replay, audit retention, webhook retention, and
+  terminal job cleanup.
+- Billing/subscription webhook recipe and compile-tested `gallery -- billing`
+  example, with exact-body signature verification, durable event ids,
+  transactional outbox sync, and idempotent entitlements.
+- Documentation: crate-selection and middleware-ordering guides, billing and
+  benchmark guides, searchable site docs, and release-report/benchmark
+  procedures.
+- Project hygiene: contribution/security/code-of-conduct files, issue/PR
+  templates, Dependabot configuration, stability policy, CI concurrency and
+  cross-platform feature checks, cargo-hack checks, rustdoc warnings gates,
+  and release artifact attestation.
+
+### Changed
+
+- CI and release documentation now describe the 1.2.0 workspace, project
+  metadata, starter markers, and expanded feature matrix.
+- Generated starter dependencies and CLI metadata point at the 1.2.0 release.
+
+### Fixed
+
+- `ProblemDetails` deserialization now accepts responses that omit the
+  Keldstone-specific `errors` member, matching the serializer's output.
+- Corrected feature-gated intra-doc links that failed default-feature rustdoc
+  builds and the pre-existing ADR 0024 link target.
+
+### Security
+
+- Loopback panel mode now requires a loopback `Host` header in addition to a
+  loopback peer, blocking DNS-rebinding access to panel metadata and mutation
+  endpoints; remote deployments can pin hosts with `Panel::allowed_hosts`.
+- Generated auth starters read `KELDSTONE_SESSION_KEY` (with a clearly marked
+  debug fallback) and enable secure cookies in release builds instead of
+  hardcoding a signing key or disabling secure cookies.
+- `FlagStore::update` adds an atomic read-modify-write path used by panel
+  overrides, avoiding lost updates against concurrent reloads; panel webhook
+  errors now distinguish disabled/invalid endpoints from in-flight deliveries.
+- CSV streaming docs and `neutralize_csv_formula` make spreadsheet formula
+  injection an explicit, opt-in export concern; SSE test helpers reject
+  control characters in request targets.
+- Companion migration generation is documented as fresh-schema DDL;
+  companion setup helpers remain required for additive upgrade steps.
+
 ## 1.1.1 — 2026-12-30
 
 ### Fixed

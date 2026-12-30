@@ -4,9 +4,11 @@ The `keldstone` developer CLI: project scaffolding, the dev rebuild/restart loop
 route and contract inspection, API artifact export, TypeScript client
 generation, code generators, and CI check composition.
 
-This is a binary-only crate (`keldstone`) that depends only on `serde_json` and
-the standard library. It wraps the separate Node.js client generator; it is not
-the Node adapter and does not implement a runtime.
+This is a binary-only crate (`keldstone`) that depends only on `serde_json`,
+`toml_edit`, and the standard library. It wraps the separate Node.js client
+generator; it is not the Node adapter and does not implement a runtime. The
+`.env` parser used by `dev` is internal to the CLI and is not part of
+`keldstone-config` or production startup.
 
 ## Installation
 
@@ -25,8 +27,12 @@ keldstone new my-api                 # api template
 keldstone new my-site --template web
 keldstone new my-app --template full --with-auth-ui
 keldstone new my-stack --template stack --with sqlx,lifecycle
+keldstone new my-b2b --template stack --with orgs,auth-saml,scim
+keldstone new --wizard               # interactive name/template/battery prompts
 
 cd my-api
+keldstone add auth-session --dry-run
+keldstone add auth-session
 keldstone dev
 ```
 
@@ -38,20 +44,33 @@ API), `stack` (typed `AppContext` with SQLx/jobs/mail/storage wiring), and
 
 The canonical battery flag is `--with <name>[,<name>...]` with the names
 `panel`, `auth-ui`, `jobs`, `mail`, `storage`, `flags`, `tenancy`, `webhook`,
-`telemetry`, `sqlx`, and `lifecycle`. Each template accepts a documented
-subset and unsupported combinations fail before files are written.
-`--with-panel` and `--with-auth-ui` remain compatibility aliases.
-`--with-panel` mounts the loopback developer panel in debug builds only;
-`--with-auth-ui` adds the optional embedded account pages to the full starter.
+`telemetry`, `sqlx`, `lifecycle`, `orgs`, `auth-session`, `auth-sqlx`,
+`auth-saml`, `auth-sso`, `scim`, `audit`, and `webhooks`. Each template accepts
+a documented subset and unsupported combinations fail before files are written.
+Missing prerequisites are added automatically. `--with-panel` and
+`--with-auth-ui` remain compatibility aliases. `--with-panel` mounts the
+loopback developer panel in debug builds only; `--with-auth-ui` adds the
+optional embedded account pages to the full starter.
+
+Generated projects carry `[package.metadata.keldstone]` metadata
+(`template`, `batteries`, `version`) and `// keldstone:battery-*` marker regions.
+`keldstone add <battery>...` uses them to update dependencies, battery metadata,
+and generated wiring; it is idempotent, supports `--dry-run`, rejects
+incompatible batteries, and refuses to edit a project that lacks the markers
+rather than guessing at user code. Batteries that own fixed SQL tables add the
+corresponding `setup_*` calls to startup and point at the migration generator
+for production schema ownership.
 
 ## Command groups
 
 - **Run and inspect**
-  - `keldstone dev [--bin <name>] [--no-watch] [--frontend|--no-frontend] [-- <app args>]`
-    watches the documented project inputs, rebuilds, and restarts. It uses
-    polling, not native filesystem notifications; with `frontend/package.json`
-    it starts one Vite/frontend sidecar; in the fullstack template Vite proxies
-    `/api` and `/_keldstone` to the Rust server.
+  - `keldstone dev [--bin <name>] [--no-watch] [--frontend|--no-frontend] [--env-file <path>] [-- <app args>]`
+    watches the documented project inputs, rebuilds, and restarts. It loads
+    `.env` for the spawned application (process environment wins), supports an
+    explicit `--env-file`, and is the only CLI command that loads dotenv. It
+    uses polling, not native filesystem notifications; with
+    `frontend/package.json` it starts one Vite/frontend sidecar; in the fullstack
+    template Vite proxies `/api` and `/_keldstone` to the Rust server.
   - `keldstone routes`, `keldstone openapi [input] [--out file]`,
     `keldstone asyncapi`, `keldstone explain`, and `keldstone doctor` inspect or
     validate project contracts and environment/doctor checks.
@@ -65,6 +84,8 @@ subset and unsupported combinations fail before files are written.
   - `keldstone check` composes formatting, clippy, tests, optional client drift,
     contract diff, DB status, and production doctor checks.
 - **Generate and delegate**
+  - `keldstone add <battery>... [--dry-run]` enables batteries in a generated
+    project through its metadata and marker regions.
   - `keldstone generate <route|resource|job|mailer|test|migration|deployment> <name>`
     creates app-owned skeletons; `migration --down` writes reversible SQLx
     files. `resource --crud` and `--admin` target stack/fullstack projects with
@@ -98,7 +119,10 @@ catalog, or OpenAPI), then falls back to `contract-manifest.json` (and
   Cargo registry access. The full starter's default in-memory SQLite database
   is for local development; set `DATABASE_URL` and run migrations separately
   for production.
-- `keldstone new` never merges into or overwrites an existing target directory.
+- `keldstone new` never merges into or overwrites an existing target directory;
+  `--wizard` requires an interactive terminal.
+- `keldstone add` only edits generated projects with the Keldstone metadata and
+  marker regions. It does not recognize or rewrite arbitrary Cargo projects.
 - Generated code is application-owned. In particular, protect any generated
   admin page with application authentication before exposure.
 

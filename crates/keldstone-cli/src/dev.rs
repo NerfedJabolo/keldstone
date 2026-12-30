@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
-pub(crate) const USAGE: &str = "usage: keldstone dev [--bin <name>] [--no-watch] [--frontend|--no-frontend] [-- <app args...>]";
+pub(crate) const USAGE: &str = "usage: keldstone dev [--bin <name>] [--no-watch] [--frontend|--no-frontend] [--env-file <path>] [-- <app args...>]";
 const POLL_INTERVAL: Duration = Duration::from_millis(350);
 const WATCH_ENTRIES: &[&str] = &[
     "src",
@@ -18,6 +18,7 @@ const WATCH_ENTRIES: &[&str] = &[
     "templates",
     "migrations",
     ".cargo",
+    ".env",
 ];
 const IGNORED_DIRS: &[&str] = &["target", ".git", "node_modules"];
 
@@ -27,14 +28,33 @@ struct DevArgs {
     app_args: Vec<String>,
     watch: bool,
     frontend: Option<bool>,
+    env_file: Option<PathBuf>,
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let args = parse_dev_args(args)?;
+    let mut environment = load_dev_environment(args.env_file.as_deref())?;
     if args.watch {
-        watch(&args)
+        watch(&args, &mut environment)
     } else {
-        run_once(&args)
+        run_once(&args, &environment)
+    }
+}
+
+fn load_dev_environment(explicit: Option<&Path>) -> Result<BTreeMap<String, String>, String> {
+    let (path, is_explicit) = match explicit {
+        Some(path) => (path, true),
+        None => (Path::new(".env"), false),
+    };
+    let file = crate::dotenv::read_file(path, is_explicit)?;
+    Ok(crate::dotenv::apply_process_precedence(&file, |key| {
+        env::var_os(key).is_some()
+    }))
+}
+
+fn apply_environment(command: &mut Command, environment: &BTreeMap<String, String>) {
+    for (key, value) in environment {
+        command.env(key, value);
     }
 }
 
@@ -44,6 +64,7 @@ fn parse_dev_args(args: &[String]) -> Result<DevArgs, String> {
     let mut watch = true;
     let mut frontend = None;
     let mut frontend_set = false;
+    let mut env_file = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -54,6 +75,13 @@ fn parse_dev_args(args: &[String]) -> Result<DevArgs, String> {
                         .ok_or_else(|| "`--bin` needs a value".to_owned())?
                         .clone(),
                 );
+            }
+            "--env-file" => {
+                index += 1;
+                env_file = Some(PathBuf::from(
+                    args.get(index)
+                        .ok_or_else(|| "`--env-file` needs a path".to_owned())?,
+                ));
             }
             "--no-watch" => watch = false,
             "--frontend" => {
@@ -79,6 +107,9 @@ fn parse_dev_args(args: &[String]) -> Result<DevArgs, String> {
                 app_args = args[index + 1..].to_vec();
                 break;
             }
+            other if other.starts_with("--env-file=") => {
+                env_file = Some(PathBuf::from(&other["--env-file=".len()..]));
+            }
             other => return Err(format!("unexpected `dev` argument `{other}`")),
         }
         index += 1;
@@ -88,10 +119,11 @@ fn parse_dev_args(args: &[String]) -> Result<DevArgs, String> {
         app_args,
         watch,
         frontend,
+        env_file,
     })
 }
 
-fn cargo_run_command(args: &DevArgs) -> Command {
+fn cargo_run_command(args: &DevArgs, environment: &BTreeMap<String, String>) -> Command {
     let mut command = Command::new("cargo");
     command.arg("run");
     if let Some(bin) = &args.bin {
@@ -100,14 +132,15 @@ fn cargo_run_command(args: &DevArgs) -> Command {
     if !args.app_args.is_empty() {
         command.arg("--").args(&args.app_args);
     }
+    apply_environment(&mut command, environment);
     command
 }
 
-fn run_once(args: &DevArgs) -> Result<(), String> {
+fn run_once(args: &DevArgs, environment: &BTreeMap<String, String>) -> Result<(), String> {
     let root =
         env::current_dir().map_err(|error| format!("cannot resolve project directory: {error}"))?;
     let _frontend = start_frontend(&root, args.frontend);
-    let status = cargo_run_command(args)
+    let status = cargo_run_command(args, environment)
         .status()
         .map_err(|error| format!("failed to run cargo: {error}"))?;
     if !status.success() {
@@ -116,53 +149,55 @@ fn run_once(args: &DevArgs) -> Result<(), String> {
     Ok(())
 }
 
-fn watch(args: &DevArgs) -> Result<(), String> {
+fn watch(args: &DevArgs, environment: &mut BTreeMap<String, String>) -> Result<(), String> {
     let root =
         env::current_dir().map_err(|error| format!("cannot resolve project directory: {error}"))?;
     let _frontend = start_frontend(&root, args.frontend);
-    let mut snapshot = collect_watch_snapshot(&root);
+    let env_file = args.env_file.as_deref().unwrap_or(Path::new(".env"));
+    let mut snapshot = collect_watch_snapshot_with_env(&root, Some(env_file));
     eprintln!("keldstone dev: watching project changes; press Ctrl+C to stop");
 
     loop {
+        *environment = load_dev_environment(args.env_file.as_deref())?;
         let bin = match resolve_bin(&root, args.bin.as_deref()) {
             Ok(bin) => bin,
             Err(error) => {
                 eprintln!("keldstone dev: {error}");
-                snapshot = wait_for_change(&root, &snapshot);
+                snapshot = wait_for_change(&root, &snapshot, env_file);
                 continue;
             }
         };
 
         eprintln!("keldstone dev: building `{bin}`");
-        let build = build_binary(&root, &bin);
-        let after_build = collect_watch_snapshot(&root);
+        let build = build_binary(&root, &bin, environment);
+        let after_build = collect_watch_snapshot_with_env(&root, Some(env_file));
         let executable = match build {
             Ok(executable) => executable,
             Err(error) => {
                 if after_build != snapshot {
-                    snapshot = wait_for_stable(&root, after_build);
+                    snapshot = wait_for_stable(&root, after_build, env_file);
                     continue;
                 }
                 eprintln!("keldstone dev: {error}; waiting for changes");
-                snapshot = wait_for_change(&root, &snapshot);
+                snapshot = wait_for_change(&root, &snapshot, env_file);
                 continue;
             }
         };
         if after_build != snapshot {
-            snapshot = wait_for_stable(&root, after_build);
+            snapshot = wait_for_stable(&root, after_build, env_file);
             continue;
         }
         snapshot = after_build;
 
         eprintln!("keldstone dev: running {}", executable.display());
-        let mut app = RunningChild::new(spawn_app(&executable, &args.app_args)?);
+        let mut app = RunningChild::new(spawn_app(&executable, &args.app_args, environment)?);
         loop {
             thread::sleep(POLL_INTERVAL);
-            let next = collect_watch_snapshot(&root);
+            let next = collect_watch_snapshot_with_env(&root, Some(env_file));
             if next != snapshot {
                 eprintln!("keldstone dev: change detected; restarting");
                 drop(app);
-                snapshot = wait_for_stable(&root, next);
+                snapshot = wait_for_stable(&root, next, env_file);
                 break;
             }
             if let Some(status) = app.try_wait()? {
@@ -172,27 +207,27 @@ fn watch(args: &DevArgs) -> Result<(), String> {
                 }
                 eprintln!("keldstone dev: application exited with {status}; waiting for changes");
                 drop(app);
-                snapshot = wait_for_change(&root, &snapshot);
+                snapshot = wait_for_change(&root, &snapshot, env_file);
                 break;
             }
         }
     }
 }
 
-fn wait_for_change(root: &Path, baseline: &WatchSnapshot) -> WatchSnapshot {
+fn wait_for_change(root: &Path, baseline: &WatchSnapshot, env_file: &Path) -> WatchSnapshot {
     loop {
         thread::sleep(POLL_INTERVAL);
-        let next = collect_watch_snapshot(root);
+        let next = collect_watch_snapshot_with_env(root, Some(env_file));
         if next != *baseline {
-            return wait_for_stable(root, next);
+            return wait_for_stable(root, next, env_file);
         }
     }
 }
 
-fn wait_for_stable(root: &Path, mut candidate: WatchSnapshot) -> WatchSnapshot {
+fn wait_for_stable(root: &Path, mut candidate: WatchSnapshot, env_file: &Path) -> WatchSnapshot {
     loop {
         thread::sleep(POLL_INTERVAL);
-        let next = collect_watch_snapshot(root);
+        let next = collect_watch_snapshot_with_env(root, Some(env_file));
         if next == candidate {
             return candidate;
         }
@@ -200,9 +235,15 @@ fn wait_for_stable(root: &Path, mut candidate: WatchSnapshot) -> WatchSnapshot {
     }
 }
 
-fn spawn_app(executable: &Path, args: &[String]) -> Result<Child, String> {
-    Command::new(executable)
-        .args(args)
+fn spawn_app(
+    executable: &Path,
+    args: &[String],
+    environment: &BTreeMap<String, String>,
+) -> Result<Child, String> {
+    let mut command = Command::new(executable);
+    command.args(args);
+    apply_environment(&mut command, environment);
+    command
         .spawn()
         .map_err(|error| format!("failed to run {}: {error}", executable.display()))
 }
@@ -415,9 +456,14 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn build_binary(root: &Path, bin: &str) -> Result<PathBuf, String> {
+fn build_binary(
+    root: &Path,
+    bin: &str,
+    environment: &BTreeMap<String, String>,
+) -> Result<PathBuf, String> {
     let manifest = root.join("Cargo.toml");
-    let child = Command::new("cargo")
+    let mut command = Command::new("cargo");
+    command
         .arg("build")
         .arg("--manifest-path")
         .arg(&manifest)
@@ -426,7 +472,9 @@ fn build_binary(root: &Path, bin: &str) -> Result<PathBuf, String> {
         .arg("--message-format=json-render-diagnostics")
         .current_dir(root)
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    apply_environment(&mut command, environment);
+    let child = command
         .spawn()
         .map_err(|error| format!("failed to run cargo build: {error}"))?;
     let output = child
@@ -487,6 +535,19 @@ fn collect_watch_snapshot(root: &Path) -> WatchSnapshot {
         }
     }
     WatchSnapshot { files }
+}
+
+fn collect_watch_snapshot_with_env(root: &Path, env_file: Option<&Path>) -> WatchSnapshot {
+    let mut snapshot = collect_watch_snapshot(root);
+    if let Some(env_file) = env_file {
+        let path = if env_file.is_absolute() {
+            env_file.to_path_buf()
+        } else {
+            root.join(env_file)
+        };
+        record_file(&path, root, &mut snapshot.files);
+    }
+    snapshot
 }
 
 pub(crate) fn project_snapshot(root: &Path) -> WatchSnapshot {
@@ -653,6 +714,30 @@ mod tests {
         );
         assert!(resolve_bin_from_metadata(&metadata, Some("missing"), &manifest).is_err());
         fs::remove_dir_all(manifest.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn env_file_argument_is_parsed_and_missing_explicit_files_fail() {
+        let parsed = parse_dev_args(&["--env-file".to_owned(), ".env.local".to_owned()]).unwrap();
+        assert_eq!(parsed.env_file, Some(PathBuf::from(".env.local")));
+        let parsed = parse_dev_args(&["--env-file=.env.dev".to_owned()]).unwrap();
+        assert_eq!(parsed.env_file, Some(PathBuf::from(".env.dev")));
+        assert!(parse_dev_args(&["--env-file".to_owned()]).is_err());
+        let missing = temp_dir("missing-env").join(".env.missing");
+        assert!(load_dev_environment(Some(&missing)).is_err());
+    }
+
+    #[test]
+    fn environment_is_applied_to_spawned_commands() {
+        let environment = BTreeMap::from([("KELDSTONE_TEST_ENV".to_owned(), "value".to_owned())]);
+        let mut command = Command::new("cargo");
+        apply_environment(&mut command, &environment);
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "KELDSTONE_TEST_ENV"
+                    && value == Some(std::ffi::OsStr::new("value")))
+        );
     }
 
     #[test]

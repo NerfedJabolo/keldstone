@@ -8,6 +8,16 @@ boundaries that are otherwise spread across the [framework guide](framework.md),
 recipes](providers.md); feature composition is in the [compatibility
 matrix](compatibility.md).
 
+Where the resulting auth, API-key, organization-context, and tenant layers
+belong is covered by
+[middleware ordering and placement](middleware-ordering.md); use
+[which crate do I use?](which-crate.md) for crate selection.
+
+Vulnerability reports must not be filed as public issues. Follow the
+[security policy](../SECURITY.md) for private reporting, supported versions,
+scope, and response expectations. The [stability policy](stability.md)
+describes the compatibility and security-fix support window.
+
 The default `keldstone` build speaks plain HTTP/1.1 and installs no security
 middleware. A compiled feature is not an active control. Unless a control is
 listed as a default below, treat it as opt-in and verify that it is actually
@@ -88,7 +98,10 @@ mounted.
 - The panel's loopback check sees the immediate peer. A local reverse proxy can
   make remote traffic appear local. Do not expose the panel through an
   untrusted proxy; use `allow_remote` only with an explicit authorizer or
-  application middleware. See [panel access control](panel.md#access-control).
+  application middleware. Loopback mode also requires a loopback `Host` header
+  to resist DNS rebinding; same-origin checks alone are not sufficient when the
+  panel is reachable on loopback. See
+  [panel access control](panel.md#access-control).
 - Reverse-proxy examples and the TLS boundary are in [deployment](deployment.md#reverse-proxy-and-tls-boundaries).
   When terminating TLS at the proxy, set `TrustedProxies` and decide whether
   `SecurityHeaders` should emit HSTS; when using direct TLS, the app sees HTTPS
@@ -125,11 +138,14 @@ deliberately opt out of `Secure` for development. Set the session signing key
   verified email. Review those settings for your product and set `public_url`
   for email links. See [session accounts](integrations.md#session-accounts-and-email-flows).
 - Generated starters are local-development examples, not production
-  configuration. The full starter hardcodes a session signing key, uses the
-  in-memory session store, sets `AuthConfig::secure_cookies = false` and
-  `Sessions::secure(false)`, and reads its public URL from
-  `KELDSTONE_PUBLIC_URL`. Replace the key, enable secure cookies, and move to a
-  shared session store before exposing it.
+  configuration. Generated auth wiring reads `KELDSTONE_SESSION_KEY` (with a
+  debug-only development fallback), uses the in-memory session store, enables
+  secure cookies automatically in release builds, and reads its public URL
+  from `KELDSTONE_PUBLIC_URL`. Set a random key of at least 64 bytes and move to
+  a shared session store before exposing it. The generated auth routes use
+  JSON requests and the default SameSite session cookies; applications that add
+  browser form mutations must mount `Csrf` or provide equivalent same-origin
+  protections.
 
 **CSRF.** Cookie authentication needs CSRF protection. Enable `csrf` and mount
 `Sessions` outside `Csrf`. Safe methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`)

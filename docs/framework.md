@@ -4,6 +4,10 @@ This guide describes the v1.0 Rust framework surface. The public Rust API is
 covered by semantic versioning from this milestone. The generated TypeScript
 client pipeline is described in the [client guide](client.md).
 
+Choosing between the core features and an official companion crate is covered
+by [which crate do I use?](which-crate.md); the compact ordering and scope
+cheatsheet is [middleware ordering and placement](middleware-ordering.md).
+
 Post-M6 Wave 1 adds route groups, route-agnostic middleware, typed header and
 cookie inputs, wire-name overrides, richer validation, response helpers, error
 hooks, and test helpers. The `validation` feature enables `pattern`, `format`,
@@ -237,7 +241,7 @@ pointers below `#/body`.
 Three independent opt-in features extend typed bodies beyond JSON and forms:
 
 ```toml
-keldstone = { version = "1.1.1", features = ["xml", "yaml", "messagepack"] }
+keldstone = { version = "1.2.0", features = ["xml", "yaml", "messagepack"] }
 ```
 
 ```rust
@@ -337,6 +341,15 @@ Validation failures and framework errors use RFC 9457 Problem Details with
 `application/problem+json`. Validation problems include an `errors` array whose
 entries have `pointer`, `code`, and `message`.
 
+`ProblemDetails` offers canonical shorthand constructors for common statuses
+(`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`,
+`request_timeout`, `conflict`, `payload_too_large`, `unsupported_media_type`,
+`unprocessable_entity`, `too_many_requests`, `internal`, `bad_gateway`,
+`service_unavailable`, and `gateway_timeout`). Each sets the canonical status
+and title and takes safe client-facing detail text; do not pass secrets,
+request bodies, or raw internal errors. Use `validation` plus `with_errors` for
+field-level issues.
+
 ## Handlers and context
 
 Handlers are async functions or closures shaped as
@@ -349,7 +362,33 @@ may not borrow from the handler value.
 - application state through `state()`;
 - `method()`, `version()`, and `peer_addr()`;
 - typed request `extensions()` and `extensions_mut()`;
-- an optionally captured `raw_request()`.
+- an optionally captured `raw_request()`;
+- `into_parts()`, which returns an owned `CtxParts<C, S>` with public `input`,
+  `state` (`Arc<S>`), `method`, `version`, `peer_addr`, `extensions`, and
+  `raw_request` fields.
+
+`CtxParts` supports borrow-free destructuring in handlers, so taking the input
+does not prevent borrowing or moving state, extensions, and the raw request:
+
+```rust
+use keldstone::{Ctx, CtxParts};
+
+async fn profile(ctx: Ctx<(), ()>) {
+    let CtxParts { input: (), state, method, extensions, .. } = ctx.into_parts();
+    let _ = (state, method, extensions);
+}
+```
+
+Typed extension access is available directly on `Ctx`: `extension::<T>()`
+returns `Option<&T>`, while `require_ext::<T>()` and
+`require_ext_cloned::<T>()` return a safe `500 Internal Server Error` Problem
+Details with a generic detail when the extension is missing. A missing
+extension normally means a guard, layer, or middleware did not run, so the
+default response does not disclose extension values or internal type names.
+When absence is a client error (for example a missing authentication
+extension), use `require_ext_or::<T>(status, detail)` to choose the status and
+a safe detail string. `CtxParts` is exported as `keldstone::CtxParts` and from
+the prelude alongside `Ctx`.
 
 Raw route contexts expose `RawCtx::extensions()` and
 `RawCtx::extensions_mut()` as well, so built-in request ids and application
@@ -476,6 +515,38 @@ host/domain, path, secure, expiry, replacement, and deletion semantics but
 intentionally omits a public-suffix database and browser `SameSite`/`HttpOnly`
 enforcement; it is disabled by default.
 
+`TestResponse` header lookup remains case-insensitive and adds `header_str`
+(the first UTF-8 value), `header_values` (all raw values in response order),
+and `header_strs` (all UTF-8 values). `keldstone_testkit::RecordedRequest`
+provides matching `header`, `header_str`, `header_values`, `header_strs`, and
+`header_contains` helpers; they accept `&str` and owned `String` names.
+
+With `testing` and `websocket` enabled, `TestServer::connect_ws` and
+`connect_ws_with_headers` perform the HTTP upgrade handshake and return a typed
+`TestWebSocket`. `send_text`/`send_json`, `next_text`/`next_json`, `close`, and
+handshake status/header accessors keep tests free of direct
+`tokio-tungstenite` usage and hand-written upgrade headers. `into_inner()` is
+the raw escape hatch.
+
+With `testing` enabled, `TestServer::connect_sse` and
+`connect_sse_with_headers` send a real HTTP/1.1 GET and return a `TestSseStream`
+that implements `Stream` and exposes `next_event()`. It decodes chunked,
+fixed-length, and close-delimited framing, parses `event`, `id`, `data`, and
+`retry` fields across arbitrary network chunk boundaries, ignores
+comments/keep-alives, and yields `None` when the server closes the stream. The
+SSE helper needs no new client dependency and does not require the `sse`
+feature; enable `sse` to serve `Sse` responses from handlers.
+
+```rust
+# async fn example(server: keldstone::testing::TestServer) -> Result<(), Box<dyn std::error::Error>> {
+let mut events = server.connect_sse("/events").await?;
+while let Some(event) = events.next_event().await {
+    println!("{}", event?.data());
+}
+# Ok(())
+# }
+```
+
 ### Raw request opt-in
 
 Typed contexts are copy-free by default. Add `.with_raw_request()` to the typed
@@ -583,6 +654,10 @@ Details response. Guard futures are boxed and count as optional allocations.
 ## Middleware and layers
 
 There are two middleware traits, with three attachment scopes:
+
+See [middleware ordering and placement](middleware-ordering.md) for the compact
+decision table, the auth/API-key/organization-context placement rules, and
+common ordering failures.
 
 - `Middleware<S>` is route-agnostic and runs before input extraction. Register
   it with `App::layer` or `Group::layer`, or scope it to one route with
@@ -1242,6 +1317,83 @@ Path/query/header/cookie fields remain in the typed input contract; body and
 file fields on that contract are rejected at registration. Shared guards and
 typed layers run through the normal pipeline around the one-shot stream.
 
+### Streaming NDJSON and CSV responses
+
+Enable `streaming-response` (part of `batteries`) and return `NdjsonResponse`
+or `CsvResponse` from a handler. Both wrap a `Stream<Item = Result<T, E>>`;
+`T` must be serializable and `E` an error type. Declare the matching route
+contract: `.response_ndjson::<T>()` for NDJSON (which also requires
+`T: JsonSchema`) and `.response_bytes()` for CSV, since CSV uses the existing
+opaque byte-stream contract.
+
+```rust
+use std::io;
+
+use futures_util::stream;
+use keldstone::{Ctx, CsvResponse, NdjsonResponse};
+use serde::Serialize;
+
+#[derive(Serialize, keldstone::JsonSchema)]
+struct Row {
+    id: u32,
+    label: String,
+}
+
+async fn rows(_ctx: Ctx<(), ()>) -> NdjsonResponse<Row, io::Error> {
+    NdjsonResponse::new(stream::iter([
+        Ok(Row { id: 1, label: "one".to_owned() }),
+        Ok(Row { id: 2, label: "two".to_owned() }),
+    ]))
+}
+
+async fn csv_rows(_ctx: Ctx<(), ()>) -> CsvResponse<Row, io::Error> {
+    CsvResponse::new(
+        ["id", "label"],
+        stream::iter([Ok(Row { id: 1, label: "one".to_owned() })]),
+    )
+}
+
+app.get("/rows")
+    .input::<()>()
+    .response_ndjson::<Row>()
+    .handle(rows)?;
+app.get("/rows.csv")
+    .input::<()>()
+    .response_bytes()
+    .handle(csv_rows)?;
+```
+
+`NdjsonResponse` writes one JSON value per line followed by `\n`.
+`CsvResponse` writes one header row and then `csv`'s serde-serialized records;
+the header order must match the item's serde field order. Because CSV reuses
+the opaque byte-stream contract, OpenAPI and v4 manifest metadata describe
+those routes as `application/octet-stream` even though `CsvResponse` sends
+`text/csv; charset=utf-8` at runtime; generated clients still consume the body
+as byte chunks.
+
+CSV cells are emitted exactly as serialized. Untrusted text beginning with
+`=`, `+`, `-`, `@`, a tab, or a carriage return can be interpreted as a
+spreadsheet formula. Apply `neutralize_csv_formula` to untrusted text fields
+(not numeric fields) before constructing the row, or use a non-spreadsheet
+export format when the consumer is not trusted.
+
+| Response | `Content-Type` | Additional headers |
+| --- | --- | --- |
+| `NdjsonResponse` | `application/x-ndjson` | `Cache-Control: no-store`, `X-Accel-Buffering: no` |
+| `CsvResponse` | `text/csv; charset=utf-8` | `Cache-Control: no-store`, `X-Accel-Buffering: no` |
+
+No filename or `Content-Disposition` header is added. Headers are committed
+when the response starts, before any item is polled, so an item or encoding
+error aborts the response instead of becoming a Problem Details response. This
+also applies to a failing first item; validate or open any potentially failing
+query before returning the stream. The helpers replace item and encoding
+errors with generic I/O errors, so caller error text is not sent to clients.
+Integration coverage is in `crates/keldstone/tests/streaming_response.rs`:
+
+```sh
+cargo test -p keldstone --features testing,streaming-response --test streaming_response
+```
+
 ### HTTP trailers
 
 Buffered request trailers are copied into `RawRequest::trailers` on HTTP/1.1
@@ -1710,7 +1862,7 @@ web surface:
 
 ```toml
 [dependencies]
-keldstone = { version = "1.1.1", features = ["batteries"] }
+keldstone = { version = "1.2.0", features = ["batteries"] }
 ```
 
 It enables the Wave 2–4 web features plus TLS, HTTP/2, HTTP/3, validation, and

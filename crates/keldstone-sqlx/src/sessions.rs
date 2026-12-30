@@ -21,6 +21,9 @@ id VARCHAR(255) PRIMARY KEY NOT NULL, \
 data TEXT NOT NULL, \
 expires_at BIGINT NOT NULL)";
 
+/// Fixed session schema statements.
+pub const SESSIONS_SCHEMA_SQL: &[&str] = &[CREATE_SESSIONS_TABLE_SQL];
+
 /// A SQLx session store using the fixed `keldstone_sessions` table.
 ///
 /// Saving a session runs a transaction that deletes the old row and inserts the

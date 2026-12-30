@@ -1,10 +1,15 @@
 # Compatibility and feature matrix
 
-This is the consolidated compatibility reference for the Keldstone 1.1 Rust
+This is the consolidated compatibility reference for the Keldstone 1.2 Rust
 crates. It records what each Cargo feature enables, how the official companion
 crates compose, and which contract-manifest versions are supported. See the
-[1.1.0 roadmap](roadmap-1.1.md). The core `keldstone` default feature set is
+[1.2.0 roadmap](roadmap-1.2.md). The core `keldstone` default feature set is
 empty.
+
+The [stability policy](stability.md) defines the compatibility contract behind
+this matrix: Semantic Versioning, feature flags as public API, public-enum
+evolution, deprecation windows, MSRV, supported platforms, and security-fix
+support.
 
 The public core package is `keldstone` (library target `keldstone`); the
 proc-macro package is `keldstone-derive` and the CLI package is
@@ -17,18 +22,22 @@ be mounted explicitly. See [batteries](batteries.md), the [framework
 guide](framework.md), [limitations](limitations.md), and the [security
 checklist](security.md).
 
+Use [which crate do I use?](which-crate.md) to choose between a core feature and
+a companion crate, and [middleware ordering and placement](middleware-ordering.md)
+to place authentication and tenancy layers.
+
 ## Versions, toolchain, and release alignment
 
 Values come from the workspace and crate manifests in this repository.
 
 | Item | Value |
 | --- | --- |
-| Workspace and crate version | `1.1.1` |
+| Workspace and crate version | `1.2.0` |
 | Rust edition | 2024 |
 | MSRV (`rust-version`) | Rust 1.95 (required by OpenDAL 0.60 / current storage stack; SQLx 0.9 and SeaORM 2.0 require 1.94) |
 | Toolchain file | `stable` with `rustfmt` and `clippy` |
 | License | MIT OR Apache-2.0 |
-| Internal path dependencies | Version `1.1.1` |
+| Internal path dependencies | Version `1.2.0` |
 | Core default features | none |
 | Publication order | [release checklist](release.md) |
 
@@ -37,6 +46,7 @@ Values come from the workspace and crate manifests in this repository.
   Keldstone crate versions; mixing a pre-1.0 companion with a 1.0 core is not a
   supported combination.
 - The public Rust API is covered by semantic versioning from v1.0; see the
+  [stability policy](stability.md) and the
   [framework guide](framework.md#rust-framework-guide-v10). Package and publish
   order, including license/readme packaging, is in the [release
   checklist](release.md). `keldstone-node` and the benchmark crate are
@@ -81,7 +91,7 @@ corresponding `keldstone` features.
 | `http2` | none | HTTP/2 with `Http2Config`. Requires `tls` for ALPN `h2`; without TLS it accepts prior-knowledge h2c only. No HTTP/1.1 `Upgrade: h2c`. |
 | `http3` | `tls`, `http2` | QUIC/HTTP/3 on UDP on the listener's TCP port. Requires TLS 1.3. No WebTransport, HTTP/3 extended CONNECT, or server push. QUIC 0-RTT is opt-in for safe methods; `AltSvc` is passive middleware. |
 | `in-process` | `keldstone-http/in-process` | Buffered production dispatch through `InProcessClient`/`App::invoke` without a socket, with an opt-in cookie jar. Used by `keldstone-lambda`. |
-| `testing` | `in-process` | `TestClient`/`TestServer` test helpers, including an opt-in bounded cookie jar. Not required at runtime; `batteries` enables it unconditionally. |
+| `testing` | `in-process` | `TestClient`/`TestServer` test helpers, including case-insensitive header accessors, an opt-in bounded cookie jar, and SSE test streams; `TestServer` also opens typed WebSocket test clients when `websocket` is enabled. Not required at runtime; `batteries` enables it unconditionally. |
 | `uds` | `keldstone-http/uds` | Unix-domain listeners on Unix through `App::bind_uds`/`UnixServer`, with explicit `UnixBindOptions` permissions and cleanup. HTTP/3 is rejected on UDS. |
 | `systemd` | `uds` | Inherited systemd stream listeners through `App::bind_systemd`/`SystemdServer`. TCP and Unix stream sockets are supported; UDP/HTTP/3 activation is not. |
 | `request-limits` | none | `ConcurrencyLimit`, `BodyLimit`, and route/pipeline `Timeout` middleware. The engine's global limits and the default 30-second handler timeout already exist without this feature. |
@@ -133,6 +143,7 @@ have to be attached.
 | `health` | none | Liveness/readiness handlers with synchronous closures or async checks (per-check timeout). Synchronous helpers do not claim ready while an async check is configured. Used by `keldstone-stack` lifecycle/runtime features. |
 | `sse` | none | Server-sent event responses and replay helpers. SSE is skipped by response compression. |
 | `streaming-input` | none | Typed NDJSON request streaming. Manifest v5 is required for generated clients. |
+| `streaming-response` | none | Typed `NdjsonResponse`/`CsvResponse` streaming helpers; adds the `csv` dependency. Route contracts are `.response_ndjson::<T>()` and `.response_bytes()`. Headers are committed before items are polled, so an item or encoding error aborts the response (including on the first item) instead of producing Problem Details. |
 | `websocket` | none | Managed WebSocket sessions over HTTP/1.1/TLS, with typed JSON routes via managed sessions. |
 | `websocket-deflate` | `websocket` | Opt-in `permessage-deflate` for managed/typed routes plus the raw `ws-pmd` codecs. Managed defaults remain uncompressed. |
 | `websocket-http2` | `websocket`, `http2` | HTTP/2 extended-CONNECT WebSocket transport. HTTP/3 WebSockets remain unsupported. |
@@ -153,7 +164,7 @@ for explicit configuration. It expands to:
   `sessions`, `csrf`, `flash`, `auth`, `authorization`, `security`,
   `rate-limit`, `response-cache`, and `idempotency`.
 - **Contracts/streaming:** `openapi`, `metrics`, `health`, `otel`, `sse`,
-  `streaming-input`, `multipart`, all four WebSocket features, and
+  `streaming-input`, `streaming-response`, `multipart`, all four WebSocket features, and
   `request-limits`.
 - **Diagnostics:** `dev-errors`.
 
@@ -193,7 +204,7 @@ below are the actual Cargo features. "Default" means the crate's
 
 | Crate | Default | Features and implications | Notes |
 | --- | --- | --- | --- |
-| `keldstone-jobs` | `memory` | `sqlite`, `postgres`, `mysql` (SQLx backends); `redis` (Lua backend); `cron` (`Scheduler`, UTC cron); `outbox` (typed outbox registry); `otel` (persisted trace fields and trace bridge) | SQL backends need the application to create the jobs schema and own the pool (setup helpers also create `keldstone_jobs_queue_state` for queue rate limits). Redis uses a prefix and no schema. Queue concurrency/rate limits are shared claim-time policy; every worker consuming a limited queue must configure the same limits. Delivery is at-least-once. Opt-in wakeup hints are available for memory and PostgreSQL; polling remains the correctness fallback. |
+| `keldstone-jobs` | `memory` | `sqlite`, `postgres`, `mysql` (SQLx backends); `redis` (Lua backend); `cron` (`Scheduler`, UTC cron); `maintenance` (`Maintenance` task runner for named cleanup closures, implies `cron`); `outbox` (typed outbox registry); `otel` (persisted trace fields and trace bridge) | SQL backends need the application to create the jobs schema and own the pool (setup helpers also create `keldstone_jobs_queue_state` for queue rate limits). Redis uses a prefix and no schema. Queue concurrency/rate limits are shared claim-time policy; every worker consuming a limited queue must configure the same limits. Delivery is at-least-once. Opt-in wakeup hints are available for memory and PostgreSQL; polling remains the correctness fallback. |
 | `keldstone-mail` | `memory` | `smtp` (lettre/rustls); `http` (generic JSON POST); `jobs` (queued `SendMailJob` and worker registration); `templates` (MiniJinja mail templates); `tracing` (safe `mail.send` span); `activity` (bounded summaries) | The `memory` transport captures messages for tests. The HTTP transport is provider-agnostic (no provider SDK). Queued delivery requires an application-supplied job client/backend. |
 | `keldstone-notify` | none | `email` (adds mail); `webhook` (signed webhooks using `keldstone-webhook` and the shared HTTP client); `slack` (implies `webhook`); `jobs`; `otel` | The job client is still application-owned. Email transport features come from `keldstone-mail`. No SMS or bounce handling. |
 | `keldstone-webhooks` | none | `sqlx` plus `sqlite`, `postgres`, or `mysql` for `SqlxWebhookStore` and setup helpers; `audit` for safe admin/retention audit hooks | Memory store is the default. The crate already depends on jobs and the SSRF-enabled HTTP client; outbound URLs use `UrlPolicy::public_only()` by default. Optional runtime-configured AES-256-GCM secret encryption/key ring is supported; raw behavior remains the legacy default. Retention/redelivery admin helpers still require application-owned authorization. |
@@ -225,7 +236,7 @@ below are the actual Cargo features. "Default" means the crate's
 
 | Crate | Default | Features and implications | Notes |
 | --- | --- | --- | --- |
-| `keldstone-sqlx` | none | `sqlite`, `postgres`, `mysql` (driver/test features); `sessions` (core session feature + `SqlxSessionStore`, with opt-in `keldstone-clock`); `idempotency` (core idempotency feature + `SqlxIdempotencyStore`, with opt-in `keldstone-clock`); `migrate` (status/verify/rollback/reporting and read-only startup drift guard); `tenancy` (implies `postgres`, provides `begin_tenant_transaction`); `telemetry` (opt-in SQLx statement/slow-statement logging configuration; adds optional `log`); `spans` (explicit query spans; adds optional `tracing`); `readiness` (pool saturation and probe helpers; adds an optional Tokio timer for the saturation grace window) | Driver features are mainly for tests/examples; the application owns SQLx and migrations. Startup guards inspect `_sqlx_migrations` but never auto-apply. Stored idempotency responses are unencrypted. Statement logging is disabled by default when configured and passes through SQLx's SQL text and row counts without redaction. `spans` does not intercept queries globally; `readiness` waits a brief grace window for returning connections and does not register a health check. `Page::total` exports `uint53`. |
+| `keldstone-sqlx` | none | `sqlite`, `postgres`, `mysql` (driver/test features); `sessions` (core session feature + `SqlxSessionStore`, with opt-in `keldstone-clock`); `idempotency` (core idempotency feature + `SqlxIdempotencyStore`, with opt-in `keldstone-clock`); `migrate` (status/verify/rollback/reporting and read-only startup drift guard); `tenancy` (implies `postgres`, provides `begin_tenant_transaction`); `telemetry` (opt-in SQLx statement/slow-statement logging configuration; adds optional `log`); `spans` (explicit query spans; adds optional `tracing`); `readiness` (pool saturation and probe helpers; adds an optional Tokio timer for the saturation grace window) | Driver features are mainly for tests/examples; the application owns SQLx and migrations. Startup guards inspect `_sqlx_migrations` but never auto-apply. Stored idempotency responses are unencrypted. Statement logging is disabled by default when configured and passes through SQLx's SQL text and row counts without redaction. `spans` does not intercept queries globally; `readiness` waits a brief grace window for returning connections and does not register a health check. The allowlisted `SortPolicy`/`FilterPolicy` helpers are always compiled, not a Cargo feature; they append trusted `ORDER BY`/`WHERE` fragments to a `QueryBuilder` and bind filter values as strings. `Page::total` exports `uint53`. |
 | `keldstone-seaorm` | none | `sqlite`, `postgres`, `mysql` (SeaORM driver features) | Adapter over an application-owned SQLx pool. SQLx remains the canonical migration layer. |
 | `keldstone-redis` | `sessions`, `rate-limit` | `sessions`; `rate-limit`; `idempotency`; `response-cache`; `auth-lockout` | One `redis::aio::ConnectionManager` per store. Standalone Redis semantics; no Cluster/Sentinel discovery. All stores need a shared prefix/semantics across replicas. |
 | `keldstone-cache` | none | `redis` (Redis store, tag/key indexes, `ConnectionManager`, distributed singleflight) | Memory store is the default. Redis invalidation uses explicit indexes, never request-path key scans. Distributed singleflight is an opt-in cache-fill lease, not a general lock or invalidation fence. |
@@ -234,7 +245,7 @@ below are the actual Cargo features. "Default" means the crate's
 | `keldstone-config` | none | `reload` (Tokio-based polling reload support) | Layered TOML/environment config, `SecretString` redaction, and optional `ConfigHandle` reload. |
 | `keldstone-flags` | none | No Cargo features | In-process runtime flag store/handle with last-known-good behavior. No hosted control plane. |
 | `keldstone-i18n` | `json`, `toml` | `json`; `toml` (catalog formats) | No ICU/plural/date engine. |
-| `keldstone-stack` | none | `config`; `jobs`; `mail`; `storage`; `panel` (adds Keldstone and panel); `sqlx`; `scope` (adds Keldstone); `http-client`; `lifecycle` (adds Keldstone core health); `runtime` (implies `lifecycle`, adds telemetry handle); `seaorm` | Service registry/lifecycle/runtime wiring. It does not choose database drivers. `runtime` adds `TelemetryGuard` shutdown support but not `keldstone-telemetry` feature selection such as `fmt`/`otlp`. |
+| `keldstone-stack` | none | `config`; `jobs`; `mail`; `storage`; `panel` (adds Keldstone and panel); `sqlx`; `scope` (adds Keldstone); `http-client`; `lifecycle` (adds Keldstone core health); `runtime` (implies `lifecycle`, adds telemetry handle); `seaorm`; `housekeeping` (umbrella, adds SQLx/SAML/audit/webhooks companions); granular `housekeeping-core`, `housekeeping-sqlx`, `housekeeping-saml`, `housekeeping-audit`, `housekeeping-webhooks` | Service registry/lifecycle/runtime wiring. It does not choose database drivers. `runtime` adds `TelemetryGuard` shutdown support but not `keldstone-telemetry` feature selection such as `fmt`/`otlp`. `housekeeping` only builds tasks; the application must start `keldstone_jobs::Maintenance` with a shutdown future. |
 | `keldstone-testkit` | none | `jobs`; `mail`; `sqlite` (adds SQLx + `keldstone-sqlx` migrate); `storage`; `http` (adds core testing and a loopback mock upstream) | Test-only helpers. |
 | `keldstone-clock` | none | No Cargo features | `SystemClock`/`ManualClock` used by auth, webhooks, rate limits, sessions, idempotency, response caching, cache, the in-memory lease backend, jobs, signed storage URLs, and tests. Internal timers, entropy, file-system timestamps, SQLx session/idempotency stores, Postgres/Redis lease timing, and the Redis cache store remain system-clock exceptions. |
 
@@ -248,10 +259,10 @@ below are the actual Cargo features. "Default" means the crate's
 | `keldstone-telemetry` | `fmt` | `fmt`; `otel` (implies `fmt`); `otlp` (implies `otel`); `otlp-metrics` and `otlp-logs` (each imply `otlp`) | OTLP/HTTP traces, metrics, and logs. Without `fmt`, initialization returns an error. No OTLP/gRPC or separate SDK setup. |
 | `keldstone-trace` | none | `otel` | W3C Trace Context helpers, plus an OpenTelemetry bridge when requested. |
 | `keldstone-templates` | none | `askama`; `minijinja`; `assets` (Vite manifest/dev-tag assets); `i18n` (`TemplateMessages`) | Thin response helpers; template loading/reloading and asset pipelines remain application or reverse-proxy concerns. |
-| `keldstone-panel` | `openapi` | `openapi`; `jobs` (read-only job view); `mail` (read-only mail activity view); `metrics` (read-only Prometheus-text endpoint/view from an attached `keldstone::Metrics`) | Loopback-only by default; optional authorizer for remote access. Mount after application routes. Request timeline is metadata-only and not a trace store. |
+| `keldstone-panel` | `openapi` | `openapi`; `jobs` (read-only job view); `mail` (read-only mail activity view); `metrics` (read-only Prometheus-text endpoint/view from an attached `keldstone::Metrics`); `webhooks` (delivery/endpoint view); `audit` (bounded audit query view); `flags` (flag/rule inspection); `migrations` (async migration-status provider view) | Loopback-only by default with loopback Host enforcement (DNS-rebinding mitigation); optional authorizer/allowed-host policy for remote access. Mount after application routes. Request timeline is metadata-only and not a trace store. Mutations are off by default and require explicit opt-in plus same-origin/CSRF controls. |
 | `keldstone-acme` | none | No Cargo features | Pulls core `tls`. Experimental HTTP-01 provisioning and certificate reload integration. |
 | `keldstone-webhooks` | none | See the messaging table above | Requires jobs and the SSRF-capable HTTP client. |
-| `keldstone-cli` | none | No Cargo features | The `keldstone` binary depends only on `serde_json` and the standard library. |
+| `keldstone-cli` | none | No Cargo features | The `keldstone` binary depends on `serde_json`, `toml_edit` for marker-preserving project edits, and the standard library. |
 | `keldstone-client-gen` | none | No Cargo features | Client generator for manifest v6 or OpenAPI 3.1; Rust is the default target and a standalone stdlib-only Python module is available via `--language python`. |
 
 No-feature companions—`keldstone-auth-oauth`, `keldstone-auth-passkey`,
@@ -329,7 +340,7 @@ A lean, direct-TLS API dependency could look like this:
 
 ```toml
 [dependencies]
-keldstone = { version = "1.1.1", default-features = false, features = [
+keldstone = { version = "1.2.0", default-features = false, features = [
   "tls", "http2", "security", "health", "metrics",
   "request-limits", "validation",
 ] }

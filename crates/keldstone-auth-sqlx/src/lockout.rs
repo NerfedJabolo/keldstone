@@ -13,6 +13,9 @@ failures BIGINT NOT NULL, \
 window_started_at BIGINT NOT NULL, \
 locked_until BIGINT)";
 
+/// Fixed login-lockout table DDL.
+pub const AUTH_LOCKOUT_SCHEMA_SQL: &[&str] = &[LOCKOUT_DDL];
+
 /// Create the fixed login-lockout table for any supported SQLx database.
 pub async fn setup_lockout<DB>(pool: &Pool<DB>) -> AuthResult<()>
 where
@@ -20,10 +23,12 @@ where
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
     <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
-    sqlx::query(LOCKOUT_DDL)
-        .execute(pool)
-        .await
-        .map_err(|_| AuthError::internal("login lockout schema setup failed"))?;
+    for ddl in AUTH_LOCKOUT_SCHEMA_SQL {
+        sqlx::query(*ddl)
+            .execute(pool)
+            .await
+            .map_err(|_| AuthError::internal("login lockout schema setup failed"))?;
+    }
     Ok(())
 }
 

@@ -51,7 +51,7 @@ pub use sqlx_store::setup_postgres;
 #[cfg(feature = "sqlite")]
 pub use sqlx_store::setup_sqlite;
 #[cfg(feature = "sqlx")]
-pub use sqlx_store::{SqlxScimStore, setup};
+pub use sqlx_store::{SCIM_SCHEMA_SQL, SqlxScimStore, setup};
 pub use store::{
     DEFAULT_MEMORY_CAPACITY, MAX_MEMORY_CAPACITY, MemoryScimStore, ScimStore, ScimStoreFuture,
 };

@@ -1862,7 +1862,7 @@ where
     S: Send + Sync + 'static,
 {
     /// Take the listeners supplied by systemd socket activation and prepare a
-    /// [`SystemdServer`].
+    /// [`crate::SystemdServer`].
     ///
     /// Returns `None` when no descriptors are available. The app is consumed in
     /// either case, so check [`crate::systemd::ListenFd::is_empty`] first when

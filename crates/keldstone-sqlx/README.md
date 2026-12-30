@@ -2,11 +2,12 @@
 
 Official SQLx helpers for Keldstone: a cloneable `Database<DB>` wrapper over an
 application-owned `sqlx::Pool`, safe `DbError` conversion into a 500 Problem
-Details response, offset and cursor pagination, an optional SQLx session store,
-migration status/verify/rollback helpers, an optional SQLx idempotency store,
-an opt-in SQLx statement/slow-statement logging configuration helper, and a
-PostgreSQL tenant-transaction helper. Opt-in query spans and pool-readiness
-helpers add database observability without automatic query interception.
+Details response, offset and cursor pagination, allowlisted sort/filter query
+helpers, an optional SQLx session store, migration status/verify/rollback
+helpers, an optional SQLx idempotency store, an opt-in SQLx
+statement/slow-statement logging configuration helper, and a PostgreSQL
+tenant-transaction helper. Opt-in query spans and pool-readiness helpers add
+database observability without automatic query interception.
 
 The integration is deliberately small. Drivers, pool sizing, transactions,
 migration files, and query code remain application-owned.
@@ -27,7 +28,8 @@ migration files, and query code remain application-owned.
 There are no default features. The generic `Database<DB>` wrapper works with
 whichever SQLx driver your application enables; enable the same driver on your
 own SQLx dependency. `SqlxErrorClass` is available with either `spans` or
-`readiness`.
+`readiness`. The list-query sort/filter helpers are unconditional and are not
+a Cargo feature.
 
 ## Quick start
 
@@ -48,13 +50,98 @@ async fn user_count(db: &Database<Postgres>) -> Result<i64, DbError> {
 and `ping`. `DbError` never sends SQL details to clients; use
 `as_sqlx`/`into_sqlx` when server-side diagnostics are needed.
 
+## Allowlisted sort and filter queries
+
+`SortPolicy`/`SortParams` (`SortField`, `SortDirection`) and
+`FilterPolicy`/`FilterField`/`FilterOperator` parse request input into a
+`Sort` or `Filter` that appends SQL fragments to a SQLx `QueryBuilder`. These
+helpers are always compiled; they are not behind a Cargo feature. Only columns
+named in the policy are emitted, field names and operators are never
+interpolated from request input, and every filter value is bound.
+
+`SortParams` implements `keldstone::Input` and exposes the `sort` and `order`
+query fields. `sort` accepts comma-separated field names, each optionally
+prefixed with `-` (descending) or `+` (ascending); unprefixed fields use
+`order` (`asc` by default, or `desc`). `SortPolicy::parse(&params)` — or
+`SortPolicy::parse_raw(sort, order)` for raw strings — returns an allowlisted
+`Sort`. Unknown fields, invalid directions, more than eight fields, or a sort
+string longer than 512 bytes return `QueryError`.
+
+`FilterPolicy::parse` takes decoded query key/value pairs. A key is `field`
+for equality or `field[op]` with one of `eq`, `ne`, `gt`, `gte`, `lt`, or
+`lte`; each field's allowed operators are fixed in the policy
+(`FilterField::new` allows only equality, while `FilterField::with_operators`
+declares the set). Unlisted fields, disallowed operators, malformed keys, more
+than 16 filters, or values longer than 4096 bytes return `QueryError`. Values
+are stored as `String` and added with `push_bind`, never interpolated; the
+helper does not parse numbers, UUIDs, or timestamps, so the mapped column or
+parameter type must accept a text parameter (filter text columns or use a
+trusted cast/expression in the mapping as appropriate).
+
+```rust
+use keldstone_sqlx::{
+    FilterField, FilterOperator, FilterPolicy, Pagination, SortField, SortPolicy,
+    SortParams,
+};
+use sqlx::{QueryBuilder, Sqlite};
+
+let sort_policy = SortPolicy::new([
+    SortField::new("name", "name"),
+    SortField::new("created_at", "created_at"),
+]);
+let filter_policy = FilterPolicy::new([
+    FilterField::new("status", "status"),
+    FilterField::with_operators(
+        "created_at",
+        "created_at",
+        &[FilterOperator::Gte, FilterOperator::Lte],
+    ),
+]);
+
+let sort = sort_policy.parse(&SortParams {
+    sort: Some("-created_at,name".to_owned()),
+    order: Some("asc".to_owned()),
+})?;
+let filter = filter_policy.parse([
+    ("status", "active"),
+    ("created_at[gte]", "2026-01-01"),
+])?;
+
+let pagination = Pagination::new(1, 20);
+let tenant_id = "tenant-1";
+let mut query = QueryBuilder::<Sqlite>::new("SELECT id, name FROM things WHERE tenant_id = ");
+query.push_bind(tenant_id);
+filter.apply_and(&mut query);
+sort.apply(&mut query);
+query.push(" LIMIT ").push_bind(i64::from(pagination.limit()));
+query.push(" OFFSET ").push_bind(pagination.offset() as i64);
+```
+
+Use `Filter::apply` when the builder has no `WHERE` clause and `apply_and` when
+it already has a base condition; both, and `Sort::apply`, are no-ops when
+nothing was requested. They only append fragments: keep the base query and any
+`LIMIT`/`OFFSET` or keyset predicate application-owned. For offset pagination,
+bind `Pagination::limit()`/`offset()` as above, apply the same filter to the
+`COUNT(*)` and page queries, and construct
+`Page::new(rows, pagination, Some(total))`. For cursor pagination, decode
+`CursorParams`, apply the same filters and a deterministic sort, fetch
+`limit + 1` rows, and build
+`CursorPage::from_rows(rows, limit, |row| Cursor::encode(&row.id))`.
+`SortField`/`FilterField` column strings are emitted verbatim, so they must be
+static, trusted column names or expressions — never request input.
+
+`QueryError` covers parsing only; map it to a 400 Problem Details response in
+the handler using `QueryError::message()` (a static, client-safe string).
+Database errors from executing the built query remain SQLx errors, which
+`DbError` maps to a generic 500.
+
 ## Statement logging
 
 The `telemetry` feature configures SQLx's built-in statement and
 slow-statement logging without adding query spans or changing query execution:
 
 ```toml
-keldstone-sqlx = { version = "1.1.1", features = ["telemetry"] }
+keldstone-sqlx = { version = "1.2.0", features = ["telemetry"] }
 ```
 
 ```rust
@@ -138,7 +225,7 @@ a level in `SqlxStatementLogging` does not change global filtering.
 Enable `spans` for explicit, safe-by-default SQLx query spans:
 
 ```toml
-keldstone-sqlx = { version = "1.1.1", features = ["spans"] }
+keldstone-sqlx = { version = "1.2.0", features = ["spans"] }
 ```
 
 SQLx has no global per-query interception hook, and this crate does not wrap
@@ -306,7 +393,7 @@ the store immediately treats as expired.
 Enable `idempotency` to back the core `Idempotency` middleware with SQL:
 
 ```toml
-keldstone-sqlx = { version = "1.1.1", features = ["idempotency"] }
+keldstone-sqlx = { version = "1.2.0", features = ["idempotency"] }
 ```
 
 Create the fixed `keldstone_idempotency` table in an application migration, or
@@ -515,6 +602,11 @@ file or with a dirty migration.
   and does not register a health check by itself. A saturated single-connection
   pool can still return `Saturated` while another operation holds the
   connection; treat that as expected workload, not necessarily a failed probe.
+- Sort and filter helpers append fragments to an application-owned
+  `QueryBuilder`. They only emit columns declared in the policy and bind
+  filter values as text (`String`); they do not parse value types or generate
+  keyset predicates. Column strings are static, trusted mappings and must never
+  come from request input.
 - SQLx is the canonical migration layer. SeaORM applications can use
   `keldstone-seaorm` over the same SQLx pool while keeping SQLx migrations.
 - No query caching, read/write splitting, sharding, retries, or automatic
@@ -522,7 +614,9 @@ file or with a dirty migration.
 
 ## Documentation
 
-- [SQLx integration](../../docs/integrations.md#sqlx) and
+- [SQLx integration](../../docs/integrations.md#sqlx),
+  [allowlisted sorting and filtering](../../docs/integrations.md#allowlisted-sorting-and-filtering),
+  and
   [sessions](../../docs/integrations.md#sessions).
 - [Cookbook SQLx and database workflow](../../docs/cookbook.md).
 - [Batteries and feature reference](../../docs/batteries.md), the

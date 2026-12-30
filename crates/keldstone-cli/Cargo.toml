@@ -24,6 +24,11 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json.workspace = true
+toml_edit = "0.22"
+
+[dev-dependencies]
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

@@ -92,6 +92,41 @@ pub(crate) fn lookup(path: &str) -> Option<&'static Asset> {
                 body: include_str!("../assets/modules/observability.js"),
             },
         ),
+        (
+            "modules/workbench.js",
+            Asset {
+                content_type: "text/javascript; charset=utf-8",
+                body: include_str!("../assets/modules/workbench.js"),
+            },
+        ),
+        (
+            "modules/webhooks.js",
+            Asset {
+                content_type: "text/javascript; charset=utf-8",
+                body: include_str!("../assets/modules/webhooks.js"),
+            },
+        ),
+        (
+            "modules/audit.js",
+            Asset {
+                content_type: "text/javascript; charset=utf-8",
+                body: include_str!("../assets/modules/audit.js"),
+            },
+        ),
+        (
+            "modules/flags.js",
+            Asset {
+                content_type: "text/javascript; charset=utf-8",
+                body: include_str!("../assets/modules/flags.js"),
+            },
+        ),
+        (
+            "modules/migrations.js",
+            Asset {
+                content_type: "text/javascript; charset=utf-8",
+                body: include_str!("../assets/modules/migrations.js"),
+            },
+        ),
     ];
     assets
         .iter()

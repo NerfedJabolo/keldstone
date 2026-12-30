@@ -1,9 +1,11 @@
+mod common;
+
 use std::time::{Duration, SystemTime};
 
+use common::{MockResponse, MockUpstream};
 use http::StatusCode;
 use keldstone_http_client::UrlPolicy;
 use keldstone_jobs::JobClient;
-use keldstone_testkit::{MockResponse, MockUpstream};
 use keldstone_webhook::verify_timestamped_signature;
 use keldstone_webhooks::{
     EncryptionKeyId, EncryptionKeyState, MemoryWebhookStore, NewWebhookEndpoint, SIGNATURE_HEADER,

@@ -33,8 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         other => panic!("unexpected match: {other:?}"),
     }
 
-    let problem = ProblemDetails::new(StatusCode::NOT_FOUND, "Not Found")
-        .with_detail("no user has that id");
+    let problem = ProblemDetails::not_found("no user has that id");
     assert_eq!(problem.status(), StatusCode::NOT_FOUND);
     Ok(())
 }
@@ -58,6 +57,10 @@ dependency and the type source for `Method`, `StatusCode`, and headers.
   values into route catalogs, OpenAPI, and client manifests.
 - **Errors:** `ProblemDetails`, `ValidationErrors`, and `ValidationIssue`
   (RFC 9457 fields plus structured `pointer`/`code`/`message` issues).
+  `ProblemDetails` provides canonical shorthand constructors such as
+  `bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`,
+  `unprocessable_entity`, `too_many_requests`, `internal`, and
+  `service_unavailable` for safe client-facing detail text.
 
 ## Semantics and limits
 

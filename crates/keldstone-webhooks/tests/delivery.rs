@@ -1,11 +1,13 @@
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::{MockResponse, MockUpstream, RecordedRequest};
 use http::StatusCode;
 use keldstone_clock::ManualClock;
 use keldstone_http_client::UrlPolicy;
 use keldstone_jobs::{JobClient, JobStatus};
-use keldstone_testkit::{MockResponse, MockUpstream, RecordedRequest};
 use keldstone_webhook::verify_timestamped_signature;
 use keldstone_webhooks::{
     AUTO_DISABLED_REASON, DeliveryFilter, DeliveryStatus, EndpointFilter, KEY_ID_HEADER,

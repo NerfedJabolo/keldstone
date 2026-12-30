@@ -44,6 +44,19 @@ import {
   timelineMethods,
   timelineStatusTone,
 } from "./modules/observability.js";
+import { mutationHeaders, workbenchViews } from "./modules/workbench.js";
+import {
+  buildWebhookDeliveriesQuery,
+  webhookDeliveryCanRedeliver,
+  webhookStatusTone,
+} from "./modules/webhooks.js";
+import {
+  auditOutcomeTone,
+  buildAuditQuery,
+  formatAuditActor,
+} from "./modules/audit.js";
+import { flagSummary, flagsMutationEnabled } from "./modules/flags.js";
+import { migrationStateTone, migrationSummary } from "./modules/migrations.js";
 
 const MAX_STREAM_ITEMS = 500;
 const MAX_RESPONSE_TEXT = 2 * 1024 * 1024;
@@ -55,6 +68,10 @@ const VIEW_TITLES = {
   metrics: "Metrics",
   jobs: "Jobs",
   mail: "Mail",
+  webhooks: "Webhooks",
+  audit: "Audit",
+  flags: "Flags",
+  migrations: "Migrations",
 };
 
 let nextId = 0;
@@ -141,6 +158,39 @@ async function fetchText(relative) {
     throw new Error(`request to ${relative} returned ${response.status}${detail}`);
   }
   return response.text();
+}
+
+async function sendMutation(relative, body) {
+  const url = new URL(relative, document.baseURI);
+  const headers = mutationHeaders(state.meta);
+  const options = {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers,
+  };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(url, options);
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    const detail =
+      typeof payload?.error?.message === "string"
+        ? payload.error.message
+        : typeof payload?.detail === "string"
+          ? payload.detail
+          : `request returned ${response.status}`;
+    const code = typeof payload?.error?.code === "string" ? ` (${payload.error.code})` : "";
+    throw new Error(`${detail}${code}`);
+  }
+  return payload;
 }
 
 async function init() {
@@ -291,6 +341,9 @@ function renderExportActions() {
   if (state.meta?.features?.mail) {
     container.append(viewButton("mail", "Mail"));
   }
+  for (const view of workbenchViews(state.meta)) {
+    container.append(viewButton(view.view, view.label));
+  }
   container.append(viewButton("metrics", "Metrics"));
   if (state.view !== "route") {
     container.append(viewButton("route", "Routes"));
@@ -364,6 +417,22 @@ function renderDetail() {
   }
   if (state.view === "mail") {
     renderMailView(container);
+    return;
+  }
+  if (state.view === "webhooks") {
+    renderWebhooksView(container);
+    return;
+  }
+  if (state.view === "audit") {
+    renderAuditView(container);
+    return;
+  }
+  if (state.view === "flags") {
+    renderFlagsView(container);
+    return;
+  }
+  if (state.view === "migrations") {
+    renderMigrationsView(container);
     return;
   }
   const route = currentRoute();
@@ -837,6 +906,758 @@ function renderMailView(container) {
       );
     }
   };
+  refresh.addEventListener("click", () => void load());
+  void load();
+}
+
+function renderWorkbenchShell(container, title, subtitle) {
+  clear(container);
+  const header = el("header", { className: "route-header" });
+  const top = el("div", { className: "route-header-top" });
+  const refresh = el("button", { className: "button", text: "Refresh", attrs: { type: "button" } });
+  top.append(el("h2", { text: title }), refresh);
+  header.append(top, el("p", { className: "tester-subtitle", text: subtitle }));
+  const body = el("div");
+  container.append(header, body);
+  return { refresh, body };
+}
+
+function workbenchControls(...children) {
+  return el("div", { className: "workbench-controls" }, ...children);
+}
+
+function workbenchField(label, control) {
+  const field = el("label", { className: "workbench-field" });
+  field.append(el("span", { className: "field-label", text: label }), control);
+  return field;
+}
+
+function workbenchTable(headers, rows) {
+  const table = el("table", { className: "field-table" });
+  const head = el("thead");
+  const headRow = el("tr");
+  for (const header of headers) headRow.append(el("th", { text: header }));
+  head.append(headRow);
+  const tableBody = el("tbody");
+  for (const row of rows) tableBody.append(row);
+  table.append(head, tableBody);
+  return el("div", { className: "section-card workbench-table" }, table);
+}
+
+function formatAuditMetadata(metadata) {
+  if (!metadata || typeof metadata !== "object") return "—";
+  const entries = Object.entries(metadata);
+  if (entries.length === 0) return "—";
+  return entries.map(([key, value]) => `${key}=${value}`).join(" · ");
+}
+
+function renderWebhooksView(container) {
+  const { refresh, body } = renderWorkbenchShell(
+    container,
+    "Webhooks",
+    "Read-only webhook endpoint and delivery metadata from the configured dispatcher. Delivery payloads, endpoint URLs, and signing secrets are never exposed.",
+  );
+  const view = workbenchViews(state.meta).find((entry) => entry.view === "webhooks");
+  const mutationsEnabled = Boolean(view?.mutable);
+  const filters = { status: "", endpoint: "", limit: 25, offset: 0 };
+  let hasMore = false;
+  let notice = "";
+
+  const statusSelect = el("select", {
+    className: "select-input",
+    attrs: { "aria-label": "Filter deliveries by status" },
+  });
+  for (const [value, label] of [
+    ["", "All statuses"],
+    ["queued", "Queued"],
+    ["failed", "Retrying"],
+    ["succeeded", "Succeeded"],
+    ["dead_lettered", "Dead-lettered"],
+  ]) {
+    statusSelect.append(el("option", { text: label, attrs: { value } }));
+  }
+  statusSelect.addEventListener("change", () => {
+    filters.status = statusSelect.value;
+    filters.offset = 0;
+    void load();
+  });
+
+  const endpointSelect = el("select", {
+    className: "select-input",
+    attrs: { "aria-label": "Filter deliveries by endpoint" },
+  });
+  endpointSelect.append(el("option", { text: "All endpoints", attrs: { value: "" } }));
+  endpointSelect.addEventListener("change", () => {
+    filters.endpoint = endpointSelect.value;
+    filters.offset = 0;
+    void load();
+  });
+
+  const limitSelect = el("select", {
+    className: "select-input",
+    attrs: { "aria-label": "Deliveries per page" },
+  });
+  for (const value of [10, 25, 50, 100]) {
+    limitSelect.append(el("option", { text: `${value} deliveries`, attrs: { value: String(value) } }));
+  }
+  limitSelect.value = String(filters.limit);
+  limitSelect.addEventListener("change", () => {
+    filters.limit = Number(limitSelect.value);
+    filters.offset = 0;
+    void load();
+  });
+
+  const controls = workbenchControls(
+    workbenchField("Status", statusSelect),
+    workbenchField("Endpoint", endpointSelect),
+    workbenchField("Limit", limitSelect),
+  );
+  const content = el("div");
+  body.append(controls, content);
+
+  async function redeliver(delivery, button) {
+    button.disabled = true;
+    try {
+      await sendMutation(`api/webhooks/deliveries/${encodeURIComponent(delivery.id)}/redeliver.json`);
+      notice = "";
+      await load();
+    } catch (error) {
+      notice = `Redelivery failed: ${error instanceof Error ? error.message : String(error)}`;
+      await load();
+    }
+  }
+
+  async function load() {
+    clear(content);
+    content.append(el("div", { className: "empty-state", text: "Loading webhook metadata…" }));
+    try {
+      const query = buildWebhookDeliveriesQuery(filters);
+      const [endpointData, deliveryData] = await Promise.all([
+        fetchJson("api/webhooks/endpoints.json?limit=100"),
+        fetchJson(`api/webhooks/deliveries.json${query ? `?${query}` : ""}`),
+      ]);
+      clear(content);
+      const endpoints = Array.isArray(endpointData.endpoints) ? endpointData.endpoints : [];
+      const deliveries = Array.isArray(deliveryData.deliveries) ? deliveryData.deliveries : [];
+      hasMore = Boolean(deliveryData.pagination?.hasMore);
+
+      const selectedEndpoint = filters.endpoint;
+      endpointSelect.replaceChildren(el("option", { text: "All endpoints", attrs: { value: "" } }));
+      for (const endpoint of endpoints) {
+        endpointSelect.append(
+          el("option", {
+            text: `${endpoint.ownerId} · ${endpoint.id}`,
+            attrs: { value: endpoint.id },
+          }),
+        );
+      }
+      endpointSelect.value = endpoints.some((endpoint) => endpoint.id === selectedEndpoint)
+        ? selectedEndpoint
+        : "";
+      filters.endpoint = endpointSelect.value;
+
+      content.append(
+        el("div", {
+          className: "info-box",
+          text: mutationsEnabled
+            ? "Redelivery creates a new delivery and uses the endpoint's current URL and signing key under the configured URL policy. Delivery payloads, endpoint URLs, and signing secrets are never exposed."
+            : "Webhook mutations are off. Enable Panel::allow_mutations() to redeliver dead-lettered deliveries. Delivery payloads, endpoint URLs, and signing secrets are never exposed.",
+        }),
+      );
+      if (notice) {
+        content.append(el("div", { className: "warning-box", text: notice }));
+        notice = "";
+      }
+
+      const endpointRows = endpoints.map((endpoint) => {
+        const row = el("tr");
+        row.append(
+          el("td", {}, el("code", { text: endpoint.id })),
+          el("td", { text: endpoint.ownerId ?? "—" }),
+          el("td", { text: (endpoint.subscribedTopics ?? []).join(", ") || "—" }),
+          el(
+            "td",
+            {},
+            el("span", {
+              className: `badge${endpoint.enabled ? " ok" : " error"}`,
+              text: endpoint.enabled ? "enabled" : "disabled",
+            }),
+          ),
+          el("td", { text: String(endpoint.consecutiveFailures ?? 0) }),
+          el("td", { text: String(endpoint.secretKeyCount ?? 0) }),
+        );
+        return row;
+      });
+      const endpointsSection = el("section", { className: "section" });
+      endpointsSection.append(
+        el(
+          "h3",
+          { className: "section-title" },
+          el("span", { text: "Endpoints" }),
+          el("span", {
+            className: "count",
+            text: `${endpoints.length} configured`,
+          }),
+        ),
+      );
+      if (endpointRows.length === 0) {
+        endpointsSection.append(el("div", { className: "empty-state", text: "No webhook endpoints." }));
+      } else {
+        endpointsSection.append(
+          workbenchTable(
+            ["ID", "Owner", "Topics", "State", "Failures", "Keys"],
+            endpointRows,
+          ),
+        );
+      }
+      content.append(endpointsSection);
+
+      const deliveryRows = deliveries.map((delivery) => {
+        const canRedeliver = webhookDeliveryCanRedeliver(delivery);
+        const allowed = mutationsEnabled && canRedeliver;
+        const button = el("button", {
+          className: "button",
+          text: "Redeliver",
+          attrs: {
+            type: "button",
+            title: !mutationsEnabled
+              ? "Enable Panel::allow_mutations() to allow redelivery"
+              : canRedeliver
+                ? "Create a new delivery using the endpoint's current URL and signing key"
+                : "Only dead-lettered deliveries can be redelivered",
+          },
+        });
+        button.disabled = !allowed;
+        if (allowed) {
+          button.addEventListener("click", () => void redeliver(delivery, button));
+        }
+        const tone = webhookStatusTone(delivery.status);
+        const row = el("tr");
+        row.append(
+          el("td", {}, el("code", { text: delivery.id })),
+          el("td", {}, el("code", { text: delivery.endpointId })),
+          el(
+            "td",
+            {},
+            el("span", {
+              className: `badge${tone ? ` ${tone}` : ""}`,
+              text: delivery.status ?? "unknown",
+            }),
+          ),
+          el("td", { text: String(delivery.attempts ?? 0) }),
+          el("td", {
+            text: delivery.lastStatusCode === null || delivery.lastStatusCode === undefined
+              ? "—"
+              : String(delivery.lastStatusCode),
+            attrs: delivery.lastError ? { title: delivery.lastError } : undefined,
+          }),
+          el("td", { text: formatTimelineTimestamp(delivery.updatedAt) }),
+          el("td", {}, button),
+        );
+        return row;
+      });
+      const deliveriesSection = el("section", { className: "section" });
+      deliveriesSection.append(
+        el(
+          "h3",
+          { className: "section-title" },
+          el("span", { text: "Deliveries" }),
+          el("span", {
+            className: "count",
+            text: `${deliveryData.pagination?.offset ?? filters.offset}–${(deliveryData.pagination?.offset ?? filters.offset) + deliveries.length}`,
+          }),
+        ),
+      );
+      if (deliveryRows.length === 0) {
+        deliveriesSection.append(el("div", { className: "empty-state", text: "No matching deliveries." }));
+      } else {
+        deliveriesSection.append(
+          workbenchTable(
+            ["ID", "Endpoint", "Status", "Attempts", "Last", "Updated", "Redeliver"],
+            deliveryRows,
+          ),
+        );
+      }
+      content.append(deliveriesSection);
+
+      if (filters.offset > 0 || hasMore) {
+        const previous = el("button", {
+          className: "button",
+          text: "Previous",
+          attrs: { type: "button" },
+        });
+        previous.disabled = filters.offset === 0;
+        previous.addEventListener("click", () => {
+          filters.offset = Math.max(0, filters.offset - filters.limit);
+          void load();
+        });
+        const next = el("button", {
+          className: "button",
+          text: "Next",
+          attrs: { type: "button" },
+        });
+        next.disabled = !hasMore;
+        next.addEventListener("click", () => {
+          filters.offset += filters.limit;
+          void load();
+        });
+        content.append(
+          el(
+            "div",
+            { className: "workbench-pagination" },
+            previous,
+            next,
+            el("span", {
+              className: "muted",
+              text: `Offset ${filters.offset} · limit ${filters.limit}`,
+            }),
+          ),
+        );
+      }
+    } catch (error) {
+      clear(content);
+      content.append(
+        el("div", {
+          className: "warning-box",
+          text: `Webhooks unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        }),
+      );
+    }
+  }
+
+  refresh.addEventListener("click", () => void load());
+  void load();
+}
+
+function renderAuditView(container) {
+  const { refresh, body } = renderWorkbenchShell(
+    container,
+    "Audit",
+    "Read-only audit events queried through bounded AuditQuery filters. Actor ids and application-supplied metadata are visible; treat this view as administrator data.",
+  );
+  const filters = {
+    action: "",
+    actorKind: "",
+    outcome: "",
+    requestId: "",
+    order: "newest_first",
+    limit: 50,
+    afterTimestamp: "",
+    afterId: "",
+  };
+  let cursorStack = [];
+  let nextCursor = null;
+
+  const actionInput = el("input", {
+    className: "text-input",
+    attrs: {
+      type: "text",
+      placeholder: "invoice.paid",
+      "aria-label": "Filter audit events by action",
+      autocomplete: "off",
+      spellcheck: "false",
+    },
+  });
+  const actorKindSelect = el("select", {
+    className: "select-input",
+    attrs: { "aria-label": "Filter audit events by actor kind" },
+  });
+  for (const [value, label] of [
+    ["", "Any actor"],
+    ["user", "user"],
+    ["api_key", "api_key"],
+    ["subject", "subject"],
+    ["system", "system"],
+    ["anonymous", "anonymous"],
+  ]) {
+    actorKindSelect.append(el("option", { text: label, attrs: { value } }));
+  }
+  const outcomeSelect = el("select", {
+    className: "select-input",
+    attrs: { "aria-label": "Filter audit events by outcome" },
+  });
+  for (const [value, label] of [
+    ["", "Any outcome"],
+    ["success", "success"],
+    ["denied", "denied"],
+    ["failure", "failure"],
+  ]) {
+    outcomeSelect.append(el("option", { text: label, attrs: { value } }));
+  }
+  const requestInput = el("input", {
+    className: "text-input",
+    attrs: {
+      type: "text",
+      placeholder: "req-…",
+      "aria-label": "Filter audit events by request id",
+      autocomplete: "off",
+      spellcheck: "false",
+    },
+  });
+  const orderSelect = el("select", {
+    className: "select-input",
+    attrs: { "aria-label": "Audit event order" },
+  });
+  for (const [value, label] of [
+    ["newest_first", "Newest first"],
+    ["oldest_first", "Oldest first"],
+  ]) {
+    orderSelect.append(el("option", { text: label, attrs: { value } }));
+  }
+  const limitSelect = el("select", {
+    className: "select-input",
+    attrs: { "aria-label": "Audit event page size" },
+  });
+  for (const value of [25, 50, 100, 200]) {
+    limitSelect.append(el("option", { text: `${value} events`, attrs: { value: String(value) } }));
+  }
+  limitSelect.value = String(filters.limit);
+  const applyButton = el("button", {
+    className: "button primary",
+    text: "Apply filters",
+    attrs: { type: "button" },
+  });
+  const controls = workbenchControls(
+    workbenchField("Action", actionInput),
+    workbenchField("Actor kind", actorKindSelect),
+    workbenchField("Outcome", outcomeSelect),
+    workbenchField("Request ID", requestInput),
+    workbenchField("Order", orderSelect),
+    workbenchField("Limit", limitSelect),
+    applyButton,
+  );
+  const content = el("div");
+  body.append(controls, content);
+
+  function applyFilters() {
+    filters.action = actionInput.value.trim();
+    filters.actorKind = actorKindSelect.value;
+    filters.outcome = outcomeSelect.value;
+    filters.requestId = requestInput.value.trim();
+    filters.order = orderSelect.value;
+    filters.limit = Number(limitSelect.value);
+    filters.afterTimestamp = "";
+    filters.afterId = "";
+    cursorStack = [];
+    void load();
+  }
+
+  async function load() {
+    clear(content);
+    content.append(el("div", { className: "empty-state", text: "Loading audit events…" }));
+    try {
+      const query = buildAuditQuery(filters);
+      const data = await fetchJson(`api/audit.json${query ? `?${query}` : ""}`);
+      clear(content);
+      const events = Array.isArray(data.events) ? data.events : [];
+      nextCursor = data.nextCursor ?? null;
+      content.append(
+        el("div", {
+          className: "info-box",
+          text: "Audit events include identifiers, outcomes, and application-supplied metadata. Never put secrets in audit metadata. Export and retention are application operations, not panel actions.",
+        }),
+      );
+      content.append(
+        el("div", {
+          className: "muted",
+          text: `${events.length} event${events.length === 1 ? "" : "s"} · ${data.order ?? filters.order} · limit ${data.limit ?? filters.limit}`,
+        }),
+      );
+      if (events.length === 0) {
+        content.append(el("div", { className: "empty-state", text: "No matching audit events." }));
+      } else {
+        const rows = events.map((event) => {
+          const tone = auditOutcomeTone(event.outcome);
+          const row = el("tr");
+          row.append(
+            el("td", { text: formatTimelineTimestamp(event.timestamp) }),
+            el("td", { text: formatAuditActor(event.actor) }),
+            el("td", {}, el("code", { text: event.action ?? "—" })),
+            el(
+              "td",
+              {},
+              el("span", {
+                className: `badge${tone ? ` ${tone}` : ""}`,
+                text: event.outcome ?? "unknown",
+              }),
+            ),
+            el("td", { text: event.target ?? "—" }),
+            el("td", { text: event.requestId ?? "—" }),
+            el("td", { text: formatAuditMetadata(event.metadata) }),
+          );
+          return row;
+        });
+        content.append(
+          workbenchTable(
+            ["Time", "Actor", "Action", "Outcome", "Target", "Request", "Metadata"],
+            rows,
+          ),
+        );
+      }
+      if (cursorStack.length > 0 || nextCursor) {
+        const previous = el("button", {
+          className: "button",
+          text: "Previous",
+          attrs: { type: "button" },
+        });
+        previous.disabled = cursorStack.length === 0;
+        previous.addEventListener("click", () => {
+          const cursor = cursorStack.pop();
+          if (!cursor) return;
+          filters.afterTimestamp = cursor.afterTimestamp;
+          filters.afterId = cursor.afterId;
+          void load();
+        });
+        const next = el("button", {
+          className: "button",
+          text: "Next",
+          attrs: { type: "button" },
+        });
+        next.disabled = !nextCursor;
+        next.addEventListener("click", () => {
+          if (!nextCursor) return;
+          cursorStack.push({
+            afterTimestamp: filters.afterTimestamp,
+            afterId: filters.afterId,
+          });
+          filters.afterTimestamp = String(nextCursor.timestamp);
+          filters.afterId = String(nextCursor.id);
+          void load();
+        });
+        content.append(
+          el(
+            "div",
+            { className: "workbench-pagination" },
+            previous,
+            next,
+            el("span", {
+              className: "muted",
+              text: filters.afterId
+                ? `Cursor after ${filters.afterId}`
+                : "First page",
+            }),
+          ),
+        );
+      }
+    } catch (error) {
+      clear(content);
+      content.append(
+        el("div", {
+          className: "warning-box",
+          text: `Audit events unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        }),
+      );
+    }
+  }
+
+  applyButton.addEventListener("click", () => applyFilters());
+  refresh.addEventListener("click", () => applyFilters());
+  void load();
+}
+
+function renderFlagsView(container) {
+  const { refresh, body } = renderWorkbenchShell(
+    container,
+    "Flags",
+    "Flag names, defaults, rollouts, and allow/deny counts from the configured flag store or flag set. Subject lists are never exposed.",
+  );
+  const content = el("div");
+  body.append(content);
+  let notice = "";
+
+  async function overrideFlag(flag, enabled) {
+    try {
+      await sendMutation("api/flags/override.json", { name: flag.name, enabled });
+      notice = "";
+      await load();
+    } catch (error) {
+      notice = `Flag override failed: ${error instanceof Error ? error.message : String(error)}`;
+      await load();
+    }
+  }
+
+  async function load() {
+    clear(content);
+    content.append(el("div", { className: "empty-state", text: "Loading flags…" }));
+    try {
+      const data = await fetchJson("api/flags.json");
+      clear(content);
+      const canMutate = flagsMutationEnabled(data);
+      content.append(
+        el("div", {
+          className: "info-box",
+          text: canMutate
+            ? "Overrides are temporary and process-local. They change only the flag's default value using the flag store's replace semantics; a reload or restart may restore the configured source. The panel never writes the source file."
+            : "Flag values are process-local. Overrides are unavailable for this view; enable Panel::allow_mutations() with Panel::with_flag_store to use temporary overrides. The panel never exposes subject lists or writes the source file.",
+        }),
+      );
+      if (notice) {
+        content.append(el("div", { className: "warning-box", text: notice }));
+        notice = "";
+      }
+      const flags = Array.isArray(data.flags) ? data.flags : [];
+      content.append(
+        el("div", {
+          className: "muted",
+          text: `Source: ${data.source ?? "unknown"} · ${flags.length} flag${flags.length === 1 ? "" : "s"} · process-local`,
+        }),
+      );
+      if (flags.length === 0) {
+        content.append(el("div", { className: "empty-state", text: "No flags are defined." }));
+        return;
+      }
+      const rows = flags.map((flag) => {
+        const row = el("tr");
+        const nameCell = el("td");
+        nameCell.append(
+          el("code", { text: flag.name ?? "—" }),
+          el("div", { className: "muted", text: flagSummary(flag) }),
+        );
+        const mutationCell = el("td");
+        const onButton = el("button", {
+          className: "button",
+          text: "Set on",
+          attrs: {
+            type: "button",
+            title: canMutate
+              ? "Temporarily set the flag's default to enabled"
+              : "Enable Panel::allow_mutations() with Panel::with_flag_store to override flags",
+          },
+        });
+        const offButton = el("button", {
+          className: "button",
+          text: "Set off",
+          attrs: {
+            type: "button",
+            title: canMutate
+              ? "Temporarily set the flag's default to disabled"
+              : "Enable Panel::allow_mutations() with Panel::with_flag_store to override flags",
+          },
+        });
+        onButton.disabled = !canMutate || Boolean(flag.enabled);
+        offButton.disabled = !canMutate || !flag.enabled;
+        if (canMutate) {
+          onButton.addEventListener("click", () => void overrideFlag(flag, true));
+          offButton.addEventListener("click", () => void overrideFlag(flag, false));
+        }
+        mutationCell.append(el("div", { className: "workbench-actions" }, onButton, offButton));
+        row.append(
+          nameCell,
+          el("td", { text: flag.kind ?? "rule" }),
+          el(
+            "td",
+            {},
+            flag.overridden
+              ? el("span", { className: "badge accent", text: "process-local override" })
+              : el("span", { className: "badge", text: "source" }),
+          ),
+          mutationCell,
+        );
+        return row;
+      });
+      content.append(workbenchTable(["Flag", "Kind", "State", "Override"], rows));
+    } catch (error) {
+      clear(content);
+      content.append(
+        el("div", {
+          className: "warning-box",
+          text: `Flags unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        }),
+      );
+    }
+  }
+
+  refresh.addEventListener("click", () => void load());
+  void load();
+}
+
+function renderMigrationsView(container) {
+  const { refresh, body } = renderWorkbenchShell(
+    container,
+    "Migrations",
+    "Read-only migration state from the application's status provider. The panel never chooses a database, resolves a migration directory, creates migration tables, or applies migrations.",
+  );
+  const content = el("div");
+  body.append(content);
+
+  async function load() {
+    clear(content);
+    content.append(el("div", { className: "empty-state", text: "Loading migration status…" }));
+    try {
+      const data = await fetchJson("api/migrations.json");
+      clear(content);
+      const migrations = Array.isArray(data.migrations) ? data.migrations : [];
+      content.append(
+        el("div", {
+          className: "info-box",
+          text: "Migration status is read-only. Applying migrations remains an explicit application or deployment operation.",
+        }),
+      );
+      const summary = el("div", { className: "route-meta" });
+      summary.append(
+        el("span", {
+          className: `badge${data.upToDate ? " ok" : " warn"}`,
+          text: data.upToDate ? "up to date" : "not up to date",
+        }),
+        el("span", {
+          className: `badge${data.verified ? " ok" : " error"}`,
+          text: data.verified ? "verified" : "unverified",
+        }),
+      );
+      if (data.dirty !== null && data.dirty !== undefined) {
+        summary.append(el("span", { className: "badge error", text: `dirty ${data.dirty}` }));
+      }
+      if (Array.isArray(data.pending) && data.pending.length > 0) {
+        summary.append(
+          el("span", { className: "badge warn", text: `${data.pending.length} pending` }),
+        );
+      }
+      content.append(summary);
+      content.append(el("div", { className: "muted", text: migrationSummary(data) }));
+      if (migrations.length === 0) {
+        content.append(el("div", { className: "empty-state", text: "No migrations are defined." }));
+        return;
+      }
+      const rows = migrations.map((migration) => {
+        const tone = migrationStateTone(migration.state);
+        const row = el("tr");
+        row.append(
+          el("td", { text: String(migration.version ?? "—") }),
+          el("td", { text: migration.description || "—" }),
+          el(
+            "td",
+            {},
+            el("span", {
+              className: `badge${tone ? ` ${tone}` : ""}`,
+              text: migration.state ?? "unknown",
+            }),
+          ),
+          el("td", { text: migration.downAvailable ? "yes" : "no" }),
+          el("td", {
+            text:
+              migration.checksumOk === null || migration.checksumOk === undefined
+                ? "—"
+                : migration.checksumOk
+                  ? "match"
+                  : "mismatch",
+          }),
+        );
+        return row;
+      });
+      content.append(
+        workbenchTable(["Version", "Description", "State", "Down", "Checksum"], rows),
+      );
+    } catch (error) {
+      clear(content);
+      content.append(
+        el("div", {
+          className: "warning-box",
+          text: `Migration status unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        }),
+      );
+    }
+  }
+
   refresh.addEventListener("click", () => void load());
   void load();
 }

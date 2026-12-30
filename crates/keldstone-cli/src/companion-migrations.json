@@ -1,0 +1,304 @@
+{
+  "format": 1,
+  "generator": "keldstone-docs-examples/companion-migrations",
+  "dialects": [
+    "sqlite",
+    "postgres",
+    "mysql"
+  ],
+  "companions": [
+    {
+      "name": "api-keys",
+      "crate": "keldstone-auth-sqlx",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_api_keys (id VARCHAR(64) PRIMARY KEY NOT NULL, name VARCHAR(128) NOT NULL, owner_id VARCHAR(64), scopes TEXT NOT NULL, secret_hash VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT, last_used_at BIGINT, revoked_at BIGINT)"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_api_keys (id VARCHAR(64) PRIMARY KEY NOT NULL, name VARCHAR(128) NOT NULL, owner_id VARCHAR(64), scopes TEXT NOT NULL, secret_hash VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT, last_used_at BIGINT, revoked_at BIGINT)"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_api_keys (id VARCHAR(64) PRIMARY KEY NOT NULL, name VARCHAR(128) NOT NULL, owner_id VARCHAR(64), scopes TEXT NOT NULL, secret_hash VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT, last_used_at BIGINT, revoked_at BIGINT)"
+        ]
+      }
+    },
+    {
+      "name": "audit",
+      "crate": "keldstone-audit",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_audit_events (id VARCHAR(64) PRIMARY KEY NOT NULL, timestamp BIGINT NOT NULL, actor_kind VARCHAR(32) NOT NULL, actor_id VARCHAR(128), action VARCHAR(128) NOT NULL, target VARCHAR(255), outcome VARCHAR(16) NOT NULL, request_id VARCHAR(128), metadata TEXT NOT NULL)",
+          "CREATE INDEX IF NOT EXISTS keldstone_audit_events_timestamp_idx ON keldstone_audit_events (timestamp, id)",
+          "CREATE INDEX IF NOT EXISTS keldstone_audit_events_actor_idx ON keldstone_audit_events (actor_kind, actor_id, timestamp)",
+          "CREATE INDEX IF NOT EXISTS keldstone_audit_events_action_idx ON keldstone_audit_events (action, timestamp)",
+          "CREATE INDEX IF NOT EXISTS keldstone_audit_events_request_idx ON keldstone_audit_events (request_id)"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_audit_events (id VARCHAR(64) PRIMARY KEY NOT NULL, timestamp BIGINT NOT NULL, actor_kind VARCHAR(32) NOT NULL, actor_id VARCHAR(128), action VARCHAR(128) NOT NULL, target VARCHAR(255), outcome VARCHAR(16) NOT NULL, request_id VARCHAR(128), metadata TEXT NOT NULL)",
+          "CREATE INDEX IF NOT EXISTS keldstone_audit_events_timestamp_idx ON keldstone_audit_events (timestamp, id)",
+          "CREATE INDEX IF NOT EXISTS keldstone_audit_events_actor_idx ON keldstone_audit_events (actor_kind, actor_id, timestamp)",
+          "CREATE INDEX IF NOT EXISTS keldstone_audit_events_action_idx ON keldstone_audit_events (action, timestamp)",
+          "CREATE INDEX IF NOT EXISTS keldstone_audit_events_request_idx ON keldstone_audit_events (request_id)"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_audit_events (id VARCHAR(64) PRIMARY KEY NOT NULL, timestamp BIGINT NOT NULL, actor_kind VARCHAR(32) NOT NULL, actor_id VARCHAR(128), action VARCHAR(128) NOT NULL, target VARCHAR(255), outcome VARCHAR(16) NOT NULL, request_id VARCHAR(128), metadata TEXT NOT NULL)",
+          "CREATE INDEX keldstone_audit_events_timestamp_idx ON keldstone_audit_events (timestamp, id)",
+          "CREATE INDEX keldstone_audit_events_actor_idx ON keldstone_audit_events (actor_kind, actor_id, timestamp)",
+          "CREATE INDEX keldstone_audit_events_action_idx ON keldstone_audit_events (action, timestamp)",
+          "CREATE INDEX keldstone_audit_events_request_idx ON keldstone_audit_events (request_id)"
+        ]
+      }
+    },
+    {
+      "name": "auth",
+      "crate": "keldstone-auth-sqlx",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_users (id VARCHAR(64) PRIMARY KEY NOT NULL, email VARCHAR(320) NOT NULL UNIQUE, email_verified BIGINT NOT NULL, password_hash TEXT, roles TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_tokens (token_hash VARCHAR(64) PRIMARY KEY NOT NULL, user_id VARCHAR(64) NOT NULL, purpose VARCHAR(32) NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_remember (token_hash VARCHAR(64) PRIMARY KEY NOT NULL, user_id VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_sessions (session_id VARCHAR(255) PRIMARY KEY NOT NULL, user_id VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_identities (provider VARCHAR(64) NOT NULL, subject VARCHAR(255) NOT NULL, user_id VARCHAR(64) NOT NULL, PRIMARY KEY (provider, subject))"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_users (id VARCHAR(64) PRIMARY KEY NOT NULL, email VARCHAR(320) NOT NULL UNIQUE, email_verified BIGINT NOT NULL, password_hash TEXT, roles TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_tokens (token_hash VARCHAR(64) PRIMARY KEY NOT NULL, user_id VARCHAR(64) NOT NULL, purpose VARCHAR(32) NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_remember (token_hash VARCHAR(64) PRIMARY KEY NOT NULL, user_id VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_sessions (session_id VARCHAR(255) PRIMARY KEY NOT NULL, user_id VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_identities (provider VARCHAR(64) NOT NULL, subject VARCHAR(255) NOT NULL, user_id VARCHAR(64) NOT NULL, PRIMARY KEY (provider, subject))"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_users (id VARCHAR(64) PRIMARY KEY NOT NULL, email VARCHAR(320) NOT NULL UNIQUE, email_verified BIGINT NOT NULL, password_hash TEXT, roles TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_tokens (token_hash VARCHAR(64) PRIMARY KEY NOT NULL, user_id VARCHAR(64) NOT NULL, purpose VARCHAR(32) NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_remember (token_hash VARCHAR(64) PRIMARY KEY NOT NULL, user_id VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_sessions (session_id VARCHAR(255) PRIMARY KEY NOT NULL, user_id VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_identities (provider VARCHAR(64) NOT NULL, subject VARCHAR(255) NOT NULL, user_id VARCHAR(64) NOT NULL, PRIMARY KEY (provider, subject))"
+        ]
+      }
+    },
+    {
+      "name": "idempotency",
+      "crate": "keldstone-sqlx",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_idempotency (key_hash VARCHAR(64) PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL, state VARCHAR(16) NOT NULL, response TEXT NOT NULL, expires_at BIGINT NOT NULL)"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_idempotency (key_hash VARCHAR(64) PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL, state VARCHAR(16) NOT NULL, response TEXT NOT NULL, expires_at BIGINT NOT NULL)"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_idempotency (key_hash VARCHAR(64) PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL, state VARCHAR(16) NOT NULL, response LONGTEXT NOT NULL, expires_at BIGINT NOT NULL)"
+        ]
+      }
+    },
+    {
+      "name": "jobs",
+      "crate": "keldstone-jobs",
+      "sql": {
+        "sqlite": [
+          "\nCREATE TABLE IF NOT EXISTS keldstone_jobs (\n    id TEXT PRIMARY KEY NOT NULL,\n    name TEXT NOT NULL,\n    queue TEXT NOT NULL,\n    payload TEXT NOT NULL,\n    trace_parent TEXT,\n    trace_state TEXT,\n    priority INTEGER NOT NULL,\n    status TEXT NOT NULL,\n    run_at INTEGER NOT NULL,\n    attempts INTEGER NOT NULL,\n    max_attempts INTEGER NOT NULL,\n    retry_backoff_ms INTEGER NOT NULL,\n    timeout_ms INTEGER,\n    unique_key TEXT,\n    unique_until INTEGER,\n    worker_id TEXT,\n    lease_until INTEGER,\n    last_error TEXT,\n    created_at INTEGER NOT NULL,\n    finished_at INTEGER,\n    retention_ms INTEGER,\n    retain_until INTEGER\n)\n",
+          "\nCREATE INDEX IF NOT EXISTS keldstone_jobs_claim\nON keldstone_jobs (status, queue, priority DESC, run_at, id)\n",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (\n    queue TEXT PRIMARY KEY NOT NULL,\n    rate_window_start INTEGER NOT NULL DEFAULT 0,\n    rate_window_ms INTEGER NOT NULL DEFAULT 0,\n    rate_count INTEGER NOT NULL DEFAULT 0\n)\n"
+        ],
+        "postgres": [
+          "\nCREATE TABLE IF NOT EXISTS keldstone_jobs (\n    id VARCHAR(64) PRIMARY KEY NOT NULL,\n    name VARCHAR(255) NOT NULL,\n    queue VARCHAR(255) NOT NULL,\n    payload TEXT NOT NULL,\n    trace_parent TEXT,\n    trace_state TEXT,\n    priority BIGINT NOT NULL,\n    status VARCHAR(16) NOT NULL,\n    run_at BIGINT NOT NULL,\n    attempts BIGINT NOT NULL,\n    max_attempts BIGINT NOT NULL,\n    retry_backoff_ms BIGINT NOT NULL,\n    timeout_ms BIGINT,\n    unique_key VARCHAR(255),\n    unique_until BIGINT,\n    worker_id VARCHAR(255),\n    lease_until BIGINT,\n    last_error TEXT,\n    created_at BIGINT NOT NULL,\n    finished_at BIGINT,\n    retention_ms BIGINT,\n    retain_until BIGINT\n)\n",
+          "\nCREATE INDEX IF NOT EXISTS keldstone_jobs_claim\nON keldstone_jobs (status, queue, priority DESC, run_at, id)\n",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (\n    queue VARCHAR(255) PRIMARY KEY NOT NULL,\n    rate_window_start BIGINT NOT NULL DEFAULT 0,\n    rate_window_ms BIGINT NOT NULL DEFAULT 0,\n    rate_count BIGINT NOT NULL DEFAULT 0\n)\n"
+        ],
+        "mysql": [
+          "\nCREATE TABLE IF NOT EXISTS keldstone_jobs (\n    id VARCHAR(64) PRIMARY KEY NOT NULL,\n    name VARCHAR(255) NOT NULL,\n    queue VARCHAR(255) NOT NULL,\n    payload LONGTEXT NOT NULL,\n    trace_parent TEXT,\n    trace_state TEXT,\n    priority BIGINT NOT NULL,\n    status VARCHAR(16) NOT NULL,\n    run_at BIGINT NOT NULL,\n    attempts BIGINT NOT NULL,\n    max_attempts BIGINT NOT NULL,\n    retry_backoff_ms BIGINT NOT NULL,\n    timeout_ms BIGINT,\n    unique_key VARCHAR(255),\n    unique_until BIGINT,\n    worker_id VARCHAR(255),\n    lease_until BIGINT,\n    last_error TEXT,\n    created_at BIGINT NOT NULL,\n    finished_at BIGINT,\n    retention_ms BIGINT,\n    retain_until BIGINT,\n    INDEX keldstone_jobs_claim (status, queue, priority, run_at, id)\n)\n",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (\n    queue VARCHAR(255) PRIMARY KEY NOT NULL,\n    rate_window_start BIGINT NOT NULL DEFAULT 0,\n    rate_window_ms BIGINT NOT NULL DEFAULT 0,\n    rate_count BIGINT NOT NULL DEFAULT 0\n)\n"
+        ]
+      }
+    },
+    {
+      "name": "lease",
+      "crate": "keldstone-lease",
+      "sql": {
+        "sqlite": [],
+        "postgres": [
+          "CREATE SEQUENCE IF NOT EXISTS keldstone_lease_token_seq",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_leases (\n    namespace VARCHAR(64) NOT NULL,\n    name VARCHAR(200) NOT NULL,\n    owner VARCHAR(64) NOT NULL,\n    fencing_token BIGINT NOT NULL,\n    expires_at BIGINT NOT NULL,\n    PRIMARY KEY (namespace, name)\n)\n"
+        ],
+        "mysql": []
+      }
+    },
+    {
+      "name": "lockout",
+      "crate": "keldstone-auth-sqlx",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_lockouts (account_key VARCHAR(64) PRIMARY KEY NOT NULL, failures BIGINT NOT NULL, window_started_at BIGINT NOT NULL, locked_until BIGINT)"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_lockouts (account_key VARCHAR(64) PRIMARY KEY NOT NULL, failures BIGINT NOT NULL, window_started_at BIGINT NOT NULL, locked_until BIGINT)"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_lockouts (account_key VARCHAR(64) PRIMARY KEY NOT NULL, failures BIGINT NOT NULL, window_started_at BIGINT NOT NULL, locked_until BIGINT)"
+        ]
+      }
+    },
+    {
+      "name": "orgs",
+      "crate": "keldstone-orgs",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_organizations (id VARCHAR(64) PRIMARY KEY NOT NULL, name VARCHAR(128) NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_org_memberships (organization_id VARCHAR(64) NOT NULL, user_id VARCHAR(64) NOT NULL, role VARCHAR(16) NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (organization_id, user_id))",
+          "CREATE TABLE IF NOT EXISTS keldstone_org_invitations (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, email VARCHAR(320) NOT NULL, role VARCHAR(16) NOT NULL, token_hash VARCHAR(64) NOT NULL UNIQUE, invited_by VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, accepted_at BIGINT, accepted_by VARCHAR(64), revoked_at BIGINT)",
+          "CREATE TABLE IF NOT EXISTS keldstone_org_active (user_id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, selected_at BIGINT NOT NULL)"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_organizations (id VARCHAR(64) PRIMARY KEY NOT NULL, name VARCHAR(128) NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_org_memberships (organization_id VARCHAR(64) NOT NULL, user_id VARCHAR(64) NOT NULL, role VARCHAR(16) NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (organization_id, user_id))",
+          "CREATE TABLE IF NOT EXISTS keldstone_org_invitations (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, email VARCHAR(320) NOT NULL, role VARCHAR(16) NOT NULL, token_hash VARCHAR(64) NOT NULL UNIQUE, invited_by VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, accepted_at BIGINT, accepted_by VARCHAR(64), revoked_at BIGINT)",
+          "CREATE TABLE IF NOT EXISTS keldstone_org_active (user_id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, selected_at BIGINT NOT NULL)"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_organizations (id VARCHAR(64) PRIMARY KEY NOT NULL, name VARCHAR(128) NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_org_memberships (organization_id VARCHAR(64) NOT NULL, user_id VARCHAR(64) NOT NULL, role VARCHAR(16) NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (organization_id, user_id))",
+          "CREATE TABLE IF NOT EXISTS keldstone_org_invitations (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, email VARCHAR(320) NOT NULL, role VARCHAR(16) NOT NULL, token_hash VARCHAR(64) NOT NULL UNIQUE, invited_by VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, accepted_at BIGINT, accepted_by VARCHAR(64), revoked_at BIGINT)",
+          "CREATE TABLE IF NOT EXISTS keldstone_org_active (user_id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, selected_at BIGINT NOT NULL)"
+        ]
+      }
+    },
+    {
+      "name": "presence",
+      "crate": "keldstone-pubsub",
+      "sql": {
+        "sqlite": [],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_presence (prefix VARCHAR(120) NOT NULL, topic VARCHAR(255) NOT NULL, connection_id VARCHAR(64) NOT NULL, key VARCHAR(255) NOT NULL, metadata TEXT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY (prefix, topic, connection_id))"
+        ],
+        "mysql": []
+      }
+    },
+    {
+      "name": "saml",
+      "crate": "keldstone-auth-saml",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_saml_connections (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, display_name VARCHAR(128) NOT NULL, idp_entity_id VARCHAR(1024) NOT NULL, idp_sso_url VARCHAR(512) NOT NULL, sp_entity_id VARCHAR(1024) NOT NULL, acs_url VARCHAR(512) NOT NULL, allowed_email_domains TEXT NOT NULL, auto_join BIGINT NOT NULL, default_role VARCHAR(16) NOT NULL, email_attribute VARCHAR(128) NOT NULL, name_id_format VARCHAR(256), enabled BIGINT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, idp_metadata_xml TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_saml_pending (state_hash VARCHAR(64) PRIMARY KEY NOT NULL, connection_id VARCHAR(64) NOT NULL, organization_id VARCHAR(64) NOT NULL, request_id VARCHAR(256) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_saml_replay (assertion_id VARCHAR(256) PRIMARY KEY NOT NULL, expires_at BIGINT NOT NULL)"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_saml_connections (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, display_name VARCHAR(128) NOT NULL, idp_entity_id VARCHAR(1024) NOT NULL, idp_sso_url VARCHAR(512) NOT NULL, sp_entity_id VARCHAR(1024) NOT NULL, acs_url VARCHAR(512) NOT NULL, allowed_email_domains TEXT NOT NULL, auto_join BIGINT NOT NULL, default_role VARCHAR(16) NOT NULL, email_attribute VARCHAR(128) NOT NULL, name_id_format VARCHAR(256), enabled BIGINT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, idp_metadata_xml TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_saml_pending (state_hash VARCHAR(64) PRIMARY KEY NOT NULL, connection_id VARCHAR(64) NOT NULL, organization_id VARCHAR(64) NOT NULL, request_id VARCHAR(256) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_saml_replay (assertion_id VARCHAR(256) PRIMARY KEY NOT NULL, expires_at BIGINT NOT NULL)"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_saml_connections (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, display_name VARCHAR(128) NOT NULL, idp_entity_id VARCHAR(1024) NOT NULL, idp_sso_url VARCHAR(512) NOT NULL, sp_entity_id VARCHAR(1024) NOT NULL, acs_url VARCHAR(512) NOT NULL, allowed_email_domains TEXT NOT NULL, auto_join BIGINT NOT NULL, default_role VARCHAR(16) NOT NULL, email_attribute VARCHAR(128) NOT NULL, name_id_format VARCHAR(256), enabled BIGINT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, idp_metadata_xml LONGTEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_saml_pending (state_hash VARCHAR(64) PRIMARY KEY NOT NULL, connection_id VARCHAR(64) NOT NULL, organization_id VARCHAR(64) NOT NULL, request_id VARCHAR(256) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS keldstone_saml_replay (assertion_id VARCHAR(256) PRIMARY KEY NOT NULL, expires_at BIGINT NOT NULL)"
+        ]
+      }
+    },
+    {
+      "name": "scim",
+      "crate": "keldstone-scim",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_tokens (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, secret_hash VARCHAR(64) NOT NULL UNIQUE, created_by VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, rotated_at BIGINT, revoked_at BIGINT)",
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_users (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, auth_user_id VARCHAR(64) NOT NULL, user_name VARCHAR(320) NOT NULL, user_name_lower VARCHAR(320) NOT NULL, email VARCHAR(320) NOT NULL, external_id VARCHAR(255), display_name VARCHAR(256), formatted_name VARCHAR(256), given_name VARCHAR(256), family_name VARCHAR(256), active BIGINT NOT NULL, managed_role VARCHAR(16), created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (organization_id, user_name_lower), UNIQUE (organization_id, auth_user_id), UNIQUE (organization_id, email), UNIQUE (organization_id, external_id))",
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_groups (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, display_name VARCHAR(256) NOT NULL, display_name_lower VARCHAR(256) NOT NULL, external_id VARCHAR(255), created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (organization_id, display_name_lower), UNIQUE (organization_id, external_id))",
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_group_members (group_id VARCHAR(64) NOT NULL, user_id VARCHAR(64) NOT NULL, PRIMARY KEY (group_id, user_id))"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_tokens (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, secret_hash VARCHAR(64) NOT NULL UNIQUE, created_by VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, rotated_at BIGINT, revoked_at BIGINT)",
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_users (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, auth_user_id VARCHAR(64) NOT NULL, user_name VARCHAR(320) NOT NULL, user_name_lower VARCHAR(320) NOT NULL, email VARCHAR(320) NOT NULL, external_id VARCHAR(255), display_name VARCHAR(256), formatted_name VARCHAR(256), given_name VARCHAR(256), family_name VARCHAR(256), active BIGINT NOT NULL, managed_role VARCHAR(16), created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (organization_id, user_name_lower), UNIQUE (organization_id, auth_user_id), UNIQUE (organization_id, email), UNIQUE (organization_id, external_id))",
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_groups (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, display_name VARCHAR(256) NOT NULL, display_name_lower VARCHAR(256) NOT NULL, external_id VARCHAR(255), created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (organization_id, display_name_lower), UNIQUE (organization_id, external_id))",
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_group_members (group_id VARCHAR(64) NOT NULL, user_id VARCHAR(64) NOT NULL, PRIMARY KEY (group_id, user_id))"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_tokens (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, secret_hash VARCHAR(64) NOT NULL UNIQUE, created_by VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, rotated_at BIGINT, revoked_at BIGINT)",
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_users (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, auth_user_id VARCHAR(64) NOT NULL, user_name VARCHAR(320) NOT NULL, user_name_lower VARCHAR(320) NOT NULL, email VARCHAR(320) NOT NULL, external_id VARCHAR(255), display_name VARCHAR(256), formatted_name VARCHAR(256), given_name VARCHAR(256), family_name VARCHAR(256), active BIGINT NOT NULL, managed_role VARCHAR(16), created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (organization_id, user_name_lower), UNIQUE (organization_id, auth_user_id), UNIQUE (organization_id, email), UNIQUE (organization_id, external_id))",
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_groups (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, display_name VARCHAR(256) NOT NULL, display_name_lower VARCHAR(256) NOT NULL, external_id VARCHAR(255), created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (organization_id, display_name_lower), UNIQUE (organization_id, external_id))",
+          "CREATE TABLE IF NOT EXISTS keldstone_scim_group_members (group_id VARCHAR(64) NOT NULL, user_id VARCHAR(64) NOT NULL, PRIMARY KEY (group_id, user_id))"
+        ]
+      }
+    },
+    {
+      "name": "sessions",
+      "crate": "keldstone-sqlx",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_sessions (id VARCHAR(255) PRIMARY KEY NOT NULL, data TEXT NOT NULL, expires_at BIGINT NOT NULL)"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_sessions (id VARCHAR(255) PRIMARY KEY NOT NULL, data TEXT NOT NULL, expires_at BIGINT NOT NULL)"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_sessions (id VARCHAR(255) PRIMARY KEY NOT NULL, data TEXT NOT NULL, expires_at BIGINT NOT NULL)"
+        ]
+      }
+    },
+    {
+      "name": "sso",
+      "crate": "keldstone-auth-sso",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_sso_connections (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, display_name VARCHAR(128) NOT NULL, issuer_url VARCHAR(512) NOT NULL, client_id VARCHAR(255) NOT NULL, client_secret_ciphertext TEXT, client_secret_nonce VARCHAR(64), redirect_uri VARCHAR(512) NOT NULL, scopes TEXT NOT NULL, allowed_email_domains TEXT NOT NULL, auto_join BIGINT NOT NULL, default_role VARCHAR(16) NOT NULL, enabled BIGINT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, config_key VARCHAR(64) NOT NULL UNIQUE)",
+          "CREATE TABLE IF NOT EXISTS keldstone_sso_pending (state_hash VARCHAR(64) PRIMARY KEY NOT NULL, connection_id VARCHAR(64) NOT NULL, organization_id VARCHAR(64) NOT NULL, sealed_secret TEXT NOT NULL, sealed_nonce VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_sso_connections (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, display_name VARCHAR(128) NOT NULL, issuer_url VARCHAR(512) NOT NULL, client_id VARCHAR(255) NOT NULL, client_secret_ciphertext TEXT, client_secret_nonce VARCHAR(64), redirect_uri VARCHAR(512) NOT NULL, scopes TEXT NOT NULL, allowed_email_domains TEXT NOT NULL, auto_join BIGINT NOT NULL, default_role VARCHAR(16) NOT NULL, enabled BIGINT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, config_key VARCHAR(64) NOT NULL UNIQUE)",
+          "CREATE TABLE IF NOT EXISTS keldstone_sso_pending (state_hash VARCHAR(64) PRIMARY KEY NOT NULL, connection_id VARCHAR(64) NOT NULL, organization_id VARCHAR(64) NOT NULL, sealed_secret TEXT NOT NULL, sealed_nonce VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_sso_connections (id VARCHAR(64) PRIMARY KEY NOT NULL, organization_id VARCHAR(64) NOT NULL, display_name VARCHAR(128) NOT NULL, issuer_url VARCHAR(512) NOT NULL, client_id VARCHAR(255) NOT NULL, client_secret_ciphertext TEXT, client_secret_nonce VARCHAR(64), redirect_uri VARCHAR(512) NOT NULL, scopes TEXT NOT NULL, allowed_email_domains TEXT NOT NULL, auto_join BIGINT NOT NULL, default_role VARCHAR(16) NOT NULL, enabled BIGINT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, config_key VARCHAR(64) NOT NULL UNIQUE)",
+          "CREATE TABLE IF NOT EXISTS keldstone_sso_pending (state_hash VARCHAR(64) PRIMARY KEY NOT NULL, connection_id VARCHAR(64) NOT NULL, organization_id VARCHAR(64) NOT NULL, sealed_secret TEXT NOT NULL, sealed_nonce VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)"
+        ]
+      }
+    },
+    {
+      "name": "totp",
+      "crate": "keldstone-auth-totp",
+      "sql": {
+        "sqlite": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_totp (user_id VARCHAR(255) PRIMARY KEY NOT NULL, secret_ciphertext TEXT NOT NULL, secret_nonce VARCHAR(32) NOT NULL, key_id VARCHAR(64), step_seconds BIGINT NOT NULL, code_digits BIGINT NOT NULL, hash_algorithm VARCHAR(16) NOT NULL, enrollment_status VARCHAR(16) NOT NULL, last_used_counter BIGINT, recovery_code_hashes TEXT NOT NULL, created_at BIGINT NOT NULL, confirmed_at BIGINT, revision BIGINT NOT NULL)"
+        ],
+        "postgres": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_totp (user_id VARCHAR(255) PRIMARY KEY NOT NULL, secret_ciphertext TEXT NOT NULL, secret_nonce VARCHAR(32) NOT NULL, key_id VARCHAR(64), step_seconds BIGINT NOT NULL, code_digits BIGINT NOT NULL, hash_algorithm VARCHAR(16) NOT NULL, enrollment_status VARCHAR(16) NOT NULL, last_used_counter BIGINT, recovery_code_hashes TEXT NOT NULL, created_at BIGINT NOT NULL, confirmed_at BIGINT, revision BIGINT NOT NULL)"
+        ],
+        "mysql": [
+          "CREATE TABLE IF NOT EXISTS keldstone_auth_totp (user_id VARCHAR(255) PRIMARY KEY NOT NULL, secret_ciphertext TEXT NOT NULL, secret_nonce VARCHAR(32) NOT NULL, key_id VARCHAR(64), step_seconds BIGINT NOT NULL, code_digits BIGINT NOT NULL, hash_algorithm VARCHAR(16) NOT NULL, enrollment_status VARCHAR(16) NOT NULL, last_used_counter BIGINT, recovery_code_hashes TEXT NOT NULL, created_at BIGINT NOT NULL, confirmed_at BIGINT, revision BIGINT NOT NULL)"
+        ]
+      }
+    },
+    {
+      "name": "webhooks",
+      "crate": "keldstone-webhooks",
+      "sql": {
+        "sqlite": [
+          "\nCREATE TABLE IF NOT EXISTS keldstone_webhook_endpoints (\n    id VARCHAR(64) PRIMARY KEY NOT NULL,\n    owner_id VARCHAR(200) NOT NULL,\n    url VARCHAR(2048) NOT NULL,\n    subscribed_topics TEXT NOT NULL,\n    active BIGINT NOT NULL,\n    secret_keys TEXT NOT NULL,\n    consecutive_failures BIGINT NOT NULL,\n    disabled_at BIGINT,\n    disabled_reason TEXT,\n    created_at BIGINT NOT NULL,\n    updated_at BIGINT NOT NULL\n)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_endpoints_owner ON keldstone_webhook_endpoints (owner_id, active, created_at, id)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_endpoints_active ON keldstone_webhook_endpoints (active, disabled_at, created_at, id)",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_webhook_secrets (\n    key_id VARCHAR(64) PRIMARY KEY NOT NULL,\n    secret_material TEXT NOT NULL,\n    created_at BIGINT NOT NULL,\n    retired_at BIGINT,\n    revoked_at BIGINT\n)",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_webhook_deliveries (\n    id VARCHAR(64) PRIMARY KEY NOT NULL,\n    endpoint_id VARCHAR(64) NOT NULL,\n    event_id VARCHAR(128) NOT NULL,\n    topic VARCHAR(200) NOT NULL,\n    payload TEXT NOT NULL,\n    status VARCHAR(32) NOT NULL,\n    attempts BIGINT NOT NULL,\n    last_status_code BIGINT,\n    last_error TEXT,\n    job_id VARCHAR(64),\n    created_at BIGINT NOT NULL,\n    updated_at BIGINT NOT NULL,\n    completed_at BIGINT\n)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_deliveries_endpoint ON keldstone_webhook_deliveries (endpoint_id, status, created_at, id)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_deliveries_status ON keldstone_webhook_deliveries (status, created_at, id)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_deliveries_created ON keldstone_webhook_deliveries (created_at, id)",
+          "\nCREATE INDEX IF NOT EXISTS keldstone_webhook_deliveries_retention\n    ON keldstone_webhook_deliveries (status, endpoint_id, created_at, id)"
+        ],
+        "postgres": [
+          "\nCREATE TABLE IF NOT EXISTS keldstone_webhook_endpoints (\n    id VARCHAR(64) PRIMARY KEY NOT NULL,\n    owner_id VARCHAR(200) NOT NULL,\n    url VARCHAR(2048) NOT NULL,\n    subscribed_topics TEXT NOT NULL,\n    active BIGINT NOT NULL,\n    secret_keys TEXT NOT NULL,\n    consecutive_failures BIGINT NOT NULL,\n    disabled_at BIGINT,\n    disabled_reason TEXT,\n    created_at BIGINT NOT NULL,\n    updated_at BIGINT NOT NULL\n)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_endpoints_owner ON keldstone_webhook_endpoints (owner_id, active, created_at, id)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_endpoints_active ON keldstone_webhook_endpoints (active, disabled_at, created_at, id)",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_webhook_secrets (\n    key_id VARCHAR(64) PRIMARY KEY NOT NULL,\n    secret_material TEXT NOT NULL,\n    created_at BIGINT NOT NULL,\n    retired_at BIGINT,\n    revoked_at BIGINT\n)",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_webhook_deliveries (\n    id VARCHAR(64) PRIMARY KEY NOT NULL,\n    endpoint_id VARCHAR(64) NOT NULL,\n    event_id VARCHAR(128) NOT NULL,\n    topic VARCHAR(200) NOT NULL,\n    payload TEXT NOT NULL,\n    status VARCHAR(32) NOT NULL,\n    attempts BIGINT NOT NULL,\n    last_status_code BIGINT,\n    last_error TEXT,\n    job_id VARCHAR(64),\n    created_at BIGINT NOT NULL,\n    updated_at BIGINT NOT NULL,\n    completed_at BIGINT\n)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_deliveries_endpoint ON keldstone_webhook_deliveries (endpoint_id, status, created_at, id)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_deliveries_status ON keldstone_webhook_deliveries (status, created_at, id)",
+          "CREATE INDEX IF NOT EXISTS keldstone_webhook_deliveries_created ON keldstone_webhook_deliveries (created_at, id)",
+          "\nCREATE INDEX IF NOT EXISTS keldstone_webhook_deliveries_retention\n    ON keldstone_webhook_deliveries (status, endpoint_id, created_at, id)"
+        ],
+        "mysql": [
+          "\nCREATE TABLE IF NOT EXISTS keldstone_webhook_endpoints (\n    id VARCHAR(64) PRIMARY KEY NOT NULL,\n    owner_id VARCHAR(200) NOT NULL,\n    url VARCHAR(2048) NOT NULL,\n    subscribed_topics TEXT NOT NULL,\n    active BIGINT NOT NULL,\n    secret_keys TEXT NOT NULL,\n    consecutive_failures BIGINT NOT NULL,\n    disabled_at BIGINT,\n    disabled_reason TEXT,\n    created_at BIGINT NOT NULL,\n    updated_at BIGINT NOT NULL,\n    INDEX keldstone_webhook_endpoints_owner (owner_id, active, created_at, id),\n    INDEX keldstone_webhook_endpoints_active (active, disabled_at, created_at, id)\n)",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_webhook_secrets (\n    key_id VARCHAR(64) PRIMARY KEY NOT NULL,\n    secret_material TEXT NOT NULL,\n    created_at BIGINT NOT NULL,\n    retired_at BIGINT,\n    revoked_at BIGINT\n)",
+          "\nCREATE TABLE IF NOT EXISTS keldstone_webhook_deliveries (\n    id VARCHAR(64) PRIMARY KEY NOT NULL,\n    endpoint_id VARCHAR(64) NOT NULL,\n    event_id VARCHAR(128) NOT NULL,\n    topic VARCHAR(200) NOT NULL,\n    payload LONGTEXT NOT NULL,\n    status VARCHAR(32) NOT NULL,\n    attempts BIGINT NOT NULL,\n    last_status_code BIGINT,\n    last_error TEXT,\n    job_id VARCHAR(64),\n    created_at BIGINT NOT NULL,\n    updated_at BIGINT NOT NULL,\n    completed_at BIGINT,\n    INDEX keldstone_webhook_deliveries_endpoint (endpoint_id, status, created_at, id),\n    INDEX keldstone_webhook_deliveries_status (status, created_at, id),\n    INDEX keldstone_webhook_deliveries_created (created_at, id)\n)",
+          "\nCREATE INDEX keldstone_webhook_deliveries_retention\n    ON keldstone_webhook_deliveries (status, endpoint_id, created_at, id)"
+        ]
+      }
+    }
+  ]
+}

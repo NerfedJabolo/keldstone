@@ -20,7 +20,7 @@ stores; idempotency, response-cache, and auth-lockout stores are opt-in.
 Disable defaults when only one store is needed:
 
 ```toml
-keldstone-redis = { version = "1.1.1", default-features = false, features = ["idempotency"] }
+keldstone-redis = { version = "1.2.0", default-features = false, features = ["idempotency"] }
 ```
 
 ## Quick start

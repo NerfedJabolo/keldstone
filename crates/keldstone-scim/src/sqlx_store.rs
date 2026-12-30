@@ -59,6 +59,9 @@ group_id VARCHAR(64) NOT NULL, \
 user_id VARCHAR(64) NOT NULL, \
 PRIMARY KEY (group_id, user_id))";
 
+/// Fixed SCIM table DDL in creation order.
+pub const SCIM_SCHEMA_SQL: &[&str] = &[TOKENS_DDL, USERS_DDL, GROUPS_DDL, GROUP_MEMBERS_DDL];
+
 /// Create the fixed SCIM tables for any supported SQLx database.
 ///
 /// The schema contains `keldstone_scim_tokens`, `keldstone_scim_users`,
@@ -69,8 +72,8 @@ where
     for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
     <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
 {
-    for ddl in [TOKENS_DDL, USERS_DDL, GROUPS_DDL, GROUP_MEMBERS_DDL] {
-        sqlx::query(ddl).execute(pool).await.map_err(store_error)?;
+    for ddl in SCIM_SCHEMA_SQL {
+        sqlx::query(*ddl).execute(pool).await.map_err(store_error)?;
     }
     Ok(())
 }

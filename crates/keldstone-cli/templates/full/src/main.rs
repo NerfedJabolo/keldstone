@@ -29,18 +29,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
     keldstone_auth_sqlx::setup_sqlite(&pool).await?;
+    // keldstone:battery-db-setup:start
+    __BATTERY_DB_SETUP__
+    // keldstone:battery-db-setup:end
     sqlx::query("INSERT INTO users (name) SELECT 'Ada' WHERE NOT EXISTS (SELECT 1 FROM users)")
         .execute(&pool)
         .await?;
     let db = Database::new(pool);
 
+    // keldstone:battery-app:start
     __APP_SETUP__
+    // keldstone:battery-app:end
+    // keldstone:battery-auth-ui:start
     __AUTH_UI__
+    // keldstone:battery-auth-ui:end
+    // keldstone:battery-worker:start
+    __BATTERY_WORKER__
+    // keldstone:battery-worker:end
     let (server, handle) = app
         .bind(addr, ServerConfig::default())
         .await?;
     println!("listening on http://{}", handle.local_addr());
+    // keldstone:battery-panel-url:start
     __PANEL_URL__
+    // keldstone:battery-panel-url:end
     tokio::spawn(async move {
         shutdown_signal().await;
         handle.shutdown();

@@ -123,6 +123,12 @@ state VARCHAR(16) NOT NULL, \
 response LONGTEXT NOT NULL, \
 expires_at BIGINT NOT NULL)";
 
+/// Fixed idempotency schema statements for SQLite and PostgreSQL.
+pub const IDEMPOTENCY_SCHEMA_SQL: &[&str] = &[CREATE_IDEMPOTENCY_TABLE_SQL];
+
+/// Fixed idempotency schema statements for MySQL.
+pub const IDEMPOTENCY_SCHEMA_MYSQL_SQL: &[&str] = &[CREATE_IDEMPOTENCY_TABLE_MYSQL_SQL];
+
 const BEGIN_ATTEMPTS: usize = 16;
 const PENDING_STATE: &str = "pending";
 const COMPLETE_STATE: &str = "complete";

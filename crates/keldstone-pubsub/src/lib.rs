@@ -19,6 +19,7 @@ mod presence_postgres;
 mod presence_redis;
 #[cfg(feature = "redis")]
 mod redis_backend;
+pub mod schema;
 
 #[cfg(feature = "bridge-ws")]
 pub use bridge::ws_bridge::websocket_bridge;
@@ -30,6 +31,8 @@ pub use presence::{Presence, PresenceDiff, PresenceGuard, PresenceMember};
 pub use presence_postgres::{PostgresPresence, PostgresPresenceGuard};
 #[cfg(feature = "presence-redis")]
 pub use presence_redis::{RedisPresence, RedisPresenceGuard};
+#[cfg(feature = "presence-postgres")]
+pub use schema::{POSTGRES_PRESENCE_SCHEMA_SQL, POSTGRES_PRESENCE_TABLE_SQL};
 
 #[cfg(all(test, feature = "redis"))]
 mod redis_tests {

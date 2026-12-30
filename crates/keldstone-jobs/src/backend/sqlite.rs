@@ -10,57 +10,13 @@ use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBa
 use crate::client::prepare_new_job;
 use crate::error::JobError;
 use crate::limits::rate_count_in_window;
+use crate::schema::{
+    SQLITE_JOBS_INDEX_SQL, SQLITE_JOBS_QUEUE_STATE_TABLE_SQL, SQLITE_JOBS_TABLE_SQL,
+};
 use crate::util::now_millis_with;
 use crate::util::{now_millis, time_from_millis};
 use crate::{Job, JobFilter, JobId, JobOptions, JobStatus, JobSummary};
 use keldstone_clock::Clock;
-
-/// DDL for the SQLite jobs table.
-pub const SQLITE_JOBS_TABLE_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS keldstone_jobs (
-    id TEXT PRIMARY KEY NOT NULL,
-    name TEXT NOT NULL,
-    queue TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    trace_parent TEXT,
-    trace_state TEXT,
-    priority INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    run_at INTEGER NOT NULL,
-    attempts INTEGER NOT NULL,
-    max_attempts INTEGER NOT NULL,
-    retry_backoff_ms INTEGER NOT NULL,
-    timeout_ms INTEGER,
-    unique_key TEXT,
-    unique_until INTEGER,
-    worker_id TEXT,
-    lease_until INTEGER,
-    last_error TEXT,
-    created_at INTEGER NOT NULL,
-    finished_at INTEGER,
-    retention_ms INTEGER,
-    retain_until INTEGER
-)
-"#;
-
-/// Index used by the worker claim query.
-pub const SQLITE_JOBS_INDEX_SQL: &str = r#"
-CREATE INDEX IF NOT EXISTS keldstone_jobs_claim
-ON keldstone_jobs (status, queue, priority DESC, run_at, id)
-"#;
-
-/// DDL for the SQLite per-queue rate-limit state table.
-///
-/// Concurrency limits count running rows in `keldstone_jobs`; this table holds
-/// only fixed-window rate state. Create it before enabling queue rate limits.
-pub const SQLITE_JOBS_QUEUE_STATE_TABLE_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (
-    queue TEXT PRIMARY KEY NOT NULL,
-    rate_window_start INTEGER NOT NULL DEFAULT 0,
-    rate_window_ms INTEGER NOT NULL DEFAULT 0,
-    rate_count INTEGER NOT NULL DEFAULT 0
-)
-"#;
 
 /// Create the SQLite jobs schema.
 pub async fn setup_sqlite(pool: &SqlitePool) -> Result<(), JobError> {

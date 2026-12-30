@@ -61,8 +61,55 @@ pub struct RecordedRequest {
     pub target: String,
     pub path: String,
     pub query: Option<String>,
+    /// Request header fields as received, in wire order.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl RecordedRequest {
+    /// Look up the first request header value by case-insensitive name.
+    ///
+    /// Accepts anything string-like, including `&str` and owned `String`
+    /// names, and returns the header value as a string slice.
+    pub fn header(&self, name: impl AsRef<str>) -> Option<&str> {
+        self.header_str(name)
+    }
+
+    /// Look up the first request header value by case-insensitive name.
+    ///
+    /// This is an alias for [`RecordedRequest::header`], matching
+    /// `TestResponse::header_str` on the client side.
+    pub fn header_str(&self, name: impl AsRef<str>) -> Option<&str> {
+        let name = name.as_ref();
+        self.headers
+            .iter()
+            .find(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// All request header values for a case-insensitive name, in wire order.
+    pub fn header_values(&self, name: impl AsRef<str>) -> Vec<&str> {
+        let name = name.as_ref();
+        self.headers
+            .iter()
+            .filter(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    /// Alias for [`RecordedRequest::header_values`]; recorded values are
+    /// already strings.
+    pub fn header_strs(&self, name: impl AsRef<str>) -> Vec<&str> {
+        self.header_values(name)
+    }
+
+    /// Whether at least one value for a case-insensitive header name exactly
+    /// matches `expected`.
+    pub fn header_contains(&self, name: impl AsRef<str>, expected: &str) -> bool {
+        self.header_values(name)
+            .into_iter()
+            .any(|value| value == expected)
+    }
 }
 
 /// A running local HTTP server that records requests and serves scripted
@@ -185,5 +232,32 @@ mod tests {
         assert_eq!(requests[0].query.as_deref(), Some("tenant=acme"));
         assert_eq!(requests[0].body, b"hello");
         upstream.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn recorded_request_headers_are_case_insensitive() {
+        let request = RecordedRequest {
+            method: "GET".to_owned(),
+            target: "/".to_owned(),
+            path: "/".to_owned(),
+            query: None,
+            headers: vec![
+                ("X-Test".to_owned(), "one".to_owned()),
+                ("x-test".to_owned(), "two".to_owned()),
+                ("X-Other".to_owned(), "value".to_owned()),
+            ],
+            body: Vec::new(),
+        };
+
+        assert_eq!(request.header("x-test"), Some("one"));
+        assert_eq!(request.header("X-TEST"), Some("one"));
+        assert_eq!(request.header_str(String::from("x-test")), Some("one"));
+        assert_eq!(request.header("x-missing"), None);
+        assert_eq!(request.header_values("X-Test"), vec!["one", "two"]);
+        assert_eq!(request.header_strs("x-test"), vec!["one", "two"]);
+        assert_eq!(request.header_values("x-missing"), Vec::<&str>::new());
+        assert!(request.header_contains("x-test", "two"));
+        assert!(!request.header_contains("x-test", "three"));
+        assert_eq!(request.header("x-other"), Some("value"));
     }
 }

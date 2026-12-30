@@ -148,6 +148,8 @@ The 1.1 correctness foundations and SAML companion are covered by
 - SSE includes a bounded `SseEventLog` replay helper and `Last-Event-ID`
   parsing; handlers compose replay events with their live stream.
 - `TestClient`/`TestServer` require the optional `testing` feature.
+  `TestServer::connect_ws` also requires `websocket`; `TestServer::connect_sse`
+  is available with `testing` alone and does not require the `sse` feature.
 - OpenAPI export covers schema-bearing typed routes; raw routes, raw/text
   responses, and HEAD/OPTIONS routes are excluded. Security schemes are
   inferred for canonical `BearerToken`, `BasicCredentials`, and `ApiKey`
@@ -298,7 +300,13 @@ The 1.1 correctness foundations and SAML companion are covered by
   (typed/raw routes), not handler body internals.
 - `keldstone-stack` stores services by type without reflection; the optional
   `scope` feature adds explicit request-scoped extensions and the `lifecycle`
-  feature adds ordered hooks/modules but no reflection-based global DI.
+  feature adds ordered hooks/modules but no reflection-based global DI. Its
+  optional `housekeeping` features only configure `keldstone-jobs` maintenance
+  tasks: nothing starts automatically, in-process runners have no cross-instance
+  deduplication, job-backed runners deduplicate slots but retain at-least-once
+  execution, and cleanup APIs without a batch parameter can remove many rows in
+  one run. Audit retention requires an explicit choice and per-job
+  `JobOptions::retention` is not consulted by the job purge task.
   `keldstone-testkit` provides temp directories, service
   replacement, SQLite/migration fixtures, mail capture, redaction patterns, and
   an explicit scripted `MockUpstream`; `keldstone-clock` supplies deterministic

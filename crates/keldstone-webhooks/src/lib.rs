@@ -181,7 +181,10 @@ pub use signing::{
     TIMESTAMP_HEADER,
 };
 #[cfg(feature = "sqlx")]
-pub use sqlx_store::{SqlxWebhookStore, setup, setup_retention_indexes};
+pub use sqlx_store::{
+    SqlxWebhookStore, WEBHOOK_RETENTION_INDEX_MYSQL_SQL, WEBHOOK_RETENTION_INDEX_SQL,
+    WEBHOOK_SCHEMA_MYSQL_SQL, WEBHOOK_SCHEMA_SQL, setup, setup_retention_indexes,
+};
 #[cfg(all(feature = "sqlx", feature = "mysql"))]
 pub use sqlx_store::{setup_mysql, setup_retention_indexes_mysql};
 #[cfg(all(feature = "sqlx", feature = "postgres"))]
