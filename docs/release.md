@@ -256,8 +256,9 @@ and is not a publication step.
   `confirm_publish` input (default `false`) before the publish jobs can run. A
   dispatch with confirmation false verifies and builds artifacts only;
 - npm publication is never automatic on a tag push. It requires a manual
-  dispatch with `publish_npm` set to true, and `keldstone-node-native` requires
-  the additional `publish_node_native` opt-in.
+  dispatch with `publish_npm` set to true. `keldstone-node` is published unless
+  `publish_node` is set to false, and `keldstone-node-native` requires the
+  additional `publish_node_native` opt-in together with `publish_node`.
 
 The verification job checks out the tag, validates it and all publishable
 crate versions with `scripts/verify_release_tag.py`, runs
@@ -336,9 +337,12 @@ publish.
    publication, run `python3 scripts/release_artifacts.py --skip-npm` on the
    clean tag checkout to archive the `.crate` snapshots.
 6. For npm, dispatch the Release workflow on the tag with `confirm_publish` and
-   `publish_npm` enabled; enable `publish_node_native` only when the preview
-   package is intentionally being published. The client is published first,
-   then `keldstone-node` with dist-tag `experimental`.
+   `publish_npm` enabled. The client is published first; `keldstone-node` is
+   published with dist-tag `experimental` unless `publish_node=false` is
+   selected. For 1.1.0 the intended dispatch enables `publish_npm` with
+   `publish_node=false` so only the client generator/runtime package changes.
+   Enable `publish_node_native` only when the preview package is intentionally
+   being published.
 7. Verify `cargo doc --workspace --all-features --no-deps` and the published
    API reference, then create/update the GitHub release notes from the tag and
    artifact evidence as needed.

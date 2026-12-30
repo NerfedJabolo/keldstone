@@ -16,10 +16,15 @@ on:
         type: boolean
         default: false
       publish_npm:
-        description: "Also publish keldstone-client and keldstone-node to npm"
+        description: "Also publish keldstone-client (and optionally keldstone-node) to npm"
         required: true
         type: boolean
         default: false
+      publish_node:
+        description: "Publish keldstone-node to npm when publish_npm is enabled"
+        required: false
+        type: boolean
+        default: true
       publish_node_native:
         description: "Also publish the keldstone-node-native preview (requires publish_npm)"
         required: true
@@ -54,6 +59,7 @@ jobs:
         env:
           DISPATCH_TAG: ${{ github.event.inputs.tag }}
           NPM_PUBLISH: ${{ github.event.inputs.publish_npm }}
+          PUBLISH_NODE: ${{ github.event.inputs.publish_node }}
           NODE_NATIVE: ${{ github.event.inputs.publish_node_native }}
         run: |
           set -euo pipefail
@@ -63,6 +69,10 @@ jobs:
           fi
           if [[ "${NODE_NATIVE:-false}" == "true" && "${NPM_PUBLISH:-false}" != "true" ]]; then
             echo "publish_node_native requires publish_npm=true" >&2
+            exit 1
+          fi
+          if [[ "${NODE_NATIVE:-false}" == "true" && "${PUBLISH_NODE:-true}" != "true" ]]; then
+            echo "publish_node_native requires publish_node=true" >&2
             exit 1
           fi
 
@@ -263,6 +273,7 @@ jobs:
           npm publish "${tarballs[0]}" --tag latest --access public
 
       - name: Publish keldstone-node (experimental)
+        if: github.event.inputs.publish_node == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
