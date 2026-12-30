@@ -317,9 +317,9 @@ The 1.1 correctness foundations and SAML companion are covered by
   webhooks, auth services, rate limits, core sessions, idempotency, response
   caching, jobs clients/backends/schedulers, signed storage URL handlers,
   the in-memory lease backend, cache, and core service tests. It is not
-  universal: SQLx session and idempotency stores, standalone SQL transaction
-  job enqueue helpers, Postgres/Redis lease timing, the Redis cache store, and
-  static-file metadata still read system or server time, and internal
+  universal: standalone SQL transaction job enqueue helpers, Postgres/Redis
+  lease timing, the Redis cache store, and static-file metadata still read
+  system or server time, and internal
   monotonic/protocol timers, entropy, and file-system timestamps remain outside
   the clock abstraction.
   Generic `Input` derive has compile-pass/fail trybuild coverage.

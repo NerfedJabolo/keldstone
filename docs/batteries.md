@@ -373,9 +373,8 @@ jobs/mail views. It is not a request proxy and does not store bodies.
 **`keldstone-clock`** — `Clock`, `SystemClock`, and `ManualClock` used across
 auth, webhooks, rate limits, sessions, idempotency, response caching, cache,
 the in-memory lease backend, jobs, and signed storage URLs. Internal
-monotonic/protocol timers, entropy, file-system timestamps, SQLx session and
-idempotency stores, Postgres/Redis lease timing, and the Redis cache store
-remain system-clock exceptions.
+monotonic/protocol timers, entropy, file-system timestamps, Postgres/Redis lease
+timing, and the Redis cache store remain system-clock exceptions.
 
 **`keldstone-testkit`** — temporary directories, service overrides, snapshot
 redaction, mock HTTP upstreams, and storage/mail/job test helpers.

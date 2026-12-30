@@ -945,9 +945,9 @@ resolvers. The `tenancy` feature on `keldstone-sqlx` provides
 auth services, rate limits, core sessions/middleware, idempotency, response
 caching, jobs clients/backends/schedulers, signed storage URL handlers, the
 in-memory lease backend, and cache accept explicit clocks or explicit-time
-seams. Internal monotonic/protocol timers, entropy, file-system timestamps, SQLx
-session and idempotency stores, standalone SQL job transaction enqueue helpers,
-Postgres/Redis lease timing, and the Redis cache store remain exceptions.
+seams. Internal monotonic/protocol timers, entropy, file-system timestamps,
+standalone SQL job transaction enqueue helpers, Postgres/Redis lease timing, and
+the Redis cache store remain exceptions.
 `keldstone-stack`'s `runtime` feature adds
 `AppRuntime::serve_until`, which drains HTTP, workers, lifecycle hooks, and
 telemetry in order.
