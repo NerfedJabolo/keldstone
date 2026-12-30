@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const USAGE: &str = "usage: keldstone db [migrate|status|seed|reset] [-- <args>]";
+pub(crate) const USAGE: &str = "usage: keldstone db [migrate|status|seed|reset] [-- <args>]";
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if args

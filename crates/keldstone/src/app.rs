@@ -3992,11 +3992,7 @@ impl<S> Group<'_, S> {
     /// Begin a typed WebSocket route in this group.
     #[cfg(feature = "websocket")]
     pub fn websocket(&mut self, path: &str) -> WebSocketRouteBuilder<'_, S> {
-        let path = if path.starts_with('/') {
-            join_route_path(&self.prefix, path)
-        } else {
-            path.to_owned()
-        };
+        let path = group_route_path(&self.prefix, path);
         WebSocketRouteBuilder {
             app: &mut *self.app,
             path,
@@ -4057,14 +4053,7 @@ impl<S> Group<'_, S> {
     /// Begin a route for an arbitrary method in this group.
     #[track_caller]
     pub fn route(&mut self, method: Method, path: &str) -> RouteBuilder<'_, S> {
-        let path = if path.starts_with('/') {
-            join_route_path(&self.prefix, path)
-        } else {
-            // Preserve the invalid relative path so route registration reports
-            // the normal pattern error instead of silently treating it as a
-            // suffix of the group prefix.
-            path.to_owned()
-        };
+        let path = group_route_path(&self.prefix, path);
         RouteBuilder {
             app: &mut *self.app,
             method,
@@ -4164,6 +4153,19 @@ fn join_route_path(prefix: &str, path: &str) -> String {
         path.to_owned()
     } else {
         format!("{prefix}{path}")
+    }
+}
+
+fn group_route_path(prefix: &str, path: &str) -> String {
+    if path.is_empty() {
+        prefix.to_owned()
+    } else if path.starts_with('/') {
+        join_route_path(prefix, path)
+    } else {
+        // Preserve the invalid relative path so route registration reports
+        // the normal pattern error instead of silently treating it as a
+        // suffix of the group prefix.
+        path.to_owned()
     }
 }
 

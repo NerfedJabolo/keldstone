@@ -3,9 +3,8 @@
 This document tracks packaging, publishing, and release automation for the
 Rust crates and the experimental Node adapter. The public project home is
 <https://github.com/NerfedJabolo/keldstone>. The current release target is
-Keldstone 1.0.0. This is the first public crate set, so no published SemVer
-baseline exists before publication; once 1.0.0 is published it becomes the
-baseline for later releases.
+Keldstone 1.0.1. Keldstone 1.0.0 is the published SemVer baseline; 1.0.1 is a
+backward-compatible patch release.
 
 ## Metadata
 
@@ -192,11 +191,9 @@ usage of:
 ```
 
 The action compares each selected crate with its latest published crates.io
-baseline. Before 1.0.0 exists, the baseline list is empty and the job logs a
-pre-publication notice and succeeds without failing. New companion crates
-without a baseline are skipped individually. After crates are published, a
-SemVer failure fails the job; make this check a required PR status once the
-baseline is live.
+baseline. Keldstone 1.0.0 is the baseline for the 1.0.1 release. New companion
+crates without a baseline are skipped individually; a SemVer failure for a
+published crate fails the job.
 
 The action installs the latest `cargo-semver-checks` and stable Rust by
 default. Pin the tool with the action's `version` input and the toolchain with
@@ -213,7 +210,7 @@ Build the release bundle from a clean tag checkout:
 
 ```sh
 pnpm install --frozen-lockfile
-python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.0.0
+python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.0.1
 pnpm --filter keldstone-client pack --dry-run
 ```
 
@@ -321,18 +318,16 @@ publication is requested) is missing. Protect `v*` tags with a repository
 ruleset so only authorized releases can create the tag that triggers a tag
 publish.
 
-### Release procedure for 1.0.0
+### Release procedure for 1.0.1
 
-1. Refresh `Cargo.lock` for the SQLx/SeaORM upgrade on a branch and commit it,
-   as described above.
+1. Ensure `Cargo.lock` is refreshed for the release and committed.
 2. Set the shared workspace and publishable crate versions to the release
    version, keeping the Node packages on their own versioning rules below.
 3. Run `bash scripts/release-check.sh` on the final tree.
-4. Tag the release (for this cycle, `v1.0.0`) and push the tag. Approve the
-   `release` environment when the Rust publish batches request it. Paced
-   publication of many new crate names can take several hours because
-   crates.io limits new crates to a burst of five followed by one per 10
-   minutes.
+4. Tag the release (for this cycle, `v1.0.1`) and push the tag. Approve the
+   `release` environment when the Rust publish batches request it. Patch
+   releases update existing crate names; initial releases with many new crate
+   names are paced at crates.io's new-crate limit.
 5. Inspect the `release-artifacts` workflow artifact: `SHA256SUMS`,
    `keldstone-sbom.json`, `release-order.txt`, and the npm tarballs. The
    checksums must validate before treating the release as complete. After

@@ -50,7 +50,7 @@ The `telemetry` feature configures SQLx's built-in statement and
 slow-statement logging without adding query spans or changing query execution:
 
 ```toml
-keldstone-sqlx = { version = "1.0.0", features = ["telemetry"] }
+keldstone-sqlx = { version = "1.0.1", features = ["telemetry"] }
 ```
 
 ```rust
@@ -167,7 +167,7 @@ different fixed schema: use [`keldstone-auth-sqlx`](../keldstone-auth-sqlx) for
 Enable `idempotency` to back the core `Idempotency` middleware with SQL:
 
 ```toml
-keldstone-sqlx = { version = "1.0.0", features = ["idempotency"] }
+keldstone-sqlx = { version = "1.0.1", features = ["idempotency"] }
 ```
 
 Create the fixed `keldstone_idempotency` table in an application migration, or

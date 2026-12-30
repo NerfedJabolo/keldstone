@@ -4,7 +4,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const USAGE: &str = "usage: keldstone upgrade [--check|--apply] [--json]";
+pub(crate) const USAGE: &str = "usage: keldstone upgrade [--check|--apply] [--json]";
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut apply = false;

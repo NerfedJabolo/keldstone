@@ -126,8 +126,10 @@ pub struct Organization {
     /// Human-readable organization name.
     pub name: String,
     /// Creation time as Unix seconds.
+    #[schemars(with = "u32")]
     pub created_at: u64,
     /// Last mutation time as Unix seconds.
+    #[schemars(with = "u32")]
     pub updated_at: u64,
 }
 
@@ -142,8 +144,10 @@ pub struct Membership {
     /// Current role in the organization.
     pub role: Role,
     /// Membership creation time as Unix seconds.
+    #[schemars(with = "u32")]
     pub created_at: u64,
     /// Last role/record update time as Unix seconds.
+    #[schemars(with = "u32")]
     pub updated_at: u64,
 }
 
@@ -181,14 +185,18 @@ pub struct Invitation {
     /// User id that created the invitation.
     pub invited_by: String,
     /// Creation time as Unix seconds.
+    #[schemars(with = "u32")]
     pub created_at: u64,
     /// Expiry time as Unix seconds.
+    #[schemars(with = "u32")]
     pub expires_at: u64,
     /// Acceptance time as Unix seconds.
+    #[schemars(with = "Option<u32>")]
     pub accepted_at: Option<u64>,
     /// User id that accepted the invitation.
     pub accepted_by: Option<String>,
     /// Revocation time as Unix seconds.
+    #[schemars(with = "Option<u32>")]
     pub revoked_at: Option<u64>,
 }
 
@@ -260,6 +268,7 @@ pub struct ActiveOrganization {
     /// Selected organization id.
     pub organization_id: String,
     /// Selection time as Unix seconds.
+    #[schemars(with = "u32")]
     pub selected_at: u64,
 }
 

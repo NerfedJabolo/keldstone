@@ -82,7 +82,7 @@ Enable the optional panel feature:
 
 ```toml
 [dependencies]
-keldstone-panel = { version = "1.0.0", features = ["metrics"] }
+keldstone-panel = { version = "1.0.1", features = ["metrics"] }
 ```
 
 The `metrics` feature enables `keldstone/metrics`. Create a core registry, install

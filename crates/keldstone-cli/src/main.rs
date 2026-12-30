@@ -55,8 +55,9 @@ When a manifest/OpenAPI input is omitted, the CLI checks for a project
 `src/bin/export.rs` exporter (it must support `--manifest`, `--manifest-v3`,
 `--manifest-v4`, `--manifest-v5`, `--manifest-v6`, `--catalog`, and `--openapi`) and then for `contract-manifest.json` /
 `openapi.json` in the
-current directory. `client --manifest-v3` asks the exporter for the v3 manifest
-with multipart file fields; the default remains v2.
+current directory. `routes` and `asyncapi` default to the route catalog;
+`client --manifest-v3` asks the exporter for the v3 manifest with multipart
+file fields; the default remains v2.
 
 Battery names: panel, auth-ui, jobs, mail, storage, flags, tenancy, webhook,
 telemetry, sqlx, lifecycle. Each template accepts a documented subset. Existing
@@ -355,6 +356,16 @@ fn main() -> ExitCode {
         println!("keldstone {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if args.len() > 1
+        && let Some(usage) = command_usage(&args[0])
+        && args[1..]
+            .iter()
+            .take_while(|argument| argument.as_str() != "--")
+            .any(|argument| argument == "-h" || argument == "--help")
+    {
+        println!("{usage}");
+        return ExitCode::SUCCESS;
+    }
 
     let result = match args[0].as_str() {
         "new" => cmd_new(&args[1..]),
@@ -382,8 +393,30 @@ fn main() -> ExitCode {
     }
 }
 
+fn command_usage(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "new" => NEW_USAGE,
+        "dev" => dev::USAGE,
+        "jobs" => JOBS_USAGE,
+        "db" => db::USAGE,
+        "doctor" => DOCTOR_USAGE,
+        "explain" => explain::USAGE,
+        "routes" => ROUTES_USAGE,
+        "openapi" => OPENAPI_USAGE,
+        "asyncapi" => asyncapi::USAGE,
+        "client" => CLIENT_USAGE,
+        "contract" => contract::USAGE,
+        "check" => check::USAGE,
+        "generate" => generate::USAGE,
+        "upgrade" => upgrade::USAGE,
+        _ => return None,
+    })
+}
+
 const NEW_USAGE: &str =
     "usage: keldstone new <name> [--template api|web|full|stack|fullstack] [--with <battery>]";
+const JOBS_USAGE: &str = "usage: keldstone jobs [-- <list|get|retry|cancel|purge> ...]";
+const DOCTOR_USAGE: &str = "usage: keldstone doctor [--json] [--production] [--fix]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Battery {
@@ -602,10 +635,10 @@ fn render_template_file(
     let with_auth_ui = batteries.contains(&Battery::AuthUi);
     let mut battery_dependencies = String::new();
     for (battery, dependency) in [
-        (Battery::Flags, "keldstone-flags = \"1.0.0\"\n"),
-        (Battery::Tenancy, "keldstone-tenancy = \"1.0.0\"\n"),
-        (Battery::Webhook, "keldstone-webhook = \"1.0.0\"\n"),
-        (Battery::Telemetry, "keldstone-telemetry = \"1.0.0\"\n"),
+        (Battery::Flags, "keldstone-flags = \"1.0.1\"\n"),
+        (Battery::Tenancy, "keldstone-tenancy = \"1.0.1\"\n"),
+        (Battery::Webhook, "keldstone-webhook = \"1.0.1\"\n"),
+        (Battery::Telemetry, "keldstone-telemetry = \"1.0.1\"\n"),
     ] {
         if batteries.contains(&battery) {
             battery_dependencies.push_str(dependency);
@@ -613,7 +646,7 @@ fn render_template_file(
     }
     if template == Template::Fullstack && batteries.contains(&Battery::Sqlx) {
         battery_dependencies.push_str(
-            "keldstone-sqlx = { version = \"1.0.0\", features = [\"sqlite\", \"migrate\"] }\nsqlx = { version = \"0.9\", default-features = false, features = [\"runtime-tokio\", \"sqlite\"] }\nserde_json = \"1\"\n",
+            "keldstone-sqlx = { version = \"1.0.1\", features = [\"sqlite\", \"migrate\"] }\nsqlx = { version = \"0.9\", default-features = false, features = [\"runtime-tokio\", \"sqlite\"] }\nserde_json = \"1\"\n",
         );
     }
     let stack_features = [
@@ -636,7 +669,7 @@ fn render_template_file(
             rendered = rendered.replace(
                 "__PANEL_DEPENDENCY__\n",
                 if with_panel {
-                    "keldstone-panel = \"1.0.0\"\n"
+                    "keldstone-panel = \"1.0.1\"\n"
                 } else {
                     ""
                 },
@@ -644,7 +677,7 @@ fn render_template_file(
             rendered = rendered.replace(
                 "__AUTH_UI_DEPENDENCY__\n",
                 if with_auth_ui {
-                    "keldstone-auth-ui = \"1.0.0\"\n"
+                    "keldstone-auth-ui = \"1.0.1\"\n"
                 } else {
                     ""
                 },
@@ -812,7 +845,7 @@ fn cmd_jobs(args: &[String]) -> Result<(), String> {
         .iter()
         .any(|argument| argument == "-h" || argument == "--help")
     {
-        return Err("usage: keldstone jobs [-- <list|get|retry|cancel|purge> ...]".to_owned());
+        return Err(JOBS_USAGE.to_owned());
     }
     if !Path::new("src/bin/jobs.rs").exists() && !Path::new("src/bin/jobs/main.rs").exists() {
         return Err(
@@ -844,13 +877,13 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
             "--json" | "--production" | "--fix" | "-h" | "--help"
         )
     }) {
-        return Err("usage: keldstone doctor [--json] [--production] [--fix]".to_owned());
+        return Err(DOCTOR_USAGE.to_owned());
     }
     if args
         .iter()
         .any(|argument| argument == "-h" || argument == "--help")
     {
-        return Err("usage: keldstone doctor [--json] [--production] [--fix]".to_owned());
+        return Err(DOCTOR_USAGE.to_owned());
     }
     if Path::new("src/bin/doctor.rs").exists() || Path::new("src/bin/doctor/main.rs").exists() {
         let mut command = Command::new("cargo");
@@ -1003,11 +1036,7 @@ fn cmd_routes(args: &[String]) -> Result<(), String> {
     let parsed = parse_routes_args(args)?;
     let bytes = match parsed.path {
         Some(path) => fs::read(&path).map_err(|error| format!("cannot read {path}: {error}"))?,
-        None => load_default(if parsed.catalog {
-            "--catalog"
-        } else {
-            "--manifest"
-        })?,
+        None => load_default("--catalog")?,
     };
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|error| format!("invalid JSON: {error}"))?;
@@ -1015,6 +1044,8 @@ fn cmd_routes(args: &[String]) -> Result<(), String> {
     print!("{}", render_routes(&rows, parsed.catalog));
     Ok(())
 }
+
+const OPENAPI_USAGE: &str = "usage: keldstone openapi [input.json] [--out openapi.json]";
 
 fn cmd_openapi(args: &[String]) -> Result<(), String> {
     let mut input = None;
@@ -1030,16 +1061,14 @@ fn cmd_openapi(args: &[String]) -> Result<(), String> {
                 output = PathBuf::from(value);
             }
             "-h" | "--help" => {
-                return Err("usage: keldstone openapi [input.json] [--out openapi.json]".to_owned());
+                return Err(OPENAPI_USAGE.to_owned());
             }
             argument if argument.starts_with('-') => {
                 return Err(format!("unexpected option `{argument}`"));
             }
             argument => {
                 if input.is_some() {
-                    return Err(
-                        "usage: keldstone openapi [input.json] [--out openapi.json]".to_owned()
-                    );
+                    return Err(OPENAPI_USAGE.to_owned());
                 }
                 input = Some(argument.to_owned());
             }
@@ -1697,7 +1726,7 @@ mod tests {
             let target = temp_target(name);
             create_project(&target, name, template, &[Battery::Panel]).unwrap();
             let cargo = fs::read_to_string(target.join("Cargo.toml")).unwrap();
-            assert!(cargo.contains("keldstone-panel = \"1.0.0\""), "{name}");
+            assert!(cargo.contains("keldstone-panel = \"1.0.1\""), "{name}");
             assert!(!cargo.contains("__PANEL_DEPENDENCY__"), "{name}");
             let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
             assert!(main.contains("keldstone_panel::Panel::new()"), "{name}");
@@ -1934,6 +1963,9 @@ mod tests {
                 .unwrap()
                 .contains("keldstone-stack")
         );
+        let stack_main = fs::read_to_string(stack.join("src/main.rs")).unwrap();
+        assert!(stack_main.contains("mount_panel"));
+        assert!(stack_main.contains("#[cfg(debug_assertions)]"));
         let fullstack = temp_target("fullstack");
         create_project(&fullstack, "demo-fullstack", Template::Fullstack, &[]).unwrap();
         assert!(fullstack.join("frontend/vite.config.ts").exists());

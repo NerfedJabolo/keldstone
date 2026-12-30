@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USAGE: &str = "usage: keldstone check [--client <path>] [--manifest-v6] [--base <contract.json>] [--db] [--production] [--no-fmt] [--no-clippy] [--no-tests] [--json]";
+pub(crate) const USAGE: &str = "usage: keldstone check [--client <path>] [--manifest-v6] [--base <contract.json>] [--db] [--production] [--no-fmt] [--no-clippy] [--no-tests] [--json]";
 
 #[derive(Debug, Default)]
 struct CheckArgs {

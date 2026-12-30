@@ -2,7 +2,8 @@ use std::fs;
 
 use serde_json::Value;
 
-const USAGE: &str = "usage: keldstone explain <METHOD> <PATH> [--json] [--catalog <file>]";
+pub(crate) const USAGE: &str =
+    "usage: keldstone explain <METHOD> <PATH> [--json] [--catalog <file>]";
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut method = None;

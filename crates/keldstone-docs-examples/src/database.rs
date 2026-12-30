@@ -41,6 +41,7 @@ pub struct ListItemsInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Item {
     /// Stable row id.
+    #[schemars(with = "u32")]
     pub id: i64,
     /// Display name.
     pub name: String,

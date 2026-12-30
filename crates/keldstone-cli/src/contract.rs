@@ -3,7 +3,7 @@ use std::fs;
 
 use serde_json::Value;
 
-const USAGE: &str = "usage: keldstone contract diff --base <old.json> --head <new.json> [--json] [--fail-on-breaking]";
+pub(crate) const USAGE: &str = "usage: keldstone contract diff --base <old.json> --head <new.json> [--json] [--fail-on-breaking]";
 
 #[derive(Debug, Clone)]
 struct Operation {

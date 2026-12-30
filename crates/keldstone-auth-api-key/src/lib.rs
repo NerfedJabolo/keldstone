@@ -64,12 +64,16 @@ pub struct ApiKey {
     /// Granted scopes.
     pub scopes: Vec<String>,
     /// Creation time as Unix seconds.
+    #[schemars(with = "u32")]
     pub created_at: u64,
     /// Optional expiry as Unix seconds.
+    #[schemars(with = "Option<u32>")]
     pub expires_at: Option<u64>,
     /// Most recent successful use as Unix seconds.
+    #[schemars(with = "Option<u32>")]
     pub last_used_at: Option<u64>,
     /// Revocation time as Unix seconds.
+    #[schemars(with = "Option<u32>")]
     pub revoked_at: Option<u64>,
 }
 
@@ -543,6 +547,7 @@ struct CreateKeyBody {
     name: String,
     #[serde(default)]
     scopes: Vec<String>,
+    #[schemars(with = "Option<u32>")]
     expires_at: Option<u64>,
 }
 
@@ -684,6 +689,32 @@ fn hex_digest(secret: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn api_key_contract(_ctx: Ctx<(), ()>) -> Json<ApiKey> {
+        unreachable!("contract tests do not serve requests")
+    }
+
+    async fn create_key_contract(_ctx: Ctx<CreateKeyInput, ()>) -> Json<NewApiKey> {
+        unreachable!("contract tests do not serve requests")
+    }
+
+    #[test]
+    fn api_key_models_lower_to_manifest_safe_schemas() {
+        let mut app = App::new(());
+        app.get("/api-key")
+            .input::<()>()
+            .operation_id("contractApiKey")
+            .handle(api_key_contract)
+            .unwrap();
+        app.post("/api-key")
+            .input::<CreateKeyInput>()
+            .operation_id("contractCreateApiKey")
+            .handle(create_key_contract)
+            .unwrap();
+
+        app.contract_manifest_v5()
+            .expect("API-key HTTP timestamp schemas must stay JavaScript-safe");
+    }
 
     #[tokio::test]
     async fn issues_lists_revokes_and_verifies_keys() {

@@ -199,6 +199,13 @@ follow-up is covered by
   v3/v4/v5 through their flags; generated clients accept v1–v5. Group tags are
   inherited by later routes;
   group prefixes remain flattened into route paths.
+- Manifest and TypeScript-client generation only accept JavaScript-safe integer
+  formats up to 32 bits. Companion-crate HTTP timestamp fields carry explicit
+  schema overrides so their native `u64` storage remains compatible; application
+  DTOs using `i64`, `u64`, or `usize` must apply the same schema override or use
+  a string representation. `routes` and `asyncapi` inspect the route catalog
+  rather than requiring a full manifest, so unrelated REST schema errors do not
+  block those commands.
 - Metrics are route-template Prometheus metrics held in-process; they are not a
   multi-process aggregation store. Health checks are synchronous. OpenTelemetry
   metrics require the application to configure a global meter provider; no SDK

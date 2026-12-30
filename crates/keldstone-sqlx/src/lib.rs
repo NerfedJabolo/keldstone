@@ -211,6 +211,7 @@ pub struct Page<T> {
     /// Rows requested per page.
     pub per_page: u32,
     /// Total matching rows, when the caller computed it.
+    #[schemars(with = "Option<u32>")]
     pub total: Option<u64>,
 }
 
@@ -570,6 +571,33 @@ impl IntoResponse for MigrationError {
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn page_contract(_ctx: keldstone::Ctx<(), ()>) -> keldstone::Json<Page<u32>> {
+        unreachable!("contract tests do not serve requests")
+    }
+
+    async fn cursor_page_contract(
+        _ctx: keldstone::Ctx<(), ()>,
+    ) -> keldstone::Json<CursorPage<u32>> {
+        unreachable!("contract tests do not serve requests")
+    }
+
+    #[test]
+    fn page_lowers_to_a_manifest_safe_schema() {
+        let mut app = keldstone::App::new(());
+        app.get("/page")
+            .input::<()>()
+            .operation_id("contractPage")
+            .handle(page_contract)
+            .unwrap();
+        app.get("/cursor-page")
+            .input::<()>()
+            .operation_id("contractCursorPage")
+            .handle(cursor_page_contract)
+            .unwrap();
+        app.contract_manifest_v5()
+            .expect("Page.total must stay JavaScript-safe in HTTP contracts");
+    }
 
     #[tokio::test]
     async fn wrapper_pings_and_exposes_the_pool() {

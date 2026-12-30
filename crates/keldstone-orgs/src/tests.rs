@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use keldstone::http::StatusCode;
+use keldstone::{App, Ctx, Json};
 use keldstone_clock::ManualClock;
 
 use crate::service::hash_invitation_token;
@@ -18,6 +19,50 @@ fn service() -> (OrgService<MemoryOrgStore>, Arc<ManualClock>) {
         .with_clock(clock_handle)
         .with_invitation_ttl(Duration::from_secs(60));
     (service, clock)
+}
+
+async fn organization_contract(_ctx: Ctx<(), ()>) -> Json<Organization> {
+    unreachable!("contract tests do not serve requests")
+}
+
+async fn membership_contract(_ctx: Ctx<(), ()>) -> Json<Membership> {
+    unreachable!("contract tests do not serve requests")
+}
+
+async fn invitation_contract(_ctx: Ctx<(), ()>) -> Json<Invitation> {
+    unreachable!("contract tests do not serve requests")
+}
+
+async fn active_organization_contract(_ctx: Ctx<(), ()>) -> Json<ActiveOrganization> {
+    unreachable!("contract tests do not serve requests")
+}
+
+#[test]
+fn organization_models_lower_to_manifest_safe_schemas() {
+    let mut app = App::new(());
+    app.get("/organization")
+        .input::<()>()
+        .operation_id("contractOrganization")
+        .handle(organization_contract)
+        .unwrap();
+    app.get("/membership")
+        .input::<()>()
+        .operation_id("contractMembership")
+        .handle(membership_contract)
+        .unwrap();
+    app.get("/invitation")
+        .input::<()>()
+        .operation_id("contractInvitation")
+        .handle(invitation_contract)
+        .unwrap();
+    app.get("/active-organization")
+        .input::<()>()
+        .operation_id("contractActiveOrganization")
+        .handle(active_organization_contract)
+        .unwrap();
+
+    app.contract_manifest_v5()
+        .expect("organization HTTP timestamp schemas must stay JavaScript-safe");
 }
 
 #[tokio::test]

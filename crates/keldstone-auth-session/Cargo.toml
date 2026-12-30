@@ -20,12 +20,12 @@ i18n = ["dep:keldstone-i18n"]
 [dependencies]
 cookie.workspace = true
 http.workspace = true
-keldstone = { version = "1.0.0", path = "../keldstone", default-features = false, features = ["authorization", "cookies", "sessions"] }
-keldstone-auth-password = { version = "1.0.0", path = "../keldstone-auth-password" }
-keldstone-clock = { version = "1.0.0", path = "../keldstone-clock" }
-keldstone-mail = { version = "1.0.0", path = "../keldstone-mail", default-features = false, optional = true }
-keldstone-audit = { version = "1.0.0", path = "../keldstone-audit", optional = true }
-keldstone-i18n = { version = "1.0.0", path = "../keldstone-i18n", default-features = false, optional = true }
+keldstone = { version = "1.0.1", path = "../keldstone", default-features = false, features = ["authorization", "cookies", "sessions"] }
+keldstone-auth-password = { version = "1.0.1", path = "../keldstone-auth-password" }
+keldstone-clock = { version = "1.0.1", path = "../keldstone-clock" }
+keldstone-mail = { version = "1.0.1", path = "../keldstone-mail", default-features = false, optional = true }
+keldstone-audit = { version = "1.0.1", path = "../keldstone-audit", optional = true }
+keldstone-i18n = { version = "1.0.1", path = "../keldstone-i18n", default-features = false, optional = true }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -34,8 +34,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-keldstone = { version = "1.0.0", path = "../keldstone", features = ["authorization", "cookies", "sessions", "testing"] }
-keldstone-mail = { version = "1.0.0", path = "../keldstone-mail", default-features = false }
+keldstone = { version = "1.0.1", path = "../keldstone", features = ["authorization", "cookies", "sessions", "testing"] }
+keldstone-mail = { version = "1.0.1", path = "../keldstone-mail", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

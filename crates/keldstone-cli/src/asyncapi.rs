@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
-const USAGE: &str = "usage: keldstone asyncapi [manifest.json] [--out asyncapi.json]";
+pub(crate) const USAGE: &str = "usage: keldstone asyncapi [manifest.json] [--out asyncapi.json]";
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut input = None;
@@ -40,7 +40,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     let bytes = match input {
         Some(path) => fs::read(&path).map_err(|error| format!("cannot read {path}: {error}"))?,
-        None => crate::load_default("--manifest-v5")?,
+        None => crate::load_default("--catalog")?,
     };
     let manifest: Value =
         serde_json::from_slice(&bytes).map_err(|error| format!("invalid JSON: {error}"))?;
@@ -69,9 +69,25 @@ fn build_asyncapi(manifest: &Value) -> Result<Value, String> {
         .get("routes")
         .and_then(Value::as_array)
         .ok_or_else(|| "manifest has no `routes` array".to_owned())?;
+    let catalog_routes = routes.iter().any(|route| {
+        route.get("contract").is_some()
+            || route.get("contractError").is_some()
+            || route.get("kind").and_then(Value::as_str) == Some("raw")
+    });
+    let normalized = if catalog_routes {
+        routes
+            .iter()
+            .map(normalize_catalog_route)
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    } else {
+        routes.to_vec()
+    };
     let mut channels = Map::new();
     let mut operations = Map::new();
-    for (index, route) in routes.iter().enumerate() {
+    for (index, route) in normalized.iter().enumerate() {
         let path = route.get("path").and_then(Value::as_str).unwrap_or("/");
         let kind = route.get("kind").and_then(Value::as_str).unwrap_or("http");
         let is_websocket = kind == "websocket";
@@ -184,11 +200,58 @@ fn build_asyncapi(manifest: &Value) -> Result<Value, String> {
         "asyncapi": "3.0.0",
         "info": {
             "title": "Keldstone API",
-            "version": "1.0.0",
+            "version": "1.0.1",
         },
         "channels": channels,
         "operations": operations,
     }))
+}
+
+fn normalize_catalog_route(route: &Value) -> Result<Option<Value>, String> {
+    let method = route.get("method").and_then(Value::as_str).unwrap_or("GET");
+    let path = route.get("path").and_then(Value::as_str).unwrap_or("/");
+    let is_websocket = route.get("kind").and_then(Value::as_str) == Some("websocket");
+    let request_streaming = route
+        .get("requestStreaming")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if let Some(error) = route.get("contractError").and_then(Value::as_str) {
+        if is_websocket || request_streaming {
+            return Err(format!("{method} {path}: {error}"));
+        }
+        return Ok(None);
+    }
+    let Some(contract) = route.get("contract").filter(|value| value.is_object()) else {
+        if is_websocket {
+            return Err(format!("{method} {path}: missing WebSocket contract"));
+        }
+        return Ok(None);
+    };
+    let request_stream = contract
+        .get("requestStream")
+        .filter(|value| !value.is_null());
+    let has_stream_response = contract
+        .get("responseKind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind == "sse" || kind == "ndjson");
+    if !is_websocket && request_stream.is_none() && !has_stream_response {
+        return Ok(None);
+    }
+    let mut normalized = json!({
+        "kind": if is_websocket { "websocket" } else { "http" },
+        "method": method,
+        "path": path,
+        "operationId": route
+            .get("operationId")
+            .cloned()
+            .unwrap_or_else(|| Value::String("operation".to_owned())),
+    });
+    for key in ["requestStream", "responseKind", "response", "websocket"] {
+        if let Some(value) = contract.get(key) {
+            normalized[key] = value.clone();
+        }
+    }
+    Ok(Some(normalized))
 }
 
 fn to_json_schema(schema: &Value) -> Value {
@@ -311,5 +374,63 @@ mod tests {
         );
         assert_eq!(channel["x-keldstone-codec"], codec);
         assert_eq!(channel["x-keldstone-kind"], "websocket");
+    }
+
+    #[test]
+    fn catalog_ignores_rest_contract_errors_but_exports_async_routes() {
+        let catalog = json!({
+            "routes": [
+                {
+                    "method": "GET",
+                    "path": "/orgs",
+                    "kind": "typed",
+                    "operationId": "listOrgs",
+                    "requestStreaming": false,
+                    "contractError": "integer format `uint64` is outside the JavaScript safe integer range"
+                },
+                {
+                    "method": "GET",
+                    "path": "/events",
+                    "kind": "websocket",
+                    "operationId": "events",
+                    "requestStreaming": false,
+                    "contract": {
+                        "websocket": {
+                            "clientMessage": {
+                                "kind": "object",
+                                "fields": [{"name": "text", "optional": false, "schema": {"kind": "string"}}]
+                            },
+                            "serverMessage": {
+                                "kind": "object",
+                                "fields": [{"name": "text", "optional": false, "schema": {"kind": "string"}}]
+                            },
+                            "subprotocols": []
+                        }
+                    }
+                }
+            ]
+        });
+        let document =
+            build_asyncapi(&catalog).expect("AsyncAPI should ignore REST-only contract errors");
+        assert!(
+            document["channels"].get("get_0").is_some(),
+            "websocket channel should be present"
+        );
+    }
+
+    #[test]
+    fn catalog_reports_contract_errors_on_async_routes() {
+        let catalog = json!({
+            "routes": [{
+                "method": "GET",
+                "path": "/events",
+                "kind": "websocket",
+                "operationId": "events",
+                "requestStreaming": false,
+                "contractError": "unsupported WebSocket message schema"
+            }]
+        });
+        let error = build_asyncapi(&catalog).expect_err("websocket contract error must fail");
+        assert!(error.contains("GET /events"), "unexpected error: {error}");
     }
 }

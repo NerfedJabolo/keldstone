@@ -8,15 +8,15 @@ adapter for TypeScript-only servers.
 The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
 the M3 generated TypeScript client, the M4 Rust v1 hardening, and the M5 Node
 adapter are implemented, followed by the M6 native TLS/HTTP2 work and the
-Node adapter TLS/HTTP2 follow-up. The Rust crates and `keldstone-client` package
-are at **1.0.0**; `keldstone-node` is **0.3.0-experimental.0** on the
-experimental npm channel.
+Node adapter TLS/HTTP2 follow-up. The Rust crates are at **1.0.1**; the
+`keldstone-client` package is at **1.0.0** and `keldstone-node` is
+**0.3.0-experimental.0** on the experimental npm channel.
 
 The public core package and library crate are both **`keldstone`**, so
 imports are `use keldstone::...`:
 
 ```toml
-keldstone = { version = "1.0.0", features = ["batteries"] }
+keldstone = { version = "1.0.1", features = ["batteries"] }
 ```
 
 The proc-macro package is `keldstone-derive` and the CLI package is

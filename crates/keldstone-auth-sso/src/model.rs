@@ -105,8 +105,10 @@ pub struct SsoConnection {
     /// never returned.
     pub has_client_secret: bool,
     /// Creation time as Unix seconds.
+    #[schemars(with = "u32")]
     pub created_at: u64,
     /// Last mutation time as Unix seconds.
+    #[schemars(with = "u32")]
     pub updated_at: u64,
 }
 

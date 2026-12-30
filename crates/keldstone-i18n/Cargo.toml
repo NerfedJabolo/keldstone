@@ -17,13 +17,13 @@ json = ["dep:serde_json"]
 toml = ["dep:toml"]
 
 [dependencies]
-keldstone = { version = "1.0.0", path = "../keldstone", default-features = false }
+keldstone = { version = "1.0.1", path = "../keldstone", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true, optional = true }
 toml = { version = "0.8", optional = true }
 
 [dev-dependencies]
-keldstone = { version = "1.0.0", path = "../keldstone", default-features = false, features = ["testing"] }
+keldstone = { version = "1.0.1", path = "../keldstone", default-features = false, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

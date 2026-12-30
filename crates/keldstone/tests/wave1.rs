@@ -251,6 +251,48 @@ fn group_prefixes_and_relative_route_paths_are_rejected() {
     );
 }
 
+#[test]
+fn empty_child_paths_register_at_the_group_root() {
+    let mut app = App::new(());
+    app.group("/incidents", |group| {
+        group.post("").input::<()>().handle(ok)?;
+        Ok(())
+    })
+    .unwrap();
+    app.group("/", |group| {
+        group.get("").input::<()>().handle(ok)?;
+        Ok(())
+    })
+    .unwrap();
+    app.group("/api", |api| {
+        api.group("/incidents", |group| {
+            group.post("").input::<()>().handle(ok)?;
+            Ok(())
+        })?;
+        Ok(())
+    })
+    .unwrap();
+
+    let routes = app
+        .route_metadata()
+        .iter()
+        .filter(|route| route.method() == http::Method::GET || route.method() == http::Method::POST)
+        .map(|route| {
+            (
+                route.method().as_str().to_owned(),
+                route.template().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(routes.contains(&("POST".to_owned(), "/incidents".to_owned())));
+    assert!(routes.contains(&("GET".to_owned(), "/".to_owned())));
+    assert!(routes.contains(&("POST".to_owned(), "/api/incidents".to_owned())));
+    for (_, path) in routes {
+        assert!(!path.ends_with("//"), "double slash in {path}");
+        assert!(!path.is_empty(), "empty route path");
+    }
+}
+
 #[tokio::test]
 async fn groups_compose_prefixes_middleware_and_metadata() {
     let mut app = App::new(()).layer(Marker::new("x-app", "app"));

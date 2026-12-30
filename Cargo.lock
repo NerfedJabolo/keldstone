@@ -2426,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-compression",
  "base64 0.22.1",
@@ -2482,7 +2482,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-acme"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "http",
  "instant-acme",
@@ -2493,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-audit"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-api-key"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone",
  "keldstone-audit",
@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-jwt"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "http",
  "jsonwebtoken",
@@ -2534,7 +2534,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-oauth"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone",
  "keldstone-auth-session",
@@ -2546,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-passkey"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone",
  "keldstone-auth-session",
@@ -2561,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-password"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "argon2",
  "tokio",
@@ -2570,7 +2570,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-session"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cookie",
  "http",
@@ -2591,7 +2591,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-sqlx"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone-auth-api-key",
  "keldstone-auth-session",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-sso"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-totp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -2639,7 +2639,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-auth-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone",
  "serde_json",
@@ -2648,7 +2648,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-authz-casbin"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "casbin",
  "http",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-benchmarks"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "http",
@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-cache"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone-clock",
  "redis",
@@ -2685,14 +2685,14 @@ dependencies = [
 
 [[package]]
 name = "keldstone-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "keldstone-client-gen"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2700,11 +2700,11 @@ dependencies = [
 
 [[package]]
 name = "keldstone-clock"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "keldstone-config"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "tokio",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "http",
  "serde",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-derive"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-docs-examples"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "http",
@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-flags"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde_json",
  "tokio",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-http"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "futures-core",
@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-http-client"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone-trace",
  "reqwest 0.12.28",
@@ -2810,7 +2810,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-i18n"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone",
  "serde",
@@ -2821,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-jobs"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "cron",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-lambda"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2853,7 +2853,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-lease"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone-clock",
  "redis",
@@ -2864,7 +2864,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-mail"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone-jobs",
  "keldstone-templates",
@@ -2877,7 +2877,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-node"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "http",
  "keldstone-core",
@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-node-native"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "futures-core",
@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-notify"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "hmac 0.12.1",
  "http",
@@ -2923,7 +2923,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-orgs"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone",
  "keldstone-audit",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-panel"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "futures-util",
  "keldstone",
@@ -2955,7 +2955,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-pubsub"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2971,7 +2971,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-redis"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "http",
@@ -2984,7 +2984,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-scim"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "form_urlencoded",
  "keldstone",
@@ -3003,7 +3003,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-seaorm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "http",
  "keldstone",
@@ -3014,7 +3014,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-sqlx"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "http",
@@ -3032,7 +3032,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-stack"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone",
  "keldstone-config",
@@ -3052,7 +3052,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-storage"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3067,7 +3067,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-telemetry"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -3080,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-templates"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "askama",
  "http",
@@ -3093,14 +3093,14 @@ dependencies = [
 
 [[package]]
 name = "keldstone-tenancy"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone",
 ]
 
 [[package]]
 name = "keldstone-testkit"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "keldstone",
  "keldstone-jobs",
@@ -3114,7 +3114,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-tower"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "http",
@@ -3128,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-trace"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "opentelemetry",
  "tracing",
@@ -3137,7 +3137,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-webhook"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "hmac 0.12.1",
  "keldstone",
@@ -3148,7 +3148,7 @@ dependencies = [
 
 [[package]]
 name = "keldstone-webhooks"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",

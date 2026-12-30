@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const USAGE: &str = "usage: keldstone generate <route|resource|job|mailer|test|migration|deployment> <name> [--path <path>] [--template-dir <dir>] [--crud] [--admin] [--down]";
+pub(crate) const USAGE: &str = "usage: keldstone generate <route|resource|job|mailer|test|migration|deployment> <name> [--path <path>] [--template-dir <dir>] [--crud] [--admin] [--down]";
 
 struct GenerateArgs {
     kind: String,
@@ -211,13 +211,13 @@ fn generate_resource(args: &GenerateArgs, template: Option<&str>) -> Result<(), 
 }
 
 const CRUD_TEMPLATE: &str = r#"use keldstone::{App, Ctx, Input, Json, JsonSchema, NoContent, ProblemDetails, RouteError};
-__ADMIN_IMPORTS__use keldstone_sqlx::{Database, DbError};
+__ADMIN_IMPORTS__use keldstone_sqlx::Database;
 use serde::{Deserialize, Serialize};
 use sqlx::Sqlite;
 
 #[derive(Serialize, JsonSchema)]
 pub struct __PASCAL__ {
-    pub id: i64,
+    pub id: u32,
     pub name: String,
     pub created_at: String,
     pub updated_at: String,
@@ -231,7 +231,7 @@ pub struct __PASCAL__Body {
 #[derive(Input)]
 struct IdInput {
     #[input(path)]
-    id: i64,
+    id: u32,
 }
 
 #[derive(Input)]
@@ -243,18 +243,18 @@ struct CreateInput {
 #[derive(Input)]
 struct UpdateInput {
     #[input(path)]
-    id: i64,
+    id: u32,
     #[input(body)]
     body: __PASCAL__Body,
 }
 
-fn row_to_item(row: (i64, String, String, String)) -> __PASCAL__ {
-    __PASCAL__ {
-        id: row.0,
+fn row_to_item(row: (i64, String, String, String)) -> Result<__PASCAL__, ProblemDetails> {
+    Ok(__PASCAL__ {
+        id: u32::try_from(row.0).map_err(|_| db_error())?,
         name: row.1,
         created_at: row.2,
         updated_at: row.3,
-    }
+    })
 }
 
 fn db_error() -> ProblemDetails {
@@ -273,26 +273,32 @@ fn not_found() -> ProblemDetails {
 async fn list<S: Send + Sync + 'static>(
     _ctx: Ctx<(), S>,
     db: Database<Sqlite>,
-) -> Result<Json<Vec<__PASCAL__>>, DbError> {
+) -> Result<Json<Vec<__PASCAL__>>, ProblemDetails> {
     let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
         "SELECT id, name, created_at, updated_at FROM __SNAKE__ ORDER BY id",
     )
     .fetch_all(db.pool())
-    .await?;
-    Ok(Json(rows.into_iter().map(row_to_item).collect()))
+    .await
+    .map_err(|_| db_error())?;
+    let items = rows
+        .into_iter()
+        .map(row_to_item)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(items))
 }
 
 async fn get<S: Send + Sync + 'static>(
     ctx: Ctx<IdInput, S>,
     db: Database<Sqlite>,
-) -> Result<Json<Option<__PASCAL__>>, DbError> {
+) -> Result<Json<Option<__PASCAL__>>, ProblemDetails> {
     let row: Option<(i64, String, String, String)> = sqlx::query_as(
         "SELECT id, name, created_at, updated_at FROM __SNAKE__ WHERE id = ?",
     )
-    .bind(ctx.id)
+    .bind(i64::from(ctx.id))
     .fetch_optional(db.pool())
-    .await?;
-    Ok(Json(row.map(row_to_item)))
+    .await
+    .map_err(|_| db_error())?;
+    Ok(Json(row.map(row_to_item).transpose()?))
 }
 
 async fn create<S: Send + Sync + 'static>(
@@ -319,7 +325,7 @@ async fn create<S: Send + Sync + 'static>(
     .fetch_one(db.pool())
     .await
     .map_err(|_| db_error())?;
-    Ok(Json(row_to_item(row)))
+    Ok(Json(row_to_item(row)?))
 }
 
 async fn update<S: Send + Sync + 'static>(
@@ -338,7 +344,7 @@ async fn update<S: Send + Sync + 'static>(
         "UPDATE __SNAKE__ SET name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
     .bind(name)
-    .bind(ctx.id)
+    .bind(i64::from(ctx.id))
     .execute(db.pool())
     .await
     .map_err(|_| db_error())?;
@@ -348,11 +354,11 @@ async fn update<S: Send + Sync + 'static>(
     let row: (i64, String, String, String) = sqlx::query_as(
         "SELECT id, name, created_at, updated_at FROM __SNAKE__ WHERE id = ?",
     )
-    .bind(ctx.id)
+    .bind(i64::from(ctx.id))
     .fetch_one(db.pool())
     .await
     .map_err(|_| db_error())?;
-    Ok(Json(row_to_item(row)))
+    Ok(Json(row_to_item(row)?))
 }
 
 async fn delete<S: Send + Sync + 'static>(
@@ -360,7 +366,7 @@ async fn delete<S: Send + Sync + 'static>(
     db: Database<Sqlite>,
 ) -> Result<NoContent, ProblemDetails> {
     let result = sqlx::query("DELETE FROM __SNAKE__ WHERE id = ?")
-        .bind(ctx.id)
+        .bind(i64::from(ctx.id))
         .execute(db.pool())
         .await
         .map_err(|_| db_error())?;

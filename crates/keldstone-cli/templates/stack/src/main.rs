@@ -30,13 +30,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&database_url)
         .await?;
     __LIFECYCLE_SETUP__
-    let mut app = __CRATE__::app(Database::new(pool));
-    let context = app.state().clone();
-    context
-        .mount_panel(&mut app, "/_keldstone")
-        .expect("mount developer panel");
+    let app = __CRATE__::app(Database::new(pool));
+    #[cfg(debug_assertions)]
+    let app = {
+        let mut app = app;
+        let context = app.state().clone();
+        context
+            .mount_panel(&mut app, "/_keldstone")
+            .expect("mount developer panel");
+        app
+    };
     let (server, handle) = app.bind(addr, ServerConfig::default()).await?;
     println!("listening on http://{}", handle.local_addr());
+    #[cfg(debug_assertions)]
     println!("developer panel: http://{}/_keldstone/", handle.local_addr());
     tokio::spawn(async move {
         shutdown_signal().await;

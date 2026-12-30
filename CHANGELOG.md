@@ -1,3 +1,30 @@
+## 1.0.1 — 2026-12-30
+
+### Fixed
+
+- `keldstone routes` and `keldstone asyncapi` now default to the route catalog.
+  `routes` can inspect all routes even when an unrelated REST contract fails
+  JavaScript-safe integer lowering; `asyncapi` only reports contract errors for
+  the WebSocket and typed streaming routes it exports.
+- Built-in HTTP timestamp schemas in `keldstone-orgs`, `keldstone-auth-api-key`,
+  and `keldstone-auth-sso`, plus `keldstone-sqlx::Page::total`, now lower to
+  JavaScript-safe schema formats while preserving their Rust and JSON shapes.
+- Generated CRUD resources from `keldstone generate resource --crud` use
+  32-bit public path/response IDs and convert from SQLite row ids with explicit
+  error handling.
+- The `stack` starter now mounts the developer panel and prints its URL only in
+  debug builds, matching the other starter templates.
+- `keldstone new --help` and every documented subcommand `-h`/`--help` print
+  usage and exit successfully; invalid options continue to fail with a nonzero
+  exit status.
+- Empty child route paths registered through a group (`Group::post("")`,
+  `Group::get("")`, nested groups, and root groups) now resolve to the group prefix
+  without a trailing slash.
+- Removed the unused normal `tokio` dependency from `keldstone-mail` to avoid
+  its packaging warning.
+- Documented the JavaScript-safe integer contract rule for application DTOs and
+  the `#[schemars(with = "u32")]` schema override for wide internal fields.
+
 ## 1.0.0 — 2026-12-29
 
 This is the public Rust-first 1.0 release. Earlier entries below are retained

@@ -26,22 +26,22 @@ runtime = ["lifecycle", "dep:keldstone-telemetry"]
 seaorm = ["dep:keldstone-seaorm"]
 
 [dependencies]
-keldstone = { version = "1.0.0", path = "../keldstone", default-features = false, optional = true }
-keldstone-config = { version = "1.0.0", path = "../keldstone-config", optional = true }
-keldstone-jobs = { version = "1.0.0", path = "../keldstone-jobs", optional = true }
-keldstone-mail = { version = "1.0.0", path = "../keldstone-mail", optional = true }
-keldstone-panel = { version = "1.0.0", path = "../keldstone-panel", optional = true }
-keldstone-storage = { version = "1.0.0", path = "../keldstone-storage", optional = true }
-keldstone-http-client = { version = "1.0.0", path = "../keldstone-http-client", optional = true }
-keldstone-sqlx = { version = "1.0.0", path = "../keldstone-sqlx", optional = true }
-keldstone-seaorm = { version = "1.0.0", path = "../keldstone-seaorm", optional = true }
-keldstone-telemetry = { version = "1.0.0", path = "../keldstone-telemetry", optional = true, default-features = false }
+keldstone = { version = "1.0.1", path = "../keldstone", default-features = false, optional = true }
+keldstone-config = { version = "1.0.1", path = "../keldstone-config", optional = true }
+keldstone-jobs = { version = "1.0.1", path = "../keldstone-jobs", optional = true }
+keldstone-mail = { version = "1.0.1", path = "../keldstone-mail", optional = true }
+keldstone-panel = { version = "1.0.1", path = "../keldstone-panel", optional = true }
+keldstone-storage = { version = "1.0.1", path = "../keldstone-storage", optional = true }
+keldstone-http-client = { version = "1.0.1", path = "../keldstone-http-client", optional = true }
+keldstone-sqlx = { version = "1.0.1", path = "../keldstone-sqlx", optional = true }
+keldstone-seaorm = { version = "1.0.1", path = "../keldstone-seaorm", optional = true }
+keldstone-telemetry = { version = "1.0.1", path = "../keldstone-telemetry", optional = true, default-features = false }
 sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio"] }
 tokio = { workspace = true, optional = true, features = ["sync"] }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
-keldstone = { version = "1.0.0", path = "../keldstone", features = ["testing"] }
+keldstone = { version = "1.0.1", path = "../keldstone", features = ["testing"] }
 schemars.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

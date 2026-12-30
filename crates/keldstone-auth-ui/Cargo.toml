@@ -12,11 +12,11 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-keldstone = { version = "1.0.0", path = "../keldstone", default-features = false }
+keldstone = { version = "1.0.1", path = "../keldstone", default-features = false }
 serde_json.workspace = true
 
 [dev-dependencies]
-keldstone = { version = "1.0.0", path = "../keldstone", features = ["testing"] }
+keldstone = { version = "1.0.1", path = "../keldstone", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

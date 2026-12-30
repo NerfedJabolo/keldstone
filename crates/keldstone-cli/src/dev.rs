@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
-const DEV_USAGE: &str = "usage: keldstone dev [--bin <name>] [--no-watch] [--frontend|--no-frontend] [-- <app args...>]";
+pub(crate) const USAGE: &str = "usage: keldstone dev [--bin <name>] [--no-watch] [--frontend|--no-frontend] [-- <app args...>]";
 const POLL_INTERVAL: Duration = Duration::from_millis(350);
 const WATCH_ENTRIES: &[&str] = &[
     "src",
@@ -74,7 +74,7 @@ fn parse_dev_args(args: &[String]) -> Result<DevArgs, String> {
                 frontend = Some(false);
                 frontend_set = true;
             }
-            "-h" | "--help" => return Err(DEV_USAGE.to_owned()),
+            "-h" | "--help" => return Err(USAGE.to_owned()),
             "--" => {
                 app_args = args[index + 1..].to_vec();
                 break;

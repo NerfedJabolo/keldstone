@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use keldstone::http::StatusCode;
+use keldstone::{App, Ctx, Json};
 use keldstone_auth_session::{AuthConfig, AuthService, AuthStore, MemoryAuthStore, UserResponse};
 use keldstone_clock::{Clock, ManualClock};
 use keldstone_orgs::{MemoryOrgStore, OrgService, Organization, Role};
@@ -17,6 +18,22 @@ const FAKE_CODE: &str = "fake-code-1";
 const FAKE_NONCE: &str = "fake-nonce-1";
 const FAKE_VERIFIER: &str = "fake-pkce-verifier-abcdefghijklmnopqrstuvwxyz0123456789";
 const FAKE_SECRET: &str = "super-secret-client";
+
+async fn sso_connection_contract(_ctx: Ctx<(), ()>) -> Json<SsoConnection> {
+    unreachable!("contract tests do not serve requests")
+}
+
+#[test]
+fn sso_connection_lowers_to_a_manifest_safe_schema() {
+    let mut app = App::new(());
+    app.get("/sso-connection")
+        .input::<()>()
+        .operation_id("contractSsoConnection")
+        .handle(sso_connection_contract)
+        .unwrap();
+    app.contract_manifest_v5()
+        .expect("SSO connection timestamp schemas must stay JavaScript-safe");
+}
 
 #[derive(Clone)]
 struct FakeProvider {

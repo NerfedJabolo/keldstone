@@ -103,12 +103,16 @@ keldstone openapi --out openapi.json
 ```
 
 `routes` accepts a route catalog, a contract manifest (v1–v6), or an OpenAPI
-3.1 document. The default table keeps the method/path/operation/summary
-columns. Catalog or v5 data adds route kind, request-streaming state, and
-contract-error details. `openapi` validates an OpenAPI 3.1 document and writes
-deterministic pretty JSON; `--out -` writes to stdout.
+3.1 document. For a manifest or OpenAPI input the compact table keeps the
+method/path/operation/summary columns. Catalog data adds route kind,
+request-streaming state, and contract-error details; `--catalog` selects that
+view explicitly when reading a manifest-shaped input. `openapi` validates an
+OpenAPI 3.1 document and writes deterministic pretty JSON; `--out -` writes to
+stdout.
 
-Without an explicit input, the CLI first uses the project convention
+Without an explicit input, `routes` and `asyncapi` use the project route
+catalog. Other contract commands use the contract manifest. The CLI first uses
+the project convention
 `src/bin/export.rs`:
 
 ```sh
@@ -121,8 +125,15 @@ The generated starter exporter implements those flags (plus `--manifest-v3`,
 `--manifest-v4`, and `--manifest-v5`). `--catalog` finds `route-catalog.json`
 before falling back to the manifest/OpenAPI files.
 If no exporter exists,
-the CLI falls back to `contract-manifest.json` (and `openapi.json` for routes)
-in the current directory.
+the CLI falls back to `route-catalog.json` for `routes`/`asyncapi`,
+`contract-manifest.json`, and `openapi.json` in the current directory.
+
+`routes` and `asyncapi` are inspection/export commands: a schema-lowering error
+on an unrelated REST route is shown as a contract issue or skipped, rather than
+aborting route inspection. `asyncapi` still rejects a contract error on the
+WebSocket or typed streaming routes it exports. Strict JavaScript-safe
+contract validation remains on `keldstone client` and `keldstone check
+--client`.
 
 ## Generate a TypeScript client
 
@@ -167,6 +178,34 @@ client-side constraint checks, and v3/v4/v5 through the corresponding flags for
 multipart, response-stream, and WebSocket/streaming-request metadata. The
 `--manifest`/`--manifest-v3`/`--manifest-v4`/`--manifest-v5`/`--catalog`/`--openapi` export convention is
 unchanged otherwise.
+
+### JavaScript-safe integer contracts
+
+Manifest and TypeScript-client generation require integers to be JavaScript
+safe. The supported schema formats are `int8`, `uint8`, `int16`, `uint16`,
+`int32`, and `uint32`; `int64`, `uint64`, `usize`, and unresolved integer
+formats fail client generation and full manifest export.
+
+Use a 32-bit integer for HTTP DTOs where the range is sufficient, or encode
+larger identifiers and timestamps as strings. For an existing Rust field that
+must stay wider internally—such as a database `i64` id or a Unix timestamp
+kept as `u64`—declare the HTTP schema explicitly (starter templates already
+include the `schemars` dependency):
+
+```rust
+#[derive(serde::Serialize, keldstone::JsonSchema)]
+struct Item {
+    #[schemars(with = "u32")]
+    id: u64,
+}
+```
+
+The Rust field and serialized numeric value remain unchanged; the generated
+OpenAPI/manifest schema uses the safe 32-bit declaration. Application DTOs are
+not rewritten automatically. If a route intentionally uses a wider integer,
+`keldstone routes` and `keldstone asyncapi` can still inspect the application,
+but `keldstone client` will reject the route until its schema is made
+JavaScript-safe.
 
 `--watch` requires an output path and cannot be combined with `--check`. It
 polls an explicit manifest, `contract-manifest.json`, or (when using the

@@ -19,13 +19,13 @@ mail = ["dep:keldstone-mail", "keldstone-mail/activity"]
 metrics = ["keldstone/metrics"]
 
 [dependencies]
-keldstone = { version = "1.0.0", path = "../keldstone", default-features = false }
-keldstone-jobs = { version = "1.0.0", path = "../keldstone-jobs", optional = true }
-keldstone-mail = { version = "1.0.0", path = "../keldstone-mail", optional = true }
+keldstone = { version = "1.0.1", path = "../keldstone", default-features = false }
+keldstone-jobs = { version = "1.0.1", path = "../keldstone-jobs", optional = true }
+keldstone-mail = { version = "1.0.1", path = "../keldstone-mail", optional = true }
 serde_json.workspace = true
 
 [dev-dependencies]
-keldstone = { version = "1.0.0", path = "../keldstone", features = ["testing", "websocket", "streaming-input", "sse", "form"] }
+keldstone = { version = "1.0.1", path = "../keldstone", features = ["testing", "websocket", "streaming-input", "sse", "form"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 schemars.workspace = true
 serde.workspace = true
