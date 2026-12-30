@@ -280,6 +280,7 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 - [ADR 0057: Wave-four operations adapters and gated bets](docs/adr/0057-wave-four-operations-adapters.md)
 - [ADR 0058: 1.1.0 correctness foundations](docs/adr/0058-one-point-one-correctness-foundations.md)
 - [ADR 0059: SAML 2.0 service provider companion](docs/adr/0059-saml-service-provider.md)
+- [ADR 0060: 1.1.0 verification gates](docs/adr/0060-one-point-one-verification.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)
