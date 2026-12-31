@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -48,6 +53,7 @@ jobs:
       - name: Platform-neutral core crates
         run: cargo test --locked -p keldstone-core -p keldstone-derive -p keldstone-clock -p keldstone-flags -p keldstone-config
       - name: HTTP engine and facade subset
+        shell: bash
         run: |
           cargo test --locked -p keldstone-http --lib --test wire
           cargo test --locked -p keldstone --lib \
