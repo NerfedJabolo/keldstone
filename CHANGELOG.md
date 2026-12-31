@@ -1,3 +1,14 @@
+## Unreleased
+
+### Fixed
+
+- `keldstone generate route --path` now validates the full Keldstone route
+  pattern (ASCII path, no `?`/`#`/whitespace, valid `{param}` and final
+  `{*catchall}` segments, unique parameter names) before writing source, so it
+  cannot scaffold routes that fail when the application starts.
+- `keldstone-mail` reserves the transport-managed `Date`, `Message-ID`, and
+  `Received` headers against custom `Message::header` overrides.
+
 ## 1.5.0 — 2026-12-31
 
 ### Security

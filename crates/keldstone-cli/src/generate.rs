@@ -235,14 +235,59 @@ fn validate_route_path(path: &str) -> Result<(), String> {
     if !path.starts_with('/') {
         return Err("route `--path` must begin with `/`".to_owned());
     }
-    if let Some(character) = path
-        .chars()
-        .find(|character| character.is_control() || matches!(character, '"' | '\\'))
-    {
+    if let Some(character) = path.chars().find(|character| {
+        character.is_control()
+            || character.is_whitespace()
+            || matches!(character, '"' | '\\' | '?' | '#')
+    }) {
         return Err(format!(
-            "route `--path` must be a plain URL path without quotes, backslashes, or control characters; found `{}`",
+            "route `--path` must be a plain route pattern without quotes, backslashes, whitespace, control characters, `?`, or `#`; found `{}`",
             character.escape_default()
         ));
+    }
+    if !path.is_ascii() {
+        return Err("route `--path` must be ASCII; percent-encode non-ASCII path bytes".to_owned());
+    }
+    if path == "/" {
+        return Ok(());
+    }
+    let raw_segments: Vec<&str> = path[1..].split('/').collect();
+    let mut params: Vec<&str> = Vec::new();
+    for (index, segment) in raw_segments.iter().enumerate() {
+        if segment.starts_with('{') && segment.ends_with('}') {
+            let inner = &segment[1..segment.len() - 1];
+            let (name, catch_all) = match inner.strip_prefix('*') {
+                Some(name) => (name, true),
+                None => (inner, false),
+            };
+            let mut chars = name.chars();
+            let Some(first) = chars.next() else {
+                return Err("route `--path` has an empty path parameter name".to_owned());
+            };
+            if !(first.is_ascii_alphabetic() || first == '_')
+                || !chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
+            {
+                return Err(format!(
+                    "route `--path` has invalid path parameter name `{name}`"
+                ));
+            }
+            if catch_all && index + 1 != raw_segments.len() {
+                return Err(
+                    "route `--path` has a catch-all parameter that is not the last segment"
+                        .to_owned(),
+                );
+            }
+            if params.contains(&name) {
+                return Err(format!(
+                    "route `--path` repeats path parameter name `{name}`"
+                ));
+            }
+            params.push(name);
+        } else if segment.contains('{') || segment.contains('}') {
+            return Err(format!(
+                "route `--path` has invalid segment `{segment}`: braces must wrap a whole parameter segment"
+            ));
+        }
     }
     Ok(())
 }
@@ -1306,13 +1351,29 @@ mod tests {
             "/widgets\u{1b}[31m",
             "/widgets\u{7}",
             "/widgets\0",
+            "/foo{id",
+            "/foo?bar=1",
+            "/foo#frag",
+            "/foo bar",
+            "/caf\u{e9}",
+            "/users/{}",
+            "/users/{id}/{id}",
+            "/files/{*path}/x",
+            "/files/{bad-name}",
         ] {
             assert!(
                 validate_route_path(path).is_err(),
                 "`{path:?}` should be rejected"
             );
         }
-        for path in ["/widgets", "/widgets/list", "/widgets/{id}"] {
+        for path in [
+            "/",
+            "/widgets",
+            "/widgets/list",
+            "/widgets/{id}",
+            "/files/{*path}",
+            "/a/{first}/b/{second}/",
+        ] {
             assert!(
                 validate_route_path(path).is_ok(),
                 "`{path}` should be accepted: {:?}",

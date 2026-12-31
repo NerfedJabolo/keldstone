@@ -382,9 +382,11 @@ Resource names whose generated type would collide with imports or prelude types
 used by the generated module are also rejected (for example `json` becoming
 `Json`, `result` becoming `Result`, or `id_input` becoming `IdInput`); ordinary
 names such as `matchbox`, `items`, and `APIKey` remain valid.
-`generate route --path` accepts a plain URL path and rejects quotes,
-backslashes, and control characters before writing, because the path is emitted
-into generated Rust string literals and comments. `generate deployment docker`
+`generate route --path` accepts a plain route pattern (`/`, static segments,
+`{param}` and final `{*catchall}`) and rejects quotes, backslashes, whitespace,
+control characters, `?`, `#`, non-ASCII bytes, and malformed or duplicate
+parameters before writing, because the path is emitted into generated Rust
+string literals and comments and must be accepted by the router. `generate deployment docker`
 reads the package name (or `[package] default-run`) from `Cargo.toml` and copies
 that executable to the image's standard `/usr/local/bin/app` entrypoint.
 

@@ -283,6 +283,9 @@ fn is_reserved_header_name(name: &str) -> bool {
         "content-transfer-encoding",
         "content-disposition",
         "return-path",
+        "date",
+        "message-id",
+        "received",
     ];
     RESERVED_HEADER_NAMES
         .iter()

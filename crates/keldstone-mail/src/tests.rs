@@ -131,11 +131,17 @@ fn custom_headers_reject_managed_names_and_control_characters() {
                     .header("X-Test", "safe value")
                     .header("List-Unsubscribe", "<mailto:unsubscribe@example.com>")
                     .header("X-Unicode", "Grüße")
-                    .header("Date", "Tue, 01 Jan 2030 00:00:00 +0000")
-                    .header("Message-ID", "<custom@example.com>")
             )
             .is_ok()
     );
+    for name in ["Date", "Message-ID", "Received"] {
+        assert!(
+            mailer
+                .prepare(&message().header(name, "managed value"))
+                .is_err(),
+            "custom {name} header must be rejected"
+        );
+    }
 }
 
 #[test]
@@ -276,9 +282,7 @@ fn smtp_renders_custom_headers_and_keeps_managed_headers_intact() {
             &message()
                 .header("X-Custom", "kept")
                 .header("List-Unsubscribe", "<mailto:unsubscribe@example.com>")
-                .header("X-Unicode", "Grüße")
-                .header("Date", "Tue, 01 Jan 2030 00:00:00 +0000")
-                .header("Message-ID", "<custom@example.com>"),
+                .header("X-Unicode", "Grüße"),
         )
         .expect("prepare");
     let rendered = String::from_utf8(
@@ -293,14 +297,6 @@ fn smtp_renders_custom_headers_and_keeps_managed_headers_intact() {
         "{rendered}"
     );
     assert!(rendered.contains("X-Unicode: "), "{rendered}");
-    assert!(
-        rendered.contains("Date: Tue, 01 Jan 2030 00:00:00 +0000\r\n"),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains("Message-ID: <custom@example.com>\r\n"),
-        "{rendered}"
-    );
     assert!(rendered.contains("Subject: Hello\r\n"), "{rendered}");
     assert!(
         rendered.contains("From: sender@example.com\r\n"),

@@ -176,6 +176,15 @@ fn generate_route_rejects_paths_that_could_escape_generated_rust() {
         "/widgets\r",
         "/widgets\u{1b}[31m",
         "/widgets\u{7}",
+        "/foo{id",
+        "/foo?bar=1",
+        "/foo#frag",
+        "/foo bar",
+        "/caf\u{e9}",
+        "/users/{}",
+        "/users/{id}/{id}",
+        "/files/{*path}/x",
+        "/files/{bad-name}",
     ];
     for path in cases {
         let root = temp_dir("generate-route-path");

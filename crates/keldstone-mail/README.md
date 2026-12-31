@@ -67,11 +67,10 @@ typed message fields. Header names are case-insensitive and limited to 76 ASCII
 alphanumeric/hyphen characters. Names that overlap the typed fields or
 MIME/envelope headers (`From`, `Sender`, `To`, `Cc`, `Bcc`, `Reply-To`,
 `Subject`, `MIME-Version`, `Content-Type`, `Content-Transfer-Encoding`,
-`Content-Disposition`, `Return-Path`) are rejected, so custom headers cannot
-shadow or duplicate them. Repeating a custom header name is allowed and
-normalized by `Mailer::prepare`: the last value wins and keeps the first
-occurrence's position. `Date` and `Message-ID` may be supplied as custom
-headers; a custom `Date` overrides the generated fallback.
+`Content-Disposition`, `Return-Path`, `Date`, `Message-ID`, `Received`) are
+rejected, so custom headers cannot shadow or duplicate them. Repeating a custom
+header name is allowed and normalized by `Mailer::prepare`: the last value wins
+and keeps the first occurrence's position.
 
 ## Transports
 
