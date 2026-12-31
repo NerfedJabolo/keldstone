@@ -659,9 +659,14 @@ Preflights always include
 `Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers`.
 Actual requests with a disallowed origin are served normally without CORS
 headers. Exact origin lists reflect the request origin and add `Vary: Origin`;
-`origins: "*"` emits `*` unless `allowCredentials` is set, in which case it
-reflects the origin. The default allowed methods are the standard HTTP methods,
-and the default `allowedHeaders` policy reflects any requested headers.
+`origins: "*"` emits `*` when credentials are disabled. Credentialed CORS
+requires an exact origin allowlist: an any-origin policy grants no origins
+while `allowCredentials` is true, and `Origin: null` is rejected in credentialed
+mode even when it appears in the allowlist. Exact allowlisted origins continue
+to receive the reflected `Access-Control-Allow-Origin` and
+`Access-Control-Allow-Credentials: true`. The default allowed methods are the
+standard HTTP methods, and the default `allowedHeaders` policy reflects any
+requested headers.
 
 `securityHeaders: true` adds the secure defaults:
 
@@ -1227,12 +1232,38 @@ server.get("/reports", () => json({ total: 42 }));
 ```
 
 Only `GET` and `HEAD` are considered. The cache key includes the host, the raw
-request target (`ctx.rawUrl` on middleware contexts), configured `varyHeaders`,
-and—when `cacheAuthenticated` is enabled—`Authorization` and `Cookie`. Requests
-with `Range`, `Cache-Control: no-store`, or `Cache-Control: no-cache` bypass the
-cache. Authorization and Cookie requests bypass it unless `cacheAuthenticated`
-is true. Cache hits return the stored response with an `Age` header; `HEAD`
-shares a `GET` entry and still sends the stored `Content-Length`.
+request target (`ctx.rawUrl` on middleware contexts), and configured
+`varyHeaders`. Requests with `Range`, `Cache-Control: no-store`, or
+`Cache-Control: no-cache` bypass the cache. Cache hits return the stored
+response with an `Age` header; `HEAD` shares a `GET` entry and still sends the
+stored `Content-Length`.
+
+Requests carrying a credential header (`Authorization`, `Cookie`,
+`Proxy-Authorization`, `x-api-key`, or a configured `credentialHeaders` entry)
+or a verified `ctx.principal` bypass the cache. Add application-specific
+credential headers with `credentialHeaders`:
+
+```ts
+server.use(
+  responseCache({
+    ttlMs: 60_000,
+    credentialHeaders: ["x-tenant-token"],
+  }),
+);
+```
+
+With `cacheAuthenticated: true`, those requests are cached instead. The cache
+key then includes the values and presence flags of every default and configured
+credential header, plus the serialized verified principal, so different API
+keys, cookies, proxy credentials, tenants, and principals never share an entry.
+Requests without credentials or a principal keep sharing the anonymous cache.
+Register authentication middleware before `responseCache` so `ctx.principal` is
+present when the cache key is computed; principals set later in the pipeline
+(including by route guards) are not part of the key.
+
+Cache keys use the `keldstone-response-cache-v2:` prefix, matching the Rust
+response cache's v2 key scheme. Entries written under the earlier v1 prefix are
+no longer read and expire under their original TTL.
 
 A full 200 response without an ETag receives a weak ETag derived from its body.
 Matching `If-None-Match` requests return 304 with the stored headers and no
@@ -1277,7 +1308,21 @@ bodies reject idempotent requests carrying a body, and buffered bodies are read
 once through `ctx.readBody()` before fingerprinting. The fingerprint hashes the
 method, host, raw target, `Content-Type` headers, and buffered body. The store
 scope defaults to the verified principal subject, or can be supplied with a
-`scope(context)` hook. Store keys are `namespace:scope:key`.
+`scope(context)` hook. Store keys are a versioned SHA-256 (`v2:` followed by 64
+hex digits) of the namespace, scope, and key using length-framed fields, so
+colons or other delimiter characters in those values cannot alias another
+namespace, scope, or key. The encoding matches the Rust idempotency store keys,
+so shared stores can deduplicate across both runtimes. Records written by
+earlier releases with colon-delimited keys are not read and expire under their
+original TTL.
+
+Without a verified `Principal`, callers that do not supply an explicit `scope`
+share the empty scope namespace: credential headers such as `Authorization`,
+`Cookie`, `Proxy-Authorization`, and `x-api-key` are not part of the default
+scope or the request fingerprint. Register authentication middleware that sets
+`ctx.principal` before the idempotency middleware, or supply
+`scope(context)`, when requests with different credentials must not share
+idempotency records.
 
 A claimed key reports its state as follows:
 

@@ -327,14 +327,19 @@ async fn run_due_in_process(clock: &dyn Clock, tasks: &mut [TaskRegistration]) -
 }
 
 async fn run_isolated(name: &str, run: TaskFn) {
-    match tokio::spawn(async move { run().await }).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
+    // JoinSet aborts the spawned task if this future is dropped, so cancelling
+    // a runner cannot leave a cleanup task running detached.
+    let mut task = tokio::task::JoinSet::new();
+    task.spawn(async move { run().await });
+    match task.join_next().await {
+        Some(Ok(Ok(()))) => {}
+        Some(Ok(Err(error))) => {
             tracing::warn!(task = %name, %error, "maintenance task failed");
         }
-        Err(error) => {
+        Some(Err(error)) => {
             tracing::warn!(task = %name, %error, "maintenance task panicked");
         }
+        None => {}
     }
 }
 
@@ -439,6 +444,14 @@ mod tests {
 
     use crate::{JobClient, Worker};
 
+    struct DropCounter(Arc<AtomicUsize>);
+
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     fn manual_at(seconds: u64) -> (Arc<ManualClock>, Arc<dyn Clock>) {
         let manual = Arc::new(ManualClock::new(UNIX_EPOCH + Duration::from_secs(seconds)));
         let clock: Arc<dyn Clock> = manual.clone();
@@ -513,6 +526,51 @@ mod tests {
         manual.advance(Duration::from_secs(60));
         assert_eq!(maintenance.run_due().await.expect("due"), 2);
         assert_eq!(second_ran.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_runner_cancels_the_current_in_process_task() {
+        let (manual, clock) = manual_at(1);
+        let mut maintenance = Maintenance::in_process().with_clock(clock);
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&dropped);
+        maintenance
+            .task("cleanup", "0 * * * * *", move || {
+                let started_tx = started_tx.clone();
+                let counter = Arc::clone(&counter);
+                async move {
+                    let _guard = DropCounter(counter);
+                    let _ = started_tx.send(());
+                    std::future::pending::<()>().await;
+                    Ok(())
+                }
+            })
+            .expect("register");
+        manual.advance(Duration::from_secs(60));
+        let runner = tokio::spawn(maintenance.run_until(std::future::pending()));
+        tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
+            .await
+            .expect("task should start")
+            .expect("started signal");
+        runner.abort();
+        assert!(
+            runner
+                .await
+                .expect_err("runner should be cancelled")
+                .is_cancelled()
+        );
+        for _ in 0..100 {
+            if dropped.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "dropping the runner should cancel the running task"
+        );
     }
 
     #[tokio::test]

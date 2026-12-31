@@ -184,7 +184,10 @@ impl Generator {
         fields: &[(&Binding, String)],
     ) -> Result<(), ClientGenError> {
         let mut lines = vec![
-            format!("/// Request input for `{}`.", operation.operation_id),
+            format!(
+                "/// Request input for `{}`.",
+                single_line(&operation.operation_id)
+            ),
             "#[derive(Debug, Clone, PartialEq)]".to_owned(),
             format!("pub struct {input_type} {{"),
         ];
@@ -448,7 +451,10 @@ impl Generator {
         self.reserve_type(&name, location)?;
         let groups = error_statuses(&operation.errors);
         let mut lines = vec![
-            format!("/// Errors returned by `{}`.", operation.operation_id),
+            format!(
+                "/// Errors returned by `{}`.",
+                single_line(&operation.operation_id)
+            ),
             "///".to_owned(),
             "/// Declared error statuses map to dedicated variants. Transport,".to_owned(),
             "/// decoding, and undeclared status failures use the `Client` variant.".to_owned(),
@@ -662,7 +668,13 @@ impl Generator {
             push_comment(lines, "    ", description);
         }
         if !operation.tags.is_empty() {
-            lines.push(format!("    /// Tags: {}.", operation.tags.join(", ")));
+            let tags = operation
+                .tags
+                .iter()
+                .map(|tag| single_line(tag))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("    /// Tags: {tags}."));
         }
         if operation.deprecated {
             lines.push("    /// Deprecated by the contract.".to_owned());
@@ -988,16 +1000,19 @@ fn string_literal(value: &str) -> String {
 fn single_line(value: &str) -> String {
     value
         .chars()
-        .map(|character| match character {
-            '\n' | '\r' => ' ',
-            other => other,
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
         })
         .collect()
 }
 
 fn push_comment(lines: &mut Vec<String>, indent: &str, text: &str) {
     for line in text.lines() {
-        lines.push(format!("{indent}/// {line}"));
+        lines.push(format!("{indent}/// {}", single_line(line)));
     }
 }
 

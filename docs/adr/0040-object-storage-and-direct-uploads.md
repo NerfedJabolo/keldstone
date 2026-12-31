@@ -32,6 +32,10 @@
   tests. `opendal`/`opendal-cloud` drivers add streaming and S3/GCS/Azure Blob
   presigned access; S3 presigning is tested without network.
 - `SignedDownloadHandler` serves signed downloads with content type, expiry,
-  and single-range `206`/`416` handling; tests cover full and partial reads.
+  single-range `206`/`416` handling, and `404` for missing objects. Every
+  response sets `X-Content-Type-Options: nosniff`; successful responses force
+  `Content-Disposition: attachment` and `Cache-Control: private, no-store` so
+  application-supplied active content cannot render inline or be shared
+  cached. Tests cover full and partial reads plus these headers.
 - `SignedUploadHandler::with_on_upload` runs an app-supplied async hook after a
   successful store (for enqueueing processing jobs); tests verify the hook.

@@ -39,7 +39,7 @@ mounted.
 | Request-limit middleware | Off | `request-limits` feature plus `ConcurrencyLimit`, `BodyLimit`, `Timeout` |
 | Idempotency and response cache | Off | Features plus middleware; custom Redis stores for replicas |
 | Audit log | Off | `keldstone-audit` and auth/API-key/org hooks |
-| SSRF and circuit breaker | Off | `ssrf`/`resilience` features plus `UrlPolicy`/`CircuitBreakerPolicy`. A policy validates and pins resolved addresses, revalidates redirects, and disables environment proxies. Outbound customer webhooks default to public-only URLs. |
+| SSRF and circuit breaker | Off | `ssrf`/`resilience` features plus `UrlPolicy`/`CircuitBreakerPolicy`. A policy validates and pins resolved addresses, revalidates redirects, and disables environment proxies. Outbound customer webhooks default to public-only URLs, require HTTPS for non-loopback destinations unless explicitly opted out, and never follow redirects. |
 | Dev error pages | Off, even when `dev-errors` is compiled | Explicit `with_dev_error_page` call; keep loopback-only |
 | OTLP telemetry | Off | `keldstone-telemetry` features plus `Telemetry::init` and an endpoint |
 | Panel | Not present unless mounted | `keldstone-panel`; loopback-only by default |
@@ -86,7 +86,13 @@ mounted.
 - `TrustedProxies` trusts only exact peer IPs or explicitly configured CIDRs
   (`TrustedProxies::new`, `::loopback`, `::cidr`, `::parse_cidr`). Do not trust
   all peers. If the immediate peer is not trusted, forwarded headers are
-  ignored.
+  ignored. IPv4-mapped IPv6 peers (`::ffff:a.b.c.d`) are normalized to their
+  IPv4 form for trust checks and selected client addresses, so dual-stack
+  listeners behave like IPv4 listeners rather than silently ignoring headers.
+  IPv4-mapped IPv6 CIDR entries at least as specific as `/96` are converted to
+  their IPv4 network, so `::ffff:127.0.0.0/104` also trusts raw `127.0.0.1`
+  peers. Broader IPv6 CIDRs are ambiguous and stay IPv6-only; add the matching
+  IPv4 networks explicitly.
 - RFC 7239 `Forwarded` is preferred; malformed `Forwarded` chains fail closed.
   `X-Forwarded-For`/`X-Forwarded-Proto` are the legacy fallback when `Forwarded`
   is absent. The client address and scheme follow the same right-to-left trust
@@ -102,10 +108,19 @@ mounted.
 - The panel's loopback check sees the immediate peer. A local reverse proxy can
   make remote traffic appear local. Do not expose the panel through an
   untrusted proxy; use `allow_remote` only with an explicit authorizer or
-  application middleware. Loopback mode also requires a loopback `Host` header
-  to resist DNS rebinding; same-origin checks alone are not sufficient when the
-  panel is reachable on loopback. See
+  application middleware. Loopback mode also requires a loopback host name to
+  resist DNS rebinding; same-origin checks alone are not sufficient when the
+  panel is reachable on loopback. The panel's raw request snapshot only carries
+  header fields, not the HTTP/2/3 `:authority` pseudo-header, so HTTP/2 and
+  HTTP/3 panel clients must send a matching `Host` header or panel access is
+  denied. See
   [panel access control](panel.md#access-control).
+- The `dev-errors` page applies the same loopback peer and host gate and has
+  the same reverse-proxy caveat. Its host gate reads the `Host` header and
+  falls back to the request authority when `Host` is absent, so HTTP/2 and
+  HTTP/3 requests are covered. Do not expose it through an untrusted proxy; use
+  `allow_remote()` only deliberately and pin host names with
+  `allowed_hosts(...)` when remote diagnostics are needed.
 - Reverse-proxy examples and the TLS boundary are in [deployment](deployment.md#reverse-proxy-and-tls-boundaries).
   When terminating TLS at the proxy, set `TrustedProxies` and decide whether
   `SecurityHeaders` should emit HSTS; when using direct TLS, the app sees HTTPS
@@ -118,7 +133,12 @@ cookies need `with_signing_key`; private cookies need a separate
 `with_private_key` and can accept `with_previous_private_key` during rotation.
 Use keys from your secret manager, never from source or logs. The cookie crate's
 `Key` is 64 bytes; the framework examples use `Key::from(&[..])`. See [cookies
-and sessions](framework.md#cookies-and-sessions).
+and sessions](framework.md#cookies-and-sessions). Duplicate cookie names resolve
+to the first occurrence, matching the browser's most-specific-path-first
+ordering; later duplicates are ignored for the jar, signed cookies, and
+sessions. Cookie ordering alone does not prevent cookie tossing from sibling
+domains, so keep session and auth cookies narrowly scoped and prefer `__Host-`
+or `__Secure-` prefixes where the deployment allows them.
 
 **Sessions.** Server-side sessions use a signed session-id cookie. Defaults when
 `Sessions` is installed are `Secure`, `HttpOnly`, `SameSite=Lax`, path `/`, and
@@ -159,15 +179,19 @@ field. Multipart, streaming, oversized, or non-form bodies still require the
 header. The comparison is constant-time. Duplicate CSRF form fields or header
 lines and invalid UTF-8 token values fail closed. A missing session returns a
 safe server error; an invalid token returns 403 Problem Details. Do not put
-CSRF tokens in URLs or logs. See [cookies and sessions](framework.md#cookies-and-sessions).
+CSRF tokens in URLs or logs. Cookie-authenticated WebSocket routes need an
+explicit `Origin` check because the handshake is a safe GET. See
+[cookies and sessions](framework.md#cookies-and-sessions).
 
 **CORS and trusted origins.** CORS is a browser read policy, not authentication
 or CSRF protection. Configure exact origins; credentials are only safe for
-origins you actually trust. Avoid wildcard origins with credentials (the
-framework reflects the requesting origin when it must allow credentials). Handlers
-still need authentication, authorization, CSRF, and tenant checks. OAuth
-redirect URIs and passkey RP origins are separate allowlists and must match
-exactly. The panel's browser tester is constrained to the panel's origin.
+origins you actually trust. The wildcard policy cannot grant credentials:
+`permissive().allow_credentials(true)` emits no CORS grant headers, and
+`Origin: null` is rejected whenever credentials are enabled, even if it is
+listed. Use an exact allowlist for credentialed browser access. Handlers still
+need authentication, authorization, CSRF, and tenant checks. OAuth redirect
+URIs and passkey RP origins are separate allowlists and must match exactly. The
+panel's browser tester is constrained to the panel's origin.
 
 ## Security headers and CSP
 
@@ -194,10 +218,27 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   `RECOMMENDED_CSP` when application `SecurityHeaders` runs after it. Mount the
   panel after application routes and keep it loopback-only. See [panel
   CSP](panel.md#content-security-policy).
+- The embedded auth UI validates its page, OAuth, and passkey prefixes as
+  root-relative URL paths and escapes the prefix and configuration it
+  interpolates into HTML and its inline script. Its responses carry
+  `no-store`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy:
+  no-referrer`, and a CSP that allows that inline script. Applications that
+  layer `SecurityHeaders` after the UI must configure
+  `keldstone_auth_ui::RECOMMENDED_CSP` (or an equivalent policy) because the
+  default `default-src 'none'` policy blocks it.
+- Sensitive auth-session, SAML, and SCIM JSON responses, including their error
+  resources, are sent with `Cache-Control: no-store`, `Pragma: no-cache`, and
+  `X-Content-Type-Options: nosniff` by the built-in routers. The OpenAPI
+  JSON/docs handlers and the Prometheus metrics handler are also `no-store`
+  with `nosniff`.
 - `dev-errors` is a response stage, not an internet-facing debug console. If
-  you enable it, use it only for loopback development; it is loopback-first and
-  omits request bodies, secrets, and stack traces, but it is still diagnostic
-  code. Keep it off by default.
+  you enable it, use it only for loopback development; it is loopback-first,
+  requires a loopback host name (`Host`, or the request authority when `Host`
+  is absent) in loopback mode, and omits request bodies, secrets, and stack
+  traces, but it is still diagnostic code. A local reverse proxy can make
+  remote traffic look loopback, so do not expose the page through an untrusted
+  proxy. HTML responses are `no-store` with
+  `X-Content-Type-Options: nosniff`. Keep it off by default.
 
 ## Authentication and identity
 
@@ -238,12 +279,19 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   deployments must share that state or route the start and callback to the same
   replica. `AuthService::external_login` does not silently link an existing
   unverified email; keep auto-link disabled unless you have a deliberate
-  verified-identity policy. Use exact redirect URIs and HTTPS endpoints. See
+  verified-identity policy. Use exact redirect URIs and HTTPS endpoints.
+  Provider endpoints and discovered metadata must resolve to public addresses
+  by default; use the explicit `allow_provider_host(...)`,
+  `allow_private_provider_addresses(true)`, and
+  `allow_insecure_provider_http(true)` escapes only for a local development
+  IdP. See
   [OAuth and passkeys](integrations.md#oauthoidc-and-passkeys).
 - **JWT/JWKS (`keldstone-auth-jwt`)** defaults to asymmetric RS256/ES256/EdDSA,
   rejects embedded `jwk`/`jku` headers, requires HTTPS for remote JWKS unless
-  explicitly overridden for tests, and bounds token/JWKS size. Set issuer,
-  audience, and the algorithm allowlist explicitly for your provider; do not
+  explicitly overridden for tests, rejects non-public JWKS and OIDC
+  issuer/metadata addresses unless a narrow test escape is enabled, and bounds
+  token/JWKS size. Set issuer, audience, and the algorithm allowlist explicitly
+  for your provider; do not
   enable a shared-secret algorithm for a public-key deployment. Configure JWKS
   cache/refresh and accept only keys for the intended issuer/audience. The
   optional `oidc` feature validates ID tokens; it is not an authorization
@@ -280,8 +328,13 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   and hashed pending-state values, verifies ID-token issuer/audience/nonce/
   signature, and accepts only provider-verified email domains. Use a shared
   SQLx store and the same 32-byte cipher key across replicas. Admin-configured
-  issuer URLs are fetched server-side, so apply outbound egress policy. Never
-  log authorization URLs, which can contain state.
+  issuer URLs are fetched server-side. The default provider enforces HTTPS and
+  a public-address policy on the issuer, discovered endpoints, and remote JWKS,
+  including connection-time DNS validation; use
+  `ConfiguredOpenIdConnectProvider::allow_host(...)` rather than broad
+  private-address access for a local development IdP. Connection validation
+  also rejects non-public IP-literal issuer hosts. Never log authorization
+  URLs, which can contain state.
 - **SAML SSO (`keldstone-auth-saml`)** supports per-organization SP-initiated
   Web SSO only. IdP metadata is supplied out of band through the authenticated
   admin API and is parsed but never fetched or signature-verified; treat it as
@@ -388,21 +441,46 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   default), fingerprints the request, scopes by principal or
   `IdempotencyScope`, rejects mismatched reuse, and returns 503 when the store
   is unavailable. It refuses streaming requests and oversized responses.
-  Use the shared Redis store when replicas must agree, and retain keys for the
-  client's retry window. See [idempotency behavior](limitations.md#rust-framework).
+  Store keys are a versioned SHA-256 of namespace, scope, and key, so delimiter
+  characters cannot alias another scope or key; records written with earlier
+  colon-delimited keys are not replayed and expire under their original TTL.
+A dropped request leaves its pending claim locked until `in_progress_ttl`
+by default. `abort_on_cancel(true)` opts into best-effort asynchronous
+release on the current Tokio runtime; the deadline check and asynchronous
+abort are not atomic, so enable it only when handlers stop work when their
+future is cancelled and a rare cleanup race after lease expiry is acceptable.
+Use the shared Redis store when replicas
+  must agree, and retain keys for the client's retry window. See
+  [idempotency behavior](limitations.md#rust-framework).
 - **Response caching:** `ResponseCache` does not store responses marked
   `private` (including qualified `private="..."`), `no-store`, `no-cache`
   (including qualified forms), `max-age=0`, or `s-maxage=0`; directive names
   and quoted values are parsed explicitly. Request-side bypass directives follow
-  the same rules.
+  the same rules. Credential headers (`Authorization`, `Cookie`,
+  `Proxy-Authorization`, `x-api-key`, plus headers added with
+  `ResponseCacheConfig::credential_headers`) and a verified `Principal` bypass
+  the cache by default. `cache_authenticated(true)` includes those credentials
+  and the serialized principal in the cache key, so different API keys,
+  cookies, or principals never share an entry. Register authentication
+  middleware before `ResponseCache` so the cache sees the `Principal`; a
+  principal inserted by a downstream layer is not visible at cache lookup. The
+  cache key prefix is `keldstone-response-cache-v2:`; entries written by
+  earlier releases are not read and expire under their original TTL.
 - **Outbound customer webhooks:** deliveries are jobs and therefore
   at-least-once; retries end in dead-letter and auto-disable after configured
   consecutive failures. Each delivery signs `{timestamp}.{body}` with
   HMAC-SHA256 (`x-keldstone-timestamp`/`x-keldstone-signature`, plus key IDs);
   rotation can dual-sign with the previous secret. Keep both verification keys
   during the grace period, and make receiver processing idempotent. Delivery
-  records retain payloads, so manage access/retention. Re-check the
-  endpoint's public URL policy whenever a customer supplies a URL.
+  records retain payloads, so manage access/retention. Re-check the endpoint's
+  public URL policy whenever a customer supplies a URL. Public and other
+  non-loopback endpoint URLs must use HTTPS; loopback HTTP is allowed by the
+  scheme rule but still needs the URL policy to permit the host, and plaintext
+  public HTTP requires `WebhookDispatcher::allow_insecure_http(true)`. The scheme
+  rule is checked on creation, update, redelivery, and again immediately
+  before a delivery is sent. Deliveries never follow redirects, so a
+  customer-controlled 3xx cannot move a signed payload to another origin or
+  downgrade HTTPS to HTTP.
 - **Inbound webhooks:** `keldstone-webhook` verifies HMAC-SHA256; configured
   timestamp mode defaults to a five-minute skew window, and its replay cache is
   in-process and bounded (4,096 entries by default). In a multi-instance
@@ -429,11 +507,15 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   redirect, DNS, and proxy behavior.
 - Retries are off by default; when enabled they apply only to idempotent
   methods or explicitly marked requests, with bounded attempts/backoff and
-  `Retry-After` handling. Do not retry side-effecting requests by accident.
+  `Retry-After` handling. Response body reads count toward retry and breaker
+  decisions; body-read timeouts are reported as `Timeout`. Do not retry
+  side-effecting requests by accident.
 - The `resilience` circuit breaker is opt-in and per origin. It is not enabled
   by default for general clients, and customer webhooks always configure their
-  client without a circuit breaker. Bounded response bodies and timeouts are
-  still required for untrusted destinations.
+  client without a circuit breaker. Its origin table is bounded by
+  `CircuitBreakerPolicy::max_origins` (default 4096) and evicts expired or
+  least-recently-seen entries. Bounded response bodies and timeouts are still
+  required for untrusted destinations.
 - Never send secrets to a URL controlled by a customer or untrusted party
   without signature/allowlist review. See [outbound HTTP
   client](integrations.md#outbound-http-client).
@@ -466,7 +548,10 @@ discipline.
   declared or buffered over-limit bodies and installs a per-body budget for
   streamed bodies. Streamed raw handlers must propagate `RequestBodyError::TooLarge`
   to get the 413 Problem Details response. Request decompression and multipart
-  spooling are bounded; still set limits for the largest intended upload.
+  spooling are bounded; Zstandard request decoding rejects frames whose window
+  exceeds the 8 MiB HTTP limit (RFC 9659), and Brotli uses the strict RFC 7932
+  decoder (at most a 16 MiB window). Still set limits for the largest intended
+  upload.
 - **Concurrency and timeout middleware:** `ConcurrencyLimit` returns 503 with
   `Retry-After` when permits are exhausted (optionally after a short queue
   wait). `Timeout` returns 504 and cancels a cooperative `CancellationToken`
@@ -486,7 +571,10 @@ discipline.
   directory listings are opt-in. Signed storage upload/download tokens enforce
   expiry, size, and content-type constraints; keep the signing key secret and
   use the upload hook for validation/enqueueing rather than trusting the
-  extension. See [object storage](integrations.md#object-storage).
+  extension. Signed download responses always send
+  `X-Content-Type-Options: nosniff`, force `Content-Disposition: attachment`
+  for successful objects, and use `Cache-Control: private, no-store`. See
+  [object storage](integrations.md#object-storage).
 
 ## Auditing, logging, and telemetry
 

@@ -59,3 +59,31 @@ impl JobCancellationToken {
         notified.await;
     }
 }
+
+/// Cancels a token when dropped, unless [`CancelOnDrop::disarm`] is called.
+///
+/// The worker keeps this guard around handler execution so that cancelling or
+/// dropping the job future, including while unwinding from a handler panic,
+/// still notifies cooperative handler work that its job is gone.
+pub(crate) struct CancelOnDrop {
+    token: Option<JobCancellationToken>,
+}
+
+impl CancelOnDrop {
+    pub(crate) fn new(token: JobCancellationToken) -> Self {
+        Self { token: Some(token) }
+    }
+
+    /// Leave the token uncancelled when the handler finishes normally.
+    pub(crate) fn disarm(mut self) {
+        self.token.take();
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            token.cancel();
+        }
+    }
+}

@@ -225,6 +225,28 @@ fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate a route path before it is interpolated into generated Rust.
+///
+/// Route paths are emitted into Rust string literals (handler registration) and
+/// line comments (the usage example). A quote or backslash would terminate or
+/// alter the literal, and a line break or other control character would end the
+/// comment and let the rest of the path become generated code.
+fn validate_route_path(path: &str) -> Result<(), String> {
+    if !path.starts_with('/') {
+        return Err("route `--path` must begin with `/`".to_owned());
+    }
+    if let Some(character) = path
+        .chars()
+        .find(|character| character.is_control() || matches!(character, '"' | '\\'))
+    {
+        return Err(format!(
+            "route `--path` must be a plain URL path without quotes, backslashes, or control characters; found `{}`",
+            character.escape_default()
+        ));
+    }
+    Ok(())
+}
+
 /// Rust strict, reserved, and edition-gated keywords that cannot be used as
 /// plain identifiers. `Self` is included because it is a strict keyword in
 /// paths even though it is not lowercase.
@@ -378,9 +400,7 @@ fn generate_route(args: &GenerateArgs, template: Option<&str>) -> Result<(), Str
         .route_path
         .clone()
         .unwrap_or_else(|| format!("/{snake}"));
-    if !route_path.starts_with('/') {
-        return Err("route `--path` must begin with `/`".to_owned());
-    }
+    validate_route_path(&route_path)?;
     let source = template.map(str::to_owned).unwrap_or_else(|| {
         format!(
             "use keldstone::{{Ctx, Json, JsonSchema}};\nuse serde::Serialize;\n\n#[derive(Debug, Serialize, JsonSchema)]\npub struct {pascal}Response {{\n    pub message: String,\n}}\n\npub async fn {snake}_handler<S: Send + Sync + 'static>(\n    _ctx: Ctx<(), S>,\n) -> Json<{pascal}Response> {{\n    Json({pascal}Response {{\n        message: \"TODO: implement {snake}\".to_owned(),\n    }})\n}}\n\n// Register in your app:\n// app.get(\"{route_path}\")\n//     .input::<()>()\n//     .operation_id(\"{snake}\")\n//     .handle({snake}_handler)?;\n",
@@ -789,6 +809,21 @@ async fn admin_page<S: Send + Sync + 'static>(_ctx: RawCtx<S>) -> Response {
         keldstone::http::header::CACHE_CONTROL,
         keldstone::http::header::HeaderValue::from_static("no-store"),
     );
+    headers.insert(
+        keldstone::http::header::HeaderName::from_static("x-frame-options"),
+        keldstone::http::header::HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        keldstone::http::header::HeaderName::from_static("content-security-policy"),
+        keldstone::http::header::HeaderValue::from_static(concat!(
+            "default-src 'none'; ",
+            "script-src 'unsafe-inline'; ",
+            "connect-src 'self'; ",
+            "form-action 'self'; ",
+            "frame-ancestors 'none'; ",
+            "base-uri 'none'"
+        )),
+    );
     response
 }
 "###;
@@ -910,7 +945,7 @@ fn generate_job(args: &GenerateArgs) -> Result<(), String> {
     let snake = to_snake(&args.name);
     let pascal = to_pascal(&args.name);
     let source = format!(
-        "use keldstone_jobs::Job;\nuse serde::{{Deserialize, Serialize}};\n\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct {pascal}Job {{\n    pub id: String,\n}}\n\nimpl Job for {pascal}Job {{\n    const NAME: &'static str = \"{snake}\";\n}}\n\n// Register a typed handler in your worker:\n// worker.register::<{pascal}Job, _, _>(|_context, job| async move {{\n//     println!(\"running {snake}: {{}}\", job.id);\n//     Ok(())\n// }});\n"
+        "use keldstone_jobs::Job;\nuse serde::{{Deserialize, Serialize}};\n\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct {pascal}Job {{\n    pub id: String,\n}}\n\nimpl Job for {pascal}Job {{\n    const NAME: &'static str = \"{snake}\";\n}}\n\n// Register a typed handler in your worker:\n// let worker = worker.register::<{pascal}Job, _, _>(|_context, job| async move {{\n//     println!(\"running {snake}: {{}}\", job.id);\n//     Ok(())\n// }});\n"
     );
     write_file(
         &Path::new("src").join("jobs").join(format!("{snake}.rs")),
@@ -924,7 +959,7 @@ fn generate_mailer(args: &GenerateArgs) -> Result<(), String> {
     let snake = to_snake(&args.name);
     let subject = to_sentence(&args.name);
     let source = format!(
-        "use keldstone_mail::Message;\n\n/// Build the {snake} message.\npub fn {snake}_message(to: &str) -> Message {{\n    Message::new()\n        .to(to)\n        .subject(\"{subject}\")\n        .text(\"TODO: write the {snake} email body\")\n}}\n\n// Deliver with a configured keldstone_mail::Mailer:\n// let mailer = keldstone_mail::Mailer::memory();\n// mailer.send_now(&{snake}_message(\"user@example.com\")).await?;\n"
+        "use keldstone_mail::Message;\n\n/// Build the {snake} message.\npub fn {snake}_message(to: &str) -> Message {{\n    Message::new()\n        .to(to)\n        .subject(\"{subject}\")\n        .text(\"TODO: write the {snake} email body\")\n}}\n\n// Deliver with an in-memory mailer (for tests and local development):\n// let mailer = keldstone_mail::Mailer::new(keldstone_mail::MemoryTransport::new())\n//     .with_default_from(\"no-reply@example.com\");\n// mailer.send_now(&{snake}_message(\"user@example.com\")).await?;\n"
     );
     write_file(
         &Path::new("src").join("mail").join(format!("{snake}.rs")),
@@ -986,10 +1021,15 @@ fn generate_deployment(args: &GenerateArgs) -> Result<(), String> {
         );
     }
     match args.name.as_str() {
-        "docker" => write_file(
-            Path::new("Dockerfile"),
-            "FROM rust:1.89-bookworm AS builder\nWORKDIR /app\nCOPY . .\nRUN cargo build --release\n\nFROM debian:bookworm-slim\nCOPY --from=builder /app/target/release/app /usr/local/bin/app\nENV RUST_LOG=info\nEXPOSE 3000\nENTRYPOINT [\"app\"]\n",
-        ),
+        "docker" => {
+            let binary = deployment_binary_name()?;
+            write_file(
+                Path::new("Dockerfile"),
+                &format!(
+                    "FROM rust:1.95-bookworm AS builder\nWORKDIR /app\nCOPY . .\nRUN cargo build --release\n\nFROM debian:bookworm-slim\nCOPY --from=builder /app/target/release/{binary} /usr/local/bin/app\nENV RUST_LOG=info\nEXPOSE 3000\nENTRYPOINT [\"app\"]\n"
+                ),
+            )
+        }
         "fly" => write_file(
             Path::new("fly.toml"),
             "app = \"replace-me\"\nprimary_region = \"iad\"\n\n[http_service]\n  internal_port = 3000\n  force_https = true\n  auto_stop_machines = \"stop\"\n  auto_start_machines = true\n  min_machines_running = 0\n",
@@ -1014,6 +1054,45 @@ fn generate_deployment(args: &GenerateArgs) -> Result<(), String> {
             "unknown deployment target `{other}`; expected docker, fly, railway, k8s, nginx, systemd, or dev-compose"
         )),
     }
+}
+
+/// Resolve the executable that `cargo build --release` produces for this
+/// package. `default-run` wins when set; otherwise Cargo's default binary name
+/// is the package name. The name is interpolated into a Dockerfile, so reject
+/// anything outside Cargo's binary-name alphabet.
+fn deployment_binary_name() -> Result<String, String> {
+    let manifest = fs::read_to_string("Cargo.toml").map_err(|error| {
+        format!(
+            "`generate deployment docker` needs a project Cargo.toml to find the binary name: {error}"
+        )
+    })?;
+    let document = manifest
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| format!("Cargo.toml is not valid TOML: {error}"))?;
+    let package = document
+        .get("package")
+        .and_then(toml_edit::Item::as_table)
+        .ok_or_else(|| "Cargo.toml has no `[package]` section".to_owned())?;
+    let package_name = package
+        .get("name")
+        .and_then(toml_edit::Item::as_str)
+        .ok_or_else(|| "Cargo.toml has no `[package] name`".to_owned())?;
+    let binary = package
+        .get("default-run")
+        .and_then(toml_edit::Item::as_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(package_name);
+    if binary.is_empty()
+        || !binary.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        })
+        || binary.starts_with('-')
+    {
+        return Err(format!(
+            "Cargo binary `{binary}` cannot be used in a generated Dockerfile; use an ASCII alphanumeric, `-`, or `_` name"
+        ));
+    }
+    Ok(binary.to_owned())
 }
 
 fn to_snake(name: &str) -> String {
@@ -1218,6 +1297,32 @@ mod tests {
     }
 
     #[test]
+    fn route_paths_reject_rust_injection_characters() {
+        for path in [
+            "/widgets\"); pub async fn injected() {}",
+            "/widgets\\",
+            "/widgets\npub async fn injected() {}",
+            "/widgets\r",
+            "/widgets\u{1b}[31m",
+            "/widgets\u{7}",
+            "/widgets\0",
+        ] {
+            assert!(
+                validate_route_path(path).is_err(),
+                "`{path:?}` should be rejected"
+            );
+        }
+        for path in ["/widgets", "/widgets/list", "/widgets/{id}"] {
+            assert!(
+                validate_route_path(path).is_ok(),
+                "`{path}` should be accepted: {:?}",
+                validate_route_path(path)
+            );
+        }
+        assert!(validate_route_path("widgets").is_err());
+    }
+
+    #[test]
     fn crud_template_uses_http_created_not_found_and_admin_safety_headers() {
         let source = render_crud_source("items", "Items", true);
         assert!(
@@ -1245,6 +1350,11 @@ mod tests {
         assert!(source.contains("\"nosniff\""), "{source}");
         assert!(source.contains("CACHE_CONTROL"), "{source}");
         assert!(source.contains("\"no-store\""), "{source}");
+        assert!(source.contains("x-frame-options"), "{source}");
+        assert!(source.contains("\"DENY\""), "{source}");
+        assert!(source.contains("content-security-policy"), "{source}");
+        assert!(source.contains("frame-ancestors 'none'"), "{source}");
+        assert!(source.contains("default-src 'none'"), "{source}");
         assert!(
             source.matches("if (!response.ok)").count() >= 3,
             "create, delete, and load should all surface failures:\n{source}"

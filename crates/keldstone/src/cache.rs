@@ -14,7 +14,17 @@ use sha2::{Digest, Sha256};
 
 use crate::layer::{Middleware, NextHttp, RequestContext, ResponseFuture};
 
-const CACHE_KEY_PREFIX: &str = "keldstone-response-cache-v1:";
+const CACHE_KEY_PREFIX: &str = "keldstone-response-cache-v2:";
+
+/// Request headers that carry credentials and must never share a cache entry
+/// across different values. Applications can add provider-specific headers
+/// with [`ResponseCacheConfig::credential_headers`].
+const DEFAULT_CREDENTIAL_HEADERS: [&str; 4] = [
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "x-api-key",
+];
 
 /// A cacheable response snapshot.
 #[derive(Debug, Clone)]
@@ -131,6 +141,7 @@ pub struct ResponseCacheConfig {
     max_body_bytes: usize,
     vary_headers: Vec<HeaderName>,
     cache_authenticated: bool,
+    credential_headers: Vec<HeaderName>,
 }
 
 impl ResponseCacheConfig {
@@ -142,6 +153,7 @@ impl ResponseCacheConfig {
             max_body_bytes: 1024 * 1024,
             vary_headers: Vec::new(),
             cache_authenticated: false,
+            credential_headers: Vec::new(),
         }
     }
 
@@ -170,8 +182,33 @@ impl ResponseCacheConfig {
         self
     }
 
-    /// Opt in to caching responses to requests carrying `Authorization` or
-    /// `Cookie`. Those headers become part of the cache key.
+    /// Add request headers that carry credentials.
+    ///
+    /// Built-in credential headers are `Authorization`, `Cookie`,
+    /// `Proxy-Authorization`, and `x-api-key`. Requests carrying any credential
+    /// header, or a verified `Principal` in request extensions, are not cached
+    /// unless [`ResponseCacheConfig::cache_authenticated`] is enabled. This
+    /// builder adds application-specific credential headers such as
+    /// `x-custom-token` to the same policy.
+    pub fn credential_headers<I>(mut self, headers: I) -> Self
+    where
+        I: IntoIterator<Item = HeaderName>,
+    {
+        for header in headers {
+            if !self.credential_headers.contains(&header) {
+                self.credential_headers.push(header);
+            }
+        }
+        self
+    }
+
+    /// Opt in to caching responses to requests carrying credential headers or
+    /// a verified `Principal`.
+    ///
+    /// Credential header values and the serialized principal become part of
+    /// the cache key, so different API keys, cookies, or principals never share
+    /// a cached response. Requests with no credentials, headers, or principal
+    /// keep sharing the ordinary anonymous cache.
     pub fn cache_authenticated(mut self, enabled: bool) -> Self {
         self.cache_authenticated = enabled;
         self
@@ -183,6 +220,15 @@ impl ResponseCacheConfig {
 /// Cache lookups happen before the handler; cache writes happen before
 /// response compression. Generated validators are weak ETags because the
 /// same stored body may later be content-coded differently per request.
+///
+/// Requests carrying a credential header (`Authorization`, `Cookie`,
+/// `Proxy-Authorization`, `x-api-key`, or a configured
+/// [`ResponseCacheConfig::credential_headers`] entry) or a verified `Principal`
+/// bypass the cache unless [`ResponseCacheConfig::cache_authenticated`] is
+/// enabled. Authenticated caching includes those values in the cache key, so
+/// different credentials or principals never share an entry. Register
+/// authentication middleware before this cache layer so the `Principal` is
+/// present at lookup time.
 pub struct ResponseCache {
     config: ResponseCacheConfig,
     store: Arc<dyn ResponseCacheStore>,
@@ -228,7 +274,10 @@ impl ResponseCache {
         self
     }
 
-    fn evaluate(&self, request: &Request<'_>) -> CacheEvaluation {
+    fn evaluate<S>(&self, ctx: &RequestContext<'_, S>) -> CacheEvaluation {
+        let request = ctx.request();
+        #[cfg(feature = "authorization")]
+        let principal = ctx.extensions().get::<crate::authorization::Principal>();
         let method = request.method();
         let safe = method == Method::GET || method == Method::HEAD;
         let is_head = method == Method::HEAD;
@@ -238,7 +287,15 @@ impl ResponseCache {
             .filter(|header| header.name_eq_ignore_ascii_case("if-none-match"))
             .map(|header| header.value.to_vec())
             .collect::<Vec<_>>();
-        let key = safe.then(|| self.cache_key(request)).flatten();
+        let key = safe
+            .then(|| {
+                self.cache_key(
+                    &request,
+                    #[cfg(feature = "authorization")]
+                    principal,
+                )
+            })
+            .flatten();
         CacheEvaluation {
             safe,
             is_head,
@@ -247,7 +304,11 @@ impl ResponseCache {
         }
     }
 
-    fn cache_key(&self, request: &Request<'_>) -> Option<String> {
+    fn cache_key(
+        &self,
+        request: &Request<'_>,
+        #[cfg(feature = "authorization")] principal: Option<&crate::authorization::Principal>,
+    ) -> Option<String> {
         if request
             .headers()
             .iter()
@@ -256,10 +317,22 @@ impl ResponseCache {
         {
             return None;
         }
-        if !self.config.cache_authenticated
-            && (request.headers().get("authorization").is_some()
-                || request.headers().get("cookie").is_some())
-        {
+        let has_credential = DEFAULT_CREDENTIAL_HEADERS.iter().any(|name| {
+            request
+                .headers()
+                .iter()
+                .any(|header| header.name_eq_ignore_ascii_case(name))
+        }) || self.config.credential_headers.iter().any(|name| {
+            request
+                .headers()
+                .iter()
+                .any(|header| header.name_eq_ignore_ascii_case(name.as_str()))
+        });
+        #[cfg(feature = "authorization")]
+        let has_principal = principal.is_some();
+        #[cfg(not(feature = "authorization"))]
+        let has_principal = false;
+        if !self.config.cache_authenticated && (has_credential || has_principal) {
             return None;
         }
 
@@ -287,12 +360,31 @@ impl ResponseCache {
             }
         }
         if self.config.cache_authenticated {
-            for header in request.headers().iter().filter(|header| {
-                header.name_eq_ignore_ascii_case("authorization")
-                    || header.name_eq_ignore_ascii_case("cookie")
-            }) {
-                update_part(&mut hasher, header.name);
-                update_part(&mut hasher, header.value);
+            for name in DEFAULT_CREDENTIAL_HEADERS.iter().copied().chain(
+                self.config
+                    .credential_headers
+                    .iter()
+                    .map(HeaderName::as_str),
+            ) {
+                update_part(&mut hasher, name.as_bytes());
+                let mut present = false;
+                for header in request
+                    .headers()
+                    .iter()
+                    .filter(|header| header.name_eq_ignore_ascii_case(name))
+                {
+                    present = true;
+                    update_part(&mut hasher, header.value);
+                }
+                update_part(&mut hasher, if present { b"1" } else { b"0" });
+            }
+            #[cfg(feature = "authorization")]
+            if let Some(principal) = principal {
+                let Ok(serialized) = serde_json::to_vec(principal) else {
+                    return None;
+                };
+                update_part(&mut hasher, b"principal");
+                update_part(&mut hasher, &serialized);
             }
         }
         Some(format!("{CACHE_KEY_PREFIX}{}", hex(&hasher.finalize())))
@@ -370,13 +462,13 @@ where
 {
     fn call<'a>(&'a self, ctx: RequestContext<'a, S>, next: NextHttp<'a, S>) -> ResponseFuture<'a> {
         Box::pin(async move {
-            let evaluation = self.evaluate(&ctx.request());
+            let evaluation = self.evaluate(&ctx);
             let now = self.clock.now();
             if let Some(key) = &evaluation.key
                 && let Some(cached) = self.store.get(key).await
                 && cached.expires_at > now
             {
-                let mut response = response_from_cached(cached, evaluation.is_head, now);
+                let mut response = response_from_cached(cached, now);
                 if etag_matches(&response, &evaluation.if_none_match) {
                     response = not_modified(&response);
                 }
@@ -388,7 +480,7 @@ where
     }
 }
 
-fn response_from_cached(cached: CachedResponse, is_head: bool, now: SystemTime) -> Response {
+fn response_from_cached(cached: CachedResponse, now: SystemTime) -> Response {
     let CachedResponse {
         status,
         headers,
@@ -396,14 +488,11 @@ fn response_from_cached(cached: CachedResponse, is_head: bool, now: SystemTime) 
         stored_at,
         ..
     } = cached;
-    let mut response = Response::new(
-        status,
-        if is_head {
-            ResponseBody::empty()
-        } else {
-            ResponseBody::full(body)
-        },
-    );
+    // Replay the complete cached representation even for HEAD. The HTTP engines
+    // suppress the body for HEAD and derive `Content-Length` from the body;
+    // replacing it here would leave later response middleware (compression, in
+    // particular) unable to reproduce GET's representation headers.
+    let mut response = Response::new(status, ResponseBody::full(body));
     for (name, value) in &headers {
         if *name == header::AGE {
             continue;

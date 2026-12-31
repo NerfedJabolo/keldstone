@@ -23,6 +23,7 @@ use crate::model::{
 };
 use crate::provider::{OidcProvider, OpenIdConnectProvider};
 use crate::random::random_array;
+use crate::ssrf::is_public_ip;
 use crate::store::SsoStore;
 use crate::util::pending_state_hash;
 
@@ -53,8 +54,10 @@ const PENDING_STATE_BYTES: usize = 32;
 /// enforced across the service, provider, and pending-state store.
 ///
 /// `B`, `O`, and `S` are the application's auth, organization, and SSO stores.
-/// The default protocol implementation is [`OpenIdConnectProvider`]; replace it
-/// with [`SsoService::with_oidc_provider`] for tests or custom deployments.
+/// The default protocol implementation is [`OpenIdConnectProvider`]; inject
+/// [`crate::ConfiguredOpenIdConnectProvider`] (or another provider) with
+/// [`SsoService::with_oidc_provider`] for a local development IdP or custom
+/// deployment.
 pub struct SsoService<B, O, S>
 where
     B: AuthStore,
@@ -1203,8 +1206,8 @@ fn validate_settings(raw: RawConnectionSettings) -> SsoResult<ConnectionSettings
     if client_id.chars().any(char::is_control) {
         return Err(SsoError::invalid_input("client id is invalid"));
     }
-    let issuer_url = validate_url("issuer URL", &issuer_url, false)?;
-    let redirect_uri = validate_url("redirect URI", &redirect_uri, true)?;
+    let issuer_url = validate_url("issuer URL", &issuer_url, false, true)?;
+    let redirect_uri = validate_url("redirect URI", &redirect_uri, true, false)?;
     let scopes = validate_scopes(scopes)?;
     let allowed_email_domains = validate_domains(allowed_email_domains)?;
     if auto_join && allowed_email_domains.is_empty() {
@@ -1322,7 +1325,12 @@ fn connection_matches_domain(connection: &SsoConnection, domain: &str) -> bool {
             .any(|allowed| allowed == domain)
 }
 
-fn validate_url(field: &str, raw: &str, allow_query: bool) -> SsoResult<String> {
+fn validate_url(
+    field: &str,
+    raw: &str,
+    allow_query: bool,
+    require_public_address: bool,
+) -> SsoResult<String> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > MAX_URL_LEN {
         return Err(SsoError::invalid_input(format!("{field} is invalid")));
@@ -1336,6 +1344,19 @@ fn validate_url(field: &str, raw: &str, allow_query: bool) -> SsoResult<String> 
         || (!allow_query && url.query().is_some())
     {
         return Err(SsoError::invalid_input(format!("{field} is invalid")));
+    }
+    if require_public_address
+        && let Some(host) = url.host_str()
+        && let Ok(address) = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        && !address.is_loopback()
+        && !is_public_ip(&address)
+    {
+        return Err(SsoError::invalid_input(format!(
+            "{field} must use a public address"
+        )));
     }
     let secure = url.scheme() == "https" || (url.scheme() == "http" && is_loopback(&url));
     if !secure {

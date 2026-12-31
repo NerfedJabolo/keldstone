@@ -126,6 +126,19 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+#[cfg(all(feature = "request-decompression", feature = "compression-zstd"))]
+fn zstd_frame_with_window(window_log: u32, data: &[u8]) -> Vec<u8> {
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    encoder
+        .set_parameter(zstd::zstd_safe::CParameter::WindowLog(window_log))
+        .unwrap();
+    // Without a pledged source size zstd cannot shrink the declared window to
+    // fit the payload, so a small body can still claim a very large window.
+    encoder.include_contentsize(false).unwrap();
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
 #[cfg(feature = "request-decompression")]
 #[tokio::test]
 async fn buffered_request_gzip_is_decoded_and_headers_replaced() {
@@ -207,6 +220,54 @@ async fn request_decompression_rejects_unknown_and_oversized_bodies() {
         "/echo",
         &[("Content-Encoding", "gzip")],
         &gzip(b"too long"),
+    )
+    .await;
+    assert_eq!(response.status, 413);
+    server.stop().await;
+}
+
+#[cfg(all(feature = "request-decompression", feature = "compression-zstd"))]
+#[tokio::test]
+async fn request_decompression_bounds_zstd_windows_and_still_stops_bombs() {
+    let mut app = App::new(())
+        .with_request_decompression(RequestDecompressionConfig::new().max_body_bytes(1024));
+    app.post("/echo").handle_raw(echo_body).unwrap();
+    let server = TestServer::start(app).await;
+
+    // A tiny frame that declares a 128 MiB window is rejected rather than
+    // sizing the decoder from attacker-controlled input.
+    let frame = zstd_frame_with_window(27, b"small body");
+    let response = send(
+        server.addr,
+        "POST",
+        "/echo",
+        &[("Content-Encoding", "zstd")],
+        &frame,
+    )
+    .await;
+    assert_eq!(response.status, 400);
+
+    // The 8 MiB window allowed for the HTTP content coding still decodes.
+    let frame = zstd_frame_with_window(23, b"small body");
+    let response = send(
+        server.addr,
+        "POST",
+        "/echo",
+        &[("Content-Encoding", "zstd")],
+        &frame,
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"small body:encoding-removed:marker-present");
+
+    // Output limits are still enforced while decoding a small compressed bomb.
+    let frame = zstd_frame_with_window(20, &[b'a'; 100 * 1024]);
+    let response = send(
+        server.addr,
+        "POST",
+        "/echo",
+        &[("Content-Encoding", "zstd")],
+        &frame,
     )
     .await;
     assert_eq!(response.status, 413);

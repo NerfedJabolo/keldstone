@@ -481,8 +481,8 @@ async fn read_upload(
     total_bytes: &mut u64,
 ) -> Result<Upload, MultipartError> {
     let mut memory = Vec::new();
-    let mut file: Option<tokio::fs::File> = None;
     let mut guard = TempFileGuard::default();
+    let mut file: Option<tokio::fs::File> = None;
     let mut part_bytes = 0u64;
 
     while let Some(chunk) = field.next().await {
@@ -499,10 +499,10 @@ async fn read_upload(
         } else {
             if file.is_none() {
                 let target = temp_path();
-                guard.path = Some(target.clone());
-                let mut handle = tokio::fs::File::create(&target)
+                let mut handle = create_spool_file(&target)
                     .await
                     .map_err(MultipartError::Io)?;
+                guard.path = Some(target);
                 if !memory.is_empty() {
                     handle
                         .write_all(&memory)
@@ -581,4 +581,12 @@ impl Drop for TempFileGuard {
 
 fn temp_path() -> PathBuf {
     std::env::temp_dir().join(format!("keldstone-upload-{}.tmp", uuid::Uuid::new_v4()))
+}
+
+async fn create_spool_file(path: &Path) -> io::Result<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).await
 }

@@ -96,7 +96,14 @@ pub async fn send(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> RawResponse {
-    let mut wire = format!("{method} {target} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n");
+    let explicit_host = headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"));
+    let mut wire = format!("{method} {target} HTTP/1.1\r\n");
+    if !explicit_host {
+        wire.push_str("Host: test\r\n");
+    }
+    wire.push_str("Connection: close\r\n");
     for (name, value) in headers {
         wire.push_str(&format!("{name}: {value}\r\n"));
     }

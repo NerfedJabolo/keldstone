@@ -22,7 +22,7 @@ use std::fmt;
 #[cfg(feature = "ssrf")]
 use std::future::Future;
 #[cfg(feature = "ssrf")]
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(feature = "ssrf")]
 use std::pin::Pin;
 #[cfg(any(feature = "ssrf", feature = "resilience"))]
@@ -41,6 +41,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(feature = "resilience")]
+const DEFAULT_MAX_CIRCUIT_BREAKER_ORIGINS: usize = 4096;
 #[cfg(feature = "ssrf")]
 const DEFAULT_MAX_REDIRECTS: usize = 10;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -168,8 +170,18 @@ pub struct UrlPolicy {
 
 #[cfg(feature = "ssrf")]
 impl UrlPolicy {
-    /// Block loopback, private, link-local, multicast, unspecified, broadcast,
-    /// carrier-grade NAT, unique-local, and IPv4-mapped private addresses.
+    /// Block every non-public and special-purpose destination.
+    ///
+    /// IPv4 blocks the unspecified, loopback, private, link-local, carrier-grade
+    /// NAT, IETF protocol-assignment, documentation, benchmarking, multicast,
+    /// and reserved/broadcast ranges.
+    ///
+    /// IPv6 blocks unspecified, loopback, unique-local, link-local, site-local,
+    /// multicast, documentation, IPv4-compatible/translated, NAT64 local-use,
+    /// 6to4, Teredo, and every other address outside global unicast
+    /// (`2000::/3`). IPv4-mapped (`::ffff:0:0/96`) and well-known NAT64
+    /// (`64:ff9b::/96`) addresses are judged by their embedded IPv4 address,
+    /// so public destinations in those forms remain allowed.
     pub fn public_only() -> Self {
         Self::default()
     }
@@ -199,6 +211,12 @@ impl UrlPolicy {
             return Ok(());
         }
         let literal_host = unbracket_host(host);
+        // WHATWG URL parsing rejects IPv6 zone identifiers, but never hand a
+        // scope-id-looking host to DNS (or to a resolver that might normalize
+        // it) if one ever slips through.
+        if literal_host.contains('%') {
+            return Err(HttpClientError::BlockedUrl);
+        }
         let addresses = if let Ok(ip) = literal_host.parse::<IpAddr>() {
             vec![ip]
         } else {
@@ -326,26 +344,86 @@ impl reqwest::dns::Resolve for PolicyDnsResolver {
 #[cfg(feature = "ssrf")]
 fn is_blocked_ip(ip: &std::net::IpAddr) -> bool {
     match ip {
-        std::net::IpAddr::V4(ip) => {
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-                || ip.is_multicast()
-                || ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64
-        }
-        std::net::IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.segments()[0] & 0xffc0 == 0xfe80
-                || ip.segments()[0] & 0xfe00 == 0xfc00
-                || ip
-                    .to_ipv4_mapped()
-                    .is_some_and(|ip| is_blocked_ip(&std::net::IpAddr::V4(ip)))
-        }
+        std::net::IpAddr::V4(ip) => is_blocked_ipv4(*ip),
+        std::net::IpAddr::V6(ip) => is_blocked_ipv6(*ip),
     }
+}
+
+/// IPv4 special-purpose ranges that must never be reachable through the
+/// outbound client. This deliberately covers more than the unstable standard
+/// library `is_global` predicate, including every IANA special-purpose block
+/// and the deprecated 6to4 relay anycast prefix.
+#[cfg(feature = "ssrf")]
+fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a == 0 // 0.0.0.0/8: "this network"; 0.0.0.1 can route to loopback
+        || ip.is_loopback() // 127.0.0.0/8
+        || ip.is_private() // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+        || ip.is_link_local() // 169.254.0.0/16
+        || (a == 100 && (b & 0xc0) == 64) // 100.64.0.0/10: CGNAT
+        || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24: IETF protocol assignments
+        || ip.is_documentation() // 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24
+        || (a == 192 && b == 31 && c == 196) // 192.31.196.0/24: AS112-v4
+        || (a == 192 && b == 52 && c == 193) // 192.52.193.0/24: AMT
+        || (a == 192 && b == 88 && c == 99) // 192.88.99.0/24: deprecated 6to4 relay anycast
+        || (a == 192 && b == 175 && c == 48) // 192.175.48.0/24: AS112 direct delegation
+        || (a == 198 && (b & 0xfe) == 18) // 198.18.0.0/15: benchmarking
+        || ip.is_multicast() // 224.0.0.0/4
+        || a >= 240 // 240.0.0.0/4 reserved, including 255.255.255.255 broadcast
+}
+
+/// IPv6 special-purpose ranges and embedding forms. The only globally
+/// routable IPv6 space is `2000::/3`; within it, IETF protocol assignments,
+/// documentation, and 6to4 are removed. Embedded IPv4 forms with a legitimate
+/// public meaning (IPv4-mapped and well-known NAT64) are inspected instead of
+/// being rejected wholesale.
+#[cfg(feature = "ssrf")]
+fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    // ::ffff:0:0/96: preserve the mapped form for public IPv4 destinations
+    // (existing clients use it), but judge the embedded address.
+    if let Some(embedded) = ip.to_ipv4_mapped() {
+        return is_blocked_ipv4(embedded);
+    }
+    // ::ffff:0:0:0/96: IPv4-translated (deprecated).
+    if matches!(segments, [0, 0, 0, 0, 0xffff, 0, _, _]) {
+        return true;
+    }
+    // ::/96: IPv4-compatible (deprecated), including :: and ::1.
+    if matches!(segments, [0, 0, 0, 0, 0, 0, _, _]) {
+        return true;
+    }
+    // 64:ff9b::/96: well-known NAT64, judge the embedded IPv4 address.
+    if matches!(segments, [0x64, 0xff9b, 0, 0, 0, 0, _, _]) {
+        return is_blocked_ipv4(Ipv4Addr::from(ip.to_bits() as u32));
+    }
+    // 64:ff9b:1::/48: local-use NAT64; never globally routable.
+    if matches!(segments, [0x64, 0xff9b, 1, _, _, _, _, _]) {
+        return true;
+    }
+    // 2001::/23: IETF protocol assignments, including Teredo (2001::/32) and
+    // benchmarking (2001:2::/48), plus ORCHID and other special-use blocks.
+    if segments[0] == 0x2001 && segments[1] < 0x0200 {
+        return true;
+    }
+    // 2001:db8::/32 and 3fff::/20: documentation.
+    if matches!(segments, [0x2001, 0x0db8, _, _, _, _, _, _])
+        || (segments[0] == 0x3fff && segments[1] <= 0x0fff)
+    {
+        return true;
+    }
+    // 2002::/16: 6to4, deprecated and not globally reachable.
+    if segments[0] == 0x2002 {
+        return true;
+    }
+    // 2620:4f:8000::/48: Direct Delegation AS112 Service.
+    if matches!(segments, [0x2620, 0x004f, 0x8000, _, _, _, _, _]) {
+        return true;
+    }
+    // 100::/64 discard-only, 5f00::/16 SRv6, fc00::/7 unique-local,
+    // fe80::/10 link-local, fec0::/10 site-local, ff00::/8 multicast, and all
+    // other unallocated/reserved space are outside global unicast.
+    segments[0] & 0xe000 != 0x2000
 }
 
 /// Per-origin circuit-breaker settings.
@@ -354,6 +432,7 @@ fn is_blocked_ip(ip: &std::net::IpAddr) -> bool {
 pub struct CircuitBreakerPolicy {
     failure_threshold: u32,
     reset_timeout: Duration,
+    max_origins: usize,
 }
 
 #[cfg(feature = "resilience")]
@@ -363,7 +442,18 @@ impl CircuitBreakerPolicy {
         Self {
             failure_threshold: failure_threshold.max(1),
             reset_timeout,
+            max_origins: DEFAULT_MAX_CIRCUIT_BREAKER_ORIGINS,
         }
+    }
+
+    /// Retain at most `max_origins` per-origin states.
+    ///
+    /// At the cap, expired entries are evicted first, then the least recently
+    /// seen closed state, then the least recently seen open state. Defaults to
+    /// 4096; zero is treated as one.
+    pub fn max_origins(mut self, max_origins: usize) -> Self {
+        self.max_origins = max_origins.max(1);
+        self
     }
 }
 
@@ -374,10 +464,10 @@ struct CircuitBreaker {
 }
 
 #[cfg(feature = "resilience")]
-#[derive(Default)]
 struct CircuitState {
     failures: u32,
     opened_until: Option<Instant>,
+    last_seen: Instant,
 }
 
 #[cfg(feature = "resilience")]
@@ -390,15 +480,15 @@ impl CircuitBreaker {
     }
 
     fn allow(&self, origin: &str) -> bool {
-        let Ok(states) = self.states.lock() else {
+        let Ok(mut states) = self.states.lock() else {
             return true;
         };
-        let Some(state) = states.get(origin) else {
+        let now = Instant::now();
+        let Some(state) = states.get_mut(origin) else {
             return true;
         };
-        state
-            .opened_until
-            .is_none_or(|until| Instant::now() >= until)
+        state.last_seen = now;
+        state.opened_until.is_none_or(|until| now >= until)
     }
 
     fn success(&self, origin: &str) {
@@ -409,12 +499,41 @@ impl CircuitBreaker {
 
     fn failure(&self, origin: &str) {
         if let Ok(mut states) = self.states.lock() {
-            let state = states.entry(origin.to_owned()).or_default();
+            let now = Instant::now();
+            if !states.contains_key(origin) && states.len() >= self.policy.max_origins {
+                Self::evict_one(&mut states, now);
+            }
+            let state = states
+                .entry(origin.to_owned())
+                .or_insert_with(|| CircuitState {
+                    failures: 0,
+                    opened_until: None,
+                    last_seen: now,
+                });
+            state.last_seen = now;
             state.failures = state.failures.saturating_add(1);
             if state.failures >= self.policy.failure_threshold {
-                state.opened_until = Some(Instant::now() + self.policy.reset_timeout);
+                state.opened_until = Some(now + self.policy.reset_timeout);
             }
         }
+    }
+
+    fn evict_one(states: &mut HashMap<String, CircuitState>, now: Instant) {
+        let Some(origin) = states
+            .iter()
+            .min_by_key(|(_, state)| {
+                let class = match state.opened_until {
+                    Some(until) if now >= until => 0_u8,
+                    None => 1_u8,
+                    Some(_) => 2_u8,
+                };
+                (class, state.last_seen)
+            })
+            .map(|(origin, _)| origin.clone())
+        else {
+            return;
+        };
+        states.remove(&origin);
     }
 }
 
@@ -819,25 +938,22 @@ impl<'a> RequestBuilder<'a> {
         for (name, value) in &self.query {
             request_url.query_pairs_mut().append_pair(name, value);
         }
-        let mut base_headers = self.client.default_headers.clone();
-        for (name, value) in &self.headers {
-            base_headers.append(name.clone(), value.clone());
-        }
+        let mut base_headers = merge_headers(self.client.default_headers.clone(), &self.headers);
         if let Some(request_id) = &self.request_id {
-            base_headers.append(
+            base_headers.insert(
                 HeaderName::from_static("x-request-id"),
                 HeaderValue::from_str(request_id).map_err(|_| HttpClientError::InvalidHeader)?,
             );
         }
         #[cfg(feature = "otel")]
         if let Some(context) = &injected_trace {
-            base_headers.append(
+            base_headers.insert(
                 HeaderName::from_static("traceparent"),
                 HeaderValue::from_str(context.traceparent())
                     .map_err(|_| HttpClientError::InvalidHeader)?,
             );
             if let Some(tracestate) = context.tracestate() {
-                base_headers.append(
+                base_headers.insert(
                     HeaderName::from_static("tracestate"),
                     HeaderValue::from_str(tracestate)
                         .map_err(|_| HttpClientError::InvalidHeader)?,
@@ -855,34 +971,53 @@ impl<'a> RequestBuilder<'a> {
             match result {
                 Ok(response) => {
                     let status = response.status();
-                    #[cfg(feature = "resilience")]
-                    if let Some(breaker) = &self.client.circuit_breaker {
-                        if status.is_server_error() {
+                    let headers = response.headers().clone();
+                    let retryable_status = self.client.retry.retry_statuses.contains(&status);
+                    if retryable_status && attempt < attempts {
+                        #[cfg(feature = "resilience")]
+                        if let Some(breaker) = &self.client.circuit_breaker {
                             breaker.failure(&origin);
-                        } else {
-                            breaker.success(&origin);
                         }
-                    }
-                    if self.client.retry.retry_statuses.contains(&status) && attempt < attempts {
-                        let retry_after = response
-                            .headers()
-                            .get(reqwest::header::RETRY_AFTER)
-                            .and_then(|value| value.to_str().ok())
-                            .and_then(|value| value.trim().parse::<u64>().ok())
-                            .map(Duration::from_secs)
-                            .map(|delay| delay.min(self.client.retry.max_delay));
-                        let delay = retry_after
-                            .unwrap_or_else(|| exponential_backoff(&self.client.retry, attempt));
+                        let delay = retry_delay(&self.client.retry, &headers, attempt);
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    let headers = response.headers().clone();
-                    let body = read_limited(response, self.client.max_response_bytes).await?;
-                    return Ok(HttpResponse {
-                        status,
-                        headers,
-                        body,
-                    });
+                    match read_limited(response, self.client.max_response_bytes).await {
+                        Ok(body) => {
+                            #[cfg(feature = "resilience")]
+                            if let Some(breaker) = &self.client.circuit_breaker {
+                                if status.is_server_error() || retryable_status {
+                                    breaker.failure(&origin);
+                                } else {
+                                    breaker.success(&origin);
+                                }
+                            }
+                            return Ok(HttpResponse {
+                                status,
+                                headers,
+                                body,
+                            });
+                        }
+                        Err(error) => {
+                            #[cfg(feature = "resilience")]
+                            if let Some(breaker) = &self.client.circuit_breaker {
+                                breaker.failure(&origin);
+                            }
+                            if matches!(
+                                error,
+                                HttpClientError::Timeout | HttpClientError::Transport
+                            ) && attempt < attempts
+                            {
+                                tokio::time::sleep(exponential_backoff(
+                                    &self.client.retry,
+                                    attempt,
+                                ))
+                                .await;
+                                continue;
+                            }
+                            return Err(error);
+                        }
+                    }
                 }
                 Err(HttpClientError::Timeout) => {
                     #[cfg(feature = "resilience")]
@@ -1010,15 +1145,7 @@ impl<'a> RequestBuilder<'a> {
         };
         match result {
             Ok(response) => Ok(response),
-            Err(error) if error.is_timeout() => Err(HttpClientError::Timeout),
-            Err(error) => {
-                #[cfg(feature = "ssrf")]
-                if error_contains_blocked_url(&error) {
-                    return Err(HttpClientError::BlockedUrl);
-                }
-                let _ = error;
-                Err(HttpClientError::Transport)
-            }
+            Err(error) => Err(map_reqwest_error(error)),
         }
     }
 }
@@ -1083,6 +1210,16 @@ fn apply_redirect(
     }
 }
 
+fn merge_headers(mut defaults: HeaderMap, overrides: &HeaderMap) -> HeaderMap {
+    for name in overrides.keys() {
+        defaults.remove(name);
+    }
+    for (name, value) in overrides {
+        defaults.append(name.clone(), value.clone());
+    }
+    defaults
+}
+
 #[cfg(feature = "ssrf")]
 fn error_contains_blocked_url(error: &reqwest::Error) -> bool {
     let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
@@ -1095,6 +1232,28 @@ fn error_contains_blocked_url(error: &reqwest::Error) -> bool {
         current = error.source();
     }
     false
+}
+
+fn map_reqwest_error(error: reqwest::Error) -> HttpClientError {
+    if error.is_timeout() {
+        return HttpClientError::Timeout;
+    }
+    #[cfg(feature = "ssrf")]
+    if error_contains_blocked_url(&error) {
+        return HttpClientError::BlockedUrl;
+    }
+    let _ = error;
+    HttpClientError::Transport
+}
+
+fn retry_delay(policy: &RetryPolicy, headers: &HeaderMap, attempt: u32) -> Duration {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .map(|delay| delay.min(policy.max_delay))
+        .unwrap_or_else(|| exponential_backoff(policy, attempt))
 }
 
 fn exponential_backoff(policy: &RetryPolicy, attempt: u32) -> Duration {
@@ -1130,12 +1289,8 @@ async fn read_limited(
         return Err(HttpClientError::BodyTooLarge { limit });
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| HttpClientError::Transport)?
-    {
-        if body.len() + chunk.len() > limit {
+    while let Some(chunk) = response.chunk().await.map_err(map_reqwest_error)? {
+        if chunk.len() > limit - body.len() {
             return Err(HttpClientError::BodyTooLarge { limit });
         }
         body.extend_from_slice(&chunk);
@@ -1169,6 +1324,47 @@ mod tests {
                 stream.shutdown().await.unwrap();
             }
             requests
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    fn header_values<'a>(request: &'a str, name: &str) -> Vec<&'a str> {
+        request
+            .split("\r\n")
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| {
+                let (header, value) = line.split_once(':')?;
+                header.eq_ignore_ascii_case(name).then_some(value.trim())
+            })
+            .collect()
+    }
+
+    /// Accept `connections` requests, send response headers, and then stall
+    /// without delivering the promised body.
+    async fn stall_server(connections: usize) -> (String, tokio::task::JoinHandle<usize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let mut accepted = 0;
+            for _ in 0..connections {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                accepted += 1;
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 4096];
+                    let _ = stream.read(&mut buffer).await;
+                    if stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                });
+            }
+            accepted
         });
         (format!("http://{address}"), handle)
     }
@@ -1230,6 +1426,63 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(error, HttpClientError::InvalidHeader));
+    }
+
+    #[tokio::test]
+    async fn per_request_headers_replace_defaults_without_duplicates() {
+        let (base, handle) = responses(vec!["{}"]).await;
+        let default_traceparent = "00-11111111111111111111111111111111-1111111111111111-01";
+        let request_traceparent = "00-22222222222222222222222222222222-2222222222222222-01";
+        let client = HttpClient::builder()
+            .base_url(base)
+            .unwrap()
+            .default_header("Authorization", "Bearer default-token")
+            .unwrap()
+            .default_header("Content-Type", "text/plain")
+            .unwrap()
+            .default_header("Cookie", "default=1")
+            .unwrap()
+            .default_header("X-Request-Id", "default-request")
+            .unwrap()
+            .default_header("Traceparent", default_traceparent)
+            .unwrap()
+            .default_header("X-Default", "kept")
+            .unwrap()
+            .build()
+            .unwrap();
+        let response = client
+            .post("/headers")
+            .bearer_auth("request-token")
+            .unwrap()
+            .json(&serde_json::json!({"ok": true}))
+            .unwrap()
+            .header("cookie", "session=request")
+            .unwrap()
+            .header("traceparent", request_traceparent)
+            .unwrap()
+            .request_id("request-id")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let requests = handle.await.unwrap();
+        let request = &requests[0];
+        assert_eq!(
+            header_values(request, "authorization"),
+            vec!["Bearer request-token"]
+        );
+        assert_eq!(
+            header_values(request, "content-type"),
+            vec!["application/json"]
+        );
+        assert_eq!(header_values(request, "cookie"), vec!["session=request"]);
+        assert_eq!(header_values(request, "x-request-id"), vec!["request-id"]);
+        assert_eq!(
+            header_values(request, "traceparent"),
+            vec![request_traceparent]
+        );
+        assert_eq!(header_values(request, "x-default"), vec!["kept"]);
+        assert!(!request.contains("default-token"));
     }
 
     #[tokio::test]
@@ -1307,6 +1560,46 @@ mod tests {
         let response = client.post("/once").send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(post_handle.await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn body_timeouts_are_retried_for_idempotent_requests() {
+        let (base, server) = stall_server(3).await;
+        let client = HttpClient::builder()
+            .base_url(base)
+            .unwrap()
+            .timeout(Duration::from_millis(25))
+            .retry(
+                RetryPolicy::standard().backoff(Duration::from_millis(1), Duration::from_millis(2)),
+            )
+            .build()
+            .unwrap();
+        let error = client.get("/stall").send().await.unwrap_err();
+        assert_eq!(error, HttpClientError::Timeout);
+        let accepted = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server should accept every retry attempt")
+            .unwrap();
+        assert_eq!(accepted, 3);
+    }
+
+    #[tokio::test]
+    async fn body_timeouts_are_not_retried_for_non_idempotent_requests() {
+        let (base, server) = stall_server(1).await;
+        let client = HttpClient::builder()
+            .base_url(base)
+            .unwrap()
+            .timeout(Duration::from_millis(25))
+            .retry(RetryPolicy::standard())
+            .build()
+            .unwrap();
+        let error = client.post("/stall").send().await.unwrap_err();
+        assert_eq!(error, HttpClientError::Timeout);
+        let accepted = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server should accept the only attempt")
+            .unwrap();
+        assert_eq!(accepted, 1);
     }
 
     #[tokio::test]
@@ -1400,6 +1693,228 @@ mod tests {
 
     #[cfg(feature = "ssrf")]
     #[test]
+    fn ip_classification_blocks_special_purpose_ranges_and_allows_public_controls() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        fn v4(octets: [u8; 4]) -> IpAddr {
+            IpAddr::V4(Ipv4Addr::from(octets))
+        }
+
+        fn v6(segments: [u16; 8]) -> IpAddr {
+            IpAddr::V6(Ipv6Addr::from(segments))
+        }
+
+        // Non-public IPv4 ranges, including both ends of each CIDR where a
+        // regression could otherwise slip through.
+        let blocked_v4 = [
+            [0, 0, 0, 0],
+            [0, 0, 0, 1],
+            [0, 255, 255, 255],
+            [10, 0, 0, 0],
+            [10, 255, 255, 255],
+            [100, 64, 0, 0],
+            [100, 127, 255, 255],
+            [127, 0, 0, 0],
+            [127, 255, 255, 255],
+            [169, 254, 0, 0],
+            [169, 254, 255, 255],
+            [172, 16, 0, 0],
+            [172, 31, 255, 255],
+            [192, 0, 0, 0],
+            [192, 0, 0, 9],
+            [192, 0, 0, 255],
+            [192, 0, 2, 0],
+            [192, 0, 2, 255],
+            [192, 31, 196, 0],
+            [192, 31, 196, 255],
+            [192, 52, 193, 0],
+            [192, 52, 193, 255],
+            [192, 88, 99, 0],
+            [192, 88, 99, 255],
+            [192, 168, 0, 0],
+            [192, 168, 255, 255],
+            [192, 175, 48, 0],
+            [192, 175, 48, 255],
+            [198, 18, 0, 0],
+            [198, 19, 255, 255],
+            [198, 51, 100, 0],
+            [198, 51, 100, 255],
+            [203, 0, 113, 0],
+            [203, 0, 113, 255],
+            [224, 0, 0, 0],
+            [239, 255, 255, 255],
+            [240, 0, 0, 0],
+            [255, 255, 255, 255],
+        ];
+        for octets in blocked_v4 {
+            let ip = Ipv4Addr::from(octets);
+            assert!(
+                is_blocked_ip(&v4(octets)),
+                "{ip} must be blocked by public_only()"
+            );
+        }
+
+        // Public controls immediately around every blocked IPv4 boundary.
+        let public_v4 = [
+            [1, 1, 1, 1],
+            [8, 8, 8, 8],
+            [9, 255, 255, 255],
+            [11, 0, 0, 0],
+            [93, 184, 216, 34],
+            [100, 63, 255, 255],
+            [100, 128, 0, 0],
+            [172, 15, 255, 255],
+            [172, 32, 0, 0],
+            [192, 0, 1, 1],
+            [192, 0, 3, 1],
+            [192, 31, 195, 255],
+            [192, 31, 197, 1],
+            [192, 52, 192, 255],
+            [192, 52, 194, 1],
+            [192, 88, 98, 255],
+            [192, 88, 100, 1],
+            [192, 167, 255, 255],
+            [192, 169, 0, 0],
+            [192, 175, 47, 255],
+            [192, 175, 49, 1],
+            [198, 17, 255, 255],
+            [198, 20, 0, 0],
+            [198, 51, 99, 255],
+            [198, 51, 101, 1],
+            [203, 0, 112, 255],
+            [203, 0, 114, 1],
+            [223, 255, 255, 255],
+        ];
+        for octets in public_v4 {
+            let ip = Ipv4Addr::from(octets);
+            assert!(
+                !is_blocked_ip(&v4(octets)),
+                "{ip} is public and must remain allowed"
+            );
+        }
+
+        // IPv6 special-purpose space, embedding forms, and unallocated space
+        // outside global unicast (2000::/3).
+        let blocked_v6 = [
+            [0, 0, 0, 0, 0, 0, 0, 0],                   // ::
+            [0, 0, 0, 0, 0, 0, 0, 1],                   // ::1
+            [0, 0, 0, 0, 0, 0, 0x7f00, 1],              // IPv4-compatible 127.0.0.1
+            [0, 0, 0, 0, 0, 0, 0x0808, 0x0808],         // IPv4-compatible 8.8.8.8
+            [0, 0, 0, 0, 0, 0xffff, 0, 1],              // mapped 0.0.0.1
+            [0, 0, 0, 0, 0, 0xffff, 0x7f00, 1],         // mapped 127.0.0.1
+            [0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe],    // mapped 169.254.169.254
+            [0, 0, 0, 0, 0xffff, 0, 0, 1],              // IPv4-translated 0.0.0.1
+            [0, 0, 0, 0, 0xffff, 0, 0x7f00, 1],         // IPv4-translated 127.0.0.1
+            [0, 0, 0, 0, 0xffff, 0, 0x0808, 0x0808],    // IPv4-translated 8.8.8.8
+            [0x64, 0xff9b, 0, 0, 0, 0, 0, 1],           // NAT64 0.0.0.1
+            [0x64, 0xff9b, 0, 0, 0, 0, 0x7f00, 1],      // NAT64 127.0.0.1
+            [0x64, 0xff9b, 0, 0, 0, 0, 0xa9fe, 0xa9fe], // NAT64 169.254.169.254
+            [0x64, 0xff9b, 1, 0, 0, 0, 0, 1],           // local-use NAT64
+            [0x64, 0xff9b, 1, 0, 0, 0, 0x0808, 0x0808], // local-use NAT64, public IPv4
+            [0x100, 0, 0, 0, 0, 0, 0, 1],               // 100::/64 discard-only
+            [0x2001, 0, 0, 0, 0, 0, 0, 1],              // Teredo 2001::/32
+            [0x2001, 1, 0, 0, 0, 0, 0, 1],              // 2001:1::1 PCP anycast
+            [0x2001, 2, 0, 0, 0, 0, 0, 1],              // 2001:2::/48 benchmarking
+            [0x2001, 0x10, 0, 0, 0, 0, 0, 1],           // ORCHID
+            [0x2001, 0x0db8, 0, 0, 0, 0, 0, 1],         // 2001:db8::/32 documentation
+            [0x2002, 0x7f00, 1, 0, 0, 0, 0, 0],         // 6to4 127.0.0.1
+            [0x2002, 0x0808, 0x0808, 0, 0, 0, 0, 0],    // 6to4 8.8.8.8
+            [0x2620, 0x004f, 0x8000, 0, 0, 0, 0, 1],    // Direct Delegation AS112 Service
+            [0x3fff, 0, 0, 0, 0, 0, 0, 1],              // 3fff::/20 documentation
+            [0x5f00, 0, 0, 0, 0, 0, 0, 1],              // SRv6 SIDs
+            [0xfc00, 0, 0, 0, 0, 0, 0, 1],              // unique-local
+            [0xfd00, 0, 0, 0, 0, 0, 0, 1],              // unique-local
+            [0xfe80, 0, 0, 0, 0, 0, 0, 1],              // link-local
+            [0xfec0, 0, 0, 0, 0, 0, 0, 1],              // site-local
+            [0xff02, 0, 0, 0, 0, 0, 0, 1],              // multicast
+            [0x4000, 0, 0, 0, 0, 0, 0, 1],              // reserved outside 2000::/3
+        ];
+        for segments in blocked_v6 {
+            let ip = Ipv6Addr::from(segments);
+            assert!(
+                is_blocked_ip(&v6(segments)),
+                "{ip} must be blocked by public_only()"
+            );
+        }
+
+        // Public IPv6, plus the two embedding forms whose public addresses are
+        // intentionally preserved.
+        let public_v6 = [
+            [0x2001, 0x0db9, 0, 0, 0, 0, 0, 1], // just outside 2001::/23 and documentation
+            [0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888],
+            [0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111],
+            [0x2a00, 0x1450, 0x4001, 0x081b, 0, 0, 0, 0x200e],
+            [0, 0, 0, 0, 0, 0xffff, 0x0808, 0x0808], // IPv4-mapped 8.8.8.8
+            [0x64, 0xff9b, 0, 0, 0, 0, 0x0808, 0x0808], // NAT64 8.8.8.8
+        ];
+        for segments in public_v6 {
+            let ip = Ipv6Addr::from(segments);
+            assert!(
+                !is_blocked_ip(&v6(segments)),
+                "{ip} is public and must remain allowed"
+            );
+        }
+    }
+
+    #[cfg(feature = "ssrf")]
+    #[tokio::test]
+    async fn url_host_normalization_cannot_bypass_ip_checks() {
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let policy = UrlPolicy::public_only();
+        let public = FixedResolver(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
+        for url in [
+            "http://2130706433/",              // decimal 127.0.0.1
+            "http://0x7f000001/",              // hex 127.0.0.1
+            "http://0177.0.0.1/",              // octal 127.0.0.1
+            "http://127.1/",                   // short form 127.0.0.1
+            "http://127.0.0.1./",              // trailing dot on an IPv4 literal
+            "http://0/",                       // 0.0.0.0
+            "http://%31%32%37.0.0.1/",         // percent-encoded host digits
+            "http://user:password@127.0.0.1/", // userinfo must not hide the host
+            "http://127.0.0.1@127.0.0.1/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[64:ff9b::7f00:1]/",
+            "http://[2002:7f00:1::]/",
+            "http://[2620:4f:8000::1]/",
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            let result = policy.validate(&parsed, &public).await;
+            assert!(
+                matches!(result, Err(HttpClientError::BlockedUrl)),
+                "{url} (host {:?}) produced {result:?}",
+                parsed.host_str()
+            );
+        }
+
+        for url in [
+            "http://public.test/",
+            "http://user:password@public.test/",
+            "http://127.0.0.1@public.test/",
+            "http://public.test./",
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert!(
+                policy.validate(&parsed, &public).await.is_ok(),
+                "{url} should validate against the public resolver"
+            );
+        }
+
+        // IPv6 zone identifiers are rejected while parsing the URL, so they
+        // never reach the policy or a resolver.
+        for url in [
+            "http://[fe80::1%25eth0]/",
+            "http://[::ffff:127.0.0.1%25eth0]/",
+        ] {
+            assert!(
+                Url::parse(url).is_err(),
+                "{url} must be rejected by URL parsing"
+            );
+        }
+    }
+
+    #[cfg(feature = "ssrf")]
+    #[test]
     fn redirects_may_upgrade_to_https_but_never_downgrade_to_http() {
         let https = Url::parse("https://example.test/").unwrap();
         let http = Url::parse("http://example.test/").unwrap();
@@ -1474,5 +1989,84 @@ mod tests {
             HttpClientError::CircuitOpen
         ));
         server.await.unwrap();
+    }
+
+    #[cfg(feature = "resilience")]
+    #[tokio::test]
+    async fn body_timeouts_count_against_the_circuit_breaker() {
+        let (base, server) = stall_server(1).await;
+        let client = HttpClient::builder()
+            .base_url(base)
+            .unwrap()
+            .timeout(Duration::from_millis(25))
+            .circuit_breaker(CircuitBreakerPolicy::new(1, Duration::from_secs(30)))
+            .build()
+            .unwrap();
+        let error = client.get("/stall").send().await.unwrap_err();
+        assert_eq!(error, HttpClientError::Timeout);
+        let accepted = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server should accept the initial attempt")
+            .unwrap();
+        assert_eq!(accepted, 1);
+        assert!(matches!(
+            client.get("/again").send().await.unwrap_err(),
+            HttpClientError::CircuitOpen
+        ));
+    }
+
+    #[cfg(feature = "resilience")]
+    #[tokio::test]
+    async fn body_limit_failures_are_not_retried_and_count_against_the_breaker() {
+        let (base, handle) = responses(vec!["0123456789"]).await;
+        let client = HttpClient::builder()
+            .base_url(base)
+            .unwrap()
+            .max_response_bytes(4)
+            .retry(RetryPolicy::standard())
+            .circuit_breaker(CircuitBreakerPolicy::new(1, Duration::from_secs(30)))
+            .build()
+            .unwrap();
+        let error = client.get("/large").send().await.unwrap_err();
+        assert!(matches!(error, HttpClientError::BodyTooLarge { limit: 4 }));
+        assert_eq!(handle.await.unwrap().len(), 1);
+        assert!(matches!(
+            client.get("/again").send().await.unwrap_err(),
+            HttpClientError::CircuitOpen
+        ));
+    }
+
+    #[cfg(feature = "resilience")]
+    #[test]
+    fn circuit_breaker_bounds_tracked_origins() {
+        let breaker = CircuitBreaker::new(
+            CircuitBreakerPolicy::new(1, Duration::from_secs(30)).max_origins(4),
+        );
+        for index in 0..100 {
+            breaker.failure(&format!("http://origin-{index}.example"));
+        }
+        let states = breaker.states.lock().unwrap();
+        assert_eq!(states.len(), 4);
+    }
+
+    #[cfg(feature = "resilience")]
+    #[test]
+    fn circuit_breaker_evicts_the_least_recently_seen_origin() {
+        let breaker = CircuitBreaker::new(
+            CircuitBreakerPolicy::new(1, Duration::from_secs(30)).max_origins(2),
+        );
+        breaker.failure("http://a.example");
+        std::thread::sleep(Duration::from_millis(2));
+        breaker.failure("http://b.example");
+        std::thread::sleep(Duration::from_millis(2));
+        // Touching a marks it as more recently used than b.
+        assert!(!breaker.allow("http://a.example"));
+        std::thread::sleep(Duration::from_millis(2));
+        breaker.failure("http://c.example");
+        let states = breaker.states.lock().unwrap();
+        assert_eq!(states.len(), 2);
+        assert!(states.contains_key("http://a.example"));
+        assert!(states.contains_key("http://c.example"));
+        assert!(!states.contains_key("http://b.example"));
     }
 }

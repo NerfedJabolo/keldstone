@@ -55,6 +55,7 @@ pub(crate) struct StatusMeta {
     path: String,
     query: Option<String>,
     version: Version,
+    authority: Option<String>,
     headers: HeaderMap,
     peer_addr: Option<SocketAddr>,
     request_id: Option<String>,
@@ -79,6 +80,9 @@ impl StatusMeta {
                 .query()
                 .map(|query| String::from_utf8_lossy(query).into_owned()),
             version: request.version(),
+            authority: request
+                .authority()
+                .map(|authority| String::from_utf8_lossy(authority).into_owned()),
             headers,
             peer_addr: request.peer_addr(),
             request_id: request_id.map(str::to_owned),
@@ -98,6 +102,7 @@ pub struct StatusContext<S> {
     path: String,
     query: Option<String>,
     version: Version,
+    authority: Option<String>,
     headers: HeaderMap,
     peer_addr: Option<SocketAddr>,
     request_id: Option<String>,
@@ -115,6 +120,7 @@ impl<S> StatusContext<S> {
             path: meta.path,
             query: meta.query,
             version: meta.version,
+            authority: meta.authority,
             headers: meta.headers,
             peer_addr: meta.peer_addr,
             request_id: meta.request_id,
@@ -145,6 +151,17 @@ impl<S> StatusContext<S> {
     /// The request HTTP version.
     pub fn version(&self) -> Version {
         self.version
+    }
+
+    /// The request authority used for routing, lossily decoded for display.
+    ///
+    /// For HTTP/1 this is the `Host` field value (or the target authority for
+    /// absolute-form requests). HTTP/2 and HTTP/3 carry the equivalent
+    /// `:authority` pseudo-header, which is not present in [`Self::headers`].
+    /// This method exposes that value so host-based gates can cover all
+    /// supported HTTP versions.
+    pub fn authority(&self) -> Option<&str> {
+        self.authority.as_deref()
     }
 
     /// A copy of the request headers captured before dispatch.

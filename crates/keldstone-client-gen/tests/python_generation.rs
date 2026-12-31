@@ -201,6 +201,26 @@ fn python_naming_handles_keywords_and_sanitizes_operation_ids() {
 }
 
 #[test]
+fn python_docstrings_sanitize_operation_metadata() {
+    let mut tagged = manifest_value();
+    tagged["routes"][0]["tags"] = json!(["admin\n\"\"\"\npub fn injected() {}", "ops\u{7}\t/team"]);
+    let source = generate_python_value(&tagged).unwrap().into_source();
+    assert!(
+        source.contains("Tags: admin \\\"\\\"\\\" pub fn injected() {}, ops /team."),
+        "{source}"
+    );
+    assert!(!source.contains("\npub fn injected"), "{source}");
+
+    let mut newline_operation = manifest_value();
+    newline_operation["routes"][0]["operationId"] = json!("adminStatus\nInjected");
+    let error = error_text(generate_python_value(&newline_operation));
+    assert!(
+        error.contains("operation id must not contain control characters"),
+        "{error}"
+    );
+}
+
+#[test]
 fn python_example_manifest_generates_the_documented_api() {
     let source = generate_client_with_language(
         include_str!("../examples/python/widgets-manifest.json"),
@@ -262,13 +282,110 @@ fn python_target_rejects_reserved_names_and_collisions() {
     let mut enum_collision = manifest_value();
     enum_collision["routes"][3]["input"]["query"][1]["schema"]["values"] =
         json!(["in-progress", "in_progress"]);
-    assert!(error_text(generate_python_value(&enum_collision)).contains("both map to"));
+    let error = error_text(generate_python_value(&enum_collision));
+    assert!(
+        error.contains(
+            "enum values `in-progress` and `in_progress` both map to Python enum member `InProgress`"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("Rust"), "{error}");
 
     let mut model_method_collision = manifest_value();
     model_method_collision["routes"][0]["response"]["body"]["fields"][0]["name"] = json!("to_dict");
     assert!(
         error_text(generate_python_value(&model_method_collision))
             .contains("generated Python model method `to_dict`")
+    );
+}
+
+#[test]
+fn python_collision_diagnostics_name_the_python_mapping() {
+    let mut object_collision = openapi_value();
+    let properties = object_collision["components"]["schemas"]["Item"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    properties.insert("user-id".to_owned(), json!({"type": "string"}));
+    properties.insert("user_id".to_owned(), json!({"type": "string"}));
+    let error = error_text(generate_python_value(&object_collision));
+    assert!(
+        error.contains("object fields `user-id` and `user_id` both map to Python field `user_id`"),
+        "{error}"
+    );
+    assert!(!error.contains("Rust"), "{error}");
+
+    let mut normalized_operation = manifest_value();
+    normalized_operation["routes"][0]["operationId"] = json!("getUser");
+    normalized_operation["routes"][1]["operationId"] = json!("get_user");
+    let error = error_text(generate_python_value(&normalized_operation));
+    assert!(
+        error.contains("generated method name `get_user` collides"),
+        "{error}"
+    );
+
+    let mut input_collision = manifest_value();
+    input_collision["routes"][3]["input"]["query"][0]["name"] = json!("user-id");
+    input_collision["routes"][3]["input"]["headers"][0]["name"] = json!("user_id");
+    let error = error_text(generate_python_value(&input_collision));
+    assert!(
+        error.contains("input fields `user-id` and `user_id` both map to Python field `user_id`"),
+        "{error}"
+    );
+    assert!(!error.contains("Rust"), "{error}");
+}
+
+#[test]
+fn python_naming_handles_keywords_digits_and_snake_camel_without_collisions() {
+    let mut naming = openapi_value();
+    naming["components"]["schemas"]["Item"]["properties"] = json!({
+        "class": {"type": "string"},
+        "2fa": {"type": "string"},
+        "user-id": {"type": "string"},
+        "getUser": {"type": "string"},
+        "from": {"type": "string"},
+        "self": {"type": "string"}
+    });
+    naming["components"]["schemas"]["Item"]["required"] =
+        json!(["class", "2fa", "user-id", "getUser", "from", "self"]);
+    let source = generate_python_value(&naming).unwrap().into_source();
+    for expected in [
+        "class_: str",
+        "field_2fa: str",
+        "user_id: str",
+        "get_user: str",
+        "from_: str",
+        "self: str",
+    ] {
+        assert!(source.contains(expected), "missing `{expected}`:\n{source}");
+    }
+
+    let mut keyword_operation = openapi_value();
+    keyword_operation["paths"]["/items/{item_id}"]["get"]["operationId"] = json!("class");
+    let keyword_source = generate_python_value(&keyword_operation)
+        .unwrap()
+        .into_source();
+    assert!(
+        keyword_source.contains("def class_(self, input: ClassInput) -> ClassResponse:"),
+        "{keyword_source}"
+    );
+
+    let Some(python) = python_command() else {
+        return;
+    };
+    let temp = TempDir::new("python-naming");
+    temp.write("naming_client.py", &source);
+    temp.write("keyword_operation_client.py", &keyword_source);
+    let compiled = Command::new(&python)
+        .args(["-m", "py_compile"])
+        .arg(temp.join("naming_client.py"))
+        .arg(temp.join("keyword_operation_client.py"))
+        .output()
+        .expect("cannot run Python");
+    assert!(
+        compiled.status.success(),
+        "py_compile failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&compiled.stdout),
+        String::from_utf8_lossy(&compiled.stderr)
     );
 }
 
@@ -342,13 +459,23 @@ fn python_target_inherits_explicit_unsupported_errors() {
     head["routes"][0]["method"] = json!("HEAD");
     assert!(error_text(generate_python_value(&head)).contains("method `HEAD` is not supported"));
 
-    let mut skipped = openapi_value();
-    skipped["paths"]["/items"]["head"] =
+    let mut unsupported_methods = openapi_value();
+    unsupported_methods["paths"]["/items"]["head"] =
         json!({"responses": {"200": {"description": "No HEAD client operation"}}});
-    skipped["paths"]["/items"]["options"] =
+    unsupported_methods["paths"]["/items"]["options"] =
         json!({"responses": {"204": {"description": "No OPTIONS client operation"}}});
-    let generated = generate_python_value(&skipped).unwrap();
+    let error = error_text(generate_python_value(&unsupported_methods));
+    assert!(error.contains("method `HEAD` is not supported"), "{error}");
+    let generated = generate_client_with_language_and_options(
+        &serde_json::to_string(&unsupported_methods).unwrap(),
+        Language::Python,
+        GenerationOptions {
+            skip_unsupported: true,
+        },
+    )
+    .unwrap();
     assert_eq!(generated.operation_count(), 2);
+    assert_eq!(generated.skipped_operation_count(), 2);
     assert!(!generated.source().contains("def head(self"));
     assert!(!generated.source().contains("def options(self"));
 }

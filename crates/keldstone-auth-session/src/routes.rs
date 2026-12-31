@@ -4,12 +4,15 @@ use std::sync::Arc;
 
 use keldstone::cookies::CookieJar;
 use keldstone::sessions::Session;
-use keldstone::{App, Ctx, Input, Json, NoContent, RouteError};
+use keldstone::{
+    App, Ctx, Input, IntoResponse, Json, NoContent, Response, ResponseContract, RouteError,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cookies::{clear_remember_cookie, read_remember, remember_cookie};
 use crate::error::{AuthError, AuthResult};
+use crate::headers::apply_sensitive_headers;
 use crate::layer::AuthLayer;
 use crate::service::AuthService;
 use crate::store::AuthStore;
@@ -89,6 +92,25 @@ struct ResetInput {
 struct StepUpInput {
     #[input(body)]
     body: StepUpRequest,
+}
+
+/// A sensitive auth response with no-store and nosniff headers.
+///
+/// The wrapper delegates the response contract so generated clients and
+/// OpenAPI output keep the same schemas as the wrapped `Json`/`NoContent`
+/// response.
+struct Sensitive<T>(T);
+
+impl<T: IntoResponse> IntoResponse for Sensitive<T> {
+    fn into_response(self) -> Response {
+        let mut response = self.0.into_response();
+        apply_sensitive_headers(&mut response);
+        response
+    }
+
+    fn contract() -> Option<ResponseContract> {
+        T::contract()
+    }
 }
 
 /// Mountable auth router.
@@ -226,20 +248,20 @@ impl<B: AuthStore> AuthRouter<B> {
 async fn register<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<RegisterInput, S>,
-) -> AuthResult<Json<UserResponse>> {
+) -> AuthResult<Sensitive<Json<UserResponse>>> {
     let user = service
         .register(&ctx.input.body.email, &ctx.input.body.password)
         .await?;
     let _ = service
         .request_email_verification_with_locale(&user.email, request_locale(&ctx))
         .await;
-    Ok(Json(UserResponse::from(user)))
+    Ok(Sensitive(Json(UserResponse::from(user))))
 }
 
 async fn login<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<LoginInput, S>,
-) -> AuthResult<Json<UserResponse>> {
+) -> AuthResult<Sensitive<Json<UserResponse>>> {
     let remember = ctx.input.body.remember;
     let user = service
         .login(&ctx.input.body.email, &ctx.input.body.password)
@@ -255,44 +277,44 @@ async fn login<S: Send + Sync + 'static, B: AuthStore>(
         let token = service.issue_remember(&user.id).await?;
         jar.add(remember_cookie(service.config(), &token));
     }
-    Ok(Json(UserResponse::from(user)))
+    Ok(Sensitive(Json(UserResponse::from(user))))
 }
 
 async fn step_up<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<StepUpInput, S>,
-) -> AuthResult<Json<OkResponse>> {
+) -> AuthResult<Sensitive<Json<OkResponse>>> {
     let session = require_session(&ctx)?;
     service.step_up(&session, &ctx.input.body.password).await?;
-    Ok(Json(OkResponse { ok: true }))
+    Ok(Sensitive(Json(OkResponse { ok: true })))
 }
 
 async fn step_up_magic_link<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<(), S>,
-) -> AuthResult<Json<OkResponse>> {
+) -> AuthResult<Sensitive<Json<OkResponse>>> {
     let session = require_session(&ctx)?;
     let _ = service
         .request_step_up_magic_link_with_locale(&session, request_locale(&ctx))
         .await?;
-    Ok(Json(OkResponse { ok: true }))
+    Ok(Sensitive(Json(OkResponse { ok: true })))
 }
 
 async fn consume_step_up_magic_link<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<TokenInput, S>,
-) -> AuthResult<Json<OkResponse>> {
+) -> AuthResult<Sensitive<Json<OkResponse>>> {
     let session = require_session(&ctx)?;
     service
         .consume_step_up_magic_link(&session, &ctx.input.body.token)
         .await?;
-    Ok(Json(OkResponse { ok: true }))
+    Ok(Sensitive(Json(OkResponse { ok: true })))
 }
 
 async fn logout<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<(), S>,
-) -> AuthResult<NoContent> {
+) -> AuthResult<Sensitive<NoContent>> {
     let session = require_session(&ctx)?;
     let session_id = session.id();
     service.revoke_session(&session_id).await?;
@@ -303,13 +325,13 @@ async fn logout<S: Send + Sync + 'static, B: AuthStore>(
         jar.add(clear_remember_cookie(service.config()));
     }
     session.destroy();
-    Ok(NoContent)
+    Ok(Sensitive(NoContent))
 }
 
 async fn logout_everywhere<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<(), S>,
-) -> AuthResult<NoContent> {
+) -> AuthResult<Sensitive<NoContent>> {
     let Some(current) = ctx.extensions().get::<CurrentUser>().cloned() else {
         return Err(AuthError::unauthenticated());
     };
@@ -320,63 +342,65 @@ async fn logout_everywhere<S: Send + Sync + 'static, B: AuthStore>(
     if let Some(jar) = ctx.extensions().get::<CookieJar>().cloned() {
         jar.add(clear_remember_cookie(service.config()));
     }
-    Ok(NoContent)
+    Ok(Sensitive(NoContent))
 }
 
-async fn me<S: Send + Sync + 'static>(ctx: Ctx<(), S>) -> AuthResult<Json<UserResponse>> {
+async fn me<S: Send + Sync + 'static>(
+    ctx: Ctx<(), S>,
+) -> AuthResult<Sensitive<Json<UserResponse>>> {
     let current = ctx
         .extensions()
         .get::<CurrentUser>()
         .ok_or_else(AuthError::unauthenticated)?;
-    Ok(Json(UserResponse::from(&current.0)))
+    Ok(Sensitive(Json(UserResponse::from(&current.0))))
 }
 
 async fn verify_email<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<TokenInput, S>,
-) -> AuthResult<Json<OkResponse>> {
+) -> AuthResult<Sensitive<Json<OkResponse>>> {
     service.verify_email(&ctx.input.body.token).await?;
-    Ok(Json(OkResponse { ok: true }))
+    Ok(Sensitive(Json(OkResponse { ok: true })))
 }
 
 async fn forgot_password<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<EmailInput, S>,
-) -> AuthResult<Json<OkResponse>> {
+) -> AuthResult<Sensitive<Json<OkResponse>>> {
     let _ = service
         .request_password_reset_with_locale(&ctx.input.body.email, request_locale(&ctx))
         .await?;
-    Ok(Json(OkResponse { ok: true }))
+    Ok(Sensitive(Json(OkResponse { ok: true })))
 }
 
 async fn reset_password<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<ResetInput, S>,
-) -> AuthResult<Json<OkResponse>> {
+) -> AuthResult<Sensitive<Json<OkResponse>>> {
     service
         .reset_password(&ctx.input.body.token, &ctx.input.body.new_password)
         .await?;
-    Ok(Json(OkResponse { ok: true }))
+    Ok(Sensitive(Json(OkResponse { ok: true })))
 }
 
 async fn magic_link<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<EmailInput, S>,
-) -> AuthResult<Json<OkResponse>> {
+) -> AuthResult<Sensitive<Json<OkResponse>>> {
     let _ = service
         .request_magic_link_with_locale(&ctx.input.body.email, request_locale(&ctx))
         .await?;
-    Ok(Json(OkResponse { ok: true }))
+    Ok(Sensitive(Json(OkResponse { ok: true })))
 }
 
 async fn consume_magic_link<S: Send + Sync + 'static, B: AuthStore>(
     service: Arc<AuthService<B>>,
     ctx: Ctx<TokenInput, S>,
-) -> AuthResult<Json<UserResponse>> {
+) -> AuthResult<Sensitive<Json<UserResponse>>> {
     let user = service.consume_magic_link(&ctx.input.body.token).await?;
     let session = require_session(&ctx)?;
     service.sign_in_session(&session, &user).await?;
-    Ok(Json(UserResponse::from(user)))
+    Ok(Sensitive(Json(UserResponse::from(user))))
 }
 
 fn require_session<C, S>(ctx: &Ctx<C, S>) -> AuthResult<Session> {

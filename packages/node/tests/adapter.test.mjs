@@ -2491,18 +2491,140 @@ test("CORS handles preflights and actual responses with origin policies", { time
   });
   credentialed.get("/data", () => json({ ok: true }));
   await withServer(credentialed, async (base) => {
-    const response = await fetch(`${base}/data`, {
-      headers: { origin: "https://any.example" },
+    for (const origin of ["https://any.example", "null"]) {
+      let response = await fetch(`${base}/data`, {
+        method: "OPTIONS",
+        headers: {
+          origin,
+          "access-control-request-method": "GET",
+        },
+      });
+      assert.equal(response.status, 204);
+      assert.equal(
+        response.headers.get("vary"),
+        "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+      );
+      assert.equal(response.headers.get("access-control-allow-origin"), null);
+      assert.equal(
+        response.headers.get("access-control-allow-credentials"),
+        null,
+      );
+      assert.equal(response.headers.get("access-control-allow-methods"), null);
+
+      response = await fetch(`${base}/data`, { headers: { origin } });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("access-control-allow-origin"), null);
+      assert.equal(
+        response.headers.get("access-control-allow-credentials"),
+        null,
+      );
+    }
+  });
+});
+
+test("CORS credentials require an exact non-null origin allowlist", { timeout: 15_000 }, async () => {
+  const credentialed = createServer({
+    cors: {
+      origins: ["https://app.example", "null"],
+      allowCredentials: true,
+    },
+  });
+  credentialed.get("/data", () => json({ ok: true }));
+  await withServer(credentialed, async (base) => {
+    let response = await fetch(`${base}/data`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://app.example",
+        "access-control-request-method": "GET",
+      },
     });
+    assert.equal(response.status, 204);
     assert.equal(
       response.headers.get("access-control-allow-origin"),
-      "https://any.example",
+      "https://app.example",
+    );
+    assert.equal(
+      response.headers.get("access-control-allow-credentials"),
+      "true",
+    );
+
+    response = await fetch(`${base}/data`, {
+      headers: { origin: "https://app.example" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(
+      response.headers.get("access-control-allow-origin"),
+      "https://app.example",
     );
     assert.equal(
       response.headers.get("access-control-allow-credentials"),
       "true",
     );
     assert.equal(response.headers.get("vary"), "Origin");
+
+    for (const origin of ["https://evil.example", "null"]) {
+      response = await fetch(`${base}/data`, {
+        method: "OPTIONS",
+        headers: {
+          origin,
+          "access-control-request-method": "GET",
+        },
+      });
+      assert.equal(response.status, 204);
+      assert.equal(response.headers.get("access-control-allow-origin"), null);
+      assert.equal(
+        response.headers.get("access-control-allow-credentials"),
+        null,
+      );
+
+      response = await fetch(`${base}/data`, { headers: { origin } });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("access-control-allow-origin"), null);
+      assert.equal(
+        response.headers.get("access-control-allow-credentials"),
+        null,
+      );
+    }
+  });
+
+  const wildcardWithoutCredentials = createServer({ cors: { origins: "*" } });
+  wildcardWithoutCredentials.get("/data", () => json({ ok: true }));
+  await withServer(wildcardWithoutCredentials, async (base) => {
+    let response = await fetch(`${base}/data`, {
+      method: "OPTIONS",
+      headers: { origin: "null", "access-control-request-method": "GET" },
+    });
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+    assert.equal(
+      response.headers.get("access-control-allow-credentials"),
+      null,
+    );
+
+    response = await fetch(`${base}/data`, { headers: { origin: "null" } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+  });
+
+  const exactWithoutCredentials = createServer({
+    cors: { origins: ["https://app.example"] },
+  });
+  exactWithoutCredentials.get("/data", () => json({ ok: true }));
+  await withServer(exactWithoutCredentials, async (base) => {
+    let response = await fetch(`${base}/data`, {
+      headers: { origin: "https://app.example" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(
+      response.headers.get("access-control-allow-origin"),
+      "https://app.example",
+    );
+
+    for (const origin of ["https://evil.example", "null"]) {
+      response = await fetch(`${base}/data`, { headers: { origin } });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("access-control-allow-origin"), null);
+    }
   });
 });
 
@@ -5624,6 +5746,429 @@ test("response cache respects Vary, authentication bypass, expiry, and store fai
   });
 });
 
+test("response cache bypasses credential headers and caches anonymous requests", { timeout: 15_000 }, async () => {
+  let calls = 0;
+  const server = createServer();
+  server.use(responseCache({ ttlMs: 5_000 }));
+  server.get("/credentials", () => json({ calls: ++calls }));
+
+  await withServer(server, async (_base, info) => {
+    const request = async (headers = {}) => {
+      const response = await httpRequest({
+        port: info.port,
+        path: "/credentials",
+        headers,
+      });
+      assert.equal(response.status, 200);
+      return JSON.parse(response.body.toString("utf8")).calls;
+    };
+
+    assert.equal(await request(), 1);
+    assert.equal(await request(), 1);
+    assert.equal(await request({ "x-api-key": "key-a" }), 2);
+    assert.equal(await request({ "x-api-key": "key-a" }), 3);
+    assert.equal(await request({ "x-api-key": "key-b" }), 4);
+    assert.equal(await request({ authorization: "Bearer token" }), 5);
+    assert.equal(await request({ cookie: "sid=1" }), 6);
+    assert.equal(
+      await request({ "proxy-authorization": "Basic dXNlcjpwYXNz" }),
+      7,
+    );
+    assert.equal(await request(), 1);
+  });
+
+  let customCalls = 0;
+  const custom = createServer();
+  custom.use(
+    responseCache({
+      ttlMs: 5_000,
+      credentialHeaders: ["X-Tenant-Token"],
+    }),
+  );
+  custom.get("/custom", () => json({ calls: ++customCalls }));
+  await withServer(custom, async (_base, info) => {
+    const request = async (headers = {}) => {
+      const response = await httpRequest({
+        port: info.port,
+        path: "/custom",
+        headers,
+      });
+      assert.equal(response.status, 200);
+      return JSON.parse(response.body.toString("utf8")).calls;
+    };
+
+    assert.equal(await request({ "x-tenant-token": "token-a" }), 1);
+    assert.equal(await request({ "x-tenant-token": "token-a" }), 2);
+    assert.equal(await request({ "x-tenant-token": "token-b" }), 3);
+    assert.equal(await request({ "x-request-id": "a" }), 4);
+    assert.equal(await request({ "x-request-id": "b" }), 4);
+  });
+});
+
+test("response cache partitions authenticated entries by credential headers", { timeout: 15_000 }, async () => {
+  let calls = 0;
+  const server = createServer();
+  server.use(
+    responseCache({
+      ttlMs: 5_000,
+      cacheAuthenticated: true,
+      credentialHeaders: ["x-tenant-token"],
+    }),
+  );
+  server.get("/authenticated", () => json({ calls: ++calls }));
+
+  await withServer(server, async (_base, info) => {
+    const request = async (headers = {}) => {
+      const response = await httpRequest({
+        port: info.port,
+        path: "/authenticated",
+        headers,
+      });
+      assert.equal(response.status, 200);
+      return JSON.parse(response.body.toString("utf8")).calls;
+    };
+
+    assert.equal(await request({ "x-api-key": "key-a" }), 1);
+    assert.equal(await request({ "x-api-key": "key-a" }), 1);
+    assert.equal(await request({ "x-api-key": "key-b" }), 2);
+    assert.equal(await request({ "x-api-key": "key-b" }), 2);
+    assert.equal(await request({ "x-api-key": "key-a" }), 1);
+
+    assert.equal(await request({ "x-tenant-token": "token-a" }), 3);
+    assert.equal(await request({ "x-tenant-token": "token-a" }), 3);
+    assert.equal(await request({ "x-tenant-token": "token-b" }), 4);
+    assert.equal(
+      await request({ "x-api-key": "key-a", "x-tenant-token": "token-a" }),
+      5,
+    );
+    assert.equal(
+      await request({ "x-api-key": "key-a", "x-tenant-token": "token-a" }),
+      5,
+    );
+
+    assert.equal(
+      await request({ "proxy-authorization": "Basic dXNlcjE6cGFzcw==" }),
+      6,
+    );
+    assert.equal(
+      await request({ "proxy-authorization": "Basic dXNlcjI6cGFzcw==" }),
+      7,
+    );
+    assert.equal(await request({ cookie: "sid=a" }), 8);
+    assert.equal(await request({ cookie: "sid=a" }), 8);
+    assert.equal(await request({ cookie: "sid=b" }), 9);
+
+    assert.equal(await request(), 10);
+    assert.equal(await request(), 10);
+  });
+});
+
+test("response cache bypasses and partitions verified principals", { timeout: 15_000 }, async () => {
+  const principalFor = (headers) => {
+    const user = headers["x-test-user"];
+    if (typeof user !== "string") {
+      return undefined;
+    }
+    const role = headers["x-test-role"];
+    return new Principal(user, {
+      roles: typeof role === "string" ? [role] : [],
+      claims: { tenant: headers["x-tenant"] ?? "default" },
+    });
+  };
+
+  let bypassCalls = 0;
+  const bypassServer = createServer();
+  bypassServer.use(async (ctx, next) => {
+    ctx.principal = principalFor(ctx.headers);
+    return next();
+  });
+  bypassServer.use(responseCache({ ttlMs: 5_000 }));
+  bypassServer.get("/principal", () => json({ calls: ++bypassCalls }));
+  await withServer(bypassServer, async (_base, info) => {
+    const request = async (headers = {}) => {
+      const response = await httpRequest({
+        port: info.port,
+        path: "/principal",
+        headers,
+      });
+      assert.equal(response.status, 200);
+      return JSON.parse(response.body.toString("utf8")).calls;
+    };
+
+    assert.equal(await request({ "x-test-user": "alice" }), 1);
+    assert.equal(await request({ "x-test-user": "alice" }), 2);
+    assert.equal(await request({ "x-test-user": "bob" }), 3);
+    assert.equal(await request(), 4);
+    assert.equal(await request(), 4);
+  });
+
+  let authCalls = 0;
+  const authServer = createServer();
+  authServer.use(async (ctx, next) => {
+    ctx.principal = principalFor(ctx.headers);
+    return next();
+  });
+  authServer.use(
+    responseCache({ ttlMs: 5_000, cacheAuthenticated: true }),
+  );
+  authServer.get("/principal", () => json({ calls: ++authCalls }));
+  await withServer(authServer, async (_base, info) => {
+    const request = async (headers = {}) => {
+      const response = await httpRequest({
+        port: info.port,
+        path: "/principal",
+        headers,
+      });
+      assert.equal(response.status, 200);
+      return JSON.parse(response.body.toString("utf8")).calls;
+    };
+
+    assert.equal(
+      await request({ "x-test-user": "alice", "x-test-role": "admin" }),
+      1,
+    );
+    assert.equal(
+      await request({ "x-test-user": "alice", "x-test-role": "admin" }),
+      1,
+    );
+    assert.equal(
+      await request({ "x-test-user": "alice", "x-test-role": "user" }),
+      2,
+    );
+    assert.equal(
+      await request({ "x-test-user": "bob", "x-test-role": "admin" }),
+      3,
+    );
+    assert.equal(
+      await request({
+        "x-test-user": "alice",
+        "x-test-role": "admin",
+        "x-api-key": "key-a",
+      }),
+      4,
+    );
+    assert.equal(await request(), 5);
+    assert.equal(await request(), 5);
+    assert.equal(
+      await request({
+        "x-test-user": "alice",
+        "x-test-role": "admin",
+        "x-api-key": "key-a",
+      }),
+      4,
+    );
+  });
+});
+
+test("response cache rejects qualified, zero, and malformed response Cache-Control directives", { timeout: 20_000 }, async () => {
+  const directives = [
+    'private="Set-Cookie", max-age=60',
+    'private="Set-Cookie, Authorization", max-age=60',
+    'PRIVATE="Set-Cookie", MAX-AGE=60',
+    "private",
+    "private, max-age=60",
+    'no-cache="Set-Cookie"',
+    "NO-CACHE",
+    "no-store",
+    "No-Store",
+    "no-store=anything",
+    "max-age=0",
+    "Max-Age=0",
+    'max-age="0"',
+    "max-age=000",
+    "max-age=+0",
+    "max-age",
+    "max-age=",
+    "max-age=abc",
+    "max-age=-1",
+    "max-age=1.5",
+    "max-age=0x10",
+    "max-age=18446744073709551616",
+    'max-age=""',
+    "max-age=60, max-age=0",
+    "s-maxage=0",
+    's-maxage="0", max-age=60',
+    "s-maxage=bogus",
+    'private="Set-Cookie',
+    'max-age=60, "unterminated',
+    "=0",
+    "max-age=60, =0",
+    'max-age=60, foo="a,b", private',
+  ];
+
+  for (const directive of directives) {
+    let calls = 0;
+    const server = createServer();
+    server.use(responseCache({ ttlMs: 5_000 }));
+    server.get("/item", () => {
+      calls += 1;
+      return json({ calls }, { headers: { "cache-control": directive } });
+    });
+
+    await withServer(server, async (_base, info) => {
+      const first = await httpRequest({ port: info.port, path: "/item" });
+      assert.equal(first.status, 200);
+      const second = await httpRequest({ port: info.port, path: "/item" });
+      assert.equal(second.status, 200);
+      assert.equal(
+        calls,
+        2,
+        `Cache-Control: ${directive} must not be shared-cached`,
+      );
+      assert.equal(
+        second.headers.age,
+        undefined,
+        `Cache-Control: ${directive} must not produce a cache hit`,
+      );
+    });
+  }
+});
+
+test("response cache keeps ordinary response Cache-Control directives cacheable", { timeout: 20_000 }, async () => {
+  const directives = [
+    "public, max-age=60",
+    "max-age=60, s-maxage=3600",
+    'public, max-age="60"',
+    "immutable, max-age=31536000",
+    "must-revalidate, max-age=60",
+    "no-transform, max-age=60",
+    "stale-while-revalidate=30, max-age=60",
+    "public",
+    "max-age=+60",
+    "max-age=18446744073709551615",
+    'max-age=60, foo="a,b"',
+    "",
+  ];
+
+  for (const directive of directives) {
+    let calls = 0;
+    const server = createServer();
+    server.use(responseCache({ ttlMs: 5_000 }));
+    server.get("/item", () => {
+      calls += 1;
+      return json({ calls }, { headers: { "cache-control": directive } });
+    });
+
+    await withServer(server, async (_base, info) => {
+      const first = await httpRequest({ port: info.port, path: "/item" });
+      assert.equal(first.status, 200);
+      const second = await httpRequest({ port: info.port, path: "/item" });
+      assert.equal(second.status, 200);
+      assert.equal(
+        calls,
+        1,
+        `Cache-Control: ${directive} should remain cacheable`,
+      );
+      assert.notEqual(
+        second.headers.age,
+        undefined,
+        `Cache-Control: ${directive} should produce a cache hit`,
+      );
+    });
+  }
+});
+
+test("response cache honors request Cache-Control zero, qualified, and malformed bypasses", { timeout: 20_000 }, async () => {
+  let calls = 0;
+  const server = createServer();
+  server.use(responseCache({ ttlMs: 5_000 }));
+  server.get("/item", () => json({ calls: ++calls }));
+
+  await withServer(server, async (_base, info) => {
+    const request = async (cacheControl) => {
+      const headers =
+        cacheControl === undefined ? {} : { "cache-control": cacheControl };
+      const response = await httpRequest({
+        port: info.port,
+        path: "/item",
+        headers,
+      });
+      assert.equal(response.status, 200);
+      return {
+        calls: JSON.parse(response.body.toString("utf8")).calls,
+        headers: response.headers,
+      };
+    };
+
+    const first = await request();
+    assert.equal(first.calls, 1);
+    const hit = await request();
+    assert.equal(hit.calls, 1);
+    assert.notEqual(hit.headers.age, undefined);
+
+    const bypasses = [
+      'no-cache="Set-Cookie"',
+      "MAX-AGE=0",
+      "no-store",
+      "No-Store",
+      "no-store=anything",
+      "no-cache",
+      "NO-CACHE",
+      'no-cache="field"',
+      "max-age=0",
+      'max-age="0"',
+      "max-age=000",
+      "max-age=+0",
+      "max-age",
+      "max-age=",
+      "max-age=abc",
+      "max-age=-1",
+      "max-age=1.5",
+      "max-age=0x10",
+      "max-age=18446744073709551616",
+      'max-age=""',
+      "max-age=60, max-age=0",
+      "max-age=60, no-cache",
+      'max-age="0',
+      "=0",
+      "max-age=60, =0",
+      'max-age=60, "unterminated',
+    ];
+    let expected = 1;
+    for (const directive of bypasses) {
+      expected += 1;
+      const response = await request(directive);
+      assert.equal(
+        response.calls,
+        expected,
+        `Cache-Control: ${directive} must bypass the cache`,
+      );
+      assert.equal(
+        response.headers.age,
+        undefined,
+        `Cache-Control: ${directive} must not produce a cache hit`,
+      );
+    }
+
+    const hits = [
+      "public, max-age=60",
+      "max-age=60, s-maxage=0",
+      "private",
+      "s-maxage=0",
+      'max-age="60"',
+      "max-age=+60",
+      "max-age=18446744073709551615",
+      "no-transform, max-age=60",
+      "stale-while-revalidate=30, max-age=60",
+      'max-age=60, foo="a,b"',
+    ];
+    for (const directive of hits) {
+      const response = await request(directive);
+      assert.equal(
+        response.calls,
+        1,
+        `Cache-Control: ${directive} must not bypass the cache`,
+      );
+      assert.notEqual(
+        response.headers.age,
+        undefined,
+        `Cache-Control: ${directive} must produce a cache hit`,
+      );
+    }
+    assert.equal(calls, expected);
+  });
+});
+
 test("idempotency middleware replays completed requests and rejects mismatches", { timeout: 15_000 }, async () => {
   let calls = 0;
   const server = createServer();
@@ -5832,6 +6377,91 @@ test("idempotency middleware handles in-progress claims, scopes, and optional ke
     assert.equal(replay.headers.get("idempotent-replayed"), "true");
     assert.deepEqual(await replay.json(), { calls: 1 });
   });
+});
+
+test("idempotency store keys unambiguously encode namespace, scope, and key", { timeout: 15_000 }, async () => {
+  let calls = 0;
+  const scoped = createServer();
+  scoped.use(
+    idempotency({
+      namespace: "api",
+      scope: (ctx) => {
+        const value = ctx.headers["x-scope"];
+        return Array.isArray(value) ? value[0] : (value ?? "");
+      },
+    }),
+  );
+  scoped.post("/items", {
+    body: z.any(),
+    handler: () => {
+      calls += 1;
+      return json({ calls });
+    },
+  });
+  await withServer(scoped, async (base) => {
+    const request = (scope, key) =>
+      fetch(`${base}/items`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": key,
+          "x-scope": scope,
+        },
+        body: "{}",
+      });
+    let response = await request("user:1", "abc");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("idempotent-replayed"), null);
+    assert.deepEqual(await response.json(), { calls: 1 });
+
+    // The legacy colon-delimited encoding mapped both requests to
+    // "api:user:1:abc" and replayed the first response for the second.
+    response = await request("user", "1:abc");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("idempotent-replayed"), null);
+    assert.deepEqual(await response.json(), { calls: 2 });
+
+    response = await request("user:1", "abc");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("idempotent-replayed"), "true");
+    assert.deepEqual(await response.json(), { calls: 1 });
+  });
+
+  const keys = [];
+  const recording = createServer();
+  recording.use(
+    idempotency({
+      namespace: "api",
+      scope: () => "user:1",
+      store: {
+        begin(key) {
+          keys.push(key);
+          return { kind: "acquired" };
+        },
+        complete() {},
+        abort() {},
+      },
+    }),
+  );
+  recording.post("/items", {
+    body: z.any(),
+    handler: () => json({ ok: true }),
+  });
+  await withServer(recording, async (base) => {
+    const response = await fetch(`${base}/items`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": "abc",
+      },
+      body: "{}",
+    });
+    assert.equal(response.status, 200);
+  });
+  // Same digest as the Rust idempotency store-key encoding.
+  assert.deepEqual(keys, [
+    "v2:1aafcb7dc33470a2c779821899087e1e45af9edde6d66067a8d7452e9896b9f7",
+  ]);
 });
 
 test("idempotency middleware aborts failures, cookies, streaming responses, and store errors", { timeout: 15_000 }, async () => {

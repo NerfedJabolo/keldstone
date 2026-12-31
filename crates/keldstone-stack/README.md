@@ -43,7 +43,8 @@ Housekeeping::new()
         audit_log,
         AuditRetention::new(Duration::from_secs(90 * 24 * 60 * 60)),
     )
-    .webhooks(webhooks)
+    .webhooks(webhooks.clone())
+    .webhooks_reconcile(webhooks)
     .jobs(jobs)
     .register(&mut maintenance)?;
 // Nothing has run yet. Start explicitly with the application's shutdown future.
@@ -67,12 +68,20 @@ Default UTC schedules and retention:
 | SAML replay | `0 35 * * * *` (hourly at :35) | Deletes only entries already expired by the service clock. |
 | Audit | `0 17 3 * * *` (daily 03:17) | Requires an explicit `AuditRetention`; there is no default deletion policy. |
 | Webhook deliveries | `0 27 3 * * *` (daily 03:27) | Recommended policy: terminal records only, older than 30 days, keep 1,000 newest per endpoint, at most 10,000 removals per run. |
+| Webhook delivery reconciliation | `0 27 3 * * *` (same webhook schedule) | Opt-in via `Housekeeping::webhooks_reconcile`. Re-enqueues at most 100 non-terminal deliveries with no recorded job id; never deletes or changes terminal rows. |
 | Terminal jobs | `0 37 3 * * *` (daily 03:37) | Purges terminal jobs finished before the configured retention (7 days by default). Queued/running jobs are never touched; per-job retention metadata is not consulted. |
+
+Webhook retention and reconciliation are independent handles. Calling
+`.webhooks(dispatcher)` schedules only retention; call
+`.webhooks_reconcile(dispatcher)` as well to schedule recovery of delivery rows
+left without a job id after a crash or failed job-id update. Both use
+`HousekeepingConfig::webhooks_schedule`, and both remain inert until the
+application explicitly starts the maintenance runner.
 
 All rolling cutoffs use the maintenance runner's injected clock; pass the same
 clock to the stores, SAML service, webhook dispatcher, and job client for
 consistent results. The default bundle is not a general-purpose scheduler:
 cleanup APIs without a batch parameter can remove many rows in one statement.
 Schedule them off-peak, configure explicit limits where the owning crate offers
-them (webhook retention is bounded), and add custom tasks for extra bounds. The
-maintenance runner provides no per-task timeout.
+them (webhook retention and reconciliation are bounded), and add custom tasks
+for extra bounds. The maintenance runner provides no per-task timeout.

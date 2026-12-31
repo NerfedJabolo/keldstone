@@ -6,6 +6,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime};
 
+use keldstone_jobs::JobId;
+
 use crate::crypto::{
     EncryptionKeyId, EncryptionKeyRingMetadata, SecretCipher, SecretRewrapFailure,
     SecretRewrapOutcome, SecretRewrapReport, WebhookSecretKeyRing as SecretKeyRing,
@@ -139,11 +141,17 @@ pub struct SecretRevocation {
 /// responsible for making [`WebhookStore::record_endpoint_failure`],
 /// [`WebhookStore::rotate_endpoint_secret`], and
 /// [`WebhookStore::revoke_endpoint_secret`] atomic so concurrent workers and
-/// rotations cannot lose updates. Endpoint creation/deletion performed by the
-/// dispatcher spans more than one call and should be cleaned up or made
-/// transactional by a persistent store; the in-memory store serializes each
-/// operation with one lock. Delivery and endpoint lists return newest
-/// deliveries first and oldest endpoints first respectively.
+/// rotations cannot lose updates. The additive
+/// [`WebhookStore::insert_endpoint_with_secret`],
+/// [`WebhookStore::delete_endpoint_with_secrets`],
+/// [`WebhookStore::record_delivery_job`], and
+/// [`WebhookStore::list_deliveries_without_job_id`] methods have safe default
+/// implementations for custom 1.0 stores; the in-memory and SQLx stores make
+/// endpoint creation/deletion with secrets and the delivery/job link atomic so
+/// cancellation or concurrent workers cannot leave orphan rows or overwrite
+/// delivery progress. Delivery and endpoint lists return newest deliveries
+/// first and oldest endpoints first respectively; the job-less delivery scan
+/// is the exception and returns oldest first for bounded recovery.
 ///
 /// Retention is explicit. The additive [`WebhookStore::purge_deliveries`]
 /// method has a safe default implementation that reports an unsupported
@@ -164,6 +172,31 @@ pub trait WebhookStore: Send + Sync + 'static {
     /// already exists.
     fn insert_endpoint(&self, endpoint: WebhookEndpoint) -> WebhookFuture<'_, ()>;
 
+    /// Insert a new endpoint together with its initial signing secret.
+    ///
+    /// The default implementation keeps custom 1.0 stores source-compatible:
+    /// it inserts the secret, then the endpoint, and best-effort deletes the
+    /// secret if the endpoint insert fails. That fallback spans two awaits, so
+    /// a store whose operations can yield (or that can fail between them) may
+    /// leave an orphan secret on cancellation. Persistent stores should
+    /// override this method and commit both rows atomically; the in-memory and
+    /// SQLx stores do. The secret is inserted before the endpoint so a failure
+    /// never leaves an endpoint whose advertised key ring has no secret row.
+    fn insert_endpoint_with_secret(
+        &self,
+        endpoint: WebhookEndpoint,
+        secret: WebhookSecret,
+    ) -> WebhookFuture<'_, ()> {
+        Box::pin(async move {
+            self.insert_secret(secret.clone()).await?;
+            if let Err(error) = self.insert_endpoint(endpoint).await {
+                let _ = self.delete_secret(&secret.key_id).await;
+                return Err(error);
+            }
+            Ok(())
+        })
+    }
+
     /// Fetch one endpoint.
     fn get_endpoint<'a>(&'a self, id: &'a EndpointId)
     -> WebhookFuture<'a, Option<WebhookEndpoint>>;
@@ -182,6 +215,27 @@ pub trait WebhookStore: Send + Sync + 'static {
     /// matches the removed endpoint id), and queued deliveries dead-letter when
     /// a worker observes that the endpoint no longer exists.
     fn delete_endpoint<'a>(&'a self, id: &'a EndpointId) -> WebhookFuture<'a, ()>;
+
+    /// Delete an endpoint and the supplied signing secrets together.
+    ///
+    /// The default implementation keeps custom 1.0 stores source-compatible:
+    /// it deletes the endpoint and then each secret. That fallback spans
+    /// multiple awaits, so cancellation can leave an orphan secret. Persistent
+    /// stores should override this method and commit both deletes atomically;
+    /// the in-memory and SQLx stores do. Delivery history is never touched.
+    fn delete_endpoint_with_secrets<'a>(
+        &'a self,
+        id: &'a EndpointId,
+        secret_key_ids: &'a [SecretKeyId],
+    ) -> WebhookFuture<'a, ()> {
+        Box::pin(async move {
+            self.delete_endpoint(id).await?;
+            for key_id in secret_key_ids {
+                self.delete_secret(key_id).await?;
+            }
+            Ok(())
+        })
+    }
 
     /// Atomically increment the endpoint failure counter and disable the
     /// endpoint once `max_consecutive_failures` is reached.
@@ -247,8 +301,80 @@ pub trait WebhookStore: Send + Sync + 'static {
     /// List deliveries matching a filter.
     fn list_deliveries(&self, filter: DeliveryFilter) -> WebhookFuture<'_, Vec<WebhookDelivery>>;
 
+    /// List non-terminal deliveries (`queued` or `failed`) that have no
+    /// recorded job id, oldest first, up to `limit`.
+    ///
+    /// This is the bounded scan used by
+    /// [`crate::WebhookDispatcher::reconcile_pending_deliveries`]. The default
+    /// implementation keeps custom 1.0 stores source-compatible by listing
+    /// the two non-terminal statuses through [`WebhookStore::list_deliveries`]
+    /// and filtering in memory; its view is limited by that method's hard cap.
+    /// The in-memory and SQLx stores override it with a direct, oldest-first
+    /// scan. Implementations must not return terminal deliveries, must return
+    /// at most `limit` rows, and must order by creation time and then id.
+    fn list_deliveries_without_job_id(
+        &self,
+        limit: usize,
+    ) -> WebhookFuture<'_, Vec<WebhookDelivery>> {
+        Box::pin(async move {
+            let limit = limit.clamp(1, MAX_LIST_LIMIT);
+            let mut deliveries = Vec::new();
+            for status in [DeliveryStatus::Queued, DeliveryStatus::Failed] {
+                deliveries.extend(
+                    self.list_deliveries(DeliveryFilter {
+                        status: Some(status),
+                        limit: Some(MAX_LIST_LIMIT),
+                        ..DeliveryFilter::default()
+                    })
+                    .await?,
+                );
+            }
+            deliveries.retain(|delivery| delivery.job_id.is_none());
+            deliveries.sort_by(|left, right| {
+                left.created_at
+                    .cmp(&right.created_at)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            deliveries.truncate(limit);
+            Ok(deliveries)
+        })
+    }
+
     /// Replace a delivery record.
     fn update_delivery(&self, delivery: WebhookDelivery) -> WebhookFuture<'_, ()>;
+
+    /// Record the jobs id for a delivery without changing its delivery
+    /// progress.
+    ///
+    /// This is a compare-and-set on the link between a delivery and its job.
+    /// It only writes when the delivery exists, is non-terminal (`queued` or
+    /// `failed`), and does not already have a job id; it never overwrites
+    /// `status`, `attempts`, errors, or timestamps other than `updated_at`. It
+    /// returns the stored delivery when the link was written, or `None` when
+    /// the delivery is missing, terminal, or already linked. The default
+    /// implementation keeps custom 1.0 stores source-compatible with a
+    /// read-then-update fallback; the in-memory and SQLx stores implement it
+    /// atomically so a worker that completes the delivery concurrently is not
+    /// overwritten back to `queued` by dispatch or reconciliation.
+    fn record_delivery_job<'a>(
+        &'a self,
+        id: &'a DeliveryId,
+        job_id: &'a JobId,
+        now: SystemTime,
+    ) -> WebhookFuture<'a, Option<WebhookDelivery>> {
+        Box::pin(async move {
+            let Some(mut delivery) = self.get_delivery(id).await? else {
+                return Ok(None);
+            };
+            if delivery.is_terminal() || delivery.job_id.is_some() {
+                return Ok(None);
+            }
+            delivery.job_id = Some(job_id.clone());
+            delivery.updated_at = now;
+            self.update_delivery(delivery.clone()).await?;
+            Ok(Some(delivery))
+        })
+    }
 
     /// Remove terminal delivery records according to an explicit retention
     /// policy and return removal counts.
@@ -561,21 +687,89 @@ impl MemoryWebhookStore {
             .lock()
             .map_err(|_| WebhookError::store("in-memory webhook store is unavailable"))
     }
+
+    fn insert_endpoint_in_state(
+        &self,
+        state: &mut MemoryState,
+        endpoint: WebhookEndpoint,
+    ) -> WebhookResult<()> {
+        if state.endpoints.contains_key(&endpoint.id) {
+            return Err(WebhookError::Conflict("webhook endpoint already exists"));
+        }
+        if state.endpoints.len() >= self.max_endpoints {
+            return Err(WebhookError::store(
+                "in-memory webhook store endpoint capacity reached",
+            ));
+        }
+        state.endpoints.insert(endpoint.id.clone(), endpoint);
+        Ok(())
+    }
+
+    fn insert_secret_in_state(
+        &self,
+        state: &mut MemoryState,
+        stored_secret: WebhookSecret,
+    ) -> WebhookResult<()> {
+        if state.secrets.contains_key(&stored_secret.key_id) {
+            return Err(WebhookError::Conflict("webhook secret already exists"));
+        }
+        if state.secrets.len() >= self.max_secrets {
+            let evictable = state
+                .secrets
+                .iter()
+                .filter(|(key_id, stored)| {
+                    stored.revoked_at.is_some()
+                        && !state
+                            .endpoints
+                            .values()
+                            .any(|endpoint| endpoint.secret_keys.iter().any(|key| key == *key_id))
+                })
+                .min_by_key(|(_, stored)| stored.created_at)
+                .map(|(key_id, _)| key_id.clone());
+            let Some(evictable) = evictable else {
+                return Err(WebhookError::store(
+                    "in-memory webhook store secret capacity reached",
+                ));
+            };
+            state.secrets.remove(&evictable);
+        }
+        state
+            .secrets
+            .insert(stored_secret.key_id.clone(), stored_secret);
+        Ok(())
+    }
 }
 
 impl WebhookStore for MemoryWebhookStore {
     fn insert_endpoint(&self, endpoint: WebhookEndpoint) -> WebhookFuture<'_, ()> {
         Box::pin(async move {
             let mut state = self.locked_state()?;
-            if state.endpoints.contains_key(&endpoint.id) {
-                return Err(WebhookError::Conflict("webhook endpoint already exists"));
+            self.insert_endpoint_in_state(&mut state, endpoint)
+        })
+    }
+
+    fn insert_endpoint_with_secret(
+        &self,
+        endpoint: WebhookEndpoint,
+        secret: WebhookSecret,
+    ) -> WebhookFuture<'_, ()> {
+        Box::pin(async move {
+            let ring = self.secret_ring();
+            let mut stored_secret = secret;
+            stored_secret.secret = encrypt_secret_material(
+                ring.as_ref(),
+                &stored_secret.key_id,
+                &stored_secret.secret,
+            )?;
+            let key_id = stored_secret.key_id.clone();
+            let mut state = self.locked_state()?;
+            self.insert_secret_in_state(&mut state, stored_secret)?;
+            if let Err(error) = self.insert_endpoint_in_state(&mut state, endpoint) {
+                // The secret was inserted by this call; remove it so a failed
+                // endpoint insert cannot leave an orphan row.
+                state.secrets.remove(&key_id);
+                return Err(error);
             }
-            if state.endpoints.len() >= self.max_endpoints {
-                return Err(WebhookError::store(
-                    "in-memory webhook store endpoint capacity reached",
-                ));
-            }
-            state.endpoints.insert(endpoint.id.clone(), endpoint);
             Ok(())
         })
     }
@@ -642,6 +836,21 @@ impl WebhookStore for MemoryWebhookStore {
         })
     }
 
+    fn delete_endpoint_with_secrets<'a>(
+        &'a self,
+        id: &'a EndpointId,
+        secret_key_ids: &'a [SecretKeyId],
+    ) -> WebhookFuture<'a, ()> {
+        Box::pin(async move {
+            let mut state = self.locked_state()?;
+            state.endpoints.remove(id);
+            for key_id in secret_key_ids {
+                state.secrets.remove(key_id);
+            }
+            Ok(())
+        })
+    }
+
     fn record_endpoint_failure<'a>(
         &'a self,
         id: &'a EndpointId,
@@ -694,32 +903,7 @@ impl WebhookStore for MemoryWebhookStore {
             let mut stored_secret = secret;
             stored_secret.secret = stored_material;
             let mut state = self.locked_state()?;
-            if state.secrets.contains_key(&stored_secret.key_id) {
-                return Err(WebhookError::Conflict("webhook secret already exists"));
-            }
-            if state.secrets.len() >= self.max_secrets {
-                let evictable = state
-                    .secrets
-                    .iter()
-                    .filter(|(key_id, stored)| {
-                        stored.revoked_at.is_some()
-                            && !state.endpoints.values().any(|endpoint| {
-                                endpoint.secret_keys.iter().any(|key| key == *key_id)
-                            })
-                    })
-                    .min_by_key(|(_, stored)| stored.created_at)
-                    .map(|(key_id, _)| key_id.clone());
-                let Some(evictable) = evictable else {
-                    return Err(WebhookError::store(
-                        "in-memory webhook store secret capacity reached",
-                    ));
-                };
-                state.secrets.remove(&evictable);
-            }
-            state
-                .secrets
-                .insert(stored_secret.key_id.clone(), stored_secret);
-            Ok(())
+            self.insert_secret_in_state(&mut state, stored_secret)
         })
     }
 
@@ -951,6 +1135,29 @@ impl WebhookStore for MemoryWebhookStore {
         })
     }
 
+    fn list_deliveries_without_job_id(
+        &self,
+        limit: usize,
+    ) -> WebhookFuture<'_, Vec<WebhookDelivery>> {
+        Box::pin(async move {
+            let state = self.locked_state()?;
+            let limit = limit.clamp(1, MAX_LIST_LIMIT);
+            let mut deliveries: Vec<WebhookDelivery> = state
+                .deliveries
+                .values()
+                .filter(|delivery| !delivery.status.is_terminal() && delivery.job_id.is_none())
+                .cloned()
+                .collect();
+            deliveries.sort_by(|left, right| {
+                left.created_at
+                    .cmp(&right.created_at)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            deliveries.truncate(limit);
+            Ok(deliveries)
+        })
+    }
+
     fn update_delivery(&self, delivery: WebhookDelivery) -> WebhookFuture<'_, ()> {
         Box::pin(async move {
             let mut state = self.locked_state()?;
@@ -959,6 +1166,26 @@ impl WebhookStore for MemoryWebhookStore {
             }
             state.deliveries.insert(delivery.id.clone(), delivery);
             Ok(())
+        })
+    }
+
+    fn record_delivery_job<'a>(
+        &'a self,
+        id: &'a DeliveryId,
+        job_id: &'a JobId,
+        now: SystemTime,
+    ) -> WebhookFuture<'a, Option<WebhookDelivery>> {
+        Box::pin(async move {
+            let mut state = self.locked_state()?;
+            let Some(delivery) = state.deliveries.get_mut(id) else {
+                return Ok(None);
+            };
+            if delivery.is_terminal() || delivery.job_id.is_some() {
+                return Ok(None);
+            }
+            delivery.job_id = Some(job_id.clone());
+            delivery.updated_at = now;
+            Ok(Some(delivery.clone()))
         })
     }
 
@@ -1233,5 +1460,60 @@ mod tests {
         let metadata = store.secret_encryption_metadata().expect("metadata");
         assert_eq!(metadata.active_key_id.as_str(), "default");
         assert!(!metadata.legacy_plaintext_enabled);
+    }
+
+    #[tokio::test]
+    async fn recording_a_delivery_job_is_a_compare_and_set() {
+        let store = MemoryWebhookStore::new();
+        let now = SystemTime::UNIX_EPOCH;
+        let pending = WebhookDelivery {
+            id: DeliveryId::generate(),
+            endpoint_id: EndpointId::generate(),
+            event_id: "evt_1".to_owned(),
+            topic: "invoice.paid".to_owned(),
+            payload: serde_json::json!({"invoice": "in_1"}),
+            status: DeliveryStatus::Queued,
+            attempts: 0,
+            last_status_code: None,
+            last_error: None,
+            job_id: None,
+            created_at: now,
+            updated_at: now,
+            completed_at: None,
+        };
+        store.insert_delivery(pending.clone()).await.unwrap();
+        let first_job = JobId::from("job_first".to_owned());
+        let linked = store
+            .record_delivery_job(&pending.id, &first_job, now)
+            .await
+            .unwrap()
+            .expect("first job link");
+        assert_eq!(linked.job_id.as_ref(), Some(&first_job));
+        // A second link must not replace an existing job id.
+        assert!(
+            store
+                .record_delivery_job(&pending.id, &JobId::from("job_second".to_owned()), now)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let stored = store.get_delivery(&pending.id).await.unwrap().unwrap();
+        assert_eq!(stored.job_id.as_ref(), Some(&first_job));
+
+        // A terminal delivery must not be resurrected by a late job link.
+        let mut terminal = stored;
+        terminal.status = DeliveryStatus::Succeeded;
+        terminal.completed_at = Some(now);
+        store.update_delivery(terminal).await.unwrap();
+        assert!(
+            store
+                .record_delivery_job(&pending.id, &JobId::from("job_late".to_owned()), now)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let stored = store.get_delivery(&pending.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, DeliveryStatus::Succeeded);
+        assert_eq!(stored.job_id.as_ref(), Some(&first_job));
     }
 }

@@ -95,6 +95,12 @@ let config = WebhookConfig::default()
     .retry_backoff(Duration::from_millis(50));
 ```
 
+Loopback HTTP URLs are accepted by the default scheme rule, but delivery still
+goes through the URL policy, so allowing a loopback host is an explicit SSRF
+decision. Public and other non-loopback endpoint URLs must be HTTPS. Use
+`WebhookDispatcher::allow_insecure_http(true)` only when the application owns and
+trusts every plaintext destination it allows customers to name.
+
 ## Feature flags
 
 | Feature | Effect |
@@ -172,6 +178,15 @@ Events and queries:
 - `delivery(id)`, `deliveries(DeliveryFilter)`
 - `job_client()`, `config()`
 
+Recovery:
+
+- `reconcile_pending_deliveries(limit) -> DeliveryReconciliationReport`
+  re-enqueues non-terminal deliveries that have no recorded job id, oldest
+  first, bounded by `limit` (clamped to `1..=1_000`); the report counts
+  examined, requeued, failed, skipped, and whether the scan hit its limit.
+- `reconcile_pending_deliveries_with_defaults()` applies the default limit of
+  100.
+
 Redelivery and retention:
 
 - `redeliver_delivery(id) -> WebhookDelivery` creates one new queued delivery
@@ -212,6 +227,19 @@ The additive `secret_encryption_metadata`, `rewrap_secret`, and
 `rewrap_secrets` methods expose optional signing-secret encryption with safe
 defaults for custom 1.0 stores. The in-memory and SQLx stores implement them.
 See [Encryption at rest](#encryption-at-rest).
+
+The additive `insert_endpoint_with_secret`, `delete_endpoint_with_secrets`,
+`record_delivery_job`, and `list_deliveries_without_job_id` methods have safe
+default implementations for custom 1.0 stores. `insert_endpoint_with_secret` and
+`delete_endpoint_with_secrets` make endpoint creation and deletion commit the
+endpoint and its secret rows together in the in-memory and SQLx stores; the
+default fallback performs the operations separately and best-effort cleans up
+the secret on a failed endpoint insert. `record_delivery_job` is a
+compare-and-set that stores a job id only on an unlinked, non-terminal delivery
+and never changes its status, attempts, or error fields; the built-in stores
+implement it atomically. `list_deliveries_without_job_id` is the bounded,
+oldest-first scan used by reconciliation; the built-in stores override the
+generic fallback with a direct scan of non-terminal, job-less deliveries.
 
 `MemoryWebhookStore` is bounded:
 
@@ -343,10 +371,14 @@ Operational notes:
   truncating. List results are capped at 10,000 rows; there is no cursor API.
 - Delivery records are not purged automatically. Use the explicit retention
   helpers; payload-bearing rows follow the application's data policy.
-- Endpoint creation/initial-secret insertion and endpoint deletion/secret
-  cleanup still span multiple store calls in the dispatcher, and delivery
-  insertion plus job enqueue is not an outbox transaction. The SQLx store does
-  not change those dispatcher-level boundaries.
+- Delivery insertion plus job enqueue is not one outbox transaction. The
+  dispatcher reuses the delivery id as the jobs unique key and records the
+  job id after enqueue; a crash or update failure in that window is recovered
+  by the explicit `reconcile_pending_deliveries` sweep. Endpoint
+  creation/initial-secret insertion and endpoint deletion/secret cleanup are
+  atomic in the SQLx store and commit together under one lock in the
+  in-memory store; custom stores that do not override those methods retain
+  the documented best-effort fallback.
 
 ## Encryption at rest
 
@@ -575,10 +607,11 @@ plaintext, ciphertext, nonce, or key material appears in an error or log.
 
 ## Retention and purge
 
-Delivery retention is explicit; nothing is purged automatically and there is no
-background scheduler. Call
+Delivery retention is explicit; nothing is purged automatically and this crate
+has no background scheduler. Call
 `WebhookDispatcher::purge_deliveries(policy)` (or the store method directly)
-for any maintenance run.
+for any maintenance run, or schedule the recommended policy through
+`keldstone-stack`'s optional `housekeeping` bundle.
 
 `DeliveryRetentionPolicy` is terminal-only:
 
@@ -685,6 +718,11 @@ dead-lettered delivery. Its semantics are deliberate:
   the safe job error is returned, and no payload or secret is included. The
   failed record remains as history; the caller may start a new redelivery
   action later. Exactly one job is created for a successful action.
+- **Recoverable job link.** The new job id is attached with a compare-and-set
+  that does not change the delivery status. If the call is cancelled or the
+  job-id write fails after the enqueue, the new row remains queued/failed
+  without a job id and `reconcile_pending_deliveries` recovers it. A later
+  sweep reuses the active job on backends that enforce unique keys atomically.
 - **No policy bypass.** The normal worker path sends the new record using the
   endpoint's current URL and current signing secret (including a rotation
   grace key), the configured SSRF URL policy, payload/response bounds, and the
@@ -810,6 +848,31 @@ inserts a `WebhookDelivery` for each match, then enqueues a
 payloads and secrets never enter the jobs table. `dispatch` performs no
 network I/O.
 
+Every enqueue path (dispatch, redelivery, and reconciliation) uses the
+delivery id as the jobs unique key. If the process stops, is cancelled, or
+fails to record the returned job id between inserting the delivery and
+persisting the link, the row is left `queued` (or retrying `failed`) with
+`job_id = None`. Such a row is invisible to the jobs worker and is rejected by
+redelivery as still in flight, so it would otherwise stay stuck forever. Call
+`reconcile_pending_deliveries(limit)` from the application's maintenance loop
+or after a restart: it scans at most `limit` such rows (oldest first), enqueues
+one job per row with the stable unique key, and records the job id. A repeat
+or concurrent sweep reuses the active job instead of creating a new one on
+backends that enforce unique keys atomically (in-memory, SQLite, PostgreSQL,
+and Redis); on the MySQL jobs backend, whose unique-key check is not enforced
+atomically, concurrent sweeps can still enqueue two jobs, which is within the
+at-least-once contract.
+Recording a job id never rewrites the delivery status. Dispatch, redelivery,
+and reconciliation use the `record_delivery_job` compare-and-set, so a worker
+that completes the delivery concurrently is not overwritten back to `queued`.
+Reconciliation is explicit, not a scheduler. It does not inspect deliveries
+that already have a job id, so cancelling a webhook job directly through
+`keldstone-jobs` remains a manual recovery case.
+`keldstone-stack`'s optional `housekeeping-webhooks` adapter can run the
+default bounded sweep as part of a maintenance bundle via
+`Housekeeping::webhooks_reconcile(dispatcher)`; registering that handle is
+explicit, and it does not make delivery insertion transactional.
+
 Each job attempt translates to exactly one HTTP attempt. The HTTP client is
 built with retries disabled; retry timing is owned by `keldstone-jobs`:
 
@@ -929,12 +992,25 @@ the previous secret immediately.
 
 - Default URL policy: `UrlPolicy::public_only()` from `keldstone-http-client`.
   Loopback, private, link-local, multicast, unspecified, broadcast, CGNAT, and
-  unique-local addresses are rejected, as are non-HTTP(S) schemes. With a URL
-  policy configured, redirects are not followed.
+  unique-local addresses are rejected, as are non-HTTP(S) schemes.
+- Endpoint URLs must use HTTPS for public and other non-loopback destinations.
+  Plaintext `http://` is accepted only for loopback hosts (`localhost`,
+  `127.0.0.0/8`, `::1`, and IPv4-mapped loopback) or when
+  `WebhookDispatcher::allow_insecure_http(true)` explicitly opts in. Loopback HTTP
+  still needs a URL policy that allows the host; the scheme rule does not
+  relax SSRF protection. The rule is applied on endpoint creation and update,
+  on redelivery, and again when a stored endpoint is about to be sent.
+- Webhook deliveries never follow redirects: the HTTP client is built with
+  zero redirects and a 3xx response is a failed attempt. This prevents a
+  customer-controlled redirect from moving a delivery to another origin or
+  from HTTPS to plaintext HTTP after the endpoint URL was validated.
 - Use `WebhookConfig::url_policy(...)` or `WebhookConfig::allow_host(...)` only
   for trusted internal receivers or test fixtures.
-- DNS is resolved and validated before connecting, but the resolved address is
-  not pinned against DNS rebinding; egress policy remains the deployment's
+- Hostnames are resolved through the HTTP client's injectable resolver, every
+  answer is validated against the URL policy, and those exact addresses are
+  pinned into the connection so a second resolution cannot change the
+  destination. IP-literal and IPv6 hosts are validated directly. The injected
+  resolver is trusted, and egress policy remains the deployment's
   responsibility.
 - One request per job attempt; the HTTP client's own retry policy is disabled.
   `request_timeout` defaults to 10 seconds and `connect_timeout` to 5 seconds.
@@ -957,13 +1033,14 @@ the previous secret immediately.
 The SQLx store covers the fixed tables and atomic store operations. Still out
 of scope:
 
-- Coordinating endpoint creation with its initial secret, deletion with secret
-  cleanup, and delivery insertion (including redelivery) with job enqueue in
-  one application transaction or outbox.
+- Coordinating delivery insertion (including redelivery) with job enqueue in
+  one application transaction or outbox. Endpoint creation/deletion with their
+  secrets are already atomic in the built-in stores.
 - Cursor pagination and topic-indexed endpoint queries. The admin service's
   listing helpers are bounded but are not a cursor API.
-- A background retention scheduler. Retention is intentionally explicit; use
-  the application scheduler of your choice to invoke the purge API.
+- A scheduler inside this crate. Retention and reconciliation are explicit
+  APIs; `keldstone-stack`'s `housekeeping` bundle can schedule both, or use the
+  application scheduler of your choice.
 - A redelivery parent-link field or request-level idempotency key. Redelivery
   creates a new delivery and preserves the original, but the 1.0 model has no
   lineage field and the API does not deduplicate repeated operator calls.
@@ -977,7 +1054,7 @@ of scope:
   [Encryption at rest](#encryption-at-rest). Key-custody audit support is not
   included.
 - Store-level metrics/telemetry that do not log payloads or secrets, an admin
-  UI, operator listings of raw secrets, exactly-once delivery, and DNS pinning.
+  UI, operator listings of raw secrets, and exactly-once delivery.
 
 ## Tests
 
@@ -986,9 +1063,11 @@ upstream on an ephemeral loopback port with an explicit
 `allow_host("127.0.0.1")` policy. Coverage includes endpoint creation and
 rotation, dual-signature verification with
 `keldstone_webhook::verify_timestamped_signature`, default SSRF rejection of
-loopback, successful delivery, retry/attempt updates, dead-lettering, secret
-grace expiry, bounded responses, auto-disable/re-enable, and input/query
-behavior. The SQLite SQLx tests cover endpoint/secret/delivery round-trips,
+loopback, non-loopback HTTPS enforcement, loopback HTTP acceptance, the explicit
+insecure-HTTP opt-in, redirect refusal and send-time URL revalidation,
+successful delivery, retry/attempt updates, dead-lettering, secret grace
+expiry, bounded responses, auto-disable/re-enable, and input/query behavior.
+The SQLite SQLx tests cover endpoint/secret/delivery round-trips,
 insert conflicts and not-found updates, rotation/revocation rollback and
 expected-current checks, failure/auto-disable transitions, and concurrent
 failure increments. Retention coverage includes memory and SQLite age/count

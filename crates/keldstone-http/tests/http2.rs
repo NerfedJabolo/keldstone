@@ -99,6 +99,18 @@ impl Service for TestService {
                 };
                 Response::new(StatusCode::OK, ResponseBody::stream(stream)).with_content_length(5)
             }
+            (&Method::GET, b"/sized-stream-over") => {
+                let stream = ChunkStream {
+                    chunks: VecDeque::from([Bytes::from_static(b"ab"), Bytes::from_static(b"cde")]),
+                };
+                Response::new(StatusCode::OK, ResponseBody::stream(stream)).with_content_length(4)
+            }
+            (&Method::GET, b"/sized-stream-under") => {
+                let stream = ChunkStream {
+                    chunks: VecDeque::from([Bytes::from_static(b"ab"), Bytes::from_static(b"cde")]),
+                };
+                Response::new(StatusCode::OK, ResponseBody::stream(stream)).with_content_length(6)
+            }
             (&Method::GET, b"/large") => {
                 Response::new(StatusCode::OK, Bytes::from(vec![b'x'; 200_000]))
             }
@@ -919,6 +931,70 @@ async fn h2_resp_006_stream_003_stream_error_resets_only_that_stream() {
         }
         Err(error) => {
             assert_eq!(error.reason(), Some(Reason::INTERNAL_ERROR));
+        }
+    }
+
+    let (status, _, body) = request(
+        &mut sender,
+        "GET",
+        &format!("http://{authority}/version"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"HTTP/2");
+
+    connection_task.abort();
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h2_stream_004_declared_stream_length_mismatch_resets_only_that_stream() {
+    let service = Arc::new(TestService {
+        slow_started: Arc::new(Notify::new()),
+    });
+    let server = spawn_server(
+        TransportConfig::new().http2(Http2Config::new()),
+        ServerConfig::default(),
+        service,
+    )
+    .await;
+    let (mut sender, connection_task) = h2c_client(server.addr).await;
+    let authority = format!("localhost:{}", server.addr.port());
+
+    for path in ["/sized-stream-over", "/sized-stream-under"] {
+        let req = HttpRequest::builder()
+            .method("GET")
+            .uri(format!("http://{authority}{path}"))
+            .body(())
+            .expect("build h2 request");
+        let (response_future, _send) = sender
+            .send_request(req, true)
+            .expect("send h2 request for mismatched stream");
+        match response_future.await {
+            Ok(response) => {
+                assert_eq!(response.status(), StatusCode::OK);
+                let mut recv = response.into_body();
+                let mut saw_error = false;
+                while let Some(chunk) = recv.data().await {
+                    match chunk {
+                        Ok(chunk) => {
+                            let len = chunk.len();
+                            let _ = recv.flow_control().release_capacity(len);
+                        }
+                        Err(error) => {
+                            assert_eq!(error.reason(), Some(Reason::INTERNAL_ERROR));
+                            saw_error = true;
+                            break;
+                        }
+                    }
+                }
+                assert!(
+                    saw_error,
+                    "{path} must reset the stream on a declared-length mismatch"
+                );
+            }
+            Err(error) => assert_eq!(error.reason(), Some(Reason::INTERNAL_ERROR)),
         }
     }
 

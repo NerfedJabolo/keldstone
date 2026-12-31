@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 use keldstone_clock::{Clock, SystemClock};
 use keldstone_http_client::{HttpClient, RetryPolicy};
 use keldstone_jobs::{JobClient, JobOptions};
+use url::Url;
 
 use crate::config::{USER_AGENT, WebhookConfig};
 use crate::crypto::{EncryptionKeyRingMetadata, SecretRewrapOutcome, SecretRewrapReport};
@@ -16,6 +17,10 @@ use crate::model::{
     CreatedWebhookEndpoint, DeliveryId, DeliveryStatus, EndpointId, NewWebhookEndpoint,
     SecretKeyId, WebhookDelivery, WebhookEndpoint, WebhookEndpointUpdate, WebhookEvent,
     WebhookSecret,
+};
+use crate::reconcile::{
+    DEFAULT_DELIVERY_RECONCILIATION_LIMIT, DeliveryReconciliationReport,
+    MAX_DELIVERY_RECONCILIATION_LIMIT,
 };
 use crate::retention::{DeliveryRetentionPolicy, DeliveryRetentionReport};
 use crate::store::{
@@ -41,6 +46,7 @@ pub struct WebhookDispatcher {
     pub(crate) http: HttpClient,
     pub(crate) config: WebhookConfig,
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) allow_insecure_http: bool,
 }
 
 impl fmt::Debug for WebhookDispatcher {
@@ -84,6 +90,11 @@ impl WebhookDispatcher {
             .timeout(config.request_timeout)
             .connect_timeout(config.connect_timeout)
             .max_response_bytes(config.max_response_bytes)
+            // A webhook URL is customer-controlled configuration. Redirects
+            // could move a request to a different origin or scheme after the
+            // endpoint URL and its HTTPS requirement were checked, so the
+            // delivery client never follows them.
+            .max_redirects(0)
             .retry(RetryPolicy::none())
             .user_agent(USER_AGENT)
             .build()
@@ -94,6 +105,7 @@ impl WebhookDispatcher {
             http,
             config,
             clock: Arc::new(SystemClock::new()),
+            allow_insecure_http: false,
         })
     }
 
@@ -122,6 +134,29 @@ impl WebhookDispatcher {
     /// Effective dispatcher configuration.
     pub fn config(&self) -> &WebhookConfig {
         &self.config
+    }
+
+    /// Explicitly permit plaintext `http://` for non-loopback webhook
+    /// destinations.
+    ///
+    /// HTTPS is required for every endpoint that is not a loopback host
+    /// (`localhost`, `127.0.0.0/8`, `::1`, or an IPv4-mapped loopback address)
+    /// unless this is explicitly enabled. Loopback HTTP remains available for
+    /// local receivers and tests without this opt-in, subject to the separate
+    /// [`WebhookConfig::url_policy`]. This flag never relaxes the URL policy:
+    /// public HTTP endpoints still need a policy that permits the destination,
+    /// and webhook deliveries never follow redirects.
+    ///
+    /// Keep this disabled unless the application owns or trusts every
+    /// destination an endpoint can name; customer-supplied HTTP URLs expose
+    /// delivery payloads and signatures to network observers. The opt-in
+    /// applies to endpoint creation, updates, redelivery, and the send-time
+    /// revalidation performed by the worker, because all of them use this
+    /// dispatcher. It is not part of [`WebhookConfig`], so adding it is
+    /// source-compatible with existing exhaustive `WebhookConfig` literals.
+    pub fn allow_insecure_http(mut self, allow: bool) -> Self {
+        self.allow_insecure_http = allow;
+        self
     }
 
     /// Safe metadata for the store's signing-secret encryption key ring.
@@ -169,7 +204,7 @@ impl WebhookDispatcher {
             "webhook endpoint owner id must not be empty",
             "webhook endpoint owner id is invalid",
         )?;
-        validate_url(&input.url)?;
+        validate_url(&input.url, self.allow_insecure_http)?;
         validate_topics(&input.subscribed_topics)?;
 
         let now = self.clock.now();
@@ -187,11 +222,12 @@ impl WebhookDispatcher {
             created_at: now,
             updated_at: now,
         };
-        self.store.insert_secret(secret.clone()).await?;
-        if let Err(error) = self.store.insert_endpoint(endpoint.clone()).await {
-            let _ = self.store.delete_secret(&secret.key_id).await;
-            return Err(error);
-        }
+        // The built-in stores commit the endpoint and its initial secret
+        // together; custom stores inherit a best-effort fallback that cleans
+        // up the secret if the endpoint insert fails.
+        self.store
+            .insert_endpoint_with_secret(endpoint.clone(), secret.clone())
+            .await?;
         Ok(CreatedWebhookEndpoint { endpoint, secret })
     }
 
@@ -219,7 +255,7 @@ impl WebhookDispatcher {
             .ok_or(WebhookError::NotFound)?;
         let now = self.clock.now();
         if let Some(url) = update.url {
-            validate_url(&url)?;
+            validate_url(&url, self.allow_insecure_http)?;
             endpoint.url = url;
         }
         if let Some(topics) = update.subscribed_topics {
@@ -269,10 +305,9 @@ impl WebhookDispatcher {
             .get_endpoint(id)
             .await?
             .ok_or(WebhookError::NotFound)?;
-        self.store.delete_endpoint(id).await?;
-        for key_id in &endpoint.secret_keys {
-            self.store.delete_secret(key_id).await?;
-        }
+        self.store
+            .delete_endpoint_with_secrets(&endpoint.id, &endpoint.secret_keys)
+            .await?;
         Ok(())
     }
 
@@ -412,12 +447,7 @@ impl WebhookDispatcher {
                 completed_at: None,
             };
             self.store.insert_delivery(delivery.clone()).await?;
-            let options = JobOptions {
-                queue: self.config.queue.clone(),
-                max_attempts: self.config.max_attempts,
-                retry_backoff: self.config.retry_backoff,
-                ..JobOptions::default()
-            };
+            let options = self.delivery_job_options(&delivery.id);
             let job_id = match self
                 .jobs
                 .enqueue_with_options(
@@ -440,11 +470,15 @@ impl WebhookDispatcher {
                     return Err(error.into());
                 }
             };
-            let mut with_job = delivery;
-            with_job.job_id = Some(job_id);
-            with_job.updated_at = self.clock.now();
-            delivery_ids.push(with_job.id.clone());
-            self.store.update_delivery(with_job).await?;
+            // Record the link with a compare-and-set that leaves delivery
+            // progress untouched. A fast worker may already have completed
+            // the delivery; writing back the whole queued record would
+            // resurrect it (and make it permanently stuck, because it would
+            // have a job id and could not be reconciled or redelivered).
+            self.store
+                .record_delivery_job(&delivery.id, &job_id, self.clock.now())
+                .await?;
+            delivery_ids.push(delivery.id);
         }
         Ok(delivery_ids)
     }
@@ -536,7 +570,7 @@ impl WebhookDispatcher {
         // Re-check the stored URL even though creation and updates validate it;
         // custom stores and migrated rows must not bypass the scheme/authority
         // rules. DNS/SSRF policy is enforced again by the worker attempt.
-        validate_url(&endpoint.url)?;
+        validate_url(&endpoint.url, self.allow_insecure_http)?;
 
         let now = self.clock.now();
         let delivery = WebhookDelivery {
@@ -555,13 +589,7 @@ impl WebhookDispatcher {
             completed_at: None,
         };
         self.store.insert_delivery(delivery.clone()).await?;
-        let options = JobOptions {
-            queue: self.config.queue.clone(),
-            max_attempts: self.config.max_attempts,
-            retry_backoff: self.config.retry_backoff,
-            unique_key: Some(format!("webhook-redelivery-{}", delivery.id.as_str())),
-            ..JobOptions::default()
-        };
+        let options = self.delivery_job_options(&delivery.id);
         let job_id = match self
             .jobs
             .enqueue_with_options(
@@ -583,11 +611,120 @@ impl WebhookDispatcher {
                 return Err(error.into());
             }
         };
-        let mut updated = delivery;
-        updated.job_id = Some(job_id);
-        updated.updated_at = self.clock.now();
-        self.store.update_delivery(updated.clone()).await?;
-        Ok(updated)
+        self.store
+            .record_delivery_job(&delivery.id, &job_id, self.clock.now())
+            .await?;
+        // The link was recorded unless another actor already completed the
+        // delivery or recorded a job id. Return the current stored state.
+        self.store
+            .get_delivery(&delivery.id)
+            .await?
+            .ok_or(WebhookError::NotFound)
+    }
+
+    /// Re-enqueue non-terminal deliveries that have no recorded job id.
+    ///
+    /// `dispatch` and `redeliver_delivery` insert the delivery record before
+    /// they can record the id of the job that will deliver it. Cancellation or
+    /// a disconnect between those two steps, an enqueue failure whose
+    /// dead-letter update is also lost, or a failed job-id update can leave a
+    /// `queued` (or retrying `failed`) row with `job_id = None`. Such a row is
+    /// never retried by the jobs backend and cannot be redelivered because it
+    /// still looks in flight. This method is the recovery path for that window.
+    ///
+    /// One call examines at most `limit` eligible deliveries, clamped to
+    /// `1..=MAX_DELIVERY_RECONCILIATION_LIMIT`, oldest first. For each row it
+    /// re-enqueues a [`WebhookDeliveryJob`] using the delivery id as the jobs
+    /// unique key and records the returned job id. Enqueue or store failures
+    /// leave the row eligible for a later call and are counted in the report;
+    /// they do not abort recovery of the remaining rows. Terminal deliveries
+    /// (`succeeded`, `dead_lettered`) are never selected or changed.
+    ///
+    /// The operation is idempotent for the in-memory, SQLite, PostgreSQL, and
+    /// Redis jobs backends, and best-effort on MySQL, whose unique-key check is
+    /// not enforced atomically: an already-active job is reused instead of
+    /// creating another one, while a concurrent pair of sweeps on that backend
+    /// can still enqueue two jobs for one delivery. Delivery remains
+    /// at-least-once, so receivers must deduplicate by event id. Reconciliation
+    /// is explicit, like retention: call it from the application's maintenance
+    /// loop or after a restart. It is not a background scheduler and it does
+    /// not inspect jobs that already have a recorded job id (for example a job
+    /// cancelled directly through [`JobClient::cancel`]); those rows remain a
+    /// manual recovery case.
+    pub async fn reconcile_pending_deliveries(
+        &self,
+        limit: usize,
+    ) -> WebhookResult<DeliveryReconciliationReport> {
+        let limit = limit.clamp(1, MAX_DELIVERY_RECONCILIATION_LIMIT);
+        let candidates = self.store.list_deliveries_without_job_id(limit).await?;
+        let mut report = DeliveryReconciliationReport {
+            examined: u64::try_from(candidates.len()).unwrap_or(u64::MAX),
+            limit_reached: candidates.len() >= limit,
+            ..DeliveryReconciliationReport::default()
+        };
+        for candidate in candidates {
+            let current = match self.store.get_delivery(&candidate.id).await {
+                Ok(Some(current)) => current,
+                Ok(None) => {
+                    report.skipped += 1;
+                    continue;
+                }
+                Err(_) => {
+                    report.failed += 1;
+                    continue;
+                }
+            };
+            // The scan is not a lock. A worker or another sweep may have
+            // completed the delivery, or recorded a job id, since the scan.
+            if current.is_terminal() || current.job_id.is_some() {
+                report.skipped += 1;
+                continue;
+            }
+            let options = self.delivery_job_options(&current.id);
+            let job_id = match self
+                .jobs
+                .enqueue_with_options(
+                    WebhookDeliveryJob {
+                        delivery_id: current.id.clone(),
+                    },
+                    options,
+                )
+                .await
+            {
+                Ok(job_id) => job_id,
+                Err(_) => {
+                    // Leave the row non-terminal and job-less so the next
+                    // sweep can try again. Persistent enqueue failures are
+                    // reported, not silently dead-lettered by recovery.
+                    report.failed += 1;
+                    continue;
+                }
+            };
+            match self
+                .store
+                .record_delivery_job(&current.id, &job_id, self.clock.now())
+                .await
+            {
+                Ok(Some(_)) => report.requeued += 1,
+                Ok(None) => report.skipped += 1,
+                Err(_) => {
+                    // The unique key keeps the job referenced by this delivery
+                    // from being duplicated by a later sweep on backends that
+                    // enforce unique-key deduplication.
+                    report.failed += 1;
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    /// Apply [`DEFAULT_DELIVERY_RECONCILIATION_LIMIT`] to
+    /// [`WebhookDispatcher::reconcile_pending_deliveries`].
+    pub async fn reconcile_pending_deliveries_with_defaults(
+        &self,
+    ) -> WebhookResult<DeliveryReconciliationReport> {
+        self.reconcile_pending_deliveries(DEFAULT_DELIVERY_RECONCILIATION_LIMIT)
+            .await
     }
 
     /// Explicitly purge terminal delivery records with a retention policy.
@@ -621,6 +758,21 @@ impl WebhookDispatcher {
             .await
     }
 
+    /// Job options shared by dispatch, redelivery, and reconciliation.
+    ///
+    /// The delivery id is the jobs unique key for every enqueue path, so a
+    /// recovery sweep cannot create a second active job for a delivery whose
+    /// first job was already enqueued before a crash or failed job-id update.
+    fn delivery_job_options(&self, delivery_id: &DeliveryId) -> JobOptions {
+        JobOptions {
+            queue: self.config.queue.clone(),
+            max_attempts: self.config.max_attempts,
+            retry_backoff: self.config.retry_backoff,
+            unique_key: Some(format!("webhook-delivery-{}", delivery_id.as_str())),
+            ..JobOptions::default()
+        }
+    }
+
     fn new_secret(&self, now: SystemTime) -> WebhookSecret {
         WebhookSecret {
             key_id: SecretKeyId::generate(),
@@ -651,28 +803,63 @@ fn validate_identifier(
     Ok(())
 }
 
-fn validate_url(url: &str) -> WebhookResult<()> {
+pub(crate) fn validate_url(url: &str, allow_insecure_http: bool) -> WebhookResult<()> {
     if url.len() > MAX_URL_BYTES {
         return Err(WebhookError::Invalid("webhook endpoint URL is too long"));
     }
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .ok_or(WebhookError::Invalid(
-            "webhook endpoint URL must use http or https",
-        ))?;
-    if rest.is_empty()
-        || url
-            .chars()
-            .any(|character| character.is_control() || character.is_whitespace())
+    if url
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
     {
         return Err(WebhookError::Invalid("webhook endpoint URL is invalid"));
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    let parsed =
+        Url::parse(url).map_err(|_| WebhookError::Invalid("webhook endpoint URL is invalid"))?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {
+            // Loopback receivers are common in local development, tests, and
+            // sidecars. Every other HTTP destination is plaintext on a shared
+            // network and requires an explicit operator opt-in.
+            if !allow_insecure_http && !is_loopback_url(&parsed) {
+                return Err(WebhookError::Invalid(
+                    "webhook endpoint URL must use https for non-loopback destinations",
+                ));
+            }
+        }
+        _ => {
+            return Err(WebhookError::Invalid(
+                "webhook endpoint URL must use http or https",
+            ));
+        }
+    }
+    if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(WebhookError::Invalid("webhook endpoint URL is invalid"));
     }
     Ok(())
+}
+
+fn is_loopback_url(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    if host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case("localhost.") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(address)) => address.is_loopback(),
+        Ok(std::net::IpAddr::V6(address)) => {
+            address.is_loopback()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|address| address.is_loopback())
+        }
+        Err(_) => false,
+    }
 }
 
 fn validate_topics(topics: &[String]) -> WebhookResult<()> {

@@ -1,3 +1,70 @@
+## Unreleased
+
+### Security
+
+- Idempotency store keys are now a versioned SHA-256 of length-framed
+  namespace, scope, and key, closing colon-delimiter collisions across scopes;
+  the Node adapter uses the same v2 encoding.
+- `ResponseCache` bypasses caching for credential headers and authenticated
+  principals by default and partitions authenticated cache keys; API-key and
+  custom credential-header callers no longer share responses. The Node adapter
+  now matches this behavior and the Rust/Node `Cache-Control` directive rules.
+  Cache keys use the v2 prefix; entries written by earlier releases are not
+  read and expire under their original TTL.
+- `TrustedProxies` and the panel/dev error gates canonicalize IPv4-mapped IPv6
+  addresses; DevErrorPage requires a loopback Host (falling back to the
+  request authority for HTTP/2/3) and TrustedProxies CIDRs normalize
+  IPv4-mapped IPv6 prefixes; duplicate request cookies resolve first-wins;
+  multipart spool files are created with mode `0600`.
+- CORS rejects `Origin: null` and wildcard origins when credentials are
+  enabled, in both Rust and Node.
+- HTTP-client SSRF policy now blocks all special-purpose IPv4/IPv6 ranges,
+  IPv4-embedded/NAT64/6to4/Teredo forms, benchmark/documentation ranges, and
+  reserved address space, with hardened OIDC/JWT/SSO discovery and JWKS
+  endpoints.
+- Webhook customer endpoints require HTTPS unless loopback or explicitly
+  opted out, redirects are disabled, and signed webhook traffic is no longer
+  silently sent over plaintext public HTTP. Mail HTTP transport validates
+  URLs, bounds timeouts, and disables redirects by default.
+- Fixed UTF-8 boundary panics in fixed-byte error truncation across jobs,
+  mail, notify, auth-session, auth-sso, and orgs; panel request-log truncation
+  now truncates on a character boundary.
+- Fixed job heartbeat/lease renewal surviving cancellation or handler panic,
+  zstd decompression window limits, HTTP/3 header validation, signed-download
+  and file response headers, and CLI/client-gen source injection paths.
+- Sensitive auth, SAML, SCIM, OpenAPI, and metrics responses now emit
+  `Cache-Control: no-store`/`nosniff`; auth UI prefixes are validated and
+  escaped, and its recommended CSP/frame policy is exported.
+
+### Added
+
+- `IdempotencyConfig::abort_on_cancel`, `CircuitBreakerPolicy::max_origins`,
+  `ResponseCacheConfig::credential_headers`, and additive OAuth/JWT/SSO
+  provider policy/allowlist builders, including
+  `ConfiguredOpenIdConnectProvider`.
+- `WebhookDispatcher::allow_insecure_http`, explicit webhook delivery
+  reconciliation APIs, atomic webhook endpoint/secret store helpers, and
+  `Housekeeping::webhooks_reconcile`.
+- `HttpTransport::try_new`, `HttpTransport::timeout`, `HttpTransport::client`,
+  and auth UI prefix validation/recommended CSP.
+- `StatusContext::authority` exposes the routing authority, including the
+  HTTP/2 and HTTP/3 `:authority` pseudo-header.
+
+### Fixed
+
+- Mail now applies custom headers on SMTP and rejects control characters,
+  quote/backslash ambiguous addresses, and unsafe attachment filenames; SMTP
+  no longer drops attachments for text-only or HTML-only messages.
+- Signed downloads now set `nosniff`, `Cache-Control: private, no-store`, and
+  attachment disposition; static precompressed range/compression/ETag and
+  HEAD representation metadata are corrected.
+- Jobs enforce PostgreSQL/SQLite unique-key serialization where possible,
+  compare MySQL unique keys as binary, and document the remaining cross-process
+  MySQL dedupe limitation.
+- CORS, CSRF, Accept, OAuth/passkey enumeration and clock, SCIM
+  case-insensitivity, trace header, CLI scaffolding, doctor, CRUD, admin UI,
+  and client-generator diagnostic fixes from the 1.3.0 audit remain covered.
+
 ## 1.4.0 — 2026-12-31
 
 ### Security

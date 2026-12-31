@@ -80,6 +80,32 @@ belongs in a job, not in an ad-hoc retry loop.
   use the existing SQLx 0.9 family; apply the jobs schema through your normal
   migration process rather than relying on startup ad hoc DDL.
 
+## Unique keys
+
+`JobOptions::unique_key` deduplicates jobs while an existing job with that key
+is active (queued or running), and, when `unique_for` is set, until that window
+expires from enqueue time. Keys are compared exactly. Concurrent enqueues of
+the same key behave as follows:
+
+| Backend | Concurrent enqueues of the same key |
+| --- | --- |
+| Memory | Serialized by the backend mutex inside one process. |
+| SQLite | Serialized by SQLite's writer lock. `JobClient` enqueues start a `BEGIN IMMEDIATE` transaction; a caller-owned transaction keeps its own mode, so concurrent writers can fail with `SQLITE_BUSY` instead of inserting a duplicate and should be retried. |
+| PostgreSQL | The lookup and insert run under a transaction-scoped advisory lock keyed by the unique key, so concurrent writers on any connection or process using this version return the same active job. Requires PostgreSQL 11+ (`hashtextextended`). The lock is released on commit or rollback, including for the transactional helpers. Writers still running an older version of this crate do not take the lock during a rolling upgrade. |
+| MySQL | The lookup and insert are separate statements in the caller's transaction, and no safe transaction-scoped lock is available without changing the schema. Concurrent enqueues from different connections or processes can both insert and return different job ids. |
+| Redis | The lookup, insert, and unique index update are one Lua script, so they are atomic. |
+
+MySQL compares unique keys as binary data instead of relying on the column
+collation, so the default case- and accent-insensitive collations do not merge
+distinct keys. That makes key comparison consistent with the other backends, but
+it does not make the check-and-insert atomic. Where cross-process unique-key
+deduplication is required on MySQL, add an application-owned idempotency row
+with a unique constraint in the same transaction (use
+`enqueue_in_mysql_transaction`) or choose another backend.
+
+The scheduler and job-backed maintenance runners use unique keys for slot
+deduplication and therefore inherit these backend guarantees.
+
 ## Clock injection
 
 `JobClient::memory_with_clock`, `sqlite_with_clock`, `postgres_with_clock`,
@@ -265,7 +291,11 @@ SQLite, plus env-gated live tests for Redis, PostgreSQL, and MySQL
   `src/bin/jobs.rs` binary.
 - Workers stop claiming when their shutdown future resolves and drain in-flight
   jobs. A `WorkerHandle` from `spawn_until` does not stop its worker when
-  dropped; call `shutdown` during application shutdown.
+  dropped; call `shutdown` during application shutdown. A handler panic stops
+  that job's lease heartbeat and cancels its handler cancellation token, so
+  the job becomes reclaimable after its lease expires; `run_once` still
+  propagates a handler panic to its caller. Dropping a worker future also
+  stops the heartbeat of the jobs it owns instead of renewing a dead lease.
 
 ## Maintenance tasks
 
@@ -311,17 +341,19 @@ shutdown the in-process runner waits for the currently running task to finish.
   `keldstone_maintenance` queue with the scheduler's slot unique key. Runners
   that share the job backend and register the same task names and schedules
   therefore deduplicate a slot across instances (the scheduler's unique window
-  is 24 hours). The runner also owns a worker for that queue with concurrency
-  one; all instances whose worker may claim maintenance jobs must register the
-  same task names, or an unknown task fails as an unhandled job. Jobs use one
-  attempt per slot (`max_attempts = 1`), so a failed cleanup is retried by the
-  next scheduled slot rather than by job retries; terminal maintenance job
-  records use the ordinary seven-day retention. Execution is still
-  at-least-once through worker crashes or lease expiry, so tasks must be
+  is 24 hours), subject to the backend's [unique-key concurrency
+  guarantees](#unique-keys). The runner also owns a worker for that queue with
+  concurrency one; all instances whose worker may claim maintenance jobs must
+  register the same task names, or an unknown task fails as an unhandled job.
+  Jobs use one attempt per slot (`max_attempts = 1`), so a failed cleanup is
+  retried by the next scheduled slot rather than by job retries; terminal
+  maintenance job records use the ordinary seven-day retention. Execution is
+  still at-least-once through worker crashes or lease expiry, so tasks must be
   idempotent.
 - `run_until(shutdown)` stops scheduling when shutdown resolves and drains the
-  worker's in-flight jobs. Dropping the future does not start or stop anything
-  implicitly.
+  worker's in-flight jobs. Dropping the future instead cancels the current
+  in-process task (and, for job-backed runners, the worker's in-flight job
+  futures).
 
 ## Guarantees and limits
 
@@ -343,7 +375,8 @@ shutdown the in-process runner waits for the currently running task to finish.
   Limits are not a replacement for idempotency and do not guarantee exactly-once
   execution.
 - Unique keys deduplicate active jobs and can bound the deduplication lifetime
-  with `unique_for`; they are not a general exactly-once mechanism.
+  with `unique_for`; they are not a general exactly-once mechanism. See
+  [Unique keys](#unique-keys) for the per-backend concurrency guarantees.
 - Outbox events are also at-least-once. Consumers should deduplicate by
   `event_id`. Transactional enqueue helpers are the supported outbox pattern;
   no second outbox engine is included.

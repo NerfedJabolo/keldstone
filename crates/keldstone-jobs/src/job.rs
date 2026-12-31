@@ -120,6 +120,10 @@ pub struct JobOptions {
     /// Per-attempt timeout.
     pub timeout: Option<Duration>,
     /// Optional idempotency/deduplication key.
+    ///
+    /// Active jobs with the same key are deduplicated. Concurrent enqueue
+    /// behavior differs by backend; see the crate README's unique-key section
+    /// (MySQL deduplication is best-effort across concurrent processes).
     pub unique_key: Option<String>,
     /// Optional lifetime for the unique key; active jobs are deduplicated
     /// regardless of this value.

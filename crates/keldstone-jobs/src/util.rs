@@ -4,6 +4,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keldstone_clock::Clock;
 
+/// Maximum bytes retained for any stored or returned job error message.
+pub(crate) const MAX_ERROR_BYTES: usize = 2048;
+
 pub(crate) fn now_millis_with(clock: &dyn Clock) -> i64 {
     clock
         .now()
@@ -41,4 +44,41 @@ pub(crate) fn retry_delay_millis(base_ms: i64, attempt: u32) -> i64 {
         .checked_mul(multiplier)
         .unwrap_or(i64::MAX)
         .min(24 * 60 * 60 * 1000)
+}
+
+/// Bound an error message without splitting a UTF-8 character.
+pub(crate) fn truncate_error(error: String) -> String {
+    truncate_string(error, MAX_ERROR_BYTES)
+}
+
+fn truncate_string(mut value: String, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value;
+    }
+    value.truncate(value.floor_char_boundary(max_bytes));
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncation_lands_on_character_boundaries_for_each_limit() {
+        for limit in [1024, MAX_ERROR_BYTES] {
+            let value = format!("a{}", "é".repeat(limit / 2));
+            assert_eq!(value.len(), limit + 1);
+            let truncated = truncate_string(value, limit);
+            assert_eq!(truncated.len(), limit - 1);
+            assert!(truncated.is_char_boundary(truncated.len()));
+            assert!(truncated.starts_with('a'));
+        }
+    }
+
+    #[test]
+    fn truncation_keeps_messages_within_the_limit() {
+        let short = "é".repeat(4);
+        assert_eq!(truncate_string(short.clone(), 8), short);
+        assert_eq!(truncate_error(short), "é".repeat(4));
+    }
 }

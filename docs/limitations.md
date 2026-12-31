@@ -111,6 +111,9 @@ The 1.1 correctness foundations and SAML companion are covered by
   the raw `accept_deflate_with_options` / `DeflateWebSocket` API (Soketto
   framing with the RFC 7692 `ws-pmd` negotiation and codec layer). Managed
   defaults remain uncompressed until the additive route option is enabled.
+  WebSocket handshakes are safe GET requests and do not validate `Origin`;
+  cookie-authenticated WebSocket routes need an explicit application origin
+  check.
 - Request trailers are exposed after a buffered body (`Request::trailers`,
   `RawRequest::trailers`) for HTTP/1.1 chunked, HTTP/2, and HTTP/3. Streaming
   request bodies do not expose trailers because the body is not complete when
@@ -122,12 +125,16 @@ The 1.1 correctness foundations and SAML companion are covered by
   (`compression-brotli`), and Zstandard (`compression-zstd`), with opt-in
   streaming compression and skipped SSE. Request decompression
   (`request-decompression`) is bounded and removes `Content-Encoding` from the
-  semantic request headers. The default compression policy remains gzip-only.
+  semantic request headers; Zstandard decoding caps the frame window at the
+  HTTP 8 MiB limit and Brotli uses its strict RFC 7932 decoder. Compression
+  skips `206`/`Content-Range` responses and weakens strong ETags when it adds a
+  coding. The default compression policy remains gzip-only.
 - Static files support single and multipart byte ranges and `If-Range`; at most
   16 ranges are honored (larger or malformed headers are ignored as a full
   response), and unsatisfiable ranges are coalesced when at least one range is
   satisfiable. Directory listings are opt-in, root-confined, and HTML/URL
-  escaped. Precompressed siblings are assumed to be valid `.br`/`.gz` content.
+  escaped. Ranges are ignored when a precompressed `.br`/`.gz` sibling is
+  selected. Precompressed siblings are assumed to be valid `.br`/`.gz` content.
 - Sessions support absolute or sliding TTLs and a previous-key verification
   ring that re-signs old cookies with the current key. `MemorySessionStore` is
   in-process and bounded by entry count; Node also offers a generic
@@ -137,7 +144,9 @@ The 1.1 correctness foundations and SAML companion are covered by
   `ConnectionManager`; Redis Cluster and Sentinel discovery are not provided.
   CSRF is session-backed: the configured header is always accepted, and an
   optional buffered URL-encoded form field can be enabled. Multipart/streaming
-  forms require the header.
+  forms require the header. A safe anonymous request can create a session token
+  to hold the CSRF secret, so deployments should configure session retention
+  and cleanup and rate-limit cookie-less traffic.
 - Trusted-proxy handling supports exact peer IPs, CIDR networks, RFC 7239
   `Forwarded`, and the legacy `X-Forwarded-For`/`X-Forwarded-Proto` fallback
   when `Forwarded` is absent; malformed RFC chains fail closed. Rate limiting
@@ -163,6 +172,9 @@ The 1.1 correctness foundations and SAML companion are covered by
   static or remote JWKS. The optional `keldstone-auth-jwt` `oidc` feature adds
   provider discovery and ID-token validation through `openidconnect`, with
   explicit nonce verification and safe asymmetric-algorithm filtering.
+  Provider discovery responses are byte-capped, while token, userinfo, and
+  OIDC JWKS payloads fetched through the upstream `openidconnect` client do not
+  have a provider-level byte cap; configure trusted issuers and bound egress.
   Interactive OAuth/OIDC login flows and an authorization server are not
   included. The Node adapter provides equivalent JWT/JWKS/OIDC verification,
   bearer middleware, Argon2id password hashing, and Casbin route guards. The
@@ -170,6 +182,14 @@ The 1.1 correctness foundations and SAML companion are covered by
   or SQLx stores; stored responses are not encrypted at rest, streaming
   responses and oversized responses are rejected rather than silently
   replayed, and the SQLx store uses wall-clock expiry plus manual/lazy purge.
+  Store keys are versioned SHA-256 digests of namespace, scope, and key, so
+  records created by earlier colon-concatenated releases are not replayed and
+  expire under their original TTL. If a request future is dropped before the
+  handler completes, its pending claim remains until `in_progress_ttl`;
+  `abort_on_cancel(true)` releases it asynchronously (best effort, skipped
+  after the in-progress lease expires). The deadline check and asynchronous
+  abort are not atomic, so a delayed cleanup can still race a newly
+  re-acquired claim after lease expiry.
 - `keldstone-acme` is an optional experimental HTTP-01 provisioner. It uses
   `instant-acme` and a `CertificateReloader` and accepts a custom root CA PEM for
   private/Pebble directories; an env-gated Pebble integration test is provided.
@@ -307,8 +327,10 @@ The 1.1 correctness foundations and SAML companion are covered by
   carries declared errors, and `keldstone contract diff` covers a conservative
   structural subset rather than every OpenAPI/JSON Schema change.
 - `dev-errors` runs as a final App response stage, preserves custom status
-  handlers that return `text/html`, and is loopback-first; it shows no request
-  bodies, secrets, or stack traces. Source locations cover route registration
+  handlers that return `text/html`, and is loopback-first with a loopback `Host`
+  check; it shows no request bodies, secrets, or stack traces. A local reverse
+  proxy can make remote traffic appear loopback, so do not expose the page
+  through an untrusted proxy. Source locations cover route registration
   (typed/raw routes), not handler body internals.
 - `keldstone-stack` stores services by type without reflection; the optional
   `scope` feature adds explicit request-scoped extensions and the `lifecycle`
@@ -378,9 +400,20 @@ The 1.1 correctness foundations and SAML companion are covered by
   not enabled implicitly, no KMS/auto-rotation is provided, and payloads,
   URLs, and jobs remain unencrypted. Webhook delivery is at-least-once and payloads are retained in
   delivery records; terminal delivery retention and dead-letter redelivery are
-  explicit service APIs, not a background scheduler, and retention remains
-  subject to concurrent-writer semantics. Admin routes and authorization are
-  application-owned.
+  explicit service APIs, not a background scheduler inside the crate (the
+  optional `keldstone-stack` housekeeping bundle can schedule retention and
+  reconciliation), and retention remains subject to concurrent-writer
+  semantics. Delivery insertion and job enqueue are not one transaction; a
+  delivery row left without a job id after cancellation or a failed update is
+  recovered only by the explicit bounded `reconcile_pending_deliveries` sweep
+  (unique-key deduplication is best-effort on MySQL jobs backends), optionally
+  scheduled through that housekeeping bundle. Webhook endpoint URLs must use
+  HTTPS unless the host is loopback or the application explicitly enables
+  insecure public HTTP; the webhook client never follows redirects. Admin
+  routes and authorization are application-owned. Custom webhook stores that do
+  not override `list_deliveries_without_job_id` use a bounded newest-first
+  fallback scan; high-volume stores with more than the fallback window of
+  eligible rows should implement the oldest-first method.
 - `keldstone-tower` is buffered-only and does not bridge streaming, WebSockets,
   gRPC, or trailers. `keldstone-flags` runtime reloads are in-process with no
   hosted control plane. `keldstone-cache` singleflight is process-local by
@@ -438,7 +471,11 @@ The 1.1 correctness foundations and SAML companion are covered by
   limited queue must configure the same limits, and pre-existing running Redis
   jobs are not counted toward the new concurrency limit until they finish or
   expire. Outbox events use the jobs table with at-least-once delivery; no
-  exactly-once or workflow engine is provided.
+  exactly-once or workflow engine is provided. Unique-key deduplication is
+  serialized across processes on PostgreSQL (advisory lock, PG 11+) and
+  SQLite backend-owned enqueues, and compares MySQL keys as binary; MySQL
+  cross-process deduplication remains best-effort without a schema-level
+  reservation table.
 - `keldstone generate` auto-registers routes in starter marker files;
   `--crud`/`--admin` require a stack/fullstack project with SQLite, and the
   generated admin page has no auth of its own. The asyncapi export is

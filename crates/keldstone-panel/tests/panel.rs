@@ -352,6 +352,31 @@ async fn request_log_is_metadata_only_and_excludes_panel_and_secrets() {
 }
 
 #[tokio::test]
+async fn request_log_handles_multibyte_paths_at_the_truncation_boundary() {
+    let mut app = app();
+    Panel::new()
+        .with_request_log(16)
+        .mount(&mut app, "/_keldstone")
+        .expect("mount panel");
+    let client = app.test_client();
+
+    // A long unknown path must return 404, not fail while the request log
+    // truncates it to 512 bytes. Cover 2-, 3-, and 4-byte characters with
+    // byte 512 inside the character.
+    for (character, width) in [('é', 2usize), ('€', 3), ('😀', 4)] {
+        for split in 1..width {
+            let path = format!("/{}{}", "a".repeat(511 - split), character);
+            let response = client.get(&path).send().await.expect("request");
+            assert_eq!(
+                response.status(),
+                404,
+                "path with {character:?} split at {split} must not panic"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn metrics_view_is_missing_until_configured() {
     let mut app = app();
     Panel::new()

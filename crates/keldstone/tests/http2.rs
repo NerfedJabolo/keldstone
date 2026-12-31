@@ -89,6 +89,36 @@ async fn get(
     (status, body)
 }
 
+#[cfg(feature = "dev-errors")]
+async fn get_accepting_html(
+    sender: &mut SendRequest<Bytes>,
+    scheme: &str,
+    authority: &str,
+    path: &str,
+) -> (StatusCode, Vec<u8>) {
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(format!("{scheme}://{authority}{path}"))
+        .header("accept", "text/html")
+        .body(())
+        .expect("build h2 request");
+    let (response, _send) = sender.send_request(request, true).expect("send h2 request");
+    let response = timeout(IO_TIMEOUT, response)
+        .await
+        .expect("h2 response deadline")
+        .expect("h2 response");
+    let status = response.status();
+    let mut recv = response.into_body();
+    let mut body = Vec::new();
+    while let Some(chunk) = recv.data().await {
+        let chunk = chunk.expect("read h2 response body");
+        let len = chunk.len();
+        body.extend_from_slice(&chunk);
+        let _ = recv.flow_control().release_capacity(len);
+    }
+    (status, body)
+}
+
 fn app() -> App<()> {
     let mut app = App::new(());
     app.get("/users/{id}")
@@ -129,6 +159,53 @@ async fn h2_tls_003_framework_serves_typed_and_raw_routes_over_h2c() {
     let (status, body) = get(&mut sender, "http", &authority, "/version").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, Version::Http2.as_str().as_bytes());
+
+    connection_task.abort();
+    handle.shutdown();
+    let result = timeout(IO_TIMEOUT, server_task)
+        .await
+        .expect("server shutdown timed out")
+        .expect("server task panicked");
+    result.expect("server returned an io error");
+}
+
+#[cfg(feature = "dev-errors")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h2_dev_error_page_uses_authority_when_host_is_absent() {
+    let app = app().with_dev_error_page(keldstone::DevErrorPage::new());
+    let (server, handle) = app
+        .bind_transport(
+            "127.0.0.1:0",
+            ServerConfig::default(),
+            TransportConfig::new().http2(Http2Config::new()),
+        )
+        .await
+        .unwrap();
+    let addr = handle.local_addr();
+    let server_task = tokio::spawn(server.serve());
+    let (mut sender, connection_task) = h2c_connect(addr).await;
+
+    for authority in [
+        format!("localhost:{}", addr.port()),
+        format!("[::ffff:127.0.0.1]:{}", addr.port()),
+    ] {
+        let (status, body) = get_accepting_html(&mut sender, "http", &authority, "/missing").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let body = String::from_utf8(body).expect("utf-8 dev error page");
+        assert!(
+            body.contains("Keldstone development diagnostic"),
+            "authority {authority} should render the loopback dev error page"
+        );
+    }
+
+    let authority = format!("evil.test:{}", addr.port());
+    let (status, body) = get_accepting_html(&mut sender, "http", &authority, "/missing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let body = String::from_utf8(body).expect("utf-8 problem details");
+    assert!(
+        !body.contains("Keldstone development diagnostic"),
+        "non-loopback authority must keep the Problem Details response"
+    );
 
     connection_task.abort();
     handle.shutdown();

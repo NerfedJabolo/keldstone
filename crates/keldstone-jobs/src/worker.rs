@@ -13,7 +13,7 @@ use tokio::task::{JoinHandle, spawn};
 use tracing::Instrument;
 
 use crate::backend::{ClaimRequest, ClaimedJob, FailRequest, JobBackend};
-use crate::cancellation::JobCancellationToken;
+use crate::cancellation::{CancelOnDrop, JobCancellationToken};
 use crate::job::{Job, JobContext, JobHandlerResult};
 use crate::limits::{QueueControls, RateLimitSpec};
 use crate::util::{duration_millis, retry_delay_millis};
@@ -462,6 +462,7 @@ async fn process_job<S: Send + Sync + 'static>(
         max_attempts: claimed.max_attempts,
         cancellation: cancellation.clone(),
     };
+    let handler_cancellation = CancelOnDrop::new(cancellation.clone());
     let payload = match serde_json::from_str::<Value>(&claimed.payload) {
         Ok(payload) => payload,
         Err(error) => {
@@ -479,30 +480,12 @@ async fn process_job<S: Send + Sync + 'static>(
         }
     };
 
-    let heartbeat_token = JobCancellationToken::new();
-    let heartbeat_backend = Arc::clone(&backend);
-    let heartbeat_id = claimed.id.clone();
-    let heartbeat_worker = worker_id;
-    let lease_ms = duration_millis(lease_duration);
-    let heartbeat_interval =
-        Duration::from_millis(u64::try_from((lease_ms / 3).max(100)).unwrap_or(100));
-    let heartbeat_token_for_task = heartbeat_token.clone();
-    let heartbeat = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = heartbeat_token_for_task.cancelled() => break,
-                _ = tokio::time::sleep(heartbeat_interval) => {
-                    if heartbeat_backend
-                        .heartbeat(&heartbeat_id, &heartbeat_worker, lease_ms)
-                        .await
-                        .is_err()
-                    {
-                        tracing::warn!("background job heartbeat failed");
-                    }
-                }
-            }
-        }
-    });
+    let mut heartbeat = HeartbeatGuard::start(
+        Arc::clone(&backend),
+        claimed.id.clone(),
+        worker_id,
+        duration_millis(lease_duration),
+    );
 
     let span = tracing::info_span!(
         "job.run",
@@ -536,8 +519,7 @@ async fn process_job<S: Send + Sync + 'static>(
         },
         None => future.await,
     };
-    heartbeat_token.cancel();
-    let _ = heartbeat.await;
+    heartbeat.stop().await;
 
     match result {
         Ok(()) => {
@@ -560,6 +542,64 @@ async fn process_job<S: Send + Sync + 'static>(
             {
                 tracing::error!(%write_error, job_id = %claimed.id, "background job failure write failed");
             }
+        }
+    }
+    handler_cancellation.disarm();
+}
+
+/// Owns the detached lease heartbeat task and stops it on every exit path.
+///
+/// Normal completion awaits the task after cancelling it. If the job future is
+/// dropped or unwinds from a handler panic, [`Drop`] cancels the token and
+/// aborts the task so it cannot keep renewing the lease of a job that no longer
+/// has a live worker future.
+struct HeartbeatGuard {
+    token: JobCancellationToken,
+    task: Option<JoinHandle<()>>,
+}
+
+impl HeartbeatGuard {
+    fn start(
+        backend: Arc<dyn JobBackend>,
+        job_id: String,
+        worker_id: String,
+        lease_ms: i64,
+    ) -> Self {
+        let heartbeat_interval =
+            Duration::from_millis(u64::try_from((lease_ms / 3).max(100)).unwrap_or(100));
+        let token = JobCancellationToken::new();
+        let task_token = token.clone();
+        let task = spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = task_token.cancelled() => break,
+                    _ = tokio::time::sleep(heartbeat_interval) => {
+                        if backend.heartbeat(&job_id, &worker_id, lease_ms).await.is_err() {
+                            tracing::warn!("background job heartbeat failed");
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            token,
+            task: Some(task),
+        }
+    }
+
+    async fn stop(&mut self) {
+        self.token.cancel();
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for HeartbeatGuard {
+    fn drop(&mut self) {
+        self.token.cancel();
+        if let Some(task) = self.task.take() {
+            task.abort();
         }
     }
 }

@@ -2,7 +2,11 @@
 //!
 //! Signature, algorithm, expiry, issuer, and audience validation are performed
 //! by the maintained `jsonwebtoken` crate. Remote JWKS documents are fetched
-//! with `reqwest` over rustls and cached with a hard size limit.
+//! with `reqwest` over rustls and cached with a hard size limit. Remote JWKS
+//! and OIDC issuer/discovery endpoints require HTTPS and public destinations by
+//! default, with connection-time DNS validation, no redirects, and no
+//! environment proxies; see the configuration builder methods for narrow local
+//! test escapes.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,6 +28,7 @@ pub use jsonwebtoken;
 mod oidc;
 #[cfg(feature = "oidc")]
 pub use oidc::{OidcConfig, OidcVerifier};
+mod ssrf;
 
 const DEFAULT_MAX_TOKEN_BYTES: usize = 16 * 1024;
 const DEFAULT_MAX_JWKS_BYTES: usize = 512 * 1024;
@@ -59,6 +64,8 @@ pub struct JwtConfig {
     fetch_timeout: Duration,
     max_jwks_bytes: usize,
     allow_insecure_jwks_http: bool,
+    allow_private_jwks_addresses: bool,
+    jwks_hosts: Vec<String>,
 }
 
 impl JwtConfig {
@@ -78,6 +85,8 @@ impl JwtConfig {
             fetch_timeout: DEFAULT_FETCH_TIMEOUT,
             max_jwks_bytes: DEFAULT_MAX_JWKS_BYTES,
             allow_insecure_jwks_http: false,
+            allow_private_jwks_addresses: false,
+            jwks_hosts: Vec::new(),
         }
     }
 
@@ -154,6 +163,37 @@ impl JwtConfig {
     pub fn allow_insecure_jwks_http(mut self, allow: bool) -> Self {
         self.allow_insecure_jwks_http = allow;
         self
+    }
+
+    /// Allow the remote JWKS host to resolve to private, loopback, or
+    /// link-local addresses (for isolated tests only).
+    ///
+    /// The default public-address policy rejects metadata destinations such as
+    /// `169.254.169.254` and loopback services. Keep this disabled for
+    /// tenant-controlled or otherwise untrusted JWKS URLs.
+    pub fn allow_private_jwks_addresses(mut self, allow: bool) -> Self {
+        self.allow_private_jwks_addresses = allow;
+        self
+    }
+
+    /// Permit one JWKS host regardless of the address it resolves to.
+    ///
+    /// The exception applies to both URL validation and connection-time DNS
+    /// resolution, and is intended for a specific local development IdP. Keep
+    /// the list narrow.
+    pub fn allow_jwks_host(mut self, host: impl Into<String>) -> Self {
+        self.jwks_hosts.push(host.into());
+        self
+    }
+
+    fn jwks_policy(&self) -> ssrf::NetworkPolicy {
+        let mut policy = ssrf::NetworkPolicy::public_only()
+            .allow_insecure_http(self.allow_insecure_jwks_http)
+            .allow_private_addresses(self.allow_private_jwks_addresses);
+        for host in &self.jwks_hosts {
+            policy = policy.allow_host(host.clone());
+        }
+        policy
     }
 }
 
@@ -291,24 +331,21 @@ impl JwtVerifier {
         let jwks = match &config.jwks {
             JwksSource::Static(set) => RuntimeJwks::Static(set.clone()),
             JwksSource::Remote { url } => {
-                let parsed = reqwest::Url::parse(url)
-                    .map_err(|_| JwtError::InvalidConfiguration("invalid JWKS URL".to_owned()))?;
-                if parsed.scheme() != "https"
-                    && !(config.allow_insecure_jwks_http && parsed.scheme() == "http")
-                {
-                    return Err(JwtError::InvalidConfiguration(
-                        "JWKS URLs must use HTTPS".to_owned(),
-                    ));
-                }
-                let client = reqwest::Client::builder()
-                    .timeout(config.fetch_timeout)
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .map_err(|_| {
-                        JwtError::InvalidConfiguration(
-                            "failed to build the JWKS HTTP client".to_owned(),
-                        )
-                    })?;
+                let policy = config.jwks_policy();
+                policy.validate_url(url).map_err(|error| {
+                    JwtError::InvalidConfiguration(match error {
+                        ssrf::EgressError::InsecureScheme => "JWKS URLs must use HTTPS".to_owned(),
+                        ssrf::EgressError::BlockedAddress => {
+                            "JWKS URLs must use a public address".to_owned()
+                        }
+                        _ => "invalid JWKS URL".to_owned(),
+                    })
+                })?;
+                let client = ssrf::build_client(policy, config.fetch_timeout).map_err(|_| {
+                    JwtError::InvalidConfiguration(
+                        "failed to build the JWKS HTTP client".to_owned(),
+                    )
+                })?;
                 RuntimeJwks::Remote {
                     url: url.clone(),
                     client,

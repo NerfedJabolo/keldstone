@@ -307,6 +307,10 @@ fn new_decoder(reader: BoxedBufRead, encoding: ContentEncoding) -> Result<BoxedR
 
 #[cfg(feature = "compression-brotli")]
 fn new_brotli_decoder(reader: BoxedBufRead) -> Result<BoxedRead, DecodeError> {
+    // async-compression's Brotli decoder builds a strict RFC 7932 state, which
+    // rejects the non-standard large-window format and therefore keeps the
+    // window (and its ring buffer) at most 16 MiB. Unlike Zstandard there is no
+    // smaller HTTP cap to apply here without parsing the stream header ourselves.
     Ok(Box::new(
         async_compression::tokio::bufread::BrotliDecoder::new(reader),
     ))
@@ -319,8 +323,12 @@ fn new_brotli_decoder(_reader: BoxedBufRead) -> Result<BoxedRead, DecodeError> {
 
 #[cfg(feature = "compression-zstd")]
 fn new_zstd_decoder(reader: BoxedBufRead) -> Result<BoxedRead, DecodeError> {
+    // `ZstdDecoder::new` accepts frames whose window can be as large as 128 MiB,
+    // which a few hundred bytes of hostile input can make the decoder allocate
+    // per request. The HTTP `zstd` content coding limits windows to 8 MiB
+    // (RFC 9659), so reject larger frames instead of sizing memory from them.
     Ok(Box::new(
-        async_compression::tokio::bufread::ZstdDecoder::new(reader),
+        async_compression::tokio::bufread::ZstdDecoder::new_for_http(reader),
     ))
 }
 

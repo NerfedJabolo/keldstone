@@ -102,6 +102,78 @@ fn invalid_config(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum H3HeaderError {
+    ContentLength,
+    ConnectionSpecific,
+    InvalidTe,
+}
+
+/// Validate HTTP/3 request fields that the `h3` crate leaves to the
+/// application. Connection-specific fields are prohibited by RFC 9114 §4.2,
+/// `TE` may only name `trailers`, and `Content-Length` must be a single
+/// decimal value. These checks cover the same framing concerns that the `h2`
+/// crate enforces for HTTP/2 requests and the HTTP/1.1 parser enforces for
+/// buffered bodies.
+fn validate_h3_request_headers(headers: &HeaderMap) -> Result<Option<u64>, H3HeaderError> {
+    let mut content_length = None;
+    let mut content_length_seen = false;
+    for (name, value) in headers.iter() {
+        match name.as_str() {
+            "content-length" => {
+                if content_length_seen {
+                    return Err(H3HeaderError::ContentLength);
+                }
+                content_length_seen = true;
+                content_length = Some(parse_h3_content_length(value.as_bytes())?);
+            }
+            "connection" | "proxy-connection" | "keep-alive" | "transfer-encoding" | "upgrade"
+            | "http2-settings" => return Err(H3HeaderError::ConnectionSpecific),
+            "te" => validate_h3_te(value.as_bytes())?,
+            _ => {}
+        }
+    }
+    Ok(content_length)
+}
+
+fn parse_h3_content_length(value: &[u8]) -> Result<u64, H3HeaderError> {
+    let value = value.trim_ascii();
+    if value.is_empty() {
+        return Err(H3HeaderError::ContentLength);
+    }
+    let mut length = 0_u64;
+    for &byte in value {
+        if !byte.is_ascii_digit() {
+            return Err(H3HeaderError::ContentLength);
+        }
+        length = length
+            .checked_mul(10)
+            .and_then(|current| current.checked_add(u64::from(byte - b'0')))
+            .ok_or(H3HeaderError::ContentLength)?;
+    }
+    Ok(length)
+}
+
+fn validate_h3_te(value: &[u8]) -> Result<(), H3HeaderError> {
+    let value = std::str::from_utf8(value).map_err(|_| H3HeaderError::InvalidTe)?;
+    let mut trailers_seen = false;
+    for item in value.split(',') {
+        let item = item.trim_matches([' ', '\t']);
+        if item.is_empty() {
+            continue;
+        }
+        if !item.eq_ignore_ascii_case("trailers") {
+            return Err(H3HeaderError::InvalidTe);
+        }
+        trailers_seen = true;
+    }
+    if trailers_seen {
+        Ok(())
+    } else {
+        Err(H3HeaderError::InvalidTe)
+    }
+}
+
 pub(crate) async fn serve_http3_transport<S>(
     local_addr: SocketAddr,
     service: Arc<S>,
@@ -286,6 +358,7 @@ async fn handle_h3_stream<V>(
     let early_data = stream.is_0rtt();
     let body_deadline = Instant::now() + config.timeouts.body_read;
     let (parts, _) = request.into_parts();
+    let has_protocol = parts.extensions.get::<h3::ext::Protocol>().is_some();
     let method = parts.method;
     let uri = parts.uri;
     let headers = parts.headers;
@@ -300,6 +373,13 @@ async fn handle_h3_stream<V>(
         reject_h3_stream(stream, StatusCode::NOT_IMPLEMENTED, is_head, write_timeout).await;
         return;
     }
+    if has_protocol {
+        // `:protocol` is only meaningful for extended CONNECT, which this
+        // server does not implement. A regular request carrying it is
+        // malformed.
+        reject_h3_stream(stream, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+        return;
+    }
     if headers.iter().count() > config.limits.max_header_count {
         reject_h3_stream(
             stream,
@@ -310,6 +390,13 @@ async fn handle_h3_stream<V>(
         .await;
         return;
     }
+    let declared_length = match validate_h3_request_headers(&headers) {
+        Ok(length) => length,
+        Err(_) => {
+            reject_h3_stream(stream, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+            return;
+        }
+    };
     let Some(authority) = uri.authority() else {
         reject_h3_stream(stream, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
         return;
@@ -341,11 +428,8 @@ async fn handle_h3_stream<V>(
         reject_h3_stream(stream, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
         return;
     };
-    let oversized_declared_body = headers
-        .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .is_some_and(|length| length > config.limits.max_body_bytes);
+    let oversized_declared_body =
+        declared_length.is_some_and(|length| length > config.limits.max_body_bytes);
     if oversized_declared_body {
         reject_h3_stream(
             stream,
@@ -401,6 +485,7 @@ async fn handle_h3_stream<V>(
             &mut recv,
             body_deadline,
             config.limits.max_body_bytes,
+            declared_length,
             sender,
         ));
         let mut pump_done = false;
@@ -431,19 +516,29 @@ async fn handle_h3_stream<V>(
         return;
     }
 
-    let (body, request_trailers) =
-        match read_h3_body(&mut recv, body_deadline, config.limits.max_body_bytes).await {
-            H3BodyRead::Complete(body, trailers) => (body, trailers),
-            H3BodyRead::TooLarge => {
-                reject_h3_stream(send, StatusCode::PAYLOAD_TOO_LARGE, is_head, write_timeout).await;
-                return;
-            }
-            H3BodyRead::TimedOut => {
-                reject_h3_stream(send, StatusCode::REQUEST_TIMEOUT, is_head, write_timeout).await;
-                return;
-            }
-            H3BodyRead::Error => return,
-        };
+    let (body, request_trailers) = match read_h3_body(
+        &mut recv,
+        body_deadline,
+        config.limits.max_body_bytes,
+        declared_length,
+    )
+    .await
+    {
+        H3BodyRead::Complete(body, trailers) => (body, trailers),
+        H3BodyRead::TooLarge => {
+            reject_h3_stream(send, StatusCode::PAYLOAD_TOO_LARGE, is_head, write_timeout).await;
+            return;
+        }
+        H3BodyRead::Mismatched => {
+            reject_h3_stream(send, StatusCode::BAD_REQUEST, is_head, write_timeout).await;
+            return;
+        }
+        H3BodyRead::TimedOut => {
+            reject_h3_stream(send, StatusCode::REQUEST_TIMEOUT, is_head, write_timeout).await;
+            return;
+        }
+        H3BodyRead::Error => return,
+    };
     let request = {
         let head = RequestHead::new(
             &method,
@@ -470,6 +565,7 @@ async fn handle_h3_stream<V>(
 enum H3BodyRead {
     Complete(Vec<u8>, HeaderMap),
     TooLarge,
+    Mismatched,
     TimedOut,
     Error,
 }
@@ -478,6 +574,7 @@ async fn read_h3_body(
     recv: &mut RequestStream<RecvStream, Bytes>,
     deadline: Instant,
     max_body_bytes: u64,
+    declared_length: Option<u64>,
 ) -> H3BodyRead {
     let mut body = Vec::new();
     loop {
@@ -494,6 +591,9 @@ async fn read_h3_body(
                 body.extend_from_slice(&chunk);
             }
         }
+    }
+    if declared_length.is_some_and(|expected| body.len() as u64 != expected) {
+        return H3BodyRead::Mismatched;
     }
     match timeout_at(deadline, recv.recv_trailers()).await {
         Err(_) => H3BodyRead::TimedOut,
@@ -519,6 +619,7 @@ async fn pump_h3_body(
     recv: &mut RequestStream<RecvStream, Bytes>,
     deadline: Instant,
     max_body_bytes: u64,
+    declared_length: Option<u64>,
     sender: mpsc::Sender<Result<Bytes, RequestBodyError>>,
 ) -> H3PumpOutcome {
     let mut total = 0u64;
@@ -539,13 +640,23 @@ async fn pump_h3_body(
                     .await;
                 return H3PumpOutcome::Failed;
             }
-            Ok(Ok(None)) => return H3PumpOutcome::Complete,
+            Ok(Ok(None)) => {
+                if declared_length.is_some_and(|expected| total != expected) {
+                    let _ = sender.send(Err(RequestBodyError::Incomplete)).await;
+                    return H3PumpOutcome::Failed;
+                }
+                return H3PumpOutcome::Complete;
+            }
             Ok(Ok(Some(mut data))) => {
                 let len = data.remaining();
                 if len == 0 {
                     continue;
                 }
                 total = total.saturating_add(len as u64);
+                if declared_length.is_some_and(|expected| total > expected) {
+                    let _ = sender.send(Err(RequestBodyError::Malformed)).await;
+                    return H3PumpOutcome::Failed;
+                }
                 if total > max_body_bytes {
                     let _ = sender.send(Err(RequestBodyError::TooLarge)).await;
                     return H3PumpOutcome::Failed;
@@ -563,6 +674,7 @@ enum H3SendError {
     Stream,
     Timeout,
     Body,
+    Length,
     InvalidHeader,
 }
 
@@ -656,31 +768,45 @@ where
                 }
             }
         }
-        SendBody::Stream(mut body) => loop {
-            match poll_fn(|cx| body.as_mut().poll_next(cx)).await {
-                Some(Ok(chunk)) => {
-                    if chunk.is_empty() {
-                        continue;
-                    }
-                    match timeout(write_timeout, stream.send_data(chunk)).await {
-                        Err(_) => {
-                            stream.stop_stream(Code::H3_INTERNAL_ERROR);
-                            return Err(H3SendError::Timeout);
+        SendBody::Stream(mut body) => {
+            let mut remaining = content_length;
+            loop {
+                match poll_fn(|cx| body.as_mut().poll_next(cx)).await {
+                    Some(Ok(chunk)) => {
+                        if chunk.is_empty() {
+                            continue;
                         }
-                        Ok(Err(_)) => {
-                            stream.stop_stream(Code::H3_INTERNAL_ERROR);
-                            return Err(H3SendError::Stream);
+                        if let Some(remaining) = remaining.as_mut() {
+                            if chunk.len() as u64 > *remaining {
+                                stream.stop_stream(Code::H3_INTERNAL_ERROR);
+                                return Err(H3SendError::Length);
+                            }
+                            *remaining -= chunk.len() as u64;
                         }
-                        Ok(Ok(())) => {}
+                        match timeout(write_timeout, stream.send_data(chunk)).await {
+                            Err(_) => {
+                                stream.stop_stream(Code::H3_INTERNAL_ERROR);
+                                return Err(H3SendError::Timeout);
+                            }
+                            Ok(Err(_)) => {
+                                stream.stop_stream(Code::H3_INTERNAL_ERROR);
+                                return Err(H3SendError::Stream);
+                            }
+                            Ok(Ok(())) => {}
+                        }
                     }
+                    Some(Err(_)) => {
+                        stream.stop_stream(Code::H3_INTERNAL_ERROR);
+                        return Err(H3SendError::Body);
+                    }
+                    None => break,
                 }
-                Some(Err(_)) => {
-                    stream.stop_stream(Code::H3_INTERNAL_ERROR);
-                    return Err(H3SendError::Body);
-                }
-                None => break,
             }
-        },
+            if remaining.is_some_and(|remaining| remaining != 0) {
+                stream.stop_stream(Code::H3_INTERNAL_ERROR);
+                return Err(H3SendError::Length);
+            }
+        }
     }
 
     if !trailers.is_empty() {
@@ -742,6 +868,87 @@ mod tests {
             Http3Config::new()
                 .max_in_flight_requests(Semaphore::MAX_PERMITS)
                 .is_ok()
+        );
+    }
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(
+                http::HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+                HeaderValue::from_str(value).expect("header value"),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn h3_content_length_must_be_one_decimal_value() {
+        assert_eq!(validate_h3_request_headers(&headers(&[])), Ok(None));
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("content-length", "5")])),
+            Ok(Some(5))
+        );
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("content-length", " 5 ")])),
+            Ok(Some(5))
+        );
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("content-length", " 00 5 ")])),
+            Err(H3HeaderError::ContentLength)
+        );
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("content-length", "abc")])),
+            Err(H3HeaderError::ContentLength)
+        );
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("content-length", "5, 5")])),
+            Err(H3HeaderError::ContentLength)
+        );
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[
+                ("content-length", "5"),
+                ("content-length", "5")
+            ])),
+            Err(H3HeaderError::ContentLength)
+        );
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("content-length", "99999999999999999999999")])),
+            Err(H3HeaderError::ContentLength)
+        );
+    }
+
+    #[test]
+    fn h3_rejects_connection_specific_fields_and_checks_te() {
+        for name in [
+            "connection",
+            "proxy-connection",
+            "keep-alive",
+            "transfer-encoding",
+            "upgrade",
+            "http2-settings",
+        ] {
+            assert_eq!(
+                validate_h3_request_headers(&headers(&[(name, "x")])),
+                Err(H3HeaderError::ConnectionSpecific),
+                "{name} must be rejected"
+            );
+        }
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("te", "trailers")])),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("te", "Trailers, trailers")])),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("te", "gzip")])),
+            Err(H3HeaderError::InvalidTe)
+        );
+        assert_eq!(
+            validate_h3_request_headers(&headers(&[("te", "")])),
+            Err(H3HeaderError::InvalidTe)
         );
     }
 }

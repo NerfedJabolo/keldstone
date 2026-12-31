@@ -812,7 +812,10 @@ impl Generator {
         push_docstring(
             &mut lines,
             "    ",
-            &format!("Request input for `{}`.", operation.operation_id),
+            &format!(
+                "Request input for `{}`.",
+                single_line(&operation.operation_id)
+            ),
         );
         let mut ordered = fields
             .iter()
@@ -1144,7 +1147,7 @@ impl Generator {
             "    ",
             &format!(
                 "Base class for declared errors raised by `{}`.",
-                operation.operation_id
+                single_line(&operation.operation_id)
             ),
         );
         self.declarations.push(base_lines.join("\n"));
@@ -1354,7 +1357,13 @@ impl Generator {
             documentation.push_str(description);
         }
         if !operation.tags.is_empty() {
-            documentation.push_str(&format!("\n\nTags: {}.", operation.tags.join(", ")));
+            let tags = operation
+                .tags
+                .iter()
+                .map(|tag| single_line(tag))
+                .collect::<Vec<_>>()
+                .join(", ");
+            documentation.push_str(&format!("\n\nTags: {tags}."));
         }
         if operation.deprecated {
             documentation.push_str("\n\nDeprecated by the contract.");
@@ -1662,9 +1671,12 @@ fn py_string(value: &str) -> String {
 fn single_line(value: &str) -> String {
     value
         .chars()
-        .map(|character| match character {
-            '\n' | '\r' => ' ',
-            other => other,
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
         })
         .collect()
 }

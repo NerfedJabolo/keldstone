@@ -292,9 +292,12 @@ For recurring cleanup, enable `keldstone-jobs`'s `maintenance` feature (or
 `keldstone-stack`'s `housekeeping` bundle) and register the cleanup handles on
 a `Maintenance` runner. Nothing runs until the application explicitly starts
 `run_until(shutdown)`; audit retention needs an explicit `AuditRetention`, and
-webhook retention uses the bounded recommended policy. Prefer job-backed
-maintenance when multiple instances serve traffic so a due slot is not run once
-per instance. Never put secrets or message bodies in cleanup errors or logs.
+webhook retention uses the bounded recommended policy. Webhook delivery
+reconciliation is a separate opt-in handle (`webhooks_reconcile`) on the same
+schedule; add it when you want the bounded recovery sweep scheduled. Prefer
+job-backed maintenance when multiple instances serve traffic so a due slot is
+not run once per instance. Never put secrets or message bodies in cleanup
+errors or logs.
 
 See [the integrations guide](integrations.md#background-jobs-and-scheduling)
 for backend setup, Redis scripts, and mail/notification transports.

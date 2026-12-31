@@ -184,6 +184,14 @@ enum AllowedHeaders {
 /// [`CorsConfig::exposed_headers`] to expose response headers, and
 /// [`CorsConfig::allow_credentials`] only for trusted origins.
 ///
+/// Credentials are granted only to exact allowlisted origins. A wildcard
+/// policy ([`CorsConfig::permissive`] or [`CorsConfig::allow_any_origin`])
+/// cannot be combined with credentials: while credentials are enabled no
+/// origin is granted. `Origin: null` is always rejected in credentialed mode,
+/// even if it appears in the allowlist, because an opaque origin cannot be
+/// trusted with credentials. Configure an explicit origin list for
+/// credentialed browser access.
+///
 /// Preflight requests are answered before routing with `204 No Content`.
 /// Disallowed preflights also receive `204` but without CORS grant headers, so
 /// the browser does not proceed. Actual requests with a disallowed `Origin`
@@ -214,7 +222,8 @@ impl CorsConfig {
     ///
     /// This policy enables any website to read responses and trigger
     /// cross-origin requests allowed by the routes. Use an exact origin list
-    /// for authenticated applications.
+    /// for authenticated applications. If credentials are enabled with this
+    /// policy, no origins are granted; see [`Self::allow_credentials`].
     pub fn permissive() -> Self {
         Self::with_origins(AllowedOrigins::Any)
     }
@@ -275,9 +284,13 @@ impl CorsConfig {
     /// Allow browser credentials (cookies and HTTP authentication) for the
     /// configured origins.
     ///
-    /// With a wildcard origin this reflects the requesting origin instead of
-    /// emitting `*`, which browsers reject with credentials. Only enable this
-    /// for origins you trust.
+    /// Credentials require an exact origin allowlist. With
+    /// [`Self::permissive`] or [`Self::allow_any_origin`] no origin is granted
+    /// while credentials are enabled; a wildcard policy is never combined with
+    /// a reflected origin. `Origin: null` is always rejected in credentialed
+    /// mode, even if listed, because an opaque origin cannot be trusted. Only
+    /// enable this for origins you trust; CORS is not authentication or CSRF
+    /// protection.
     pub fn allow_credentials(mut self, allow: bool) -> Self {
         self.credentials = allow;
         self
@@ -292,6 +305,14 @@ impl CorsConfig {
     fn origin_allowed(&self, origin: &[u8]) -> bool {
         if !is_visible_ascii(origin) {
             return false;
+        }
+        if self.credentials {
+            if origin.eq_ignore_ascii_case(b"null") {
+                return false;
+            }
+            if matches!(self.origins, AllowedOrigins::Any) {
+                return false;
+            }
         }
         match &self.origins {
             AllowedOrigins::Any => true,
@@ -704,6 +725,8 @@ pub(crate) async fn compress_response(
             response.status(),
             StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::NOT_MODIFIED
         )
+        || response.status() == StatusCode::PARTIAL_CONTENT
+        || response.headers().get(&header::CONTENT_RANGE).is_some()
     {
         return;
     }
@@ -738,6 +761,7 @@ pub(crate) async fn compress_response(
             response
                 .headers_mut()
                 .insert(header::CONTENT_ENCODING, encoding_header(encoding));
+            weaken_etag(response);
             *response.body_mut() =
                 ResponseBody::stream(compressed_stream(stream_body, encoding, config));
         }
@@ -773,7 +797,55 @@ pub(crate) async fn compress_response(
     response
         .headers_mut()
         .insert(header::CONTENT_ENCODING, encoding_header(encoding));
+    weaken_etag(response);
     *response.body_mut() = ResponseBody::full(compressed);
+}
+
+/// Weaken a strong entity tag when content coding changes the representation
+/// bytes sent to the client. The weak validator stays usable for cache
+/// revalidation without claiming byte equality with the identity encoding.
+fn weaken_etag(response: &mut Response) {
+    let replacement = {
+        let mut first = None;
+        let mut duplicate = false;
+        for (name, candidate) in response.headers().iter() {
+            if name.as_str() != header::ETAG.as_str() {
+                continue;
+            }
+            if first.is_some() {
+                duplicate = true;
+                break;
+            }
+            first = Some(candidate);
+        }
+        if duplicate {
+            None
+        } else {
+            let Some(value) = first else {
+                return;
+            };
+            let bytes = value.as_bytes();
+            if bytes.starts_with(b"W/") {
+                return;
+            }
+            if bytes.len() < 2 || bytes[0] != b'"' || bytes[bytes.len() - 1] != b'"' {
+                None
+            } else {
+                let mut weakened = Vec::with_capacity(bytes.len() + 2);
+                weakened.extend_from_slice(b"W/");
+                weakened.extend_from_slice(bytes);
+                HeaderValue::from_bytes(&weakened).ok()
+            }
+        }
+    };
+    match replacement {
+        Some(value) => {
+            response.headers_mut().insert(header::ETAG, value);
+        }
+        None => {
+            response.headers_mut().remove(&header::ETAG);
+        }
+    }
 }
 
 fn encoding_header(encoding: ContentEncoding) -> HeaderValue {

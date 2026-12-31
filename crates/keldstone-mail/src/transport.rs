@@ -72,6 +72,7 @@ impl Mailer {
             prepared.from = self.default_from.clone();
         }
         validate_message(&prepared, self.max_attachment_bytes)?;
+        prepared.headers = deduplicate_headers(prepared.headers);
         Ok(prepared)
     }
 
@@ -185,37 +186,29 @@ pub(crate) fn validate_message(message: &Message, max_attachment_bytes: usize) -
     {
         validate_address(address)?;
     }
-    if contains_line_break(&message.subject) {
-        return Err(MailError::new("message subject contains a line break"));
+    if contains_ascii_control(&message.subject) {
+        return Err(MailError::new(
+            "message subject contains a control character",
+        ));
     }
     if message.text.is_none() && message.html.is_none() {
         return Err(MailError::new("message has no text or HTML body"));
     }
     for (name, value) in &message.headers {
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        {
-            return Err(MailError::new("message header name is invalid"));
-        }
-        if contains_line_break(value) {
-            return Err(MailError::new("message header value contains a line break"));
-        }
+        validate_custom_header(name, value)?;
     }
     let mut attachment_bytes = 0_usize;
     for attachment in &message.attachments {
         if attachment.filename.is_empty()
             || attachment.filename.contains('/')
             || attachment.filename.contains('\\')
-            || contains_line_break(&attachment.filename)
+            || attachment.filename.contains('"')
+            || contains_ascii_control(&attachment.filename)
         {
             return Err(MailError::new("attachment filename is invalid"));
         }
-        if attachment
-            .content_type
-            .as_deref()
-            .is_some_and(contains_line_break)
+        if let Some(content_type) = attachment.content_type.as_deref()
+            && !is_valid_content_type(content_type)
         {
             return Err(MailError::new("attachment content type is invalid"));
         }
@@ -231,24 +224,227 @@ pub(crate) fn validate_message(message: &Message, max_attachment_bytes: usize) -
     Ok(())
 }
 
-fn validate_address(address: &Address) -> MailResult<()> {
-    if address.email.is_empty()
-        || address.email.len() > 320
-        || contains_line_break(&address.email)
-        || address
-            .email
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-        || !address.email.contains('@')
-    {
-        return Err(MailError::new("mail address is invalid"));
+fn deduplicate_headers(headers: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut normalized: Vec<(String, String)> = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        if let Some(existing) = normalized
+            .iter_mut()
+            .find(|(existing_name, _)| existing_name.eq_ignore_ascii_case(&name))
+        {
+            // Match lettre's header replacement: the first position is kept,
+            // while the last name spelling and value win.
+            *existing = (name, value);
+        } else {
+            normalized.push((name, value));
+        }
     }
-    if address.name.as_deref().is_some_and(contains_line_break) {
-        return Err(MailError::new("mail display name contains a line break"));
+    normalized
+}
+
+/// Validate a custom header pair before it reaches a transport.
+///
+/// Header names are case-insensitive and limited to the conservative
+/// alphanumeric/hyphen form accepted by this crate. Names that overlap with
+/// headers derived from typed message fields or managed by the MIME/envelope
+/// layer are rejected so a custom header cannot shadow or duplicate them.
+pub(crate) fn validate_custom_header(name: &str, value: &str) -> MailResult<()> {
+    if name.is_empty()
+        || name.len() > 76
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(MailError::new("message header name is invalid"));
+    }
+    if is_reserved_header_name(name) {
+        return Err(MailError::new(
+            "message header name is reserved for a message field",
+        ));
+    }
+    if contains_ascii_control(value) {
+        return Err(MailError::new(
+            "message header value contains a control character",
+        ));
     }
     Ok(())
 }
 
-fn contains_line_break(value: &str) -> bool {
-    value.contains(['\r', '\n'])
+fn is_reserved_header_name(name: &str) -> bool {
+    const RESERVED_HEADER_NAMES: &[&str] = &[
+        "from",
+        "sender",
+        "to",
+        "cc",
+        "bcc",
+        "reply-to",
+        "subject",
+        "mime-version",
+        "content-type",
+        "content-transfer-encoding",
+        "content-disposition",
+        "return-path",
+    ];
+    RESERVED_HEADER_NAMES
+        .iter()
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
+
+fn validate_address(address: &Address) -> MailResult<()> {
+    if address.email.is_empty()
+        || address.email.len() > 320
+        || contains_ascii_control(&address.email)
+        || address.email.bytes().any(|byte| byte.is_ascii_whitespace())
+        || !is_plausible_email(&address.email)
+    {
+        return Err(MailError::new("mail address is invalid"));
+    }
+    if address.name.as_deref().is_some_and(contains_ascii_control) {
+        return Err(MailError::new(
+            "mail display name contains a control character",
+        ));
+    }
+    Ok(())
+}
+
+fn is_plausible_email(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    if local.is_empty() || domain.is_empty() || domain.contains('@') {
+        return false;
+    }
+    // Reject address-list delimiters and quoting characters. This crate does
+    // not support RFC 5322 comments or quoted local parts, and rejecting them
+    // keeps validation aligned across memory, HTTP, and SMTP transports.
+    !email.bytes().any(|byte| {
+        matches!(
+            byte,
+            b'<' | b'>' | b',' | b';' | b':' | b'"' | b'(' | b')' | b'[' | b']' | b'\\'
+        )
+    })
+}
+
+fn is_valid_content_type(value: &str) -> bool {
+    if contains_ascii_control(value) || !value.is_ascii() {
+        return false;
+    }
+    let value = value.trim();
+    let mut parts = split_content_type(value);
+    let Some(media_type) = parts.next() else {
+        return false;
+    };
+    let Some((kind, subtype)) = media_type.split_once('/') else {
+        return false;
+    };
+    if !is_mime_token(kind) || !is_mime_token(subtype) {
+        return false;
+    }
+    for parameter in parts {
+        let parameter = parameter.trim_start();
+        if parameter.is_empty() {
+            return false;
+        }
+        let Some((name, raw_value)) = parameter.split_once('=') else {
+            return false;
+        };
+        if !is_mime_token(name) {
+            return false;
+        }
+        if raw_value.is_empty() {
+            return false;
+        }
+        if raw_value.starts_with('"') {
+            if raw_value.len() < 2 || !raw_value.ends_with('"') {
+                return false;
+            }
+            if !is_valid_quoted_string(&raw_value[1..raw_value.len() - 1]) {
+                return false;
+            }
+        } else if !is_mime_token(raw_value) {
+            return false;
+        }
+    }
+    true
+}
+
+fn split_content_type(value: &str) -> std::vec::IntoIter<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for character in value.chars() {
+        if escaped {
+            current.push(character);
+            escaped = false;
+            continue;
+        }
+        if in_quotes {
+            current.push(character);
+            if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_quotes = false;
+            }
+        } else if character == '"' {
+            in_quotes = true;
+            current.push(character);
+        } else if character == ';' {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(character);
+        }
+    }
+    if in_quotes || escaped {
+        // An unterminated quoted string is not a valid content type. Push a
+        // sentinel that the parameter validation will reject.
+        parts.push(String::new());
+    } else {
+        parts.push(current);
+    }
+    parts.into_iter()
+}
+
+fn is_mime_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_graphic()
+                && !matches!(
+                    byte,
+                    b'(' | b')'
+                        | b'<'
+                        | b'>'
+                        | b'@'
+                        | b','
+                        | b';'
+                        | b':'
+                        | b'\\'
+                        | b'"'
+                        | b'/'
+                        | b'['
+                        | b']'
+                        | b'?'
+                        | b'='
+                )
+        })
+}
+
+fn is_valid_quoted_string(inner: &str) -> bool {
+    let mut escaped = false;
+    for character in inner.chars() {
+        if character.is_ascii_control() {
+            return false;
+        }
+        if escaped {
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if character == '"' {
+            return false;
+        }
+    }
+    !escaped
+}
+
+fn contains_ascii_control(value: &str) -> bool {
+    value.bytes().any(|byte| byte.is_ascii_control())
 }

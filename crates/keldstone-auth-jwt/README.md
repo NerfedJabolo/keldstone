@@ -76,7 +76,11 @@ let mut app = App::new(()).layer(JwtAuthentication::from_verifier(verifier));
 - The JWKS verifier accepts asymmetric algorithms only. The default allowlist
   is RS256, ES256, and EdDSA; HMAC (`HS*`) algorithms are rejected. Embedded
   `jwk` and `jku` headers are rejected, and remote JWKS URLs must use HTTPS
-  unless the test-only `allow_insecure_jwks_http(true)` escape hatch is set.
+  and resolve to public addresses unless the test-only
+  `allow_insecure_jwks_http(true)` or `allow_private_jwks_addresses(true)`
+  escape hatches are set. `allow_jwks_host(...)` exempts a single development
+  host. These checks are enforced against connection-time DNS resolution, and
+  JWKS requests disable redirects and environment proxies.
 - `exp` is required; `nbf` is validated; configured issuers and audiences are
   enforced. Tokens default to a 16 KiB maximum, and remote JWKS responses to
   512 KiB. JWKS caching defaults to a 300-second maximum, a 30-second
@@ -89,7 +93,12 @@ let mut app = App::new(()).layer(JwtAuthentication::from_verifier(verifier));
 - Roles and scopes can be arrays or strings: roles split on commas, scopes on
   whitespace. Claim names default to `roles` and `scope`.
 - The `oidc` feature validates ID tokens and discovers provider metadata. It
-  does not implement interactive OAuth/OIDC login or an authorization server;
+  applies the same HTTPS/public-address policy to the issuer and every
+  discovered endpoint (with `allow_insecure_http(true)`,
+  `allow_private_addresses(true)`, and `allow_host(...)` as explicit
+  local-development escapes) and requires the discovered issuer to match the
+  configured issuer. It does not implement interactive OAuth/OIDC login or an
+  authorization server;
   use `keldstone-auth-oauth` and `keldstone-auth-session` for login and sessions.
   ID tokens that carry a nonce must be checked with
   `verify_id_token_with_nonce`; `JwtAuthentication::from_verifier(oidc)`

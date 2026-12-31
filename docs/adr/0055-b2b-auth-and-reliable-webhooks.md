@@ -23,6 +23,11 @@
   timestamped signing (including previous-secret dual signing), bounded
   response handling, SSRF policy enforcement, dead-lettering, and auto-disable.
   Stores include bounded in-memory and optional SQLx implementations.
+- Customer webhook endpoint URLs must use HTTPS unless the destination is
+  loopback; plaintext public HTTP requires the explicit
+  `WebhookDispatcher::allow_insecure_http` opt-in. The delivery client never
+  follows redirects, and the scheme rule is enforced on endpoint create/update,
+  redelivery, and immediately before a stored endpoint is sent.
 - Route simple `keldstone-notify` webhooks and Slack through the shared
   `keldstone-http-client` transport; callers can inject a preconfigured client
   (including SSRF/circuit policy), and timestamped signing is opt-in.
@@ -30,6 +35,6 @@
 ## Boundaries
 
 Lockout writes are last-write-wins and per-account; pair with IP/edge rate
-limiting. Webhook admin/redelivery APIs, webhook SQLx runtime coverage beyond
-SQLite, secret-at-rest encryption for webhook stores, and DNS pinning remain
-follow-ups. Delivery is at-least-once.
+limiting. Delivery is at-least-once. Webhook admin/redelivery APIs,
+secret-at-rest encryption for webhook stores, and DNS pinning were added after
+this ADR; webhook SQLx runtime coverage beyond SQLite remains a follow-up.

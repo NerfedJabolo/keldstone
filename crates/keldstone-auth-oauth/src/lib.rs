@@ -6,22 +6,31 @@
 //! state in a shared store. Pending-state expiry reads an injected
 //! [`keldstone_clock::Clock`]; the default is [`keldstone_clock::SystemClock`]
 //! (`with_clock` replaces it for deterministic tests).
+//!
+//! Provider endpoints (configured or discovered) require HTTPS and public
+//! destinations by default, with connection-time DNS validation, no redirects,
+//! and no environment proxies. Explicit local-development escapes are available
+//! on [`OAuthClient`]; see its builder methods.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use keldstone_clock::{Clock, SystemClock};
-use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
+use openidconnect::core::{
+    CoreAuthenticationFlow, CoreClient, CoreJsonWebKey, CoreProviderMetadata,
+};
 use openidconnect::reqwest::Client;
-use openidconnect::url::Url;
 use openidconnect::{
-    AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, PkceCodeChallenge,
-    RedirectUrl, Scope, TokenResponse,
+    AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, JsonWebKeySet, Nonce,
+    PkceCodeChallenge, RedirectUrl, Scope, TokenResponse,
 };
 
 mod routes;
 pub use routes::OAuthRouter;
+mod ssrf;
+
+const MAX_DISCOVERY_BYTES: usize = 1024 * 1024;
 
 /// An OAuth/OIDC client failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +140,7 @@ pub struct OAuthClient {
     pending: Arc<Mutex<HashMap<String, (Pending, SystemTime)>>>,
     state_ttl: Duration,
     clock: Arc<dyn Clock>,
+    policy: ssrf::NetworkPolicy,
 }
 
 impl std::panic::UnwindSafe for OAuthClient {}
@@ -144,6 +154,7 @@ impl OAuthClient {
             pending: Arc::new(Mutex::new(HashMap::new())),
             state_ttl: Duration::from_secs(600),
             clock: Arc::new(SystemClock::new()),
+            policy: ssrf::NetworkPolicy::public_only(),
         }
     }
 
@@ -167,6 +178,37 @@ impl OAuthClient {
         self
     }
 
+    /// Allow plaintext HTTP provider endpoints (for isolated local tests only).
+    ///
+    /// Provider endpoints are required to use HTTPS by default, including
+    /// endpoints discovered from an OIDC issuer.
+    pub fn allow_insecure_provider_http(mut self, allow: bool) -> Self {
+        self.policy = self.policy.allow_insecure_http(allow);
+        self
+    }
+
+    /// Allow provider endpoints to resolve to private, loopback, or link-local
+    /// addresses (for local development or isolated tests only).
+    ///
+    /// The default public-address policy rejects metadata services such as
+    /// `169.254.169.254` and loopback services, preventing a configured or
+    /// discovered endpoint from reaching internal infrastructure. Do not enable
+    /// this for untrusted or tenant-controlled providers.
+    pub fn allow_private_provider_addresses(mut self, allow: bool) -> Self {
+        self.policy = self.policy.allow_private_addresses(allow);
+        self
+    }
+
+    /// Permit one provider host regardless of its resolved address.
+    ///
+    /// Use this instead of allowing all private addresses when a specific local
+    /// development IdP is needed. The exception applies to URL validation and
+    /// connection-time DNS resolution.
+    pub fn allow_provider_host(mut self, host: impl Into<String>) -> Self {
+        self.policy = self.policy.allow_host(host);
+        self
+    }
+
     /// Begin an authorization-code + PKCE login.
     pub async fn begin(&self, provider: &str) -> OAuthResult<OAuthStart> {
         let config = self
@@ -183,12 +225,8 @@ impl OAuthClient {
                 redirect_uri,
                 scopes,
             } => {
-                let http = http_client()?;
-                let issuer =
-                    IssuerUrl::new(issuer).map_err(|_| OAuthError::new("invalid OIDC issuer"))?;
-                let metadata = CoreProviderMetadata::discover_async(issuer, &http)
-                    .await
-                    .map_err(|_| OAuthError::new("OIDC discovery failed"))?;
+                let http = http_client(&self.policy)?;
+                let metadata = discover_oidc(&http, &issuer, &self.policy).await?;
                 let client = CoreClient::from_provider_metadata(
                     metadata,
                     ClientId::new(client_id),
@@ -223,6 +261,8 @@ impl OAuthClient {
             }
             ProviderConfig::OAuth2 {
                 authorization_endpoint,
+                token_endpoint,
+                userinfo_endpoint,
                 redirect_uri,
                 client_id,
                 scopes,
@@ -230,8 +270,16 @@ impl OAuthClient {
             } => {
                 let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
                 let state = CsrfToken::new_random();
-                let mut url = Url::parse(&authorization_endpoint)
+                let mut url = self
+                    .policy
+                    .validate_url(&authorization_endpoint)
                     .map_err(|_| OAuthError::new("invalid OAuth authorization endpoint"))?;
+                self.policy
+                    .validate_url(&token_endpoint)
+                    .map_err(|_| OAuthError::new("invalid OAuth token endpoint"))?;
+                self.policy
+                    .validate_url(&userinfo_endpoint)
+                    .map_err(|_| OAuthError::new("invalid OAuth user-info endpoint"))?;
                 {
                     let mut pairs = url.query_pairs_mut();
                     pairs
@@ -297,12 +345,8 @@ impl OAuthClient {
                 if pending_provider != provider {
                     return Err(OAuthError::new("OAuth state provider mismatch"));
                 }
-                let http = http_client()?;
-                let issuer =
-                    IssuerUrl::new(issuer).map_err(|_| OAuthError::new("invalid OIDC issuer"))?;
-                let metadata = CoreProviderMetadata::discover_async(issuer, &http)
-                    .await
-                    .map_err(|_| OAuthError::new("OIDC discovery failed"))?;
+                let http = http_client(&self.policy)?;
+                let metadata = discover_oidc(&http, &issuer, &self.policy).await?;
                 let client = CoreClient::from_provider_metadata(
                     metadata,
                     ClientId::new(client_id),
@@ -353,7 +397,13 @@ impl OAuthClient {
                 if pending_provider != provider {
                     return Err(OAuthError::new("OAuth state provider mismatch"));
                 }
-                let http = http_client()?;
+                self.policy
+                    .validate_url(&token_endpoint)
+                    .map_err(|_| OAuthError::new("invalid OAuth token endpoint"))?;
+                self.policy
+                    .validate_url(&userinfo_endpoint)
+                    .map_err(|_| OAuthError::new("invalid OAuth user-info endpoint"))?;
+                let http = http_client(&self.policy)?;
                 let mut form = vec![
                     ("grant_type", "authorization_code".to_owned()),
                     ("code", code.to_owned()),
@@ -482,12 +532,86 @@ impl ProviderConfig {
     }
 }
 
-fn http_client() -> OAuthResult<Client> {
-    Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(openidconnect::reqwest::redirect::Policy::none())
-        .build()
+fn http_client(policy: &ssrf::NetworkPolicy) -> OAuthResult<Client> {
+    ssrf::build_client(policy.clone(), Duration::from_secs(10))
         .map_err(|_| OAuthError::new("could not build OAuth HTTP client"))
+}
+
+async fn discover_oidc(
+    http: &Client,
+    issuer_raw: &str,
+    policy: &ssrf::NetworkPolicy,
+) -> OAuthResult<CoreProviderMetadata> {
+    let issuer = IssuerUrl::new(issuer_raw.to_owned())
+        .map_err(|_| OAuthError::new("invalid OIDC issuer"))?;
+    policy
+        .validate_url(issuer.as_str())
+        .map_err(|_| OAuthError::new("invalid OIDC issuer"))?;
+    let discovery_url = issuer
+        .join(".well-known/openid-configuration")
+        .map_err(|_| OAuthError::new("invalid OIDC issuer"))?;
+    policy
+        .validate_url(discovery_url.as_str())
+        .map_err(|_| OAuthError::new("OIDC discovery failed"))?;
+    let mut response = http
+        .get(discovery_url)
+        .send()
+        .await
+        .map_err(|_| OAuthError::new("OIDC discovery failed"))?;
+    if response.status() != openidconnect::reqwest::StatusCode::OK {
+        return Err(OAuthError::new("OIDC discovery failed"));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_DISCOVERY_BYTES as u64)
+    {
+        return Err(OAuthError::new("OIDC discovery failed"));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| OAuthError::new("OIDC discovery failed"))?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_DISCOVERY_BYTES {
+            return Err(OAuthError::new("OIDC discovery failed"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let metadata: CoreProviderMetadata =
+        serde_json::from_slice(&body).map_err(|_| OAuthError::new("OIDC discovery failed"))?;
+    if metadata.issuer() != &issuer {
+        return Err(OAuthError::new(
+            "OIDC discovery returned an unexpected issuer",
+        ));
+    }
+    validate_metadata_endpoints(&metadata, policy)?;
+    let jwks = JsonWebKeySet::<CoreJsonWebKey>::fetch_async(metadata.jwks_uri(), http)
+        .await
+        .map_err(|_| OAuthError::new("OIDC discovery failed"))?;
+    Ok(metadata.set_jwks(jwks))
+}
+
+fn validate_metadata_endpoints(
+    metadata: &CoreProviderMetadata,
+    policy: &ssrf::NetworkPolicy,
+) -> OAuthResult<()> {
+    for endpoint in [
+        Some(metadata.authorization_endpoint().as_str()),
+        Some(metadata.jwks_uri().as_str()),
+        metadata.token_endpoint().map(|endpoint| endpoint.as_str()),
+        metadata
+            .userinfo_endpoint()
+            .map(|endpoint| endpoint.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        policy
+            .validate_url(endpoint)
+            .map_err(|_| OAuthError::new("OIDC provider endpoint is not allowed"))?;
+    }
+    Ok(())
 }
 
 fn json_scalar_string(value: &serde_json::Value) -> Option<String> {
@@ -501,6 +625,7 @@ fn json_scalar_string(value: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use keldstone_clock::ManualClock;
+    use openidconnect::url::Url;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -584,21 +709,24 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let server = tokio::spawn(serve_oauth_mock(listener));
-        let client = OAuthClient::new().with_provider(
-            "mock",
-            ProviderConfig::OAuth2 {
-                authorization_endpoint: "http://127.0.0.1/authorize".to_owned(),
-                token_endpoint: format!("http://127.0.0.1:{port}/token"),
-                userinfo_endpoint: format!("http://127.0.0.1:{port}/userinfo"),
-                client_id: "client".to_owned(),
-                client_secret: Some("secret".to_owned()),
-                redirect_uri: "http://127.0.0.1/callback".to_owned(),
-                scopes: Vec::new(),
-                subject_field: "id".to_owned(),
-                email_field: Some("email".to_owned()),
-                email_verified_field: None,
-            },
-        );
+        let client = OAuthClient::new()
+            .allow_insecure_provider_http(true)
+            .allow_provider_host("127.0.0.1")
+            .with_provider(
+                "mock",
+                ProviderConfig::OAuth2 {
+                    authorization_endpoint: "http://127.0.0.1/authorize".to_owned(),
+                    token_endpoint: format!("http://127.0.0.1:{port}/token"),
+                    userinfo_endpoint: format!("http://127.0.0.1:{port}/userinfo"),
+                    client_id: "client".to_owned(),
+                    client_secret: Some("secret".to_owned()),
+                    redirect_uri: "http://127.0.0.1/callback".to_owned(),
+                    scopes: Vec::new(),
+                    subject_field: "id".to_owned(),
+                    email_field: Some("email".to_owned()),
+                    email_verified_field: None,
+                },
+            );
         let start = client.begin("mock").await.expect("begin");
         let identity = client
             .complete("mock", "code-1", &start.state)
@@ -616,6 +744,8 @@ mod tests {
         let server = tokio::spawn(serve_oauth_mock(listener));
         let clock = Arc::new(ManualClock::unix_epoch());
         let client = OAuthClient::new()
+            .allow_insecure_provider_http(true)
+            .allow_provider_host("127.0.0.1")
             .with_clock(clock.clone())
             .with_state_ttl(Duration::from_secs(60))
             .with_provider(
@@ -650,6 +780,133 @@ mod tests {
             .await
             .expect_err("state must expire at the injected TTL");
         assert!(error.to_string().contains("expired"));
+        server.await.expect("server task");
+    }
+
+    fn oauth2_config(
+        authorization_endpoint: &str,
+        token_endpoint: &str,
+        userinfo_endpoint: &str,
+    ) -> ProviderConfig {
+        ProviderConfig::OAuth2 {
+            authorization_endpoint: authorization_endpoint.to_owned(),
+            token_endpoint: token_endpoint.to_owned(),
+            userinfo_endpoint: userinfo_endpoint.to_owned(),
+            client_id: "client".to_owned(),
+            client_secret: Some("secret".to_owned()),
+            redirect_uri: "https://app.example.test/callback".to_owned(),
+            scopes: Vec::new(),
+            subject_field: "id".to_owned(),
+            email_field: Some("email".to_owned()),
+            email_verified_field: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_endpoints_require_https_and_public_addresses_by_default() {
+        let oidc = OAuthClient::new().with_provider(
+            "oidc",
+            ProviderConfig::oidc(
+                "https://127.0.0.1",
+                "client",
+                None::<String>,
+                "https://app.example.test/callback",
+            ),
+        );
+        assert!(oidc.begin("oidc").await.is_err());
+
+        let http_authorization = OAuthClient::new().with_provider(
+            "provider",
+            oauth2_config(
+                "http://127.0.0.1/authorize",
+                "https://auth.example.test/token",
+                "https://api.example.test/userinfo",
+            ),
+        );
+        assert!(http_authorization.begin("provider").await.is_err());
+
+        let private_token = OAuthClient::new().with_provider(
+            "provider",
+            oauth2_config(
+                "https://auth.example.test/authorize",
+                "https://10.0.0.1/token",
+                "https://api.example.test/userinfo",
+            ),
+        );
+        assert!(private_token.begin("provider").await.is_err());
+
+        let public = OAuthClient::new().with_provider(
+            "provider",
+            oauth2_config(
+                "https://auth.example.test/authorize",
+                "https://auth.example.test/token",
+                "https://api.example.test/userinfo",
+            ),
+        );
+        assert!(public.begin("provider").await.is_ok());
+
+        let local = OAuthClient::new()
+            .allow_insecure_provider_http(true)
+            .allow_provider_host("127.0.0.1")
+            .with_provider(
+                "local",
+                oauth2_config(
+                    "http://127.0.0.1:8080/authorize",
+                    "http://127.0.0.1:8080/token",
+                    "http://127.0.0.1:8080/userinfo",
+                ),
+            );
+        assert!(local.begin("local").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn oidc_discovery_rejects_private_metadata_endpoints() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let issuer = format!("http://{address}");
+        let metadata = serde_json::to_vec(&serde_json::json!({
+            "issuer": issuer.clone(),
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": "https://10.0.0.2/token",
+            "jwks_uri": "https://169.254.169.254/jwks",
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"]
+        }))
+        .expect("metadata");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).await.expect("read");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                metadata.len()
+            );
+            stream.write_all(response.as_bytes()).await.expect("write");
+            stream.write_all(&metadata).await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+        });
+
+        let client = OAuthClient::new()
+            .allow_insecure_provider_http(true)
+            .allow_provider_host("127.0.0.1")
+            .with_provider(
+                "oidc",
+                ProviderConfig::oidc(
+                    issuer,
+                    "client",
+                    None::<String>,
+                    "https://app.example.test/callback",
+                ),
+            );
+        assert!(client.begin("oidc").await.is_err());
         server.await.expect("server task");
     }
 }

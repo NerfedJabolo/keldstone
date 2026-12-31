@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use forwarded_header_value::{ForwardedHeaderValue, Protocol};
 use http::header::{HeaderName, HeaderValue, InvalidHeaderValue};
-use ipnet::IpNet;
+use ipnet::{IpNet, Ipv4Net};
 use keldstone_http::{RequestHeaders, Scheme};
 
 use crate::{ClientIp, ForwardedScheme, Middleware, NextHttp, RequestContext, ResponseFuture};
@@ -177,12 +177,18 @@ pub struct TrustedProxies {
 
 impl TrustedProxies {
     /// Trust the listed peer addresses.
+    ///
+    /// IPv4-mapped IPv6 addresses are normalized to their IPv4 form, so
+    /// `::ffff:127.0.0.1` and `127.0.0.1` trust each other.
     pub fn new<I>(trusted: I) -> Self
     where
         I: IntoIterator<Item = IpAddr>,
     {
         Self {
-            trusted: trusted.into_iter().collect(),
+            trusted: trusted
+                .into_iter()
+                .map(|address| address.to_canonical())
+                .collect(),
             networks: Vec::new(),
         }
     }
@@ -196,7 +202,15 @@ impl TrustedProxies {
     }
 
     /// Trust an IPv4 or IPv6 network.
+    ///
+    /// IPv6 networks at least as specific as `/96` that fall entirely within
+    /// the IPv4-mapped range (`::ffff:0:0/96`) are converted to their IPv4
+    /// equivalent, so `::ffff:127.0.0.0/104` trusts both `::ffff:127.0.0.1`
+    /// and `127.0.0.1`. Broader IPv6 networks are ambiguous: they cannot be
+    /// represented as one IPv4 network and are kept as IPv6-only ranges, so
+    /// add the corresponding IPv4 networks explicitly.
     pub fn cidr(mut self, network: IpNet) -> Self {
+        let network = normalize_network(network);
         if !self.networks.contains(&network) {
             self.networks.push(network);
         }
@@ -204,17 +218,43 @@ impl TrustedProxies {
     }
 
     /// Parse and trust one CIDR network.
+    ///
+    /// IPv4-mapped IPv6 prefixes at least as specific as `/96` are normalized
+    /// to IPv4 networks as described on [`TrustedProxies::cidr`].
     pub fn parse_cidr(mut self, network: &str) -> Result<Self, ipnet::AddrParseError> {
-        self.networks.push(network.parse()?);
+        let network = normalize_network(network.parse()?);
+        if !self.networks.contains(&network) {
+            self.networks.push(network);
+        }
         Ok(self)
     }
 
     fn trusts(&self, address: IpAddr) -> bool {
-        self.trusted.contains(&address)
+        let canonical = address.to_canonical();
+        self.trusted.contains(&canonical)
             || self
                 .networks
                 .iter()
-                .any(|network| network.contains(&address))
+                .any(|network| network.contains(&address) || network.contains(&canonical))
+    }
+}
+
+/// Convert an IPv4-mapped IPv6 network wholly inside `::ffff:0:0/96` to its
+/// IPv4 equivalent; other networks keep their original family and prefix.
+fn normalize_network(network: IpNet) -> IpNet {
+    let IpNet::V6(ipv6) = network else {
+        return network;
+    };
+    let prefix = ipv6.prefix_len();
+    if prefix < 96 {
+        return network;
+    }
+    let Some(ipv4) = ipv6.network().to_ipv4_mapped() else {
+        return network;
+    };
+    match Ipv4Net::new(ipv4, prefix - 96) {
+        Ok(ipv4) => IpNet::V4(ipv4),
+        Err(_) => network,
     }
 }
 
@@ -294,7 +334,7 @@ fn forwarded_headers(headers: RequestHeaders<'_>, proxies: &TrustedProxies) -> F
             Protocol::Http => Scheme::Http,
             Protocol::Https => Scheme::Https,
         });
-        chain.push((address, scheme));
+        chain.push((address.to_canonical(), scheme));
     }
     if chain.is_empty() {
         return ForwardedResolution::Invalid;
@@ -332,7 +372,7 @@ fn forwarded_for_chain(headers: RequestHeaders<'_>) -> Option<Vec<IpAddr>> {
             if part.is_empty() {
                 continue;
             }
-            chain.push(part.parse::<IpAddr>().ok()?);
+            chain.push(part.parse::<IpAddr>().ok()?.to_canonical());
         }
     }
     if chain.is_empty() {
@@ -384,5 +424,95 @@ fn scheme_from_forwarded_proto(
         Some(Scheme::Http)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(value: &str) -> IpAddr {
+        value.parse().expect("test address parses")
+    }
+
+    #[test]
+    fn trusted_peers_match_ipv4_mapped_ipv6_addresses() {
+        let loopback = TrustedProxies::loopback();
+        assert!(loopback.trusts(ip("::1")));
+        assert!(loopback.trusts(ip("127.0.0.1")));
+        assert!(loopback.trusts(ip("::ffff:127.0.0.1")));
+        assert!(!loopback.trusts(ip("::ffff:192.0.2.1")));
+
+        let mapped = TrustedProxies::new([ip("::ffff:127.0.0.1")]);
+        assert!(mapped.trusts(ip("127.0.0.1")));
+        assert!(mapped.trusts(ip("::ffff:127.0.0.1")));
+        assert!(!mapped.trusts(ip("127.0.0.2")));
+    }
+
+    #[test]
+    fn cidr_trust_matches_ipv4_mapped_ipv6_without_widening_other_ranges() {
+        let ipv4 = TrustedProxies::new([]).parse_cidr("127.0.0.0/8").unwrap();
+        assert!(ipv4.trusts(ip("127.0.0.1")));
+        assert!(ipv4.trusts(ip("::ffff:127.0.0.1")));
+        assert!(!ipv4.trusts(ip("::1")));
+        assert!(!ipv4.trusts(ip("::ffff:192.0.2.1")));
+
+        let ipv6 = TrustedProxies::new([]).parse_cidr("2001:db8::/32").unwrap();
+        assert!(ipv6.trusts(ip("2001:db8::1")));
+        assert!(!ipv6.trusts(ip("127.0.0.1")));
+        assert!(!ipv6.trusts(ip("::ffff:127.0.0.1")));
+
+        let mapped = TrustedProxies::new([])
+            .parse_cidr("::ffff:127.0.0.0/104")
+            .unwrap();
+        assert!(mapped.trusts(ip("::ffff:127.0.0.1")));
+        assert!(mapped.trusts(ip("127.0.0.1")));
+        assert!(mapped.trusts(ip("127.255.255.254")));
+        assert!(!mapped.trusts(ip("192.0.2.1")));
+        assert!(!mapped.trusts(ip("126.255.255.254")));
+        assert!(!mapped.trusts(ip("::1")));
+    }
+
+    #[test]
+    fn mapped_cidr_is_normalized_for_both_builders() {
+        let parsed = TrustedProxies::new([])
+            .parse_cidr("::ffff:127.0.0.0/104")
+            .unwrap();
+        assert_eq!(parsed.networks, vec![ipnet("127.0.0.0/8")]);
+
+        let built = TrustedProxies::new([]).cidr(ipnet("::ffff:203.0.113.64/122"));
+        assert_eq!(built.networks, vec![ipnet("203.0.113.64/26")]);
+        assert!(built.trusts(ip("203.0.113.127")));
+        assert!(built.trusts(ip("::ffff:203.0.113.64")));
+        assert!(!built.trusts(ip("203.0.113.128")));
+
+        // Host bits in the configured network are ignored by the conversion.
+        let host_bits = TrustedProxies::new([])
+            .parse_cidr("::ffff:127.255.255.255/104")
+            .unwrap();
+        assert_eq!(host_bits.networks, vec![ipnet("127.0.0.0/8")]);
+
+        // The whole mapped /96 range maps to all IPv4 addresses.
+        let all_ipv4 = TrustedProxies::new([])
+            .parse_cidr("::ffff:0.0.0.0/96")
+            .unwrap();
+        assert_eq!(all_ipv4.networks, vec![ipnet("0.0.0.0/0")]);
+        assert!(all_ipv4.trusts(ip("192.0.2.1")));
+        assert!(all_ipv4.trusts(ip("::ffff:192.0.2.1")));
+        assert!(!all_ipv4.trusts(ip("::1")));
+
+        // Non-mapped IPv6 networks and broader mapped ranges stay IPv6-only;
+        // broad mapped ranges are documented as ambiguous rather than widened.
+        let ipv6 = TrustedProxies::new([]).parse_cidr("2001:db8::/32").unwrap();
+        assert_eq!(ipv6.networks, vec![ipnet("2001:db8::/32")]);
+        let broad = TrustedProxies::new([]).parse_cidr("::ffff:0:0/95").unwrap();
+        assert_eq!(broad.networks, vec![ipnet("::ffff:0:0/95")]);
+        assert!(!broad.trusts(ip("127.0.0.1")));
+        assert!(broad.trusts(ip("::ffff:127.0.0.1")));
+        assert!(broad.trusts(ip("::fffe:0:0")));
+    }
+
+    fn ipnet(value: &str) -> IpNet {
+        value.parse().expect("test network parses")
     }
 }

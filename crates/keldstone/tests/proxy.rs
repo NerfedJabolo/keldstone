@@ -143,6 +143,49 @@ async fn forwarded_proto_uses_the_selected_rightmost_hop() {
 }
 
 #[tokio::test]
+async fn ipv4_mapped_forwarded_clients_and_proxies_are_canonicalized() {
+    let server = TestServer::start(app(TrustedProxies::loopback())).await;
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[("Forwarded", "for=\"::ffff:198.51.100.9\";proto=https")],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"198.51.100.9|https");
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[(
+            "Forwarded",
+            "for=198.51.100.9;proto=https, for=::ffff:127.0.0.1;proto=http",
+        )],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"198.51.100.9|https");
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[
+            ("X-Forwarded-For", "::ffff:198.51.100.9, ::ffff:127.0.0.1"),
+            ("X-Forwarded-Proto", "https, http"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"198.51.100.9|https");
+
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn x_forwarded_proto_uses_the_selected_rightmost_hop() {
     let server = TestServer::start(app(TrustedProxies::loopback())).await;
 

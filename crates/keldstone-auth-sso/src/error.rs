@@ -80,7 +80,7 @@ impl SsoError {
     fn new(status: StatusCode, title: &'static str, detail: impl Into<String>) -> Self {
         let mut detail = detail.into();
         if detail.len() > 1024 {
-            detail.truncate(1024);
+            detail.truncate(detail.floor_char_boundary(1024));
         }
         Self {
             status,
@@ -106,3 +106,32 @@ impl IntoResponse for SsoError {
 
 /// Result alias for SSO operations.
 pub type SsoResult<T> = Result<T, SsoError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_multibyte_details_truncate_on_character_boundaries() {
+        // 1 + 512 * 2 = 1025 bytes; byte 1024 falls inside the final "é".
+        let crossing = || format!("a{}", "é".repeat(512));
+        let errors = [
+            SsoError::invalid_input(crossing()),
+            SsoError::unauthorized(crossing()),
+            SsoError::forbidden(crossing()),
+            SsoError::not_found(crossing()),
+            SsoError::conflict(crossing()),
+            SsoError::bad_gateway(crossing()),
+            SsoError::internal(crossing()),
+        ];
+        for error in errors {
+            assert_eq!(error.detail().len(), 1023);
+            assert!(error.detail().starts_with('a'));
+        }
+    }
+
+    #[test]
+    fn short_details_are_preserved() {
+        assert_eq!(SsoError::invalid_input("boom").detail(), "boom");
+    }
+}

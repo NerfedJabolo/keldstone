@@ -91,6 +91,15 @@ and state, and `OAuthClient::complete(provider, code, state)` returns an
   use rustls and do not log tokens.
 - Secrets for provider clients belong in configuration/secrets management, not
   source control. Redirect URIs must exactly match the provider registration.
+- Provider endpoints are hardened against SSRF: the issuer, discovered
+  authorization/token/user-info/JWKS endpoints, and explicit OAuth2 endpoints
+  must use HTTPS and resolve to public addresses by default. Requests use a
+  bounded timeout, do not follow redirects, disable environment proxies, and
+  validate resolved addresses at connection time. Explicit local-development
+  escapes are `OAuthClient::allow_provider_host(...)`,
+  `allow_private_provider_addresses(true)`, and
+  `allow_insecure_provider_http(true)`; keep them disabled for untrusted or
+  tenant-controlled provider configuration.
 
 ## Documentation
 

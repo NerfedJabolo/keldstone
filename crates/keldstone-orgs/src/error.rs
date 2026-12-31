@@ -80,7 +80,7 @@ impl OrgError {
     fn new(status: StatusCode, title: &'static str, detail: impl Into<String>) -> Self {
         let mut detail = detail.into();
         if detail.len() > 1024 {
-            detail.truncate(1024);
+            detail.truncate(detail.floor_char_boundary(1024));
         }
         Self {
             status,
@@ -127,5 +127,22 @@ mod tests {
     fn long_details_are_bounded() {
         let error = OrgError::invalid_input("x".repeat(2_000));
         assert_eq!(error.detail().len(), 1024);
+    }
+
+    #[test]
+    fn long_multibyte_details_truncate_on_character_boundaries() {
+        // 1 + 512 * 2 = 1025 bytes; byte 1024 falls inside the final "é".
+        let crossing = || format!("a{}", "é".repeat(512));
+        let errors = [
+            OrgError::invalid_input(crossing()),
+            OrgError::forbidden(crossing()),
+            OrgError::not_found(crossing()),
+            OrgError::conflict(crossing()),
+            OrgError::internal(crossing()),
+        ];
+        for error in errors {
+            assert_eq!(error.detail().len(), 1023);
+            assert!(error.detail().starts_with('a'));
+        }
     }
 }

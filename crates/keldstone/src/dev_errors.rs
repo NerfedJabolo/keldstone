@@ -1,9 +1,9 @@
 //! Loopback-first HTML error pages for local development.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use http::header::{self, HeaderValue};
-use http::{Method, StatusCode};
+use http::{HeaderMap, Method, StatusCode};
 use keldstone_http::{Response, ResponseBody};
 
 use crate::ProblemDetails;
@@ -15,6 +15,7 @@ use crate::fallback::StatusContext;
 #[derive(Debug, Clone)]
 pub struct DevErrorPage {
     allow_remote: bool,
+    allowed_hosts: Vec<String>,
     panel_path: Option<String>,
     catalog: Option<RouteCatalog>,
 }
@@ -27,17 +28,47 @@ impl Default for DevErrorPage {
 
 impl DevErrorPage {
     /// Create a loopback-only error page.
+    ///
+    /// Loopback mode requires both a loopback peer and a loopback host name
+    /// (`localhost` or a loopback IP literal) in the `Host` header or, for
+    /// HTTP/2 and HTTP/3 requests that omit `Host`, the request `:authority`.
+    /// A missing or non-loopback host keeps the normal Problem Details
+    /// response.
     pub fn new() -> Self {
         Self {
             allow_remote: false,
+            allowed_hosts: Vec::new(),
             panel_path: None,
             catalog: None,
         }
     }
 
     /// Allow remote HTML error pages. Intended only for local/demo networks.
+    ///
+    /// Pair this with [`DevErrorPage::allowed_hosts`] when the page is exposed
+    /// deliberately; otherwise any host name is accepted while remote access is
+    /// enabled, matching the developer panel's compatibility behavior.
     pub fn allow_remote(mut self) -> Self {
         self.allow_remote = true;
+        self
+    }
+
+    /// Restrict the host names accepted by the error page.
+    ///
+    /// Loopback pages accept only loopback host names (`localhost` or a
+    /// loopback IP literal) and reject other host names to mitigate DNS
+    /// rebinding. The check reads the `Host` header and falls back to the
+    /// request authority when `Host` is absent, so it also covers HTTP/2 and
+    /// HTTP/3 `:authority` requests. When remote access is enabled with
+    /// [`DevErrorPage::allow_remote`], this list can pin the expected public
+    /// host names; it is empty by default for compatibility with explicitly
+    /// remote deployments.
+    pub fn allowed_hosts<I, S>(mut self, hosts: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.allowed_hosts = hosts.into_iter().map(Into::into).collect();
         self
     }
 
@@ -55,8 +86,11 @@ impl DevErrorPage {
     pub(crate) fn render<S>(&self, ctx: StatusContext<S>) -> Response {
         let loopback = ctx
             .peer_addr()
-            .is_some_and(|address: SocketAddr| address.ip().is_loopback());
-        if (!self.allow_remote && !loopback) || !accepts_html(ctx.headers()) {
+            .is_some_and(|address: SocketAddr| address.ip().to_canonical().is_loopback());
+        if (!self.allow_remote && !loopback)
+            || !self.host_allowed(ctx.headers(), ctx.authority())
+            || !accepts_html(ctx.headers())
+        {
             return ctx.into_response();
         }
         if ctx
@@ -96,7 +130,26 @@ impl DevErrorPage {
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response.headers_mut().insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
         response
+    }
+
+    fn host_allowed(&self, headers: &HeaderMap, authority: Option<&str>) -> bool {
+        if !self.allow_remote {
+            return request_host(headers, authority).is_some_and(|host| is_loopback_host(&host));
+        }
+        if self.allowed_hosts.is_empty() {
+            return true;
+        }
+        let Some(host) = request_host(headers, authority) else {
+            return false;
+        };
+        self.allowed_hosts
+            .iter()
+            .any(|allowed| normalized_host(allowed) == host)
     }
 
     fn html(
@@ -229,6 +282,33 @@ fn parse_problem(response: &Response) -> Option<ProblemDetails> {
     serde_json::from_slice(bytes).ok()
 }
 
+fn request_host(headers: &HeaderMap, authority: Option<&str>) -> Option<String> {
+    let raw = match headers.get(header::HOST) {
+        Some(value) => value.to_str().ok()?.trim(),
+        None => authority?.trim(),
+    };
+    if raw.is_empty() || raw.contains(['/', '?', '#', '@']) {
+        return None;
+    }
+    let authority = raw.parse::<http::uri::Authority>().ok()?;
+    Some(normalized_host(authority.host()))
+}
+
+fn normalized_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.to_canonical().is_loopback())
+}
+
 fn escape(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
@@ -242,4 +322,86 @@ fn escape(value: &str) -> String {
         }
     }
     escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(host: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+        headers
+    }
+
+    #[test]
+    fn loopback_hosts_are_exact_and_normalized() {
+        assert_eq!(
+            request_host(&headers("LOCALHOST.:3000"), None).as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            request_host(&headers("[::1]:3000"), None).as_deref(),
+            Some("::1")
+        );
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("::ffff:127.0.0.1"));
+        assert!(!is_loopback_host("localhost.evil.test"));
+        assert!(!is_loopback_host("127.0.0.1.evil.test"));
+        assert_eq!(
+            request_host(&headers("evil.test"), None),
+            Some("evil.test".into())
+        );
+        assert_eq!(request_host(&headers("localhost/path"), None), None);
+        assert_eq!(request_host(&headers("evil.test@localhost"), None), None);
+        assert_eq!(request_host(&headers(""), None), None);
+    }
+
+    #[test]
+    fn request_host_falls_back_to_authority_when_host_is_absent() {
+        let empty = HeaderMap::new();
+        assert_eq!(
+            request_host(&empty, Some("LOCALHOST.:3000")).as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            request_host(&empty, Some("[::ffff:127.0.0.1]:3000")).as_deref(),
+            Some("::ffff:127.0.0.1")
+        );
+        assert_eq!(
+            request_host(&empty, Some("evil.test:3000")).as_deref(),
+            Some("evil.test")
+        );
+        assert_eq!(request_host(&empty, Some("evil.test@localhost")), None);
+        assert_eq!(request_host(&empty, None), None);
+
+        // A present Host header wins and is not replaced by the authority.
+        assert_eq!(
+            request_host(&headers("evil.test"), Some("localhost")).as_deref(),
+            Some("evil.test")
+        );
+        assert_eq!(
+            request_host(&headers("localhost/path"), Some("localhost")),
+            None
+        );
+    }
+
+    #[test]
+    fn host_gate_accepts_loopback_authority_and_rejects_remote_authority() {
+        let page = DevErrorPage::new();
+        let empty = HeaderMap::new();
+        assert!(page.host_allowed(&empty, Some("localhost:3000")));
+        assert!(page.host_allowed(&empty, Some("[::1]:3000")));
+        assert!(page.host_allowed(&empty, Some("[::ffff:127.0.0.1]:3000")));
+        assert!(!page.host_allowed(&empty, Some("evil.test:3000")));
+        assert!(!page.host_allowed(&empty, None));
+
+        let pinned = DevErrorPage::new()
+            .allow_remote()
+            .allowed_hosts(["dev.example"]);
+        assert!(pinned.host_allowed(&empty, Some("DEV.example:3000")));
+        assert!(!pinned.host_allowed(&empty, Some("evil.test:3000")));
+    }
 }

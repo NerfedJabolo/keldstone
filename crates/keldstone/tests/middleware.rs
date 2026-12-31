@@ -62,6 +62,33 @@ async fn small_text(_ctx: Ctx<(), ()>) -> Response {
     text_response("small".to_owned(), "text/plain; charset=utf-8")
 }
 
+fn strong_etag_text(status: StatusCode) -> Response {
+    Response::full(status, "compress me ".repeat(200).into_bytes())
+        .with_header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        )
+        .with_header(header::ETAG, HeaderValue::from_static("\"strong-tag\""))
+}
+
+async fn etagged_text(_ctx: RawCtx<()>) -> Response {
+    strong_etag_text(StatusCode::OK)
+}
+
+async fn partial_text(_ctx: RawCtx<()>) -> Response {
+    strong_etag_text(StatusCode::PARTIAL_CONTENT).with_header(
+        header::CONTENT_RANGE,
+        HeaderValue::from_static("bytes 0-2399/5000"),
+    )
+}
+
+async fn content_range_text(_ctx: RawCtx<()>) -> Response {
+    strong_etag_text(StatusCode::OK).with_header(
+        header::CONTENT_RANGE,
+        HeaderValue::from_static("bytes 0-2399/5000"),
+    )
+}
+
 fn build_app() -> App<()> {
     let mut app = App::new(());
     app.get("/hello").input::<()>().handle(hello).unwrap();
@@ -73,6 +100,11 @@ fn build_app() -> App<()> {
         .handle(binary_octets)
         .unwrap();
     app.get("/small").input::<()>().handle(small_text).unwrap();
+    app.get("/etag").handle_raw(etagged_text).unwrap();
+    app.get("/partial").handle_raw(partial_text).unwrap();
+    app.get("/content-range")
+        .handle_raw(content_range_text)
+        .unwrap();
     app
 }
 
@@ -357,6 +389,117 @@ async fn cors_preflights_and_actual_responses_apply_the_configured_policy() {
 }
 
 #[tokio::test]
+async fn cors_credentials_require_exact_non_null_origins() {
+    let server =
+        TestServer::start(build_app().with_cors(CorsConfig::permissive().allow_credentials(true)))
+            .await;
+    for origin in ["https://any.example", "null"] {
+        let preflight = send(
+            server.addr,
+            "OPTIONS",
+            "/hello",
+            &[("Origin", origin), ("Access-Control-Request-Method", "GET")],
+            b"",
+        )
+        .await;
+        assert_eq!(preflight.status, 204);
+        assert_eq!(preflight.header("access-control-allow-origin"), None);
+        assert_eq!(preflight.header("access-control-allow-credentials"), None);
+        assert_eq!(preflight.header("access-control-allow-methods"), None);
+
+        let actual = send(server.addr, "GET", "/hello", &[("Origin", origin)], b"").await;
+        assert_eq!(actual.status, 200);
+        assert_eq!(actual.header("access-control-allow-origin"), None);
+        assert_eq!(actual.header("access-control-allow-credentials"), None);
+    }
+    server.stop().await;
+
+    let server = TestServer::start(
+        build_app().with_cors(CorsConfig::new(["https://app.example"]).allow_credentials(true)),
+    )
+    .await;
+    let preflight = send(
+        server.addr,
+        "OPTIONS",
+        "/hello",
+        &[
+            ("Origin", "https://app.example"),
+            ("Access-Control-Request-Method", "GET"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(preflight.status, 204);
+    assert_eq!(
+        preflight.header("access-control-allow-origin"),
+        Some("https://app.example")
+    );
+    assert_eq!(
+        preflight.header("access-control-allow-credentials"),
+        Some("true")
+    );
+
+    let actual = send(
+        server.addr,
+        "GET",
+        "/hello",
+        &[("Origin", "https://app.example")],
+        b"",
+    )
+    .await;
+    assert_eq!(actual.status, 200);
+    assert_eq!(
+        actual.header("access-control-allow-origin"),
+        Some("https://app.example")
+    );
+    assert_eq!(
+        actual.header("access-control-allow-credentials"),
+        Some("true")
+    );
+    assert_eq!(actual.header("vary"), Some("Origin"));
+
+    for origin in ["null", "https://evil.example"] {
+        let actual = send(server.addr, "GET", "/hello", &[("Origin", origin)], b"").await;
+        assert_eq!(actual.status, 200);
+        assert_eq!(actual.header("access-control-allow-origin"), None);
+        assert_eq!(actual.header("access-control-allow-credentials"), None);
+    }
+    server.stop().await;
+
+    let server =
+        TestServer::start(build_app().with_cors(CorsConfig::new(["null"]).allow_credentials(true)))
+            .await;
+    let actual = send(server.addr, "GET", "/hello", &[("Origin", "null")], b"").await;
+    assert_eq!(actual.status, 200);
+    assert_eq!(actual.header("access-control-allow-origin"), None);
+    assert_eq!(actual.header("access-control-allow-credentials"), None);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn cors_wildcard_without_credentials_still_handles_null_origin() {
+    let server = TestServer::start(build_app().with_cors(CorsConfig::permissive())).await;
+
+    let preflight = send(
+        server.addr,
+        "OPTIONS",
+        "/hello",
+        &[("Origin", "null"), ("Access-Control-Request-Method", "GET")],
+        b"",
+    )
+    .await;
+    assert_eq!(preflight.status, 204);
+    assert_eq!(preflight.header("access-control-allow-origin"), Some("*"));
+    assert_eq!(preflight.header("access-control-allow-credentials"), None);
+
+    let actual = send(server.addr, "GET", "/hello", &[("Origin", "null")], b"").await;
+    assert_eq!(actual.status, 200);
+    assert_eq!(actual.header("access-control-allow-origin"), Some("*"));
+    assert_eq!(actual.header("access-control-allow-credentials"), None);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn compression_negotiates_gzip_for_eligible_complete_responses() {
     let compression = CompressionConfig::new().min_size(64).level(6);
     let server = TestServer::start(build_app().with_compression(compression)).await;
@@ -425,6 +568,56 @@ async fn compression_negotiates_gzip_for_eligible_complete_responses() {
     .await;
     assert_eq!(response.header("content-encoding"), None);
     assert_eq!(response.header("vary"), None);
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn compression_weakens_strong_etags_and_skips_partial_responses() {
+    let compression = CompressionConfig::new().min_size(0).level(6);
+    let server = TestServer::start(build_app().with_compression(compression)).await;
+    let expected = "compress me ".repeat(200);
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/etag",
+        &[("Accept-Encoding", "gzip")],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-encoding"), Some("gzip"));
+    assert_eq!(response.header("etag"), Some("W/\"strong-tag\""));
+    let mut decoder = GzDecoder::new(response.body.as_slice());
+    let mut decoded = String::new();
+    decoder.read_to_string(&mut decoded).unwrap();
+    assert_eq!(decoded, expected);
+
+    let response = send(server.addr, "GET", "/etag", &[], b"").await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-encoding"), None);
+    assert_eq!(response.header("etag"), Some("\"strong-tag\""));
+    assert_eq!(response.body_text(), expected);
+
+    for path in ["/partial", "/content-range"] {
+        let response = send(
+            server.addr,
+            "GET",
+            path,
+            &[("Accept-Encoding", "gzip")],
+            b"",
+        )
+        .await;
+        assert_eq!(response.header("content-encoding"), None, "{path}");
+        assert_eq!(response.header("etag"), Some("\"strong-tag\""), "{path}");
+        assert_eq!(
+            response.header("content-range"),
+            Some("bytes 0-2399/5000"),
+            "{path}"
+        );
+        assert_eq!(response.body_text(), expected, "{path}");
+    }
 
     server.stop().await;
 }

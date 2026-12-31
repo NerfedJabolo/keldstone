@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import type { Hash } from "node:crypto";
 
+import type { Principal } from "./auth.js";
 import {
   responseFromSnapshot,
   responseParts,
@@ -15,10 +16,17 @@ import type {
   MiddlewareContext,
 } from "./types.js";
 
-const CACHE_KEY_PREFIX = "keldstone-response-cache-v1:";
+const CACHE_KEY_PREFIX = "keldstone-response-cache-v2:";
 const DEFAULT_MAX_ENTRIES = 1024;
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const DEFAULT_CREDENTIAL_HEADERS = [
+  "authorization",
+  "cookie",
+  "proxy-authorization",
+  "x-api-key",
+] as const;
+const U64_MAX_DECIMAL = "18446744073709551615";
 
 /** A cacheable response snapshot. */
 export interface CachedResponse {
@@ -107,7 +115,15 @@ export interface ResponseCacheOptions {
   maxBodyBytes?: number;
   /** Request headers that participate in the cache key. */
   varyHeaders?: readonly string[];
-  /** Cache requests with Authorization/Cookie and include them in the key. */
+  /**
+   * Additional request headers that carry credentials, besides
+   * `Authorization`, `Cookie`, `Proxy-Authorization`, and `x-api-key`.
+   */
+  credentialHeaders?: readonly string[];
+  /**
+   * Cache requests carrying credential headers or a verified principal and
+   * include their values in the key.
+   */
   cacheAuthenticated?: boolean;
   /** Custom cache store; store errors fail open. */
   store?: ResponseCacheStore;
@@ -118,6 +134,7 @@ interface ResolvedResponseCacheOptions {
   maxEntries: number;
   maxBodyBytes: number;
   varyHeaders: readonly string[];
+  credentialHeaders: readonly string[];
   cacheAuthenticated: boolean;
   store?: ResponseCacheStore;
 }
@@ -172,6 +189,9 @@ function resolveResponseCacheOptions(
     }
   }
   const varyHeaders: string[] = [];
+  if (input.varyHeaders !== undefined && !Array.isArray(input.varyHeaders)) {
+    throw new TypeError("response cache varyHeaders must be an array");
+  }
   for (const header of input.varyHeaders ?? []) {
     if (typeof header !== "string" || !HEADER_NAME.test(header)) {
       throw new TypeError(
@@ -183,11 +203,32 @@ function resolveResponseCacheOptions(
       varyHeaders.push(lower);
     }
   }
+  const credentialHeaders: string[] = [];
+  if (
+    input.credentialHeaders !== undefined &&
+    !Array.isArray(input.credentialHeaders)
+  ) {
+    throw new TypeError(
+      "response cache credentialHeaders must be an array",
+    );
+  }
+  for (const header of input.credentialHeaders ?? []) {
+    if (typeof header !== "string" || !HEADER_NAME.test(header)) {
+      throw new TypeError(
+        "response cache credentialHeaders must contain valid header names",
+      );
+    }
+    const lower = header.toLowerCase();
+    if (!credentialHeaders.includes(lower)) {
+      credentialHeaders.push(lower);
+    }
+  }
   return {
     ttlMs: input.ttlMs,
     maxEntries: input.maxEntries ?? DEFAULT_MAX_ENTRIES,
     maxBodyBytes: input.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     varyHeaders,
+    credentialHeaders,
     cacheAuthenticated: input.cacheAuthenticated ?? false,
     store: input.store,
   };
@@ -236,14 +277,148 @@ function responseHeaderValues(
     .map((header) => header.value);
 }
 
+interface CacheControlDirective {
+  readonly name: string;
+  readonly value: string | undefined;
+}
+
+function splitCacheControl(value: string): string[] | undefined {
+  const parts: string[] = [];
+  let start = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (character === "\\" && quoted) {
+      escaped = true;
+    } else if (character === '"') {
+      quoted = !quoted;
+    } else if (character === "," && !quoted) {
+      parts.push(value.slice(start, index));
+      start = index + 1;
+    }
+  }
+  if (quoted || escaped) {
+    return undefined;
+  }
+  parts.push(value.slice(start));
+  return parts;
+}
+
+function unquoteCacheControlValue(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (trimmed.startsWith('"')) {
+    const rest = trimmed.slice(1);
+    return rest.endsWith('"') ? rest.slice(0, -1) : undefined;
+  }
+  if (trimmed.includes('"')) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function parseCacheControl(
+  value: string,
+): CacheControlDirective[] | undefined {
+  const parts = splitCacheControl(value);
+  if (parts === undefined) {
+    return undefined;
+  }
+  const directives: CacheControlDirective[] = [];
+  for (const raw of parts) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const separator = trimmed.indexOf("=");
+    let name: string;
+    let rawValue: string | undefined;
+    if (separator === -1) {
+      name = trimmed;
+    } else {
+      name = trimmed.slice(0, separator).trim();
+      rawValue = trimmed.slice(separator + 1);
+    }
+    if (name.length === 0) {
+      return undefined;
+    }
+    let parsedValue: string | undefined;
+    if (rawValue !== undefined) {
+      parsedValue = unquoteCacheControlValue(rawValue);
+      if (parsedValue === undefined) {
+        return undefined;
+      }
+    }
+    directives.push({ name, value: parsedValue });
+  }
+  return directives;
+}
+
+/**
+ * Match `u64::from_str` for delta-seconds directives: a missing or malformed
+ * value, an overflow, and zero all take the same path in the Rust cache.
+ */
+function lifetimeIsZeroOrInvalid(value: string | undefined): boolean {
+  if (value === undefined) {
+    return true;
+  }
+  const digits = value.startsWith("+") ? value.slice(1) : value;
+  if (!/^[0-9]+$/.test(digits)) {
+    return true;
+  }
+  const significant = digits.replace(/^0+/, "");
+  if (significant.length === 0) {
+    return true;
+  }
+  return (
+    significant.length > U64_MAX_DECIMAL.length ||
+    (significant.length === U64_MAX_DECIMAL.length &&
+      significant > U64_MAX_DECIMAL)
+  );
+}
+
+function directiveIs(
+  directive: CacheControlDirective,
+  name: string,
+): boolean {
+  return directive.name.toLowerCase() === name;
+}
+
+function directiveForbidsSharedCache(
+  directive: CacheControlDirective,
+): boolean {
+  return (
+    directiveIs(directive, "private") ||
+    directiveIs(directive, "no-store") ||
+    directiveIs(directive, "no-cache") ||
+    ((directiveIs(directive, "max-age") ||
+      directiveIs(directive, "s-maxage")) &&
+      lifetimeIsZeroOrInvalid(directive.value))
+  );
+}
+
+function directiveBypassesRequestCache(
+  directive: CacheControlDirective,
+): boolean {
+  return (
+    directiveIs(directive, "no-store") ||
+    directiveIs(directive, "no-cache") ||
+    (directiveIs(directive, "max-age") &&
+      lifetimeIsZeroOrInvalid(directive.value))
+  );
+}
+
 function requestCacheControlBypasses(headers: IncomingHeaders): boolean {
   for (const value of headerValues(headers, "cache-control")) {
-    if (
-      value
-        .split(",")
-        .map((directive) => directive.trim().toLowerCase())
-        .some((directive) => directive === "no-store" || directive === "no-cache")
-    ) {
+    const directives = parseCacheControl(value);
+    if (directives === undefined) {
+      return true;
+    }
+    if (directives.some(directiveBypassesRequestCache)) {
       return true;
     }
   }
@@ -254,17 +429,11 @@ function responseCacheControlForbids(
   headers: readonly HeaderEntry[],
 ): boolean {
   for (const value of responseHeaderValues(headers, "cache-control")) {
-    if (
-      value
-        .split(",")
-        .map((directive) => directive.trim().toLowerCase())
-        .some(
-          (directive) =>
-            directive === "no-store" ||
-            directive === "no-cache" ||
-            directive === "private",
-        )
-    ) {
+    const directives = parseCacheControl(value);
+    if (directives === undefined) {
+      return true;
+    }
+    if (directives.some(directiveForbidsSharedCache)) {
       return true;
     }
   }
@@ -280,6 +449,83 @@ function updatePart(hash: Hash, part: Uint8Array): void {
 
 function hex(buffer: Buffer): string {
   return buffer.toString("hex");
+}
+
+function jsonString(value: unknown): string {
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) {
+    throw new TypeError("value is not JSON-serializable");
+  }
+  return encoded;
+}
+
+/**
+ * Encode JSON with sorted object keys so the same principal always produces
+ * the same cache key, matching serde_json's struct/field output.
+ */
+function canonicalJson(value: unknown): string {
+  if (value === null) {
+    return "null";
+  }
+  if (
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    typeof value === "number"
+  ) {
+    return jsonString(value);
+  }
+  if (typeof value !== "object") {
+    throw new TypeError("value is not JSON-serializable");
+  }
+  const object = value as { toJSON?: unknown };
+  if (typeof object.toJSON === "function") {
+    return canonicalJson((object.toJSON as () => unknown).call(value));
+  }
+  if (Array.isArray(value)) {
+    return `[${value
+      .map((item) => {
+        if (
+          item === undefined ||
+          typeof item === "function" ||
+          typeof item === "symbol"
+        ) {
+          return "null";
+        }
+        return canonicalJson(item);
+      })
+      .join(",")}]`;
+  }
+  const entries: string[] = [];
+  for (const key of Object.keys(value).sort()) {
+    const item = (value as Record<string, unknown>)[key];
+    if (
+      item === undefined ||
+      typeof item === "function" ||
+      typeof item === "symbol"
+    ) {
+      continue;
+    }
+    entries.push(`${jsonString(key)}:${canonicalJson(item)}`);
+  }
+  return `{${entries.join(",")}}`;
+}
+
+function serializePrincipal(principal: Principal): string | undefined {
+  try {
+    return (
+      `{"subject":${jsonString(principal.subject)},` +
+      `"issuer":${
+        principal.issuer === undefined
+          ? "null"
+          : jsonString(principal.issuer)
+      },` +
+      `"roles":${jsonString(principal.roles)},` +
+      `"scopes":${jsonString(principal.scopes)},` +
+      `"claims":${canonicalJson(principal.claims)}}`
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 function weakEtagEqual(left: string, right: string): boolean {
@@ -378,10 +624,17 @@ export class ResponseCache {
     ) {
       return undefined;
     }
+    const credentialHeaders = [
+      ...DEFAULT_CREDENTIAL_HEADERS,
+      ...this.#config.credentialHeaders,
+    ];
+    const hasCredential = credentialHeaders.some((name) =>
+      hasHeader(context.headers, name)
+    );
+    const principal = context.principal;
     if (
       !this.#config.cacheAuthenticated &&
-      (hasHeader(context.headers, "authorization") ||
-        hasHeader(context.headers, "cookie"))
+      (hasCredential || principal !== undefined)
     ) {
       return undefined;
     }
@@ -399,11 +652,22 @@ export class ResponseCache {
       }
     }
     if (this.#config.cacheAuthenticated) {
-      for (const name of ["authorization", "cookie"]) {
+      for (const name of credentialHeaders) {
+        updatePart(hash, Buffer.from(name));
+        let present = false;
         for (const value of headerValues(context.headers, name)) {
-          updatePart(hash, Buffer.from(name));
+          present = true;
           updatePart(hash, Buffer.from(value));
         }
+        updatePart(hash, Buffer.from(present ? "1" : "0"));
+      }
+      if (principal !== undefined) {
+        const serialized = serializePrincipal(principal);
+        if (serialized === undefined) {
+          return undefined;
+        }
+        updatePart(hash, Buffer.from("principal"));
+        updatePart(hash, Buffer.from(serialized));
       }
     }
     return `${CACHE_KEY_PREFIX}${hex(hash.digest())}`;

@@ -44,6 +44,13 @@ meta-feature:
 keldstone = { version = "1.4.0", features = ["batteries"] }
 ```
 
+Credentialed CORS requires an exact origin allowlist:
+`CorsConfig::permissive().allow_credentials(true)` grants no origins, and
+`Origin: null` is rejected whenever credentials are enabled. Idempotency store
+keys are versioned SHA-256 digests of the namespace, scope, and key; a
+cancelled request keeps its pending claim until the in-progress lease expires
+unless `IdempotencyConfig::abort_on_cancel(true)` is enabled.
+
 WebSocket routes are available with the opt-in `websocket` feature. The
 `websocket-deflate` feature adds RFC 7692 `permessage-deflate` negotiation for
 typed JSON and codec routes through `WebSocketOptions::permessage_deflate` or

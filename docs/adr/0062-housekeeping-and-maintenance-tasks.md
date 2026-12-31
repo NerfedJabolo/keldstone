@@ -43,6 +43,10 @@ retention choice, or start work during application boot.
   before a configurable retention (seven days by default) and never touches
   queued or running jobs; per-job `JobOptions::retention` is not consulted.
   All rolling cutoffs use the runner's injected clock.
+- When the `housekeeping-webhooks` adapter is enabled, an application can also
+  register the bounded webhook delivery reconciliation sweep with
+  `Housekeeping::webhooks_reconcile`. It is a separate opt-in handle on the
+  webhook schedule; `.webhooks()` continues to schedule retention only.
 
 ## Consequences
 

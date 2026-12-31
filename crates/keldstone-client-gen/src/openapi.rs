@@ -44,7 +44,16 @@ pub(crate) fn parse(
                 "post" => "POST",
                 "delete" => "DELETE",
                 "patch" => "PATCH",
-                "head" | "options" | "trace" => continue,
+                "head" | "options" | "trace" => {
+                    if skip_unsupported {
+                        skipped_operation_count += 1;
+                        continue;
+                    }
+                    let method = key.to_ascii_uppercase();
+                    return Err(ClientGenError::unsupported(format!(
+                        "{method} {path}: method `{method}` is not supported; expected GET, POST, PUT, PATCH, or DELETE"
+                    )));
+                }
                 "parameters" | "summary" | "description" | "servers" => continue,
                 key if key.starts_with("x-") => continue,
                 key => {

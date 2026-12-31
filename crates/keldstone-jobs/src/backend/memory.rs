@@ -8,7 +8,7 @@ use crate::backend::{
 };
 use crate::error::JobError;
 use crate::limits::rate_count_in_window;
-use crate::util::{now_millis_with, time_from_millis};
+use crate::util::{now_millis_with, time_from_millis, truncate_error};
 use crate::wakeup::{WakeupHub, WakeupSubscription};
 use crate::{JobFilter, JobId, JobStatus, JobSummary};
 use keldstone_clock::Clock;
@@ -440,11 +440,4 @@ fn summary(job: &StoredJob) -> JobSummary {
         finished_at: job.finished_at_ms.map(time_from_millis),
         last_error: job.last_error.clone(),
     }
-}
-
-fn truncate_error(mut error: String) -> String {
-    if error.len() > 2048 {
-        error.truncate(2048);
-    }
-    error
 }

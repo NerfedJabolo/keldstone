@@ -160,9 +160,10 @@ Both views are read-only and use the bounded, metadata-only request log:
 method, path without query, status, latency in milliseconds, timestamp in
 seconds, and request ID when the application enables request-id middleware
 (`App::with_request_id`). Headers, cookies, query strings, and bodies are never
-stored. The panel's own paths are excluded, paths are truncated to 512 bytes,
-and capacity is clamped to `1..=1024` entries. The log is in-memory only,
-per-process, newest-first, and is lost on restart.
+stored. The panel's own paths are excluded, paths are truncated to at most 512
+bytes on a UTF-8 character boundary, and capacity is clamped to `1..=1024`
+entries. The log is in-memory only, per-process, newest-first, and is lost on
+restart.
 
 The **Request timeline** is not a distributed trace store or a full trace UI:
 it has no spans, parent/child links, sampling, or trace-context propagation.

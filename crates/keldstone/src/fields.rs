@@ -11,6 +11,13 @@ pub(crate) struct RequestFieldSource<'a> {
 }
 
 #[cfg(feature = "cookies")]
+/// Build the request cookie jar from the `Cookie` headers.
+///
+/// Browsers order cookie pairs with the most specific path first (RFC 6265), so
+/// the first occurrence of a name wins and later duplicates are ignored. This
+/// keeps a trailing same-name cookie from overriding a session or signed
+/// cookie; contract cookie extraction for scalar fields rejects duplicates
+/// separately.
 pub(crate) fn request_cookie_jar(headers: RequestHeaders<'_>) -> CookieJar {
     let mut jar = CookieJar::new();
     for header in headers.iter() {
@@ -21,6 +28,9 @@ pub(crate) fn request_cookie_jar(headers: RequestHeaders<'_>) -> CookieJar {
             continue;
         };
         for cookie in Cookie::split_parse(text).flatten() {
+            if jar.get(cookie.name()).is_some() {
+                continue;
+            }
             jar.add_original(Cookie::new(
                 cookie.name().to_owned(),
                 cookie.value().to_owned(),

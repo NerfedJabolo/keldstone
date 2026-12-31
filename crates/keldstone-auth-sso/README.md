@@ -163,7 +163,30 @@ connection issuer, creates a fresh PKCE S256 verifier/challenge and nonce,
 sends the configured redirect URI and extra scopes, exchanges the code with the
 decrypted client secret and verifier, and verifies the ID token's signature,
 issuer, audience, expiry, and nonce through `openidconnect`. It uses a
-10-second timeout and does not follow HTTP redirects. Discovery is not cached.
+10-second timeout, does not follow HTTP redirects, disables environment
+proxies, and resolves hostnames through a public-address policy. The issuer,
+discovered authorization/token/user-info/JWKS endpoints, and remote JWKS URL
+must use HTTPS and a public destination by default, so a tenant-configured
+issuer or a malicious discovery document cannot reach loopback, private,
+link-local, or cloud-metadata addresses. Discovery is not cached.
+
+For a local development IdP, use the configurable
+`ConfiguredOpenIdConnectProvider` variant, opt in narrowly, and inject it with
+`with_oidc_provider`:
+
+```rust
+let provider = keldstone_auth_sso::ConfiguredOpenIdConnectProvider::new()
+    .allow_insecure_http(true)
+    .allow_host("127.0.0.1");
+let service = service.with_oidc_provider(provider);
+```
+
+`allow_private_addresses(true)` is a broader escape hatch; `allow_host(...)`
+should be preferred so only the named development host is exempt. These
+exceptions apply to URL validation and connection-time DNS resolution. The
+connection admin API accepts loopback issuer URLs for development, but logins
+through the default `OpenIdConnectProvider` still require the explicit
+`ConfiguredOpenIdConnectProvider` opt-in.
 
 `OidcIdentity { subject, email, email_verified }` must come only from verified
 ID-token claims. A custom provider is responsible for the same guarantees.

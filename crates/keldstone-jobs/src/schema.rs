@@ -152,3 +152,59 @@ CREATE TABLE IF NOT EXISTS keldstone_jobs_queue_state (
 /// Fixed MySQL jobs schema in creation order.
 pub const MYSQL_JOBS_SCHEMA_SQL: &[&str] =
     &[MYSQL_JOBS_TABLE_SQL, MYSQL_JOBS_QUEUE_STATE_TABLE_SQL];
+
+/// SQL that finds an active job for a unique key.
+///
+/// `?` placeholders are converted by the SQLx backend for PostgreSQL. MySQL
+/// compares the key as binary data because its default string collations are
+/// case- and accent-insensitive, while every other backend compares the key
+/// exactly.
+#[allow(dead_code)]
+pub(crate) fn unique_key_lookup_sql(database: &str) -> &'static str {
+    if database == "MySQL" {
+        "SELECT id FROM keldstone_jobs WHERE CAST(unique_key AS BINARY) = CAST(? AS BINARY) \
+         AND (status IN ('queued', 'running') OR (unique_until IS NOT NULL AND unique_until > ?)) \
+         ORDER BY created_at ASC LIMIT 1"
+    } else {
+        "SELECT id FROM keldstone_jobs WHERE unique_key = ? \
+         AND (status IN ('queued', 'running') OR (unique_until IS NOT NULL AND unique_until > ?)) \
+         ORDER BY created_at ASC LIMIT 1"
+    }
+}
+
+/// Transaction-scoped lock that serializes unique-key lookups where the
+/// database supports one without a schema change.
+///
+/// PostgreSQL advisory transaction locks are released on commit or rollback,
+/// including when the caller owns the transaction through the
+/// `enqueue_in_postgres_transaction*` helpers. MySQL has no equivalent lock
+/// that can be held until a caller-owned transaction commits, so it returns
+/// `None` and remains documented as best-effort cross-process deduplication.
+#[allow(dead_code)]
+pub(crate) fn unique_key_lock_sql(database: &str) -> Option<&'static str> {
+    (database == "PostgreSQL").then_some("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mysql_unique_key_lookup_compares_binary() {
+        let mysql = unique_key_lookup_sql("MySQL");
+        assert!(mysql.contains("CAST(unique_key AS BINARY) = CAST(? AS BINARY)"));
+        for database in ["SQLite", "PostgreSQL"] {
+            assert!(!unique_key_lookup_sql(database).contains("CAST("));
+        }
+    }
+
+    #[test]
+    fn only_postgres_takes_a_unique_key_lock() {
+        assert_eq!(
+            unique_key_lock_sql("PostgreSQL"),
+            Some("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")
+        );
+        assert_eq!(unique_key_lock_sql("MySQL"), None);
+        assert_eq!(unique_key_lock_sql("SQLite"), None);
+    }
+}

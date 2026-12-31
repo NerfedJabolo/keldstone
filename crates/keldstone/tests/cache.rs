@@ -7,9 +7,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use keldstone::{
-    App, CachedResponse, Ctx, MemoryResponseCacheStore, Response, ResponseCache,
+    App, CachedResponse, CompressionConfig, Ctx, MemoryResponseCacheStore, Response, ResponseCache,
     ResponseCacheConfig, ResponseCacheStore,
 };
+#[cfg(feature = "authorization")]
+use keldstone::{Middleware, NextHttp, Principal, RequestContext, ResponseFuture};
 use keldstone_clock::{Clock, ManualClock};
 
 use support::{TestServer, send};
@@ -21,6 +23,15 @@ type Counter = Arc<AtomicUsize>;
 async fn item(ctx: Ctx<(), Counter>) -> Response {
     let count = ctx.state().fetch_add(1, Ordering::SeqCst);
     Response::full(StatusCode::OK, format!("value-{count}").into_bytes())
+}
+
+async fn compressed_item(ctx: Ctx<(), Counter>) -> Response {
+    let count = ctx.state().fetch_add(1, Ordering::SeqCst);
+    Response::full(
+        StatusCode::OK,
+        format!("value-{count} {}", "compress me ".repeat(200)).into_bytes(),
+    )
+    .with_header(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"))
 }
 
 async fn varying(ctx: Ctx<(), Counter>) -> Response {
@@ -83,6 +94,84 @@ async fn caches_get_replays_etag_and_respects_if_none_match() {
     assert_eq!(hit.status, 200);
     assert_eq!(hit.body, b"value-0");
     assert_eq!(hit.header("age"), Some("0"));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn head_after_cached_get_reports_the_get_length_without_a_body() {
+    let mut app = App::new(Arc::new(AtomicUsize::new(0))).layer(ResponseCache::new(
+        ResponseCacheConfig::new(Duration::from_secs(30)),
+    ));
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    let get = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(get.body, b"value-0");
+    let content_length = get
+        .header("content-length")
+        .expect("GET content length")
+        .to_owned();
+    let etag = get.header("etag").expect("GET ETag").to_owned();
+
+    let head = send(server.addr, "HEAD", "/item", &[], b"").await;
+    assert_eq!(head.status, 200);
+    assert!(head.body.is_empty());
+    assert_eq!(
+        head.header("content-length"),
+        Some(content_length.as_str()),
+        "HEAD must advertise the cached GET representation length"
+    );
+    assert_eq!(head.header("etag"), Some(etag.as_str()));
+    assert_eq!(head.header("age"), Some("0"));
+
+    // The HEAD cache hit must not have replaced the cached GET entry.
+    let cached = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(cached.body, b"value-0");
+    assert_eq!(
+        cached.header("content-length"),
+        Some(content_length.as_str())
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn head_after_cached_compressed_get_preserves_encoding_and_length() {
+    let mut app = App::new(Arc::new(AtomicUsize::new(0)))
+        .layer(ResponseCache::new(ResponseCacheConfig::new(
+            Duration::from_secs(30),
+        )))
+        .with_compression(CompressionConfig::new().min_size(0));
+    app.get("/item")
+        .input::<()>()
+        .handle(compressed_item)
+        .unwrap();
+    let server = TestServer::start(app).await;
+
+    let headers = [("Accept-Encoding", "gzip")];
+    let get = send(server.addr, "GET", "/item", &headers, b"").await;
+    assert_eq!(get.status, 200);
+    assert_eq!(get.header("content-encoding"), Some("gzip"));
+    assert_eq!(get.header("vary"), Some("Accept-Encoding"));
+    assert_eq!(get.header("content-type"), Some("text/plain"));
+    let content_length = get
+        .header("content-length")
+        .expect("GET content length")
+        .to_owned();
+    let etag = get.header("etag").expect("GET ETag").to_owned();
+
+    let head = send(server.addr, "HEAD", "/item", &headers, b"").await;
+    assert_eq!(head.status, 200);
+    assert!(head.body.is_empty());
+    assert_eq!(
+        head.header("content-length"),
+        Some(content_length.as_str()),
+        "HEAD must advertise the compressed GET representation length"
+    );
+    assert_eq!(head.header("content-encoding"), Some("gzip"));
+    assert_eq!(head.header("vary"), Some("Accept-Encoding"));
+    assert_eq!(head.header("content-type"), Some("text/plain"));
+    assert_eq!(head.header("etag"), Some(etag.as_str()));
+    assert_eq!(head.header("age"), Some("0"));
     server.stop().await;
 }
 
@@ -343,5 +432,231 @@ async fn cache_clock_rollback_and_far_future_jumps_do_not_panic() {
     clock.set_elapsed(Duration::from_secs(i64::MAX as u64));
     let future = send(server.addr, "GET", "/item", &[], b"").await;
     assert_eq!(future.status, 200);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn api_key_requests_bypass_the_cache_by_default_and_anonymous_requests_still_cache() {
+    let mut app = App::new(Arc::new(AtomicUsize::new(0))).layer(ResponseCache::new(
+        ResponseCacheConfig::new(Duration::from_secs(30)),
+    ));
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    let anonymous = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(anonymous.body, b"value-0");
+    let anonymous_hit = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(anonymous_hit.body, b"value-0");
+
+    for key in ["key-a", "key-a", "key-b", "key-a"] {
+        let response = send(server.addr, "GET", "/item", &[("x-api-key", key)], b"").await;
+        assert_ne!(
+            response.body, b"value-0",
+            "API-key request must not read the anonymous or another key's entry"
+        );
+    }
+    let anonymous_still_cached = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(anonymous_still_cached.body, b"value-0");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn api_key_values_partition_the_cache_when_authenticated_caching_is_enabled() {
+    let mut app = App::new(Arc::new(AtomicUsize::new(0))).layer(ResponseCache::new(
+        ResponseCacheConfig::new(Duration::from_secs(30)).cache_authenticated(true),
+    ));
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    let first_a = send(server.addr, "GET", "/item", &[("x-api-key", "key-a")], b"").await;
+    assert_eq!(first_a.body, b"value-0");
+    let second_a = send(server.addr, "GET", "/item", &[("x-api-key", "key-a")], b"").await;
+    assert_eq!(second_a.body, b"value-0");
+
+    let first_b = send(server.addr, "GET", "/item", &[("x-api-key", "key-b")], b"").await;
+    assert_eq!(
+        first_b.body, b"value-1",
+        "the second key must never receive the first key's cached response"
+    );
+    let second_b = send(server.addr, "GET", "/item", &[("x-api-key", "key-b")], b"").await;
+    assert_eq!(second_b.body, b"value-1");
+
+    let cached_a = send(server.addr, "GET", "/item", &[("x-api-key", "key-a")], b"").await;
+    assert_eq!(cached_a.body, b"value-0");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn configured_credential_headers_bypass_the_cache_by_default() {
+    let mut app = App::new(Arc::new(AtomicUsize::new(0))).layer(ResponseCache::new(
+        ResponseCacheConfig::new(Duration::from_secs(30))
+            .credential_headers([http::HeaderName::from_static("x-tenant-token")]),
+    ));
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    let first = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("x-tenant-token", "token-a")],
+        b"",
+    )
+    .await;
+    let second = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("x-tenant-token", "token-a")],
+        b"",
+    )
+    .await;
+    assert_eq!(first.body, b"value-0");
+    assert_eq!(second.body, b"value-1");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn configured_credential_header_values_partition_authenticated_cache() {
+    let mut app = App::new(Arc::new(AtomicUsize::new(0))).layer(ResponseCache::new(
+        ResponseCacheConfig::new(Duration::from_secs(30))
+            .cache_authenticated(true)
+            .credential_headers([http::HeaderName::from_static("x-tenant-token")]),
+    ));
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    let first_a = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("x-tenant-token", "token-a")],
+        b"",
+    )
+    .await;
+    assert_eq!(first_a.body, b"value-0");
+    let hit_a = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("x-tenant-token", "token-a")],
+        b"",
+    )
+    .await;
+    assert_eq!(hit_a.body, b"value-0");
+    let first_b = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("x-tenant-token", "token-b")],
+        b"",
+    )
+    .await;
+    assert_eq!(
+        first_b.body, b"value-1",
+        "a different configured credential must not share the cached response"
+    );
+    server.stop().await;
+}
+
+#[cfg(feature = "authorization")]
+struct PrincipalInjector;
+
+#[cfg(feature = "authorization")]
+impl<S> Middleware<S> for PrincipalInjector
+where
+    S: Send + Sync + 'static,
+{
+    fn call<'a>(
+        &'a self,
+        mut ctx: RequestContext<'a, S>,
+        next: NextHttp<'a, S>,
+    ) -> ResponseFuture<'a> {
+        Box::pin(async move {
+            let user = ctx
+                .headers()
+                .get("x-test-user")
+                .and_then(|value| std::str::from_utf8(value).ok())
+                .map(str::to_owned);
+            if let Some(user) = user {
+                ctx.extensions_mut().insert(Principal::new(user));
+            }
+            next.run(ctx).await
+        })
+    }
+}
+
+#[cfg(feature = "authorization")]
+#[tokio::test]
+async fn principal_requests_bypass_the_cache_by_default() {
+    let mut app = App::new(Arc::new(AtomicUsize::new(0)))
+        .layer(PrincipalInjector)
+        .layer(ResponseCache::new(ResponseCacheConfig::new(
+            Duration::from_secs(30),
+        )));
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    let alice = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("x-test-user", "alice")],
+        b"",
+    )
+    .await;
+    let alice_again = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("x-test-user", "alice")],
+        b"",
+    )
+    .await;
+    assert_eq!(alice.body, b"value-0");
+    assert_eq!(alice_again.body, b"value-1");
+
+    let anonymous = send(server.addr, "GET", "/item", &[], b"").await;
+    let anonymous_hit = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(anonymous.body, b"value-2");
+    assert_eq!(anonymous_hit.body, b"value-2");
+    server.stop().await;
+}
+
+#[cfg(feature = "authorization")]
+#[tokio::test]
+async fn principal_values_partition_the_cache_when_authenticated_caching_is_enabled() {
+    let mut app = App::new(Arc::new(AtomicUsize::new(0)))
+        .layer(PrincipalInjector)
+        .layer(ResponseCache::new(
+            ResponseCacheConfig::new(Duration::from_secs(30)).cache_authenticated(true),
+        ));
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    let alice = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("x-test-user", "alice")],
+        b"",
+    )
+    .await;
+    assert_eq!(alice.body, b"value-0");
+    let alice_hit = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("x-test-user", "alice")],
+        b"",
+    )
+    .await;
+    assert_eq!(alice_hit.body, b"value-0");
+
+    let bob = send(server.addr, "GET", "/item", &[("x-test-user", "bob")], b"").await;
+    assert_eq!(
+        bob.body, b"value-1",
+        "a different principal must not receive alice's cached response"
+    );
     server.stop().await;
 }

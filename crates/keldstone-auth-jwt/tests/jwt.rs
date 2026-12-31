@@ -207,6 +207,7 @@ async fn fetches_remote_jwks_over_an_explicitly_allowed_http_url() {
             url: format!("http://{address}/jwks"),
         })
         .allow_insecure_jwks_http(true)
+        .allow_private_jwks_addresses(true)
         .issuer("https://issuer.example")
         .audience("api"),
     )
@@ -217,4 +218,32 @@ async fn fetches_remote_jwks_over_an_explicitly_allowed_http_url() {
         .unwrap();
     assert_eq!(verified.subject.as_deref(), Some("alice"));
     server.await.unwrap();
+}
+
+#[test]
+fn remote_jwks_rejects_private_addresses_unless_explicitly_allowed() {
+    for url in [
+        "https://127.0.0.1/jwks",
+        "https://10.0.0.1/jwks",
+        "https://169.254.169.254/latest/meta-data",
+    ] {
+        let error = JwtVerifier::new(JwtConfig::new(JwksSource::Remote {
+            url: url.to_owned(),
+        }))
+        .err()
+        .unwrap_or_else(|| panic!("{url} must be rejected"));
+        assert!(matches!(error, JwtError::InvalidConfiguration(_)));
+    }
+
+    JwtVerifier::new(JwtConfig::new(JwksSource::Remote {
+        url: "https://93.184.216.34/jwks".to_owned(),
+    }))
+    .expect("a public HTTPS JWKS URL is valid");
+    JwtVerifier::new(
+        JwtConfig::new(JwksSource::Remote {
+            url: "https://127.0.0.1/jwks".to_owned(),
+        })
+        .allow_jwks_host("127.0.0.1"),
+    )
+    .expect("an explicit host allowlist permits a local JWKS");
 }

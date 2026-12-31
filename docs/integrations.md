@@ -410,9 +410,11 @@ keldstone-authz-casbin = "1.4.0"
   settings, then register `JwtAuthentication` before authorization guards.
   The middleware inserts `VerifiedJwt` and `Principal` into request
   extensions. Embedded `jwk`/`jku` headers are rejected; remote JWKS requires
-  HTTPS by default. The optional `oidc` feature (`openidconnect`) adds
+  HTTPS and public addresses by default. The optional `oidc` feature
+  (`openidconnect`) adds
   `OidcVerifier` for provider discovery and ID-token validation with optional
-  nonce checking; `JwtAuthentication::from_verifier` accepts either verifier
+  nonce checking, applying the same HTTPS/public-address policy to the issuer
+  and discovered endpoints; `JwtAuthentication::from_verifier` accepts either verifier
   through the `TokenVerifier` trait.
 - `keldstone-auth-password` provides Argon2id hashing and verification with
   PHC strings, random salts, OWASP baseline parameters, blocking-pool async
@@ -462,6 +464,10 @@ discovery providers and explicit-endpoint OAuth2 providers (including a GitHub
 preset). `OAuthClient::begin` returns an authorization URL/state and
 `complete` returns an `OAuthIdentity`; pending state is bounded in memory and
 must be shared or routed to the same replica in multi-node deployments.
+Provider endpoints and discovered metadata use a first-party SSRF guard
+(HTTPS, public addresses, no redirects or proxies, connection-time DNS
+validation) with explicit host/insecure/private-address escapes for local
+development IdPs; see the crate README for the exact builder methods.
 `OAuthRouter` mounts start/callback routes and calls
 `AuthService::external_login`, which creates verified external accounts when
 enabled and does not silently link an existing unverified email. Passkey
@@ -567,9 +573,11 @@ size, and content type before storing the buffered body. Local, memory, and
 OpenDAL drivers implement `put_stream`/`get_stream`. The optional
 `opendal-cloud` feature adds S3-compatible, GCS, and Azure Blob builders plus
 `presign_read`/`presign_write`. `SignedDownloadHandler` serves tokenized
-downloads with content type and single-range support, and
-`SignedUploadHandler::with_on_upload` runs an async post-upload hook for
-enqueueing processing jobs.
+downloads with content type and single-range support, forces
+`X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, and
+`Cache-Control: private, no-store` on successful responses, and returns 404 for
+missing objects, and `SignedUploadHandler::with_on_upload` runs an async
+post-upload hook for enqueueing processing jobs.
 
 ## Streaming clients
 
@@ -693,6 +701,15 @@ SMTP transport with lettre/rustls, the generic JSON HTTP transport, or the
 capture transport for tests. Duplicate mail jobs should be safe for handlers;
 mail delivery is at-least-once when queued.
 
+`Mailer` rejects ASCII control characters in subjects, custom header values,
+display names, addresses, and attachment filenames; rejects attachment
+filenames containing `/`, `\`, or `"`; and requires attachment content types to
+parse as MIME media types. Custom `Message::header` pairs are delivered by SMTP
+as well as the capture transport, but names reserved for typed fields or
+MIME/envelope headers are rejected. Duplicate custom header names are
+last-value-wins after `Mailer::prepare`; see the crate README for the exact
+ordering and conflict rules.
+
 `keldstone-notify` fans a channel-neutral notification out to email, signed
 webhooks, and Slack:
 
@@ -717,7 +734,8 @@ mail, bounce processing, or provider-specific SDK integration is included.
   patterns.
 - `keldstone-auth-ui`: embedded account pages for the JSON auth routes, including
   verification, reset, magic-link, account views, OAuth provider links, and
-  browser passkey ceremonies.
+  browser passkey ceremonies. Use its `RECOMMENDED_CSP` when `SecurityHeaders`
+  runs after the UI.
 - `keldstone-webhook`: inbound HMAC-SHA256 verification middleware. Timestamp
   mode signs `"{timestamp}.{body}"` (use `timestamped_signature` in senders),
   enforces tolerance, and keeps a bounded 4,096-entry replay cache.
@@ -834,7 +852,8 @@ headers, or bodies in it.
 base URL, default headers, timeouts, response-size limits, JSON/text bodies,
 explicit idempotency, bounded retries, and safe errors. Retries are disabled by
 default and only apply to idempotent requests (`GET`/`HEAD`/`OPTIONS`/`PUT`/
-`DELETE`, or explicit `.idempotent(true)`). The optional `tracing` feature emits
+`DELETE`, or explicit `.idempotent(true)`). Per-request headers replace matching
+client defaults instead of being appended. The optional `tracing` feature emits
 `http.client.request` spans without headers or bodies. Enable `keldstone-stack`'s
 `http-client` feature for `with_http_client`/`http_client` accessors.
 
@@ -848,8 +867,9 @@ revalidated per hop; `https`-to-`http` downgrades are rejected; standard
 credential headers are stripped on cross-origin redirects; and environment or
 system proxies are disabled. Clients without a policy keep reqwest's default
 redirect, DNS, and proxy behavior. The optional `resilience` feature adds a
-per-origin circuit breaker. Both are opt-in; `allow_host`/`allow_private`
-exemptions also bypass connection-time checks, so keep them narrow. See the
+bounded, per-origin circuit breaker (`CircuitBreakerPolicy::max_origins`,
+default 4096). Both are opt-in; `allow_host`/`allow_private` exemptions also
+bypass connection-time checks, so keep them narrow. See the
 [`keldstone-http-client` README](../crates/keldstone-http-client/README.md) and
 [outbound HTTP security](security.md#outbound-http-ssrf-and-circuit-breaking).
 
@@ -874,7 +894,19 @@ jobs, signs `timestamp.body` with `x-keldstone-timestamp`/`x-keldstone-signature
 and applies SSRF policy by default. Rotation can dual-sign with the previous
 secret; failed deliveries retry via jobs, then dead-letter and auto-disable the
 endpoint after the configured threshold. Enable its `sqlite`/`postgres`/`mysql`
-features for `SqlxWebhookStore` and setup helpers.
+features for `SqlxWebhookStore` and setup helpers. Enqueue uses the delivery id
+as the jobs unique key, and `reconcile_pending_deliveries` is the explicit
+bounded sweep for delivery rows left without a job id after a crash or
+cancellation. Public and other non-loopback endpoint URLs must use HTTPS;
+loopback HTTP is allowed by the scheme rule (and still needs the URL policy),
+while plaintext public HTTP requires the explicit
+`WebhookDispatcher::allow_insecure_http` opt-in. Deliveries never follow redirects,
+and the scheme rule is rechecked at send time. Endpoint creation and deletion
+commit the endpoint and its signing secrets together in the built-in stores.
+`keldstone-stack`'s optional `housekeeping-webhooks` adapter can schedule
+reconciliation with `Housekeeping::webhooks_reconcile(dispatcher)`; without
+that or an application scheduler, run the sweep explicitly after restarts and
+from a maintenance loop.
 
 ## Wave-three ecosystem services
 

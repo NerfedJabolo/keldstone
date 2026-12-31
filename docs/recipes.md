@@ -82,7 +82,10 @@ role are checked by the service/guard.
 6. Enable webhook retention explicitly with `purge_deliveries` or
    `purge_deliveries_with_defaults`, or register it on a jobs `Maintenance`
    runner (the `keldstone-stack` `housekeeping` bundle wires the common cleanup
-   handles with explicit retention choices). Nothing is purged automatically.
+   handles with explicit retention choices). Register
+   `Housekeeping::webhooks_reconcile(dispatcher)` there if you also want the
+   bounded crash-window reconciliation sweep scheduled. Nothing is purged
+   automatically.
 
 ```rust
 let jobs = JobClient::sqlite(pool.clone());
@@ -137,7 +140,10 @@ Jobs and webhook deliveries are at-least-once: make handlers idempotent and
 never assume exactly-once. Endpoint secret rotation can dual-sign with the
 previous key; keep both verification keys during the grace window. The default
 webhook URL policy blocks private/loopback destinations; explicitly allow
-trusted local hosts only for development.
+trusted local hosts only for development. Public non-loopback webhook
+destinations must use HTTPS (loopback HTTP is allowed by the scheme rule but
+still needs the URL policy), and plaintext public HTTP requires the explicit
+`WebhookDispatcher::allow_insecure_http` opt-in. Deliveries never follow redirects.
 
 ## Transactional mail and notifications
 

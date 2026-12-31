@@ -187,6 +187,15 @@ fn content_type(response: &TestResponse) -> &str {
         .unwrap_or_default()
 }
 
+fn assert_scim_headers(response: &TestResponse) {
+    assert_eq!(response.header_str("cache-control"), Some("no-store"));
+    assert_eq!(response.header_str("pragma"), Some("no-cache"));
+    assert_eq!(
+        response.header_str("x-content-type-options"),
+        Some("nosniff")
+    );
+}
+
 fn assert_scim_error(
     response: &TestResponse,
     status: StatusCode,
@@ -194,6 +203,7 @@ fn assert_scim_error(
 ) -> Value {
     assert_eq!(response.status(), status);
     assert_eq!(content_type(response), crate::SCIM_CONTENT_TYPE);
+    assert_scim_headers(response);
     let body: Value = response.json().expect("scim error body");
     assert_eq!(body["schemas"][0], SCIM_ERROR_SCHEMA);
     assert_eq!(body["status"], status.as_u16().to_string());
@@ -413,6 +423,7 @@ async fn discovery_users_crud_filtering_pagination_and_errors() {
         .expect("provider config");
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(content_type(&response), crate::SCIM_CONTENT_TYPE);
+    assert_scim_headers(&response);
     let config: Value = response.json().expect("config json");
     assert_eq!(config["patch"]["supported"], true);
     assert_eq!(config["filter"]["maxResults"], 100);
@@ -1524,6 +1535,7 @@ async fn admin_routes_require_owner_or_admin_and_never_return_old_tokens() {
         .expect("admin issue");
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(content_type(&response), crate::SCIM_CONTENT_TYPE);
+    assert_scim_headers(&response);
     let issued: NewScimToken = response.json().expect("issued token");
     let admin_raw = issued.raw_token.clone();
     let token_id = issued.token.id.clone();

@@ -335,3 +335,34 @@ async fn spooled_upload_storage_survives_clones_and_cleans_up_on_last_drop() {
     drop(clone);
     assert!(!path.exists());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn spooled_upload_temp_file_is_owner_only_and_cleaned_up() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let body = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"large.txt\"\r\nContent-Type: text/plain\r\n\r\nspooled\r\n--b--\r\n";
+    let form = MultipartForm::from_content_type_and_body(
+        "multipart/form-data; boundary=b",
+        body.as_bytes(),
+        MultipartLimits::new().memory_threshold(0),
+    )
+    .await
+    .unwrap();
+    let upload = form.files.into_iter().next().unwrap();
+    let path = upload
+        .path()
+        .expect("zero memory threshold spools")
+        .to_owned();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o077,
+        0,
+        "spooled upload must not be group- or world-accessible"
+    );
+    assert_eq!(mode & 0o600, 0o600);
+    assert_eq!(upload.read_all().await.unwrap(), b"spooled");
+
+    drop(upload);
+    assert!(!path.exists());
+}

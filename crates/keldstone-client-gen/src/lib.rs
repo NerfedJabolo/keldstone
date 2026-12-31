@@ -426,10 +426,11 @@ fn generate_value(
         InputKind::ManifestV6 => manifest::parse(value, options.skip_unsupported)?,
         InputKind::OpenApi31 => openapi::parse(value, options.skip_unsupported)?,
     };
+    ir::normalize_documentation(&mut spec);
     if options.skip_unsupported {
-        ir::retain_supported_operations(&mut spec)?;
+        ir::retain_supported_operations(&mut spec, language)?;
     } else {
-        ir::validate_spec(&spec)?;
+        ir::validate_spec(&spec, language)?;
     }
     let source = match language {
         Language::Rust => codegen::generate(&spec)?,

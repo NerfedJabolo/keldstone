@@ -47,11 +47,31 @@ async fn example() -> Result<(), keldstone_mail::MailError> {
 `Mailer::prepare` validates and normalizes a message without sending it;
 `send_now` (alias `send`) validates and delivers. A sender is required, unless
 the mailer supplies a default `from`; at least one `to`, `cc`, or `bcc`
-recipient is required; text or HTML body is required; subjects cannot contain
-line breaks; attachment totals are bounded (25 MiB by default, configurable
-with `with_max_attachment_bytes`). `Address` supports an optional display name.
-`Attachment::new` constructs an attachment; filename, content-type, and total
-size validation happens in `Mailer::prepare`/`send`.
+recipient is required; text or HTML body is required; attachment totals are
+bounded (25 MiB by default, configurable with `with_max_attachment_bytes`).
+`Address` supports an optional display name. `Attachment::new` constructs an
+attachment; filename, content-type, and total size validation happens in
+`Mailer::prepare`/`send`.
+
+Validation rejects ASCII control characters (C0 and DEL, including CR/LF and
+NUL) in subjects, custom header values, display names, addresses, and
+attachment filenames. Addresses also reject address-list delimiters (`<`, `>`,
+`,`, `;`, `:`, quotes, parentheses, brackets, and backslashes) and quoted local
+parts. Attachment filenames reject `/`, `\`, and `"`; content types must parse
+as MIME media types and are never silently downgraded. International display
+names and filenames are supported and encoded by the transport.
+
+Custom `Message::header` values are delivered by every transport, including
+SMTP. They are emitted in insertion order after the headers derived from the
+typed message fields. Header names are case-insensitive and limited to 76 ASCII
+alphanumeric/hyphen characters. Names that overlap the typed fields or
+MIME/envelope headers (`From`, `Sender`, `To`, `Cc`, `Bcc`, `Reply-To`,
+`Subject`, `MIME-Version`, `Content-Type`, `Content-Transfer-Encoding`,
+`Content-Disposition`, `Return-Path`) are rejected, so custom headers cannot
+shadow or duplicate them. Repeating a custom header name is allowed and
+normalized by `Mailer::prepare`: the last value wins and keeps the first
+occurrence's position. `Date` and `Message-ID` may be supplied as custom
+headers; a custom `Date` overrides the generated fallback.
 
 ## Transports
 
@@ -61,9 +81,14 @@ size validation happens in `Mailer::prepare`/`send`.
   `SmtpTls` selects STARTTLS (default), implicit TLS, or cleartext. Credentials
   and passwords are redacted from `SmtpConfig` debug output.
 - `HttpTransport::new(url)` POSTs the serialized message as JSON and supports
-  static `header`/`bearer` options. It is a provider-adapter boundary, not a
-  Mailgun/SES SDK; deploy a service in front of it or implement
-  `MailTransport` for a provider.
+  static `header`/`bearer` options. Only `http`/`https` URLs with a host are
+  accepted; `HttpTransport::try_new` validates the URL at configuration time.
+  The default client does not follow redirects and applies a 30-second request
+  timeout with a 10-second connect timeout. `timeout` overrides the per-request
+  limit and `client` installs a preconfigured `reqwest::Client`, which then owns
+  redirects and its own timeout unless an explicit `timeout` is set. It is a
+  provider-adapter boundary, not a Mailgun/SES SDK; deploy a service in front
+  of it or implement `MailTransport` for a provider.
 - `keldstone-auth-session` can use this `Mailer` for account emails. Keep
   SMTP/HTTP credentials in secret configuration and never log message bodies,
   recipients, or provider credentials.

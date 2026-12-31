@@ -144,8 +144,19 @@ let app = App::new(())
 ```
 
 `X-Forwarded-For` and `X-Forwarded-Proto` are ignored unless the immediate peer
-is trusted. Do not trust all peers. If the built-in OpenAPI docs page is
-exposed, adjust the CSP for its inline script/fetch or serve it separately.
+is trusted. Do not trust all peers. IPv4-mapped IPv6 peers are normalized to
+their IPv4 form for trust checks and client selection, so dual-stack listeners
+use the same proxy policy as IPv4 listeners. IPv4-mapped IPv6 CIDR entries at
+least as specific as `/96` are converted to their IPv4 network; broader IPv6
+CIDRs remain IPv6-only, so add explicit IPv4 entries when needed. If the
+built-in OpenAPI docs page is exposed, adjust the CSP for its inline
+script/fetch or serve it separately.
+Do not expose the developer panel or dev error page through an untrusted local
+reverse proxy: both see the immediate loopback peer and rely on a loopback
+host check to resist DNS rebinding. The dev error page uses the request
+authority when HTTP/2 or HTTP/3 omits `Host`; the panel's raw request snapshot
+does not carry `:authority`, so HTTP/2 and HTTP/3 panel clients must send a
+matching `Host` header or access is denied.
 
 For direct TLS, use `TlsConfig` and `TransportConfig`; for HTTP/2 use the
 `http2` feature and ALPN. Review `docs/limitations.md` for supported TLS

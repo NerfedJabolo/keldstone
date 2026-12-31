@@ -16,6 +16,10 @@ document by omitting WebSocket, streaming, multipart, and other unsupported
 operations; strict generation remains the default. Multipart, streaming,
 WebSocket, cookies, and server generation are deferred for generated clients;
 the TypeScript/OpenAPI workflow below remains fully supported.
+Operation ids containing control characters are rejected, and tags are
+normalized before they are rendered into generated documentation. `HEAD`,
+`OPTIONS`, and `TRACE` operations are not client operations: strict OpenAPI
+generation rejects them, and `--skip-unsupported` counts them as skipped.
 
 The client pipeline has three parts:
 

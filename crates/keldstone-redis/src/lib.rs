@@ -687,6 +687,22 @@ redis.call('PEXPIRE', KEYS[1], window * 2)
 return {allowed and 1 or 0, remaining, reset}
 "#;
 
+    /// Build the Redis key for one rate-limit algorithm.
+    ///
+    /// Every algorithm carries its own namespace segment. Rate-limit keys are
+    /// caller-supplied and may contain arbitrary colons, so the segment must
+    /// not be inferred from the key: the fixed-window namespace cannot be
+    /// allowed to overlap the `sliding:` or `token:` namespaces used by the
+    /// other algorithms.
+    fn rate_limit_key(prefix: &str, key: &str, algorithm: RateLimitAlgorithm) -> String {
+        let algorithm = match algorithm {
+            RateLimitAlgorithm::FixedWindow => "fixed",
+            RateLimitAlgorithm::SlidingWindowCounter => "sliding",
+            RateLimitAlgorithm::TokenBucket => "token",
+        };
+        format!("{prefix}ratelimit:{algorithm}:{key}")
+    }
+
     /// A Redis-backed fixed-window `RateLimitStore`.
     #[derive(Clone)]
     pub struct RedisRateLimitStore {
@@ -714,20 +730,8 @@ return {allowed and 1 or 0, remaining, reset}
             self
         }
 
-        fn key(&self, key: &str) -> String {
-            format!("{}ratelimit:{key}", self.prefix)
-        }
-
         fn algorithm_key(&self, key: &str, algorithm: RateLimitAlgorithm) -> String {
-            match algorithm {
-                RateLimitAlgorithm::FixedWindow => self.key(key),
-                RateLimitAlgorithm::SlidingWindowCounter => {
-                    format!("{}ratelimit:sliding:{key}", self.prefix)
-                }
-                RateLimitAlgorithm::TokenBucket => {
-                    format!("{}ratelimit:token:{key}", self.prefix)
-                }
-            }
+            rate_limit_key(&self.prefix, key, algorithm)
         }
     }
 
@@ -739,7 +743,7 @@ return {allowed and 1 or 0, remaining, reset}
             window: Duration,
         ) -> RateLimitStoreFuture<'a> {
             let mut connection = self.connection.clone();
-            let key = self.key(key);
+            let key = self.algorithm_key(key, RateLimitAlgorithm::FixedWindow);
             Box::pin(async move {
                 let window_ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX).max(1);
                 let (current, ttl_ms): (i64, i64) = redis::cmd("EVAL")
@@ -800,6 +804,67 @@ return {allowed and 1 or 0, remaining, reset}
                     reset_seconds: u64::try_from((reset_ms.max(1) + 999) / 1000).unwrap_or(1),
                 })
             })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn every_algorithm_has_an_explicit_namespace_segment() {
+            assert_eq!(
+                rate_limit_key("app:", "client", RateLimitAlgorithm::FixedWindow),
+                "app:ratelimit:fixed:client"
+            );
+            assert_eq!(
+                rate_limit_key("app:", "client", RateLimitAlgorithm::SlidingWindowCounter),
+                "app:ratelimit:sliding:client"
+            );
+            assert_eq!(
+                rate_limit_key("app:", "client", RateLimitAlgorithm::TokenBucket),
+                "app:ratelimit:token:client"
+            );
+        }
+
+        #[test]
+        fn adversarial_colon_keys_stay_disjoint_across_algorithms() {
+            let prefix = "app:";
+            let keys = [
+                "client",
+                "fixed:client",
+                "sliding:client",
+                "token:client",
+                "sliding:token:client",
+            ];
+            let algorithms = [
+                RateLimitAlgorithm::FixedWindow,
+                RateLimitAlgorithm::SlidingWindowCounter,
+                RateLimitAlgorithm::TokenBucket,
+            ];
+            for key in keys {
+                for left in algorithms {
+                    for right in algorithms {
+                        let left_key = rate_limit_key(prefix, key, left);
+                        let right_key = rate_limit_key(prefix, key, right);
+                        assert_eq!(
+                            left_key == right_key,
+                            left == right,
+                            "key {key:?} collided between {left:?} and {right:?}"
+                        );
+                    }
+                }
+            }
+            // A fixed-window key that looks like a sliding namespace must not
+            // share storage with the sliding-window key it imitates.
+            assert_ne!(
+                rate_limit_key(prefix, "sliding:client", RateLimitAlgorithm::FixedWindow),
+                rate_limit_key(prefix, "client", RateLimitAlgorithm::SlidingWindowCounter)
+            );
+            assert_ne!(
+                rate_limit_key(prefix, "token:client", RateLimitAlgorithm::FixedWindow),
+                rate_limit_key(prefix, "client", RateLimitAlgorithm::TokenBucket)
+            );
         }
     }
 }

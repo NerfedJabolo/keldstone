@@ -246,13 +246,25 @@ impl StaticFiles {
             return response;
         }
 
-        let range = match request
-            .headers
-            .get(header::RANGE)
-            .and_then(|value| value.to_str().ok())
-        {
-            Some(value) if if_range_matches(request, &etag, modified) => parse_range(value, length),
-            _ => ByteRange::Full,
+        let range = if encoding.is_some() {
+            // A byte range of a precompressed variant is a range of encoded
+            // bytes. Multipart ranges would label the container with the
+            // variant's Content-Encoding even though the container itself is
+            // not encoded, and individual slices of a compressed stream cannot
+            // be decoded on their own. Ignore Range for encoded variants and
+            // serve the complete representation instead.
+            ByteRange::Full
+        } else {
+            match request
+                .headers
+                .get(header::RANGE)
+                .and_then(|value| value.to_str().ok())
+            {
+                Some(value) if if_range_matches(request, &etag, modified) => {
+                    parse_range(value, length)
+                }
+                _ => ByteRange::Full,
+            }
         };
 
         let (status, start, end) = match range {
@@ -268,7 +280,6 @@ impl StaticFiles {
                         &etag,
                         last_modified.as_deref(),
                         cache_control.as_ref(),
-                        encoding,
                         parts,
                     )
                     .await;
@@ -341,7 +352,6 @@ impl StaticFiles {
         etag: &str,
         last_modified: Option<&str>,
         cache_control: Option<&HeaderValue>,
-        encoding: Option<&'static str>,
         parts: Vec<ByteRangePart>,
     ) -> Response {
         let boundary = multipart_boundary();
@@ -371,7 +381,7 @@ impl StaticFiles {
             etag,
             last_modified,
             cache_control,
-            encoding,
+            None,
             self.precompressed,
         );
         if let Ok(value) =
@@ -440,19 +450,15 @@ impl StaticFiles {
         let Ok(html) = self.render_directory(directory).await else {
             return internal_server_error();
         };
-        let length = html.len();
-        let mut response = if request.method == Method::HEAD {
-            Response::empty(StatusCode::OK)
-        } else {
-            Response::full(StatusCode::OK, html)
-        };
+        // Keep the complete representation for HEAD as well; the HTTP engines
+        // suppress the body while deriving `Content-Length` from the body they
+        // are given. Downstream response middleware (such as compression) then
+        // sees the same representation as GET and produces the same metadata.
+        let mut response = Response::full(StatusCode::OK, html);
         response.headers_mut().insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static(LISTING_CONTENT_TYPE),
         );
-        if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
-            response.headers_mut().insert(header::CONTENT_LENGTH, value);
-        }
         response
             .headers_mut()
             .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));

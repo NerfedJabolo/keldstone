@@ -79,7 +79,7 @@ to `my-app:`. Keys are:
 | Store | Keys |
 | --- | --- |
 | Sessions | `{prefix}session:{id}` |
-| Fixed-window rate limits | `{prefix}ratelimit:{key}` |
+| Fixed-window rate limits | `{prefix}ratelimit:fixed:{key}` |
 | Sliding-window counters | `{prefix}ratelimit:sliding:{key}` |
 | Token buckets | `{prefix}ratelimit:token:{key}` |
 | Idempotency | `{prefix}idempotency:{key}` |
@@ -87,6 +87,18 @@ to `my-app:`. Keys are:
 | Login lockout | `{prefix}auth-lockout:{account_key}` |
 
 All live instances must use the same prefix and semantics to share state.
+Rate-limit keys are opaque caller input and may contain colons, so every
+algorithm selects an explicit namespace segment (`fixed`, `sliding`, or
+`token`); callers do not need to escape their keys themselves. This keeps a
+fixed-window key such as `sliding:client` disjoint from the sliding-window
+key `client`. The other stores each have one namespace, so their key suffixes
+are used verbatim.
+
+Earlier builds used `{prefix}ratelimit:{key}` for fixed-window limits. Existing
+fixed-window counters are not migrated to the new `fixed` segment; they keep
+their TTL and expire naturally. During a rolling deployment, old and new
+instances therefore count fixed-window limits separately until every instance
+runs a version with the tagged layout.
 
 ## Semantics
 

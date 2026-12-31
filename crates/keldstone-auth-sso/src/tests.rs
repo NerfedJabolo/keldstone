@@ -483,6 +483,24 @@ async fn field_validation_rejects_unsafe_connection_configuration() {
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
 
     let mut input = fixture.input();
+    input.issuer_url = "https://10.0.0.1/issuer".to_owned();
+    let error = fixture
+        .service
+        .create_connection(owner, input)
+        .await
+        .expect_err("private issuer address is rejected");
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+
+    let mut input = fixture.input();
+    input.issuer_url = "https://169.254.169.254/issuer".to_owned();
+    let error = fixture
+        .service
+        .create_connection(owner, input)
+        .await
+        .expect_err("link-local issuer address is rejected");
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+
+    let mut input = fixture.input();
     input.allowed_email_domains = vec!["bad domain".to_owned()];
     let error = fixture
         .service

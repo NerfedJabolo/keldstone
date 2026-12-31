@@ -19,6 +19,8 @@ const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const METHOD_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,255}$/;
+// Must match the Rust `store_key_for` domain separator.
+const STORE_KEY_DOMAIN = "keldstone:idempotency:store-key:v2";
 const HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -336,6 +338,15 @@ function updatePart(hash: Hash, part: Uint8Array): void {
   hash.update(part);
 }
 
+function encodeStoreKey(namespace: string, scope: string, key: string): string {
+  const hash = createHash("sha256");
+  updatePart(hash, Buffer.from(STORE_KEY_DOMAIN));
+  updatePart(hash, Buffer.from(namespace));
+  updatePart(hash, Buffer.from(scope));
+  updatePart(hash, Buffer.from(key));
+  return `v2:${hash.digest("hex")}`;
+}
+
 function requestKey(
   context: MiddlewareContext,
   headerName: string,
@@ -441,7 +452,7 @@ export class Idempotency {
         options.scope !== undefined
           ? await options.scope(context)
           : (context.principal?.subject ?? "");
-      const storeKey = `${options.namespace}:${scope}:${key.key}`;
+      const storeKey = encodeStoreKey(options.namespace, scope, key.key);
       let claim: IdempotencyClaim;
       try {
         claim = await options.store.begin(

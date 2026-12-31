@@ -177,6 +177,12 @@ impl Panel {
     /// expected public host names; it is empty by default for compatibility
     /// with explicitly remote deployments, which should still provide an
     /// authorizer.
+    ///
+    /// The gate reads only the literal `Host` header. The panel's
+    /// [`RawRequest`] does not carry the HTTP/2 or HTTP/3 `:authority`
+    /// pseudo-header, so HTTP/2 and HTTP/3 clients must send a `Host` header
+    /// that matches `:authority` (the HTTP layer rejects mismatches) or the
+    /// panel denies access. The `DevErrorPage` does not have this limitation.
     pub fn allowed_hosts<I, S>(mut self, hosts: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -633,7 +639,7 @@ impl PanelState {
     fn allows(&self, request: &RawRequest, extensions: &Extensions) -> bool {
         let loopback = request
             .peer_addr
-            .is_some_and(|address| address.ip().is_loopback());
+            .is_some_and(|address| address.ip().to_canonical().is_loopback());
         if !self.allow_remote && !loopback {
             return false;
         }
@@ -1030,7 +1036,7 @@ fn is_loopback_host(host: &str) -> bool {
     host == "localhost"
         || host
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+            .is_ok_and(|address| address.to_canonical().is_loopback())
 }
 
 #[cfg(any(feature = "webhooks", feature = "flags"))]
@@ -1311,6 +1317,29 @@ mod tests {
         ));
         assert!(state.allows(
             &request(Some("[::1]:1234".parse().unwrap()), "[::1]:1234"),
+            &extensions
+        ));
+        // Dual-stack listeners report loopback clients as IPv4-mapped IPv6
+        // peers, and a Host header may carry the mapped literal as well.
+        assert!(state.allows(
+            &request(
+                Some("[::ffff:127.0.0.1]:1234".parse().unwrap()),
+                "[::ffff:127.0.0.1]:1234"
+            ),
+            &extensions
+        ));
+        assert!(state.allows(
+            &request(
+                Some("127.0.0.1:1234".parse().unwrap()),
+                "[::ffff:127.0.0.1]:1234"
+            ),
+            &extensions
+        ));
+        assert!(!state.allows(
+            &request(
+                Some("[::ffff:203.0.113.2]:1234".parse().unwrap()),
+                "127.0.0.1"
+            ),
             &extensions
         ));
         assert!(!state.allows(

@@ -53,7 +53,8 @@ impl Scheduler {
     ///
     /// The expression uses the `cron` crate's UTC syntax. Each due slot is
     /// enqueued with a unique key derived from the registration name and slot;
-    /// missed slots are not caught up.
+    /// missed slots are not caught up. Slot deduplication inherits the
+    /// backend's unique-key concurrency guarantees; see the crate README.
     pub fn register<J>(
         &mut self,
         name: impl Into<String>,

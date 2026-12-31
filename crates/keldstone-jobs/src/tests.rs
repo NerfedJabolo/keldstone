@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Job, JobClient, JobFilter, JobOptions, JobStatus, JobSummary, Worker};
+use crate::{
+    Job, JobCancellationToken, JobClient, JobFilter, JobOptions, JobStatus, JobSummary, Worker,
+};
 use keldstone_clock::{Clock, ManualClock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -451,6 +453,32 @@ async fn memory_worker_exhausts_retries_and_admin_retry_requeues() {
 }
 
 #[tokio::test]
+async fn memory_multibyte_failure_messages_are_bounded() {
+    let client = JobClient::memory();
+    let worker =
+        Worker::new(client.clone(), ()).register::<SlowJob, _, _>(|_context, _job| async move {
+            Err(std::io::Error::other(format!("a{}", "é".repeat(1024))).into())
+        });
+    let id = client
+        .enqueue_with_options(
+            SlowJob,
+            JobOptions {
+                max_attempts: 1,
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue");
+    assert!(worker.run_once().await.expect("run"));
+    let failed = status(&client, &id).await;
+    assert_eq!(failed.status, JobStatus::Failed);
+    let last_error = failed.last_error.expect("failure message");
+    assert_eq!(last_error.len(), 2047);
+    assert!(last_error.is_char_boundary(last_error.len()));
+    assert!(last_error.starts_with('a'));
+}
+
+#[tokio::test]
 async fn memory_unique_jobs_are_deduplicated_while_active() {
     let client = JobClient::memory();
     let unique = JobOptions {
@@ -534,6 +562,99 @@ async fn memory_timeout_cancels_handler_and_fails() {
     let failed = status(&client, &id).await;
     assert_eq!(failed.status, JobStatus::Failed);
     assert_eq!(failed.last_error.as_deref(), Some("job timed out"));
+}
+
+async fn assert_lease_is_reclaimed_after_heartbeat_stops(
+    client: &JobClient,
+    id: &crate::JobId,
+    manual: &ManualClock,
+) {
+    manual.advance(Duration::from_secs(1));
+    // A leaked heartbeat renews on its 100 ms interval. Give it more than one
+    // interval to extend the lease at the advanced clock.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let probe = Worker::new(client.clone(), ())
+        .register::<SlowJob, _, _>(|_context, _job| async move { Ok(()) });
+    assert!(
+        probe.run_once().await.expect("reclaim expired lease"),
+        "the expired lease should be claimable once the heartbeat stops"
+    );
+    assert_eq!(status(client, id).await.status, JobStatus::Completed);
+}
+
+#[tokio::test]
+async fn dropping_a_worker_future_stops_the_heartbeat_and_releases_the_lease() {
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(10),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let client = JobClient::memory_with_clock(clock);
+    let (started_tx, mut started_rx) =
+        tokio::sync::mpsc::unbounded_channel::<JobCancellationToken>();
+    let worker = Worker::new(client.clone(), ())
+        .lease_duration(Duration::from_millis(100))
+        .register::<SlowJob, _, _>(move |context, _job| {
+            let started_tx = started_tx.clone();
+            let cancellation = context.cancellation_token().clone();
+            async move {
+                let _ = started_tx.send(cancellation);
+                std::future::pending::<()>().await;
+                Ok(())
+            }
+        });
+    let id = client
+        .enqueue_with_options(
+            SlowJob,
+            JobOptions {
+                max_attempts: 2,
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue");
+    let task = tokio::spawn(async move { worker.run_once().await });
+    let cancellation = tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
+        .await
+        .expect("handler should start")
+        .expect("cancellation token");
+    task.abort();
+    assert!(
+        task.await
+            .expect_err("worker task should be cancelled")
+            .is_cancelled()
+    );
+    assert!(
+        cancellation.is_cancelled(),
+        "dropping the worker future should cancel the handler token"
+    );
+    assert_lease_is_reclaimed_after_heartbeat_stops(&client, &id, &manual).await;
+}
+
+#[tokio::test]
+async fn panicking_handler_stops_the_heartbeat_and_releases_the_lease() {
+    let manual = Arc::new(ManualClock::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(10),
+    ));
+    let clock: Arc<dyn Clock> = manual.clone();
+    let client = JobClient::memory_with_clock(clock);
+    let worker = Worker::new(client.clone(), ())
+        .lease_duration(Duration::from_millis(100))
+        .register::<SlowJob, _, _>(|_context, _job| async move {
+            panic!("test handler panic");
+        });
+    let id = client
+        .enqueue_with_options(
+            SlowJob,
+            JobOptions {
+                max_attempts: 2,
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue");
+    let result = tokio::spawn(async move { worker.run_once().await }).await;
+    assert!(result.expect_err("worker task should panic").is_panic());
+    assert_lease_is_reclaimed_after_heartbeat_stops(&client, &id, &manual).await;
 }
 
 #[tokio::test]
@@ -1019,6 +1140,34 @@ async fn sqlite_worker_completes_and_admin_lists() {
         .await
         .expect("list");
     assert_eq!(listed.len(), 1);
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_multibyte_failure_messages_are_bounded() {
+    let pool = sqlite_jobs_pool().await;
+    let client = JobClient::sqlite(pool);
+    let worker =
+        Worker::new(client.clone(), ()).register::<SlowJob, _, _>(|_context, _job| async move {
+            Err(std::io::Error::other(format!("a{}", "é".repeat(1024))).into())
+        });
+    let id = client
+        .enqueue_with_options(
+            SlowJob,
+            JobOptions {
+                max_attempts: 1,
+                ..JobOptions::default()
+            },
+        )
+        .await
+        .expect("enqueue");
+    assert!(worker.run_once().await.expect("run"));
+    let failed = status(&client, &id).await;
+    assert_eq!(failed.status, JobStatus::Failed);
+    let last_error = failed.last_error.expect("failure message");
+    assert_eq!(last_error.len(), 2047);
+    assert!(last_error.is_char_boundary(last_error.len()));
+    assert!(last_error.starts_with('a'));
 }
 
 #[cfg(feature = "sqlite")]

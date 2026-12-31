@@ -82,8 +82,10 @@ Manifest input must be version 6. OpenAPI input must be 3.1 and JSON (YAML is
 not parsed). For OpenAPI, only one 2xx success response is supported, local
 non-recursive references are supported, and `allOf`, free-form objects, tuple
 arrays, boolean schemas, and non-string enums are rejected. `HEAD`, `OPTIONS`,
-and `TRACE` operations are skipped as they are not client operations; the
-manifest reader rejects `HEAD` and `OPTIONS` methods explicitly. OpenAPI
+and `TRACE` operations are not client operations: strict generation rejects
+them, and `skip_unsupported` counts them among the skipped operations like any
+other unsupported construct. The manifest reader rejects `HEAD` and `OPTIONS`
+methods explicitly. OpenAPI
 `servers` and `security` schemes are not interpreted; pass the base URL and
 authentication headers to the generated client. `requestBody` content must
 include a JSON media type. A request body without a field name in OpenAPI is
@@ -112,6 +114,13 @@ Method names are lower snake case, type names are upper camel case, and input
 field names are normalized to Rust identifiers. Collisions after
 normalization, reserved generated method names, and colliding generated type
 names fail generation instead of silently renaming API surface.
+Collision diagnostics name the selected target's mapping (`Rust field` or
+`Rust variant` for Rust; `Python field` or `Python enum member` for Python)
+and fail generation without returning partial source.
+Operation ids containing control characters are rejected, while tag whitespace
+and control characters are collapsed before tags are rendered into generated
+comments and docstrings, so contract metadata cannot terminate a generated
+comment or inject source.
 
 The client entry points are:
 
@@ -484,8 +493,9 @@ The test suite covers:
 - running generated clients against a local HTTP server, covering path/query/
   header encoding, base path joining, JSON bodies, bearer and API-key headers,
   declared error mapping, undeclared errors, and bodyless success responses.
-- deterministic Python output, Python keyword and digit naming, generated
-  model/method/error shapes, and Python-specific collision failures;
+- deterministic Python output, keyword, leading-digit, and reserved-name
+  handling, snake/camel normalization, generated model/method/error shapes,
+  and target-specific collision diagnostics;
 - an optional Python integration check: when `python3` is available, generated
   manifest and OpenAPI modules are written to a temporary directory, compiled
   with `python3 -m py_compile`, and the manifest client is exercised against a
@@ -515,8 +525,9 @@ python3 examples/python/usage.py http://127.0.0.1:8080
 
 - Manifest v6 only; old manifest versions are rejected rather than upgraded.
 - No multipart, forms, streaming, WebSockets, cookies, or server generation.
-- No raw-route operations; OpenAPI `HEAD`, `OPTIONS`, and `TRACE` operations are
-  omitted and manifest `HEAD`/`OPTIONS` methods are rejected.
+- No raw-route operations; OpenAPI `HEAD`, `OPTIONS`, and `TRACE` operations and
+  manifest `HEAD`/`OPTIONS` methods are rejected in strict mode and counted as
+  skipped with `--skip-unsupported`.
 - No client-side constraint validation.
 - No response `content-type` enforcement and no full JSON Schema runtime
   validation.

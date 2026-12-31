@@ -509,9 +509,20 @@ async fn query_arrays_catch_all_and_handler_errors_work() {
 async fn head_options_and_method_not_allowed_are_generated() {
     let server = TestServer::start(build_app()).await;
 
+    let get = send(server.addr, "GET", "/users/1", &[], "").await;
+    assert_eq!(get.status, 200);
+    let content_length = get
+        .header("content-length")
+        .expect("GET content length")
+        .to_owned();
+
     let response = send(server.addr, "HEAD", "/users/1", &[], "").await;
     assert_eq!(response.status, 200);
     assert_eq!(response.header("content-type"), Some("application/json"));
+    assert_eq!(
+        response.header("content-length"),
+        Some(content_length.as_str())
+    );
     assert!(response.body.is_empty());
 
     let response = send(server.addr, "OPTIONS", "/users/1", &[], "").await;

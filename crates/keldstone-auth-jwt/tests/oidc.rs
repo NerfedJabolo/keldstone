@@ -6,7 +6,7 @@ use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, get_current_timestamp};
 use keldstone::authorization::Principal;
 use keldstone::{App, Ctx, Text};
-use keldstone_auth_jwt::{JwtAuthentication, OidcConfig, OidcVerifier};
+use keldstone_auth_jwt::{JwtAuthentication, JwtError, OidcConfig, OidcVerifier};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -27,7 +27,7 @@ async fn provider() -> (String, tokio::task::JoinHandle<()>) {
     let issuer = format!("http://{address}");
     let jwks = serde_json::to_vec(&key_set()).unwrap();
     let metadata = serde_json::to_vec(&json!({
-        "issuer": issuer,
+        "issuer": issuer.clone(),
         "authorization_endpoint": format!("{issuer}/authorize"),
         "jwks_uri": format!("{issuer}/jwks"),
         "response_types_supported": ["code"],
@@ -98,6 +98,7 @@ async fn verifier(issuer: String) -> OidcVerifier {
     OidcVerifier::discover(
         OidcConfig::new(issuer, "client-id")
             .allow_insecure_http(true)
+            .allow_private_addresses(true)
             .fetch_timeout(Duration::from_secs(5)),
     )
     .await
@@ -171,4 +172,70 @@ async fn oidc_verifier_integrates_with_authentication_middleware() {
     assert_eq!(response.status(), http::StatusCode::OK);
     assert_eq!(response.text().unwrap(), "alice|admin,user|read write");
     task.abort();
+}
+
+#[tokio::test]
+async fn rejects_loopback_private_and_plaintext_issuers_by_default() {
+    for issuer in [
+        "https://127.0.0.1",
+        "https://10.0.0.1",
+        "https://169.254.169.254",
+        "http://93.184.216.34",
+    ] {
+        let error = OidcVerifier::discover(OidcConfig::new(issuer, "client-id"))
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{issuer} must be rejected"));
+        assert!(
+            matches!(error, JwtError::InvalidConfiguration(_)),
+            "{issuer} returned {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejects_discovered_jwks_and_token_endpoints_on_private_addresses() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let issuer = format!("http://{address}");
+    let metadata = serde_json::to_vec(&json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": "https://10.0.0.2/token",
+        "jwks_uri": "https://169.254.169.254/jwks",
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": ["EdDSA"]
+    }))
+    .unwrap();
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&chunk[..read]);
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            metadata.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.write_all(&metadata).await;
+        let _ = stream.shutdown().await;
+    });
+
+    let error = OidcVerifier::discover(
+        OidcConfig::new(issuer, "client-id")
+            .allow_insecure_http(true)
+            .allow_host("127.0.0.1"),
+    )
+    .await
+    .err()
+    .expect("private discovered endpoint must be rejected");
+    assert!(matches!(error, JwtError::InvalidConfiguration(_)));
+    task.await.unwrap();
 }

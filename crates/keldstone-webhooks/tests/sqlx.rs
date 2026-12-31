@@ -1016,3 +1016,180 @@ async fn sqlite_redelivery_round_trips_a_new_delivery_and_job() {
         .expect("job");
     assert_eq!(job.status, JobStatus::Queued);
 }
+
+#[tokio::test]
+async fn atomic_endpoint_creation_and_deletion_commit_together() {
+    let store = sqlite_store().await;
+    let created = timestamp(0);
+    let first_secret = secret("wh_sk_atomic_one", created);
+    let first_endpoint = endpoint(
+        "owner_1",
+        &["invoice.paid"],
+        vec![first_secret.key_id.clone()],
+        created,
+    );
+    let first_endpoint_id = first_endpoint.id.clone();
+    store
+        .insert_endpoint_with_secret(first_endpoint.clone(), first_secret.clone())
+        .await
+        .expect("atomic endpoint creation");
+    assert_eq!(
+        store
+            .get_endpoint(&first_endpoint_id)
+            .await
+            .expect("get endpoint"),
+        Some(first_endpoint.clone())
+    );
+    assert!(
+        store
+            .get_secret(&first_secret.key_id)
+            .await
+            .expect("get secret")
+            .is_some()
+    );
+
+    // A duplicate endpoint id must roll back the new secret inserted earlier
+    // in the same transaction.
+    let orphan_secret = secret("wh_sk_atomic_orphan", created);
+    let mut duplicate_endpoint = endpoint(
+        "owner_1",
+        &["invoice.paid"],
+        vec![orphan_secret.key_id.clone()],
+        created,
+    );
+    duplicate_endpoint.id = first_endpoint_id.clone();
+    let error = store
+        .insert_endpoint_with_secret(duplicate_endpoint, orphan_secret.clone())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WebhookError::Conflict(_)));
+    assert!(
+        store
+            .get_secret(&orphan_secret.key_id)
+            .await
+            .expect("get orphan secret")
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .get_endpoint(&first_endpoint_id)
+            .await
+            .expect("get original endpoint"),
+        Some(first_endpoint)
+    );
+
+    // A duplicate secret key id must roll back the new endpoint inserted after
+    // it, and must not disturb the existing endpoint or secret.
+    let second_endpoint = endpoint(
+        "owner_2",
+        &["invoice.paid"],
+        vec![first_secret.key_id.clone()],
+        timestamp(1_000),
+    );
+    let second_endpoint_id = second_endpoint.id.clone();
+    let error = store
+        .insert_endpoint_with_secret(second_endpoint, first_secret.clone())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WebhookError::Conflict(_)));
+    assert!(
+        store
+            .get_endpoint(&second_endpoint_id)
+            .await
+            .expect("get rolled-back endpoint")
+            .is_none()
+    );
+    assert!(
+        store
+            .get_secret(&first_secret.key_id)
+            .await
+            .expect("get original secret")
+            .is_some()
+    );
+
+    store
+        .delete_endpoint_with_secrets(
+            &first_endpoint_id,
+            std::slice::from_ref(&first_secret.key_id),
+        )
+        .await
+        .expect("atomic endpoint deletion");
+    assert!(
+        store
+            .get_endpoint(&first_endpoint_id)
+            .await
+            .expect("get deleted endpoint")
+            .is_none()
+    );
+    assert!(
+        store
+            .get_secret(&first_secret.key_id)
+            .await
+            .expect("get deleted secret")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn recording_a_delivery_job_does_not_clobber_progress() {
+    let store = sqlite_store().await;
+    let pending = delivery(EndpointId::generate(), DeliveryStatus::Queued, timestamp(0));
+    store
+        .insert_delivery(pending.clone())
+        .await
+        .expect("insert pending delivery");
+    let first_job = JobId::from("job_first".to_owned());
+    let linked = store
+        .record_delivery_job(&pending.id, &first_job, timestamp(1))
+        .await
+        .expect("record job")
+        .expect("link stored");
+    assert_eq!(linked.job_id.as_ref(), Some(&first_job));
+    // A second link must not replace the first job id.
+    assert!(
+        store
+            .record_delivery_job(
+                &pending.id,
+                &JobId::from("job_second".to_owned()),
+                timestamp(2)
+            )
+            .await
+            .expect("record second job")
+            .is_none()
+    );
+    let stored = store
+        .get_delivery(&pending.id)
+        .await
+        .expect("get pending")
+        .expect("pending row");
+    assert_eq!(stored.job_id.as_ref(), Some(&first_job));
+
+    // A late job link must not turn a terminal delivery back into queued.
+    let terminal = delivery(
+        EndpointId::generate(),
+        DeliveryStatus::Succeeded,
+        timestamp(3),
+    );
+    store
+        .insert_delivery(terminal.clone())
+        .await
+        .expect("insert terminal delivery");
+    assert!(
+        store
+            .record_delivery_job(
+                &terminal.id,
+                &JobId::from("job_late".to_owned()),
+                timestamp(4)
+            )
+            .await
+            .expect("record late job")
+            .is_none()
+    );
+    let stored = store
+        .get_delivery(&terminal.id)
+        .await
+        .expect("get terminal")
+        .expect("terminal row");
+    assert_eq!(stored.status, DeliveryStatus::Succeeded);
+    assert!(stored.job_id.is_none());
+}

@@ -20,7 +20,8 @@ use crate::schema::{MYSQL_JOBS_QUEUE_STATE_TABLE_SQL, MYSQL_JOBS_TABLE_SQL};
 use crate::schema::{
     POSTGRES_JOBS_INDEX_SQL, POSTGRES_JOBS_QUEUE_STATE_TABLE_SQL, POSTGRES_JOBS_TABLE_SQL,
 };
-use crate::util::{now_millis_with, time_from_millis};
+use crate::schema::{unique_key_lock_sql, unique_key_lookup_sql};
+use crate::util::{now_millis_with, time_from_millis, truncate_error};
 #[cfg(feature = "postgres")]
 use crate::wakeup::WakeupHub;
 use crate::wakeup::WakeupSubscription;
@@ -801,11 +802,22 @@ where
     usize: sqlx::ColumnIndex<<DB as SqlxDatabase>::Row>,
 {
     if let Some(unique_key) = job.unique_key.clone() {
-        let sql = query::<DB>(
-            "SELECT id FROM keldstone_jobs WHERE unique_key = ? \
-             AND (status IN ('queued', 'running') OR (unique_until IS NOT NULL AND unique_until > ?)) \
-             ORDER BY created_at ASC LIMIT 1",
-        );
+        if let Some(lock_sql) = unique_key_lock_sql(DB::NAME) {
+            // Serialize concurrent enqueues that share a unique key across
+            // connections and processes. A 64-bit hash collision only makes
+            // unrelated keys wait on each other; it cannot merge two jobs.
+            // The lock is held until this transaction commits or rolls back.
+            let lock_sql = query::<DB>(lock_sql);
+            sqlx::query::<DB>(sqlx::AssertSqlSafe(lock_sql.as_str()))
+                .bind(unique_key.clone())
+                .execute(&mut **transaction)
+                .await
+                .map_err(|error| sql_error("enqueue unique lock", error))?;
+        }
+        // MySQL has no transaction-scoped lock here that is safe for
+        // caller-owned transactions, so its lookup and insert remain
+        // best-effort across concurrent connections (see the crate README).
+        let sql = query::<DB>(unique_key_lookup_sql(DB::NAME));
         let existing = sqlx::query_scalar::<DB, String>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(unique_key)
             .bind(now)
@@ -1012,13 +1024,6 @@ fn convert_placeholders<DB: SqlxDatabase>(sql: &str) -> String {
         }
     }
     output
-}
-
-fn truncate_error(mut error: String) -> String {
-    if error.len() > 2048 {
-        error.truncate(2048);
-    }
-    error
 }
 
 fn sql_error(operation: &str, error: sqlx::Error) -> JobError {

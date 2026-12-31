@@ -542,6 +542,99 @@ async fn mysql_backend_round_trips_when_url_is_available() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
+async fn postgres_unique_enqueues_are_atomic_across_clients_when_url_is_available() {
+    let Ok(url) = std::env::var("KELDSTONE_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let _guard = POSTGRES_JOBS_TEST_LOCK.lock().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(3)
+        .connect(&url)
+        .await
+        .expect("postgres pool");
+    sqlx::query("DROP TABLE IF EXISTS keldstone_jobs")
+        .execute(&pool)
+        .await
+        .expect("drop table");
+    keldstone_jobs::setup_postgres(&pool).await.expect("setup");
+    let first = JobClient::postgres(pool.clone());
+    let second = JobClient::postgres(pool.clone());
+    let options = JobOptions {
+        queue: "unique_atomic".to_owned(),
+        unique_key: Some("account-42".to_owned()),
+        max_attempts: 1,
+        ..JobOptions::default()
+    };
+    let (first_id, second_id) = tokio::join!(
+        first.enqueue_with_options(DriverJob { value: 1 }, options.clone()),
+        second.enqueue_with_options(DriverJob { value: 2 }, options),
+    );
+    let first_id = first_id.expect("first enqueue");
+    let second_id = second_id.expect("second enqueue");
+    assert_eq!(
+        first_id, second_id,
+        "concurrent enqueues should return the same active job"
+    );
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM keldstone_jobs WHERE unique_key = $1")
+            .bind("account-42")
+            .fetch_one(&pool)
+            .await
+            .expect("count unique jobs");
+    assert_eq!(count, 1);
+    first.purge(None).await.expect("purge");
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_unique_keys_compare_bytes_when_url_is_available() {
+    let Ok(url) = std::env::var("KELDSTONE_TEST_MYSQL_URL") else {
+        return;
+    };
+    let _guard = MYSQL_JOBS_TEST_LOCK.lock().await;
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("mysql pool");
+    sqlx::query("DROP TABLE IF EXISTS keldstone_jobs")
+        .execute(&pool)
+        .await
+        .expect("drop table");
+    keldstone_jobs::setup_mysql(&pool).await.expect("setup");
+    let client = JobClient::mysql(pool.clone());
+    let options = JobOptions {
+        queue: "unique_case".to_owned(),
+        unique_key: Some("Account-42".to_owned()),
+        max_attempts: 1,
+        ..JobOptions::default()
+    };
+    let first = client
+        .enqueue_with_options(DriverJob { value: 1 }, options.clone())
+        .await
+        .expect("mixed-case enqueue");
+    let mut lower_case = options;
+    lower_case.unique_key = Some("account-42".to_owned());
+    let second = client
+        .enqueue_with_options(DriverJob { value: 2 }, lower_case)
+        .await
+        .expect("lower-case enqueue");
+    assert_ne!(
+        first, second,
+        "binary comparison should keep case variants distinct"
+    );
+    let count: i64 =
+        sqlx::query_scalar("SELECT CAST(COUNT(*) AS SIGNED) FROM keldstone_jobs WHERE queue = ?")
+            .bind("unique_case")
+            .fetch_one(&pool)
+            .await
+            .expect("count case variants");
+    assert_eq!(count, 2);
+    client.purge(None).await.expect("purge");
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
 async fn postgres_queue_controls_coordinate_when_url_is_available() {
     let Ok(url) = std::env::var("KELDSTONE_TEST_POSTGRES_URL") else {
         return;

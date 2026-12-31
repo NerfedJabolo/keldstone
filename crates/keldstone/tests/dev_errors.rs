@@ -3,6 +3,10 @@
 use keldstone::http::{StatusCode, header};
 use keldstone::{App, DevErrorPage};
 
+use support::{TestServer, send};
+
+mod support;
+
 #[tokio::test]
 async fn dev_error_page_serves_html_and_keeps_json_problem_details() {
     let response = App::new(())
@@ -109,4 +113,118 @@ async fn dev_error_page_negotiates_accept_quality_and_parameters() {
             "unexpected dev error content negotiation for Accept {accept:?}: {content_type}"
         );
     }
+}
+
+#[tokio::test]
+async fn dev_error_page_requires_a_loopback_host_for_loopback_peers() {
+    let server = TestServer::start(App::new(()).with_dev_error_page(DevErrorPage::new())).await;
+    let addr = server.addr;
+
+    let response = send(
+        addr,
+        "GET",
+        "/missing",
+        &[("Host", "localhost"), ("Accept", "text/html")],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 404);
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("text/html"))
+    );
+    assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+
+    let response = send(
+        addr,
+        "GET",
+        "/missing",
+        &[("Host", "evil.test"), ("Accept", "text/html")],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 404);
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("application/problem+json"))
+    );
+    assert!(
+        !response
+            .text()
+            .unwrap()
+            .contains("Keldstone development diagnostic")
+    );
+
+    let host = format!("127.0.0.1:{}", addr.port());
+    let response = send(
+        addr,
+        "GET",
+        "/missing",
+        &[("Host", &host), ("Accept", "text/html")],
+        b"",
+    )
+    .await;
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("text/html"))
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn dev_error_page_preserves_allow_remote_and_pins_allowed_hosts() {
+    let server =
+        TestServer::start(App::new(()).with_dev_error_page(DevErrorPage::new().allow_remote()))
+            .await;
+    let response = send(
+        server.addr,
+        "GET",
+        "/missing",
+        &[("Host", "evil.test"), ("Accept", "text/html")],
+        b"",
+    )
+    .await;
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("text/html"))
+    );
+    server.stop().await;
+
+    let page = DevErrorPage::new()
+        .allow_remote()
+        .allowed_hosts(["dev.example"]);
+    let server = TestServer::start(App::new(()).with_dev_error_page(page)).await;
+    let response = send(
+        server.addr,
+        "GET",
+        "/missing",
+        &[("Host", "dev.example"), ("Accept", "text/html")],
+        b"",
+    )
+    .await;
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("text/html"))
+    );
+    let response = send(
+        server.addr,
+        "GET",
+        "/missing",
+        &[("Host", "evil.test"), ("Accept", "text/html")],
+        b"",
+    )
+    .await;
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("application/problem+json"))
+    );
+    server.stop().await;
 }

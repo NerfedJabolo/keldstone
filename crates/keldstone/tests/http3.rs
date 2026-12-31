@@ -144,6 +144,22 @@ async fn streamed(_ctx: RawCtx<()>) -> Response {
         .with_header(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"))
 }
 
+async fn over_streamed(_ctx: RawCtx<()>) -> Response {
+    let chunks = futures_util::stream::iter(vec![
+        Ok::<_, std::io::Error>(Bytes::from_static(b"ab")),
+        Ok(Bytes::from_static(b"cd")),
+    ]);
+    Response::new(StatusCode::OK, ResponseBody::stream(chunks)).with_content_length(3)
+}
+
+async fn under_streamed(_ctx: RawCtx<()>) -> Response {
+    let chunks = futures_util::stream::iter(vec![
+        Ok::<_, std::io::Error>(Bytes::from_static(b"ab")),
+        Ok(Bytes::from_static(b"cd")),
+    ]);
+    Response::new(StatusCode::OK, ResponseBody::stream(chunks)).with_content_length(5)
+}
+
 async fn slow(ctx: RawCtx<Arc<Notify>>) -> Response {
     ctx.state().notify_one();
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -165,6 +181,8 @@ fn app() -> App<()> {
         .unwrap();
     app.post("/trailers").handle_raw(trailers_echo).unwrap();
     app.get("/stream").handle_raw(streamed).unwrap();
+    app.get("/stream-over").handle_raw(over_streamed).unwrap();
+    app.get("/stream-under").handle_raw(under_streamed).unwrap();
     app
 }
 
@@ -335,11 +353,27 @@ impl Client {
         path: &str,
         body: Option<&[u8]>,
     ) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let request = http::Request::builder()
+        self.request_with_headers(method, path, &[], body).await
+    }
+
+    async fn request_with_headers(
+        &mut self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut request = http::Request::builder()
             .method(method)
             .uri(format!("https://{}{}", self.authority, path))
             .body(())
             .expect("build HTTP/3 request");
+        for (name, value) in headers {
+            request.headers_mut().append(
+                HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+                HeaderValue::from_str(value).expect("header value"),
+            );
+        }
         let mut stream = timeout(IO_TIMEOUT, self.send.send_request(request))
             .await
             .expect("HTTP/3 request deadline")
@@ -374,6 +408,49 @@ impl Client {
             received.extend_from_slice(&chunk);
         }
         (status, headers, received)
+    }
+
+    async fn request_expect_stream_error(
+        &mut self,
+        method: Method,
+        path: &str,
+    ) -> (Option<StatusCode>, bool) {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{}{}", self.authority, path))
+            .body(())
+            .expect("build HTTP/3 request");
+        let mut stream = timeout(IO_TIMEOUT, self.send.send_request(request))
+            .await
+            .expect("HTTP/3 request deadline")
+            .expect("send HTTP/3 request");
+        timeout(IO_TIMEOUT, stream.finish())
+            .await
+            .expect("HTTP/3 finish deadline")
+            .expect("finish HTTP/3 request");
+        let response = timeout(IO_TIMEOUT, stream.recv_response())
+            .await
+            .expect("HTTP/3 response deadline");
+        let Ok(response) = response else {
+            return (None, true);
+        };
+        let status = response.status();
+        let mut saw_error = false;
+        loop {
+            match timeout(IO_TIMEOUT, stream.recv_data()).await {
+                Err(_) => panic!("HTTP/3 response body deadline"),
+                Ok(Ok(Some(mut chunk))) => {
+                    let length = chunk.remaining();
+                    let _ = chunk.copy_to_bytes(length);
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(_)) => {
+                    saw_error = true;
+                    break;
+                }
+            }
+        }
+        (Some(status), saw_error)
     }
 }
 
@@ -454,6 +531,29 @@ async fn h3_request_and_response_trailers_round_trip() {
             .and_then(|value| value.to_str().ok()),
         Some("from-response")
     );
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_head_reports_the_get_length_without_a_body() {
+    let pki = test_pki();
+    let (addr, handle, server) = start_server(server_config(false), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+
+    let (status, headers, body) = client.request(Method::GET, "/users/123", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"123");
+    let content_length = headers
+        .get(header::CONTENT_LENGTH)
+        .expect("GET content-length")
+        .clone();
+
+    let (status, headers, body) = client.request(Method::HEAD, "/users/123", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_LENGTH), Some(&content_length));
+    assert!(body.is_empty());
+
     drop(client);
     stop(handle, server).await;
 }
@@ -634,6 +734,136 @@ async fn h3_enforces_the_configured_body_limit() {
 
     let (status, _, _) = client.request(Method::POST, "/echo", Some(b"12345")).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_validates_request_framing_headers_and_rejects_connection_fields() {
+    let pki = test_pki();
+    let (addr, handle, server) = start_server(server_config(false), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+
+    let bad_headers: &[(&[(&str, &str)], &str)] = &[
+        (
+            &[("content-length", "5"), ("content-length", "5")],
+            "duplicate content-length",
+        ),
+        (&[("content-length", "abc")], "nonnumeric content-length"),
+        (
+            &[("content-length", "6")],
+            "content-length larger than the body",
+        ),
+        (
+            &[("content-length", "4")],
+            "content-length smaller than the body",
+        ),
+        (&[("connection", "keep-alive")], "connection header"),
+        (
+            &[("transfer-encoding", "chunked")],
+            "transfer-encoding header",
+        ),
+        (&[("te", "gzip")], "te other than trailers"),
+    ];
+    for (headers, label) in bad_headers {
+        let (status, _, _) = client
+            .request_with_headers(Method::POST, "/echo", headers, Some(b"hello"))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}");
+    }
+
+    let (status, _, body) = client
+        .request_with_headers(
+            Method::POST,
+            "/echo",
+            &[("te", "trailers"), ("content-length", "5")],
+            Some(b"hello"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"hello");
+
+    let mut request = http::Request::builder()
+        .method(Method::CONNECT)
+        .uri(format!("https://{}/", client.authority))
+        .body(())
+        .expect("build extended CONNECT request");
+    request
+        .extensions_mut()
+        .insert(h3::ext::Protocol::WEBSOCKET);
+    let mut stream = timeout(IO_TIMEOUT, client.send.send_request(request))
+        .await
+        .expect("HTTP/3 request deadline")
+        .expect("send HTTP/3 extended CONNECT request");
+    timeout(IO_TIMEOUT, stream.finish())
+        .await
+        .expect("HTTP/3 finish deadline")
+        .expect("finish HTTP/3 request");
+    let response = timeout(IO_TIMEOUT, stream.recv_response())
+        .await
+        .expect("HTTP/3 response deadline")
+        .expect("receive HTTP/3 response");
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_streaming_request_content_length_mismatch_reaches_handler() {
+    let pki = test_pki();
+    let (addr, handle, server, _state) =
+        start_streaming_cancel_server(server_config(true), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+
+    let (status, _, body) = client
+        .request_with_headers(
+            Method::POST,
+            "/stream-echo",
+            &[("content-length", "6")],
+            Some(b"hello"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, b"request body ended early");
+
+    let (status, _, body) = client
+        .request_with_headers(
+            Method::POST,
+            "/stream-echo",
+            &[("content-length", "4")],
+            Some(b"hello"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, b"malformed request body");
+
+    drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_declared_stream_length_mismatch_resets_only_that_stream() {
+    let pki = test_pki();
+    let (addr, handle, server) = start_server(server_config(false), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+
+    for path in ["/stream-over", "/stream-under"] {
+        let (status, saw_error) = client.request_expect_stream_error(Method::GET, path).await;
+        assert!(
+            saw_error,
+            "{path} must reset the stream on a length mismatch"
+        );
+        assert!(
+            status.is_none() || status == Some(StatusCode::OK),
+            "{path} response status was {status:?}"
+        );
+    }
+
+    let (status, _, body) = client.request(Method::GET, "/version", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"HTTP/3");
 
     drop(client);
     stop(handle, server).await;

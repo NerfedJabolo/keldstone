@@ -1010,6 +1010,7 @@ enum H2SendError {
     H2,
     Timeout,
     Body,
+    Length,
     InvalidHeader,
 }
 
@@ -1017,7 +1018,7 @@ impl H2SendError {
     fn reset_reason(&self) -> Reason {
         match self {
             Self::Timeout => Reason::CANCEL,
-            Self::Body | Self::InvalidHeader => Reason::INTERNAL_ERROR,
+            Self::Body | Self::Length | Self::InvalidHeader => Reason::INTERNAL_ERROR,
             Self::H2 => Reason::CANCEL,
         }
     }
@@ -1095,11 +1096,19 @@ async fn send_h2_response(
             }
         }
         SendBody::Stream(mut stream) => {
+            let mut remaining = content_length;
             loop {
                 match poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
                     Some(Ok(chunk)) => {
                         if chunk.is_empty() {
                             continue;
+                        }
+                        if let Some(remaining) = remaining.as_mut() {
+                            if chunk.len() as u64 > *remaining {
+                                send.send_reset(Reason::INTERNAL_ERROR);
+                                return Err(H2SendError::Length);
+                            }
+                            *remaining -= chunk.len() as u64;
                         }
                         if let Err(error) =
                             send_body_bytes(&mut send, chunk, false, write_timeout).await
@@ -1114,6 +1123,10 @@ async fn send_h2_response(
                     }
                     None => break,
                 }
+            }
+            if remaining.is_some_and(|remaining| remaining != 0) {
+                send.send_reset(Reason::INTERNAL_ERROR);
+                return Err(H2SendError::Length);
             }
             if !has_trailers && send.send_data(Bytes::new(), true).is_err() {
                 send.send_reset(Reason::CANCEL);

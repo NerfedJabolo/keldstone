@@ -315,6 +315,19 @@ separate typed cache crate. Pass `login_lockout` to
 `AuthService::with_login_throttle`; the auth service owns the lockout policy
 and the store persists failure counters keyed by the opaque account hash.
 
+`ResponseCache` does not cache requests carrying credential headers
+(`Authorization`, `Cookie`, `Proxy-Authorization`, `x-api-key`, or headers
+added with `ResponseCacheConfig::credential_headers`) or a verified `Principal`
+unless `cache_authenticated(true)` is enabled. Authenticated caching includes
+the credential values and serialized principal in the cache key, so different
+API keys, cookies, or users never share an entry. Register authentication
+middleware before the cache layer so the `Principal` is visible at lookup; a
+principal inserted by a downstream layer is not part of the cache key.
+
+A `HEAD` request that hits a cached `GET` response returns the same
+representation headers (`Content-Length`, `Content-Encoding`, `Vary`,
+validators, and cache headers) without a body.
+
 | Surface | Behavior when Redis is unavailable |
 | --- | --- |
 | `RedisSessionStore` | Session store error; the sessions layer maps it to a safe server error. User sessions may be lost on failover without persistence. |
@@ -402,7 +415,11 @@ security](security.md#outbound-http-ssrf-and-circuit-breaking).
 `keldstone-webhooks` constructs its client with `UrlPolicy::public_only()` by
 default; use `WebhookConfig::url_policy(...)` or `allow_host(...)` only for
 deliberate internal endpoints. Customer webhook endpoints are user-controlled
-configuration, so review allowlists and credential headers carefully.
+configuration, so review allowlists and credential headers carefully. Public
+and other non-loopback endpoint URLs must use HTTPS; loopback HTTP is accepted
+by the scheme rule (subject to the URL policy), and plaintext public HTTP
+requires the explicit `WebhookDispatcher::allow_insecure_http` opt-in. Deliveries
+do not follow redirects.
 
 ## SMTP and HTTP mail
 
@@ -456,8 +473,13 @@ mailer.send_later(&jobs, &message).await?;
   deliveries are possible. Register the worker and run it under the normal
   worker shutdown flow.
 - The HTTP transport is a generic JSON POST with optional static headers/bearer
-  authentication. It is not a provider-specific SDK. A non-success HTTP status
-  becomes a safe mail error.
+  authentication. It is not a provider-specific SDK. It accepts only
+  `http`/`https` URLs with a host (`HttpTransport::try_new` validates at
+  configuration time), does not follow redirects, and bounds requests to 30
+  seconds with a 10-second connect timeout. Use `HttpTransport::timeout` or
+  `HttpTransport::client` to adjust those defaults; an injected client owns
+  redirect and proxy behavior. A non-success HTTP status, including a redirect,
+  becomes a safe mail error containing only the status.
 - `MemoryTransport`/the default `memory` feature capture messages for tests and
   single-process use; do not mistake it for a production transport. Message
   bodies and recipient data are sensitive even though `MailActivity` summaries

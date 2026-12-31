@@ -47,7 +47,10 @@ impl RequestLog {
         };
         let mut path = path.to_owned();
         if path.len() > MAX_PATH_BYTES {
-            path.truncate(MAX_PATH_BYTES);
+            // Paths arrive as arbitrary request targets, so the byte limit can
+            // fall inside a multi-byte character. Truncate at the nearest
+            // boundary instead of panicking on a non-boundary index.
+            path.truncate(path.floor_char_boundary(MAX_PATH_BYTES));
         }
         entries.push_back(RequestEntry {
             method: method.to_ascii_uppercase(),
@@ -154,4 +157,61 @@ pub(crate) fn requests_response(log: Option<&RequestLog>) -> keldstone::Response
     let mut response = json_response(StatusCode::OK, body, None);
     apply_common_headers(&mut response);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recorded_path(path: &str) -> String {
+        let log = RequestLog::new(4);
+        log.record("GET", path, 404, Duration::ZERO, None);
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&log.snapshot_json()).expect("request log snapshot");
+        snapshot["entries"][0]["path"]
+            .as_str()
+            .expect("recorded path")
+            .to_owned()
+    }
+
+    #[test]
+    fn record_truncates_ascii_paths_at_the_byte_limit() {
+        let shortest_limit = format!("/{}", "a".repeat(MAX_PATH_BYTES - 1));
+        assert_eq!(shortest_limit.len(), MAX_PATH_BYTES);
+        assert_eq!(recorded_path(&shortest_limit), shortest_limit);
+
+        let longer = format!("/{}", "a".repeat(MAX_PATH_BYTES + 16));
+        let recorded = recorded_path(&longer);
+        assert_eq!(recorded.len(), MAX_PATH_BYTES);
+        assert_eq!(recorded, shortest_limit);
+    }
+
+    #[test]
+    fn record_truncates_long_paths_on_a_utf8_boundary() {
+        // Place 2-, 3-, and 4-byte characters so that byte MAX_PATH_BYTES
+        // falls at every possible intra-character offset. Truncating at that
+        // byte used to panic at `str::truncate`.
+        for (character, width) in [('é', 2usize), ('€', 3), ('😀', 4)] {
+            for split in 1..width {
+                let character_start = MAX_PATH_BYTES - split;
+                let ascii = "a".repeat(character_start - 1);
+                let path = format!("/{ascii}{character}");
+                assert!(path.len() > MAX_PATH_BYTES, "{path:?}");
+                assert!(!path.is_char_boundary(MAX_PATH_BYTES), "{path:?}");
+                let recorded = recorded_path(&path);
+                assert_eq!(recorded, format!("/{ascii}"), "{character:?}");
+                assert!(recorded.len() <= MAX_PATH_BYTES);
+            }
+        }
+    }
+
+    #[test]
+    fn record_keeps_paths_whose_character_starts_at_the_limit() {
+        // A multi-byte character that starts exactly at MAX_PATH_BYTES is
+        // dropped whole, leaving the complete 512-byte prefix.
+        let ascii = "b".repeat(MAX_PATH_BYTES - 1);
+        let path = format!("/{ascii}é");
+        assert!(path.is_char_boundary(MAX_PATH_BYTES));
+        assert_eq!(recorded_path(&path), format!("/{ascii}"));
+    }
 }

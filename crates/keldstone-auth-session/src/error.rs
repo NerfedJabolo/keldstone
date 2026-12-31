@@ -6,6 +6,8 @@ use std::time::Duration;
 use http::{HeaderValue, StatusCode, header};
 use keldstone::{IntoResponse, ProblemDetails, Response};
 
+use crate::headers::apply_sensitive_headers;
+
 /// An authentication operation failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthError {
@@ -87,7 +89,7 @@ impl AuthError {
     fn new(status: StatusCode, title: &'static str, detail: impl Into<String>) -> Self {
         let mut detail = detail.into();
         if detail.len() > 1024 {
-            detail.truncate(1024);
+            detail.truncate(detail.floor_char_boundary(1024));
         }
         Self {
             status,
@@ -139,6 +141,7 @@ impl IntoResponse for AuthError {
         {
             response.headers_mut().insert(header::RETRY_AFTER, value);
         }
+        apply_sensitive_headers(&mut response);
         response
     }
 }
@@ -180,5 +183,22 @@ mod tests {
         let error = AuthError::step_up_required();
         assert_eq!(error.status(), StatusCode::FORBIDDEN);
         assert_eq!(error.problem_details().status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn long_multibyte_details_truncate_on_character_boundaries() {
+        // 1 + 512 * 2 = 1025 bytes; byte 1024 falls inside the final "é".
+        let crossing = || format!("a{}", "é".repeat(512));
+        let errors = [
+            AuthError::too_many_requests(crossing(), Duration::from_secs(1)),
+            AuthError::conflict(crossing()),
+            AuthError::invalid_request(crossing()),
+            AuthError::forbidden(crossing()),
+            AuthError::internal(crossing()),
+        ];
+        for error in errors {
+            assert_eq!(error.detail().len(), 1023);
+            assert!(error.detail().starts_with('a'));
+        }
     }
 }

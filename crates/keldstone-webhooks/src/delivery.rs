@@ -112,6 +112,17 @@ impl WebhookDispatcher {
                 .await?;
             return Ok(());
         }
+        // Creation and updates validate the URL, but a custom store or a row
+        // written before the HTTPS policy existed must not be able to send a
+        // plaintext request to a public destination. Re-check at send time
+        // instead of consuming delivery attempts that would only repeat the
+        // same policy failure.
+        if let Err(error) = crate::dispatcher::validate_url(&endpoint.url, self.allow_insecure_http)
+        {
+            self.dead_letter(&mut delivery, attempt, &error.to_string(), None)
+                .await?;
+            return Ok(());
+        }
 
         let outcome = self.attempt(&delivery, &endpoint).await?;
         match outcome {

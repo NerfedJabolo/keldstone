@@ -690,6 +690,81 @@ fn parse_delivery_status(status: &str) -> WebhookResult<DeliveryStatus> {
     }
 }
 
+async fn insert_endpoint_in_transaction<DB>(
+    transaction: &mut Transaction<'_, DB>,
+    endpoint: WebhookEndpoint,
+) -> WebhookResult<()>
+where
+    DB: SqlxDatabase + Send + Sync + 'static,
+    for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
+    <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
+    for<'q> String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    for<'q> i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    for<'q> Option<String>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    for<'q> Option<i64>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+{
+    let topics = encode_json(
+        &endpoint.subscribed_topics,
+        "webhook endpoint topics could not be encoded",
+    )?;
+    let secret_keys = encode_json(
+        &endpoint.secret_keys,
+        "webhook endpoint secret keys could not be encoded",
+    )?;
+    let sql = query::<DB>(
+        "INSERT INTO keldstone_webhook_endpoints \
+         (id, owner_id, url, subscribed_topics, active, secret_keys, \
+          consecutive_failures, disabled_at, disabled_reason, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(endpoint.id.as_str().to_owned())
+        .bind(endpoint.owner_id)
+        .bind(endpoint.url)
+        .bind(topics)
+        .bind(i64::from(endpoint.active))
+        .bind(secret_keys)
+        .bind(i64::from(endpoint.consecutive_failures))
+        .bind(endpoint.disabled_at.map(to_nanos))
+        .bind(endpoint.disabled_reason)
+        .bind(to_nanos(endpoint.created_at))
+        .bind(to_nanos(endpoint.updated_at))
+        .execute(&mut **transaction)
+        .await
+        .map_err(|error| insert_error(error, "webhook endpoint already exists"))?;
+    Ok(())
+}
+
+async fn insert_secret_in_transaction<DB>(
+    transaction: &mut Transaction<'_, DB>,
+    secret: &WebhookSecret,
+    stored_material: String,
+) -> WebhookResult<()>
+where
+    DB: SqlxDatabase + Send + Sync + 'static,
+    for<'c> &'c mut <DB as SqlxDatabase>::Connection: sqlx::Executor<'c, Database = DB>,
+    <DB as SqlxDatabase>::Arguments: sqlx::IntoArguments<DB>,
+    for<'q> String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    for<'q> i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    for<'q> Option<i64>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+{
+    let sql = query::<DB>(
+        "INSERT INTO keldstone_webhook_secrets \
+         (key_id, secret_material, created_at, retired_at, revoked_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    );
+    sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(secret.key_id.as_str().to_owned())
+        .bind(stored_material)
+        .bind(to_nanos(secret.created_at))
+        .bind(secret.retired_at.map(to_nanos))
+        .bind(secret.revoked_at.map(to_nanos))
+        .execute(&mut **transaction)
+        .await
+        .map_err(|error| insert_error(error, "webhook secret already exists"))?;
+    Ok(())
+}
+
 impl<DB> WebhookStore for SqlxWebhookStore<DB>
 where
     DB: SqlxDatabase + Send + Sync + 'static,
@@ -706,6 +781,36 @@ where
     usize: sqlx::ColumnIndex<<DB as SqlxDatabase>::Row>,
     <DB as SqlxDatabase>::QueryResult: RowsAffected,
 {
+    fn insert_endpoint_with_secret(
+        &self,
+        endpoint: WebhookEndpoint,
+        secret: WebhookSecret,
+    ) -> WebhookFuture<'_, ()> {
+        Box::pin(async move {
+            let ring = self.secret_ring();
+            let stored_material =
+                encrypt_secret_material(ring.as_ref(), &secret.key_id, &secret.secret)?;
+            let mut transaction = self.begin_write().await?;
+            let result = async {
+                insert_secret_in_transaction::<DB>(&mut transaction, &secret, stored_material)
+                    .await?;
+                insert_endpoint_in_transaction::<DB>(&mut transaction, endpoint).await?;
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    transaction.commit().await.map_err(|_| store_error())?;
+                    Ok(())
+                }
+                Err(error) => {
+                    let _ = transaction.rollback().await;
+                    Err(error)
+                }
+            }
+        })
+    }
+
     fn insert_endpoint(&self, endpoint: WebhookEndpoint) -> WebhookFuture<'_, ()> {
         Box::pin(async move {
             let topics = encode_json(
@@ -854,6 +959,44 @@ where
                 .await
                 .map_err(|_| store_error())?;
             Ok(())
+        })
+    }
+
+    fn delete_endpoint_with_secrets<'a>(
+        &'a self,
+        id: &'a EndpointId,
+        secret_key_ids: &'a [SecretKeyId],
+    ) -> WebhookFuture<'a, ()> {
+        Box::pin(async move {
+            let mut transaction = self.begin_write().await?;
+            let result = async {
+                let sql = query::<DB>("DELETE FROM keldstone_webhook_endpoints WHERE id = ?");
+                sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(id.as_str().to_owned())
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|_| store_error())?;
+                for key_id in secret_key_ids {
+                    let sql = query::<DB>("DELETE FROM keldstone_webhook_secrets WHERE key_id = ?");
+                    sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
+                        .bind(key_id.as_str().to_owned())
+                        .execute(&mut *transaction)
+                        .await
+                        .map_err(|_| store_error())?;
+                }
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    transaction.commit().await.map_err(|_| store_error())?;
+                    Ok(())
+                }
+                Err(error) => {
+                    let _ = transaction.rollback().await;
+                    Err(error)
+                }
+            }
         })
     }
 
@@ -1156,6 +1299,30 @@ where
         })
     }
 
+    fn list_deliveries_without_job_id(
+        &self,
+        limit: usize,
+    ) -> WebhookFuture<'_, Vec<WebhookDelivery>> {
+        Box::pin(async move {
+            let limit = limit.clamp(1, MAX_LIST_LIMIT);
+            let sql = query::<DB>(&format!(
+                "SELECT {DELIVERY_COLUMNS} FROM keldstone_webhook_deliveries \
+                 WHERE status IN ('queued', 'failed') AND job_id IS NULL \
+                 ORDER BY created_at ASC, id ASC LIMIT ?"
+            ));
+            let rows = sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| store_error())?;
+            let mut deliveries = Vec::with_capacity(rows.len());
+            for row in rows {
+                deliveries.push(delivery_from_row::<DB>(&row)?);
+            }
+            Ok(deliveries)
+        })
+    }
+
     fn update_delivery(&self, delivery: WebhookDelivery) -> WebhookFuture<'_, ()> {
         Box::pin(async move {
             let payload = encode_json(
@@ -1189,6 +1356,31 @@ where
                 return Err(WebhookError::NotFound);
             }
             Ok(())
+        })
+    }
+
+    fn record_delivery_job<'a>(
+        &'a self,
+        id: &'a DeliveryId,
+        job_id: &'a JobId,
+        now: SystemTime,
+    ) -> WebhookFuture<'a, Option<WebhookDelivery>> {
+        Box::pin(async move {
+            let sql = query::<DB>(
+                "UPDATE keldstone_webhook_deliveries SET job_id = ?, updated_at = ? \
+                 WHERE id = ? AND job_id IS NULL AND status IN ('queued', 'failed')",
+            );
+            let result = sqlx::query::<DB>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(job_id.as_str().to_owned())
+                .bind(to_nanos(now))
+                .bind(id.as_str().to_owned())
+                .execute(&self.pool)
+                .await
+                .map_err(|_| store_error())?;
+            if result.rows_affected() == 0 {
+                return Ok(None);
+            }
+            self.get_delivery(id).await
         })
     }
 

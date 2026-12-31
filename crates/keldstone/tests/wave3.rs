@@ -342,6 +342,8 @@ mod openapi_tests {
         let response = support::send(server.addr, "GET", "/openapi.json", &[], b"").await;
         assert_eq!(response.status, 200);
         assert_eq!(response.header("content-type"), Some("application/json"));
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
         let document: Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(document["info"]["title"], "Keldstone API");
         assert!(document["paths"]["/things/{id}"]["get"].is_object());
@@ -352,6 +354,8 @@ mod openapi_tests {
             response.header("content-type"),
             Some("text/html; charset=utf-8")
         );
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
         let html = String::from_utf8(response.body).unwrap();
         assert!(html.contains("const specUrl = \"/openapi.json\";"));
         assert!(html.contains("fetch(specUrl)"));
@@ -499,6 +503,8 @@ mod metrics_tests {
             response.header("content-type"),
             Some("text/plain; version=0.0.4; charset=utf-8")
         );
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
         let text = String::from_utf8(response.body).unwrap();
         assert!(text.contains(
             "keldstone_http_requests_total{method=\"GET\",route=\"/users/{id}\",status=\"204\"} 1"

@@ -72,6 +72,90 @@ fn auth_test_client(service: Arc<AuthService<MemoryAuthStore>>) -> TestClient<()
     TestClient::new(auth_app(service))
 }
 
+fn assert_sensitive_headers(response: &keldstone::testing::TestResponse) {
+    assert_eq!(response.header_str("cache-control"), Some("no-store"));
+    assert_eq!(response.header_str("pragma"), Some("no-cache"));
+    assert_eq!(
+        response.header_str("x-content-type-options"),
+        Some("nosniff")
+    );
+}
+
+#[tokio::test]
+async fn auth_routes_send_sensitive_responses_with_no_store_headers() {
+    let service = Arc::new(service());
+    let client = auth_test_client(Arc::clone(&service));
+
+    let response = client
+        .post("/auth/register")
+        .json(&json!({"email": "headers@example.com", "password": "password123"}))
+        .expect("register json")
+        .send()
+        .await
+        .expect("register");
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(
+        response.header_str("content-type"),
+        Some("application/json")
+    );
+    assert_sensitive_headers(&response);
+
+    let response = client
+        .post("/auth/register")
+        .json(&json!({"email": "headers@example.com", "password": "password123"}))
+        .expect("duplicate register json")
+        .send()
+        .await
+        .expect("duplicate register");
+    assert_eq!(response.status().as_u16(), 409);
+    assert_sensitive_headers(&response);
+
+    let response = client
+        .post("/auth/login")
+        .json(&json!({"email": "headers@example.com", "password": "password123"}))
+        .expect("login json")
+        .send()
+        .await
+        .expect("login");
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(
+        response.header_str("content-type"),
+        Some("application/json")
+    );
+    assert_sensitive_headers(&response);
+    let session_cookie = cookie_pair(&response);
+
+    let response = client
+        .get("/auth/me")
+        .header("Cookie", &session_cookie)
+        .send()
+        .await
+        .expect("me");
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(
+        response.header_str("content-type"),
+        Some("application/json")
+    );
+    assert_sensitive_headers(&response);
+
+    let response = client
+        .get("/auth/me")
+        .send()
+        .await
+        .expect("unauthenticated me");
+    assert_eq!(response.status().as_u16(), 401);
+    assert_sensitive_headers(&response);
+
+    let response = client
+        .post("/auth/logout")
+        .header("Cookie", &session_cookie)
+        .send()
+        .await
+        .expect("logout");
+    assert_eq!(response.status().as_u16(), 204);
+    assert_sensitive_headers(&response);
+}
+
 fn email_token(email: &AuthEmail) -> String {
     email
         .text

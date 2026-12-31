@@ -118,6 +118,7 @@ server.use(
   responseCache({
     ttlMs: 10_000,
     varyHeaders: ["accept-language"],
+    credentialHeaders: ["x-tenant-token"],
     cacheAuthenticated: false,
   }),
 );

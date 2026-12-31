@@ -382,6 +382,11 @@ Resource names whose generated type would collide with imports or prelude types
 used by the generated module are also rejected (for example `json` becoming
 `Json`, `result` becoming `Result`, or `id_input` becoming `IdInput`); ordinary
 names such as `matchbox`, `items`, and `APIKey` remain valid.
+`generate route --path` accepts a plain URL path and rejects quotes,
+backslashes, and control characters before writing, because the path is emitted
+into generated Rust string literals and comments. `generate deployment docker`
+reads the package name (or `[package] default-run`) from `Cargo.toml` and copies
+that executable to the image's standard `/usr/local/bin/app` entrypoint.
 
 Scaffold-generated migration prefixes (`generate resource` and app-owned
 `generate migration`) are strictly monotonic: the CLI uses the current Unix
@@ -396,9 +401,11 @@ SQLx 0.9 accepts simple `*.sql` migrations and reversible
 therefore works in stock `full` and `stack` starters next to their
 `0001_init.sql`. Generated CRUD resources return `201 Created` on create and
 `404 Not Found` for missing resources on get, update, and delete; generated admin
-pages send `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` and
-surface failed create/delete requests, including network and parse failures, in
-the page instead of silently ignoring them.
+pages send `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+`X-Frame-Options: DENY`, and a restrictive `Content-Security-Policy` (inline
+script and same-origin fetch only; no framing or base-URI changes), and surface
+failed create/delete requests, including network and parse failures, in the page
+instead of silently ignoring them.
 `keldstone db` delegates to a project
 `src/bin/db.rs` binary, and `keldstone upgrade --check|--apply` reports/applies
 small generated-file migrations. `keldstone new --with-auth-ui` adds the optional

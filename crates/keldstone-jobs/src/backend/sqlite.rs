@@ -12,9 +12,9 @@ use crate::error::JobError;
 use crate::limits::rate_count_in_window;
 use crate::schema::{
     SQLITE_JOBS_INDEX_SQL, SQLITE_JOBS_QUEUE_STATE_TABLE_SQL, SQLITE_JOBS_TABLE_SQL,
+    unique_key_lookup_sql,
 };
-use crate::util::now_millis_with;
-use crate::util::time_from_millis;
+use crate::util::{now_millis_with, time_from_millis, truncate_error};
 use crate::{Job, JobFilter, JobId, JobOptions, JobStatus, JobSummary};
 use keldstone_clock::Clock;
 
@@ -72,9 +72,12 @@ impl JobBackend for SqliteBackend {
     fn enqueue<'a>(&'a self, job: NewJob) -> BackendFuture<'a, JobId> {
         Box::pin(async move {
             let _guard = self.transaction.lock().await;
+            // SQLite serializes writers. Taking the write lock before the
+            // unique lookup avoids a deferred read-to-write upgrade failing
+            // with SQLITE_BUSY under concurrent cross-process enqueues.
             let mut transaction = self
                 .pool
-                .begin()
+                .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| sql_error("enqueue", error))?;
             let id = insert_in_transaction(&mut transaction, &job, self.now()).await?;
@@ -526,16 +529,12 @@ async fn insert_in_transaction(
     now: i64,
 ) -> Result<JobId, JobError> {
     if let Some(unique_key) = &job.unique_key {
-        let existing = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM keldstone_jobs WHERE unique_key = ? \
-             AND (status IN ('queued', 'running') OR (unique_until IS NOT NULL AND unique_until > ?)) \
-             ORDER BY created_at ASC LIMIT 1",
-        )
-        .bind(unique_key)
-        .bind(now)
-        .fetch_optional(&mut **transaction)
-        .await
-        .map_err(|error| sql_error("enqueue unique lookup", error))?;
+        let existing = sqlx::query_scalar::<_, String>(unique_key_lookup_sql("SQLite"))
+            .bind(unique_key)
+            .bind(now)
+            .fetch_optional(&mut **transaction)
+            .await
+            .map_err(|error| sql_error("enqueue unique lookup", error))?;
         if let Some(existing) = existing {
             return Ok(JobId::from(existing));
         }
@@ -656,13 +655,6 @@ fn summary_from_row(row: &SqliteRow) -> Result<JobSummary, JobError> {
             .try_get("last_error")
             .map_err(|error| sql_error("decode error", error))?,
     })
-}
-
-fn truncate_error(mut error: String) -> String {
-    if error.len() > 2048 {
-        error.truncate(2048);
-    }
-    error
 }
 
 fn sql_error(operation: &str, error: sqlx::Error) -> JobError {

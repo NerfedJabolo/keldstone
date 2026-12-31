@@ -94,7 +94,11 @@ It validates `x-keldstone-upload-token`, expiry, size, and content type before
 storing the buffered request body; `with_on_upload` runs an async hook after a
 successful store, for example to enqueue processing. With `download-route`,
 `SignedDownloadHandler` serves `x-keldstone-download-token` downloads, sets the
-token's content type, and supports single-range requests.
+token's content type, and supports single-range requests. Every download
+response sets `X-Content-Type-Options: nosniff`; successful responses use
+`Content-Disposition: attachment` and `Cache-Control: private, no-store` so
+application-supplied active content cannot render inline or be shared-cached.
+Missing objects return `404 Not Found`.
 
 ## Guarantees and limits
 

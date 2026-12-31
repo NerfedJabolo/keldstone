@@ -14,7 +14,10 @@
 //!   optional count bound); there is no default audit deletion policy.
 //! - Webhook delivery retention defaults to the webhooks crate's recommended
 //!   policy (terminal records only, 30 days, 1,000 newest per endpoint, at most
-//!   10,000 removals per run); the policy is recomputed on every run.
+//!   10,000 removals per run); the policy is recomputed on every run. Webhook
+//!   delivery reconciliation is non-destructive and opt-in: calling
+//!   [`Housekeeping::webhooks_reconcile`] additionally schedules the bounded
+//!   `reconcile_pending_deliveries` sweep on the same webhook schedule.
 //! - Job purge deletes terminal jobs finished before the configured retention
 //!   (seven days by default) and never touches queued or running jobs. Per-job
 //!   `JobOptions::retention` is not consulted by `JobClient::purge`; configure
@@ -57,6 +60,8 @@ const SAML_TASK: &str = "keldstone.saml.cleanup_replay";
 const AUDIT_TASK: &str = "keldstone.audit.retention";
 #[cfg(feature = "housekeeping-webhooks")]
 const WEBHOOKS_TASK: &str = "keldstone.webhooks.delivery_retention";
+#[cfg(feature = "housekeeping-webhooks")]
+const WEBHOOK_RECONCILIATION_TASK: &str = "keldstone.webhooks.delivery_reconciliation";
 const JOBS_TASK: &str = "keldstone.jobs.purge_terminal";
 
 type TaskFuture = Pin<Box<dyn Future<Output = Result<(), BoxError>> + Send + 'static>>;
@@ -216,6 +221,8 @@ pub struct Housekeeping {
     audit: Option<AuditSetup>,
     #[cfg(feature = "housekeeping-webhooks")]
     webhooks: Option<WebhookSetup>,
+    #[cfg(feature = "housekeeping-webhooks")]
+    webhooks_reconcile: Option<keldstone_webhooks::WebhookDispatcher>,
     jobs: Option<JobSetup>,
     custom: Vec<CustomTask>,
 }
@@ -238,6 +245,8 @@ impl Housekeeping {
             audit: None,
             #[cfg(feature = "housekeeping-webhooks")]
             webhooks: None,
+            #[cfg(feature = "housekeeping-webhooks")]
+            webhooks_reconcile: None,
             jobs: None,
             custom: Vec::new(),
         }
@@ -404,6 +413,29 @@ impl Housekeeping {
         self
     }
 
+    /// Register webhook delivery reconciliation on the webhook schedule.
+    ///
+    /// Each run calls
+    /// [`keldstone_webhooks::WebhookDispatcher::reconcile_pending_deliveries_with_defaults`], which
+    /// examines at most the webhook crate's default page (100) of non-terminal
+    /// deliveries that have no recorded job id, oldest first, and re-enqueues
+    /// one job per delivery. It never changes terminal deliveries, never
+    /// deletes rows, and is idempotent on jobs backends that honor unique keys.
+    /// This is a recovery task, not a retry scheduler: normal retries remain
+    /// owned by the jobs backend.
+    ///
+    /// Reconciliation is opt-in and independent of [`Self::webhooks`] (which
+    /// schedules retention). Both tasks use
+    /// [`HousekeepingConfig::webhooks_schedule`]; register both when the
+    /// application wants retention and crash-window recovery from the same
+    /// bundle. Neither task starts work until the application explicitly runs
+    /// the maintenance runner.
+    #[cfg(feature = "housekeeping-webhooks")]
+    pub fn webhooks_reconcile(mut self, dispatcher: keldstone_webhooks::WebhookDispatcher) -> Self {
+        self.webhooks_reconcile = Some(dispatcher);
+        self
+    }
+
     /// Register terminal job purging with the configured job retention.
     ///
     /// The cutoff is recomputed on each run from the maintenance runner's
@@ -490,6 +522,25 @@ impl Housekeeping {
                 }
             });
             task.register(maintenance, WEBHOOKS_TASK, &config.webhooks_schedule)?;
+            registered += 1;
+        }
+        #[cfg(feature = "housekeeping-webhooks")]
+        if let Some(dispatcher) = self.webhooks_reconcile.take() {
+            let task = Task::new(move || {
+                let dispatcher = dispatcher.clone();
+                async move {
+                    dispatcher
+                        .reconcile_pending_deliveries_with_defaults()
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| Box::new(error) as BoxError)
+                }
+            });
+            task.register(
+                maintenance,
+                WEBHOOK_RECONCILIATION_TASK,
+                &config.webhooks_schedule,
+            )?;
             registered += 1;
         }
         if let Some(setup) = self.jobs.take() {
@@ -851,5 +902,89 @@ mod tests {
         manual.advance(Duration::from_secs(1));
         assert_eq!(maintenance.run_due().await.expect("due"), 1);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(feature = "housekeeping-webhooks")]
+    #[tokio::test]
+    async fn webhook_reconciliation_task_requeues_deliveries_without_a_job_id() {
+        use keldstone_jobs::JobFilter;
+        use keldstone_webhooks::{
+            DEFAULT_QUEUE, DeliveryId, DeliveryStatus, EndpointId, MemoryWebhookStore,
+            WebhookConfig, WebhookDelivery, WebhookDispatcher, WebhookStore,
+        };
+
+        let (manual, clock) = manual_at(10_000);
+        let store = MemoryWebhookStore::new();
+        let jobs = JobClient::memory();
+        let dispatcher =
+            WebhookDispatcher::new(store.clone(), jobs.clone(), WebhookConfig::default())
+                .expect("dispatcher")
+                .with_clock(Arc::clone(&clock));
+        let delivery_id = DeliveryId::from("wh_dlv_reconciliation_task");
+        let created_at = UNIX_EPOCH + Duration::from_secs(10_000);
+        store
+            .insert_delivery(WebhookDelivery {
+                id: delivery_id.clone(),
+                endpoint_id: EndpointId::from("wh_ep_reconciliation_task"),
+                event_id: "evt_reconciliation_task".to_owned(),
+                topic: "invoice.paid".to_owned(),
+                payload: serde_json::json!({"invoice": "in_reconcile"}),
+                status: DeliveryStatus::Queued,
+                attempts: 0,
+                last_status_code: None,
+                last_error: None,
+                job_id: None,
+                created_at,
+                updated_at: created_at,
+                completed_at: None,
+            })
+            .await
+            .expect("seed pending delivery");
+
+        let config = HousekeepingConfig {
+            webhooks_schedule: "* * * * * *".to_owned(),
+            ..HousekeepingConfig::default()
+        };
+        let mut maintenance = Maintenance::in_process().with_clock(Arc::clone(&clock));
+        let registered = Housekeeping::new()
+            .with_config(config)
+            .webhooks_reconcile(dispatcher)
+            .register(&mut maintenance)
+            .expect("register webhook reconciliation");
+        assert_eq!(registered, 1);
+        assert_eq!(maintenance.run_due().await.expect("not due"), 0);
+
+        manual.advance(Duration::from_secs(1));
+        assert_eq!(maintenance.run_due().await.expect("due"), 1);
+        let delivery = store
+            .get_delivery(&delivery_id)
+            .await
+            .expect("read delivery")
+            .expect("delivery exists");
+        assert!(delivery.job_id.is_some());
+        assert_eq!(delivery.status, DeliveryStatus::Queued);
+        let job_filter = JobFilter {
+            queue: Some(DEFAULT_QUEUE.to_owned()),
+            status: None,
+            limit: None,
+        };
+        assert_eq!(
+            jobs.list(job_filter.clone())
+                .await
+                .expect("list delivery jobs")
+                .len(),
+            1
+        );
+
+        manual.advance(Duration::from_secs(1));
+        assert_eq!(maintenance.run_due().await.expect("due"), 1);
+        assert_eq!(
+            jobs.list(job_filter)
+                .await
+                .expect("list delivery jobs")
+                .len(),
+            1,
+            "a second reconciliation run reuses the recorded delivery job"
+        );
     }
 }

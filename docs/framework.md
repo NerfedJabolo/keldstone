@@ -90,8 +90,10 @@ described below.
 - Static segments and request paths are matched as raw bytes; percent escapes
   in static segments are not decoded before matching.
 - GET routes automatically accept HEAD unless a HEAD route is registered.
-  OPTIONS is generated with an `Allow` header unless an OPTIONS route is
-  registered. Server-wide `OPTIONS *` returns the union of registered methods.
+  Implicit HEAD responses carry the GET representation headers (including
+  `Content-Length`, `Content-Encoding`, and `Vary`) without a body. OPTIONS is
+  generated with an `Allow` header unless an OPTIONS route is registered.
+  Server-wide `OPTIONS *` returns the union of registered methods.
 - A path match with an unsupported method returns 405 with `Allow`. `Allow`
   lists are sorted, include implicit HEAD for GET, and include OPTIONS.
 - Registering the same method twice at the same structural path returns
@@ -452,12 +454,13 @@ let app = App::new(())
 `App::with_status_handler(status, handler)` replaces the final response for one
 status. It runs after routing, handlers, fallback handlers, timeouts, and panic
 recovery but before CORS, compression, request IDs, metrics, tracing, and the
-error hook. `StatusContext` exposes request metadata, application state, and the
-owned original response; request bodies are not copied into it. A returned
-status is not handled recursively, and a panic in a status handler becomes a
-500 Problem Details response. If both a fallback and a status handler match the
-same final status, the status handler runs last. Group-scoped fallback handlers
-and status handlers are not provided.
+error hook. `StatusContext` exposes request metadata (including the routing
+authority through `StatusContext::authority`), application state, and the owned
+original response; request bodies are not copied into it. A returned status is
+not handled recursively, and a panic in a status handler becomes a 500 Problem
+Details response. If both a fallback and a status handler match the same final
+status, the status handler runs last. Group-scoped fallback handlers and status
+handlers are not provided.
 
 ### Typed error contracts and development diagnostics
 
@@ -470,9 +473,18 @@ The derive covers unit variants/structs with static metadata; implement
 The optional `dev-errors` feature installs loopback-first HTML diagnostics for
 common 4xx/5xx responses via `App::with_dev_error_page(DevErrorPage::new())`
 (call after routes). JSON requests, non-loopback peers, and production responses
-keep the normal Problem Details body. Custom status handlers run first; a
-handler returning `text/html` is preserved instead of being wrapped. `Keldstone`
-never includes request bodies, secrets, or stack traces in the development page.
+keep the normal Problem Details body. Loopback mode also requires a loopback
+`Host` header (`localhost` or a loopback IP literal) to resist DNS rebinding.
+When `Host` is absent, the request authority is used instead, so HTTP/2 and
+HTTP/3 `:authority` requests get the same gate.
+`DevErrorPage::allow_remote()` is an explicit opt-in; pair it with
+`DevErrorPage::allowed_hosts(...)` when remote access is intentional. A local
+reverse proxy can make remote traffic appear to come from a loopback peer, so do
+not expose the page through an untrusted proxy. HTML diagnostics are sent with
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Custom status
+handlers run first; a handler returning `text/html` is preserved instead of being
+wrapped. `Keldstone` never includes request bodies, secrets, or stack traces in
+the development page.
 
 Route builders record source locations for the route catalog and `explain`.
 `.deprecated()` and `.sunset(...)` mark lifecycle metadata; matching responses
@@ -706,6 +718,16 @@ app.post("/payments")
     .handle(create_payment)?;
 ```
 
+Idempotency claims use a versioned SHA-256 of the namespace, scope, and
+`Idempotency-Key`, so colons in those values cannot alias another scope or
+key. If the request future is dropped before the handler completes, the
+pending claim remains until `in_progress_ttl` elapses. Set
+`IdempotencyConfig::abort_on_cancel(true)` to release it with a best-effort
+asynchronous `abort` on the current Tokio runtime. The lease-deadline check
+and asynchronous abort are not atomic, so enable this only when handlers stop
+work when their future is cancelled and a rare cleanup race after lease expiry
+is acceptable.
+
 Middleware runs in registration order, with the first layer outermost.
 Calling `next.run(ctx)` continues; not calling it short-circuits. Extensions
 inserted before `next.run` are visible to inner middleware, group/route
@@ -780,13 +802,19 @@ let app = App::new(())
   requests with a disallowed `Origin` are served without CORS headers. The
   policy supports exact origins or `permissive()` wildcard origin, allowed
   methods, restricted or any requested headers, exposed headers, credentials,
-  and `Max-Age`. Wildcard origins with credentials reflect the origin instead
-  of emitting `*`.
+  and `Max-Age`. Credentialed CORS requires an exact origin allowlist: the
+  wildcard policy grants no origins while credentials are enabled, and
+  `Origin: null` is rejected in credentialed mode (even if listed). Without
+  credentials, the wildcard policy emits `*`.
 - **Compression:** gzip for complete buffered responses with a compressible
   media type, at least `min_size` bytes, no existing `Content-Encoding`, and an
   `Accept-Encoding` value that accepts gzip. `Vary: Accept-Encoding` is added
   to eligible responses. Streaming bodies pass through unchanged. Compression
-  runs synchronously on the request task.
+  runs synchronously on the request task. Responses with `206 Partial Content`
+  or a `Content-Range` field are never compressed, because re-encoding a range
+  would invalidate its byte positions. Adding a content coding weakens a strong
+  `ETag` to `W/...` so caches do not compare the compressed and identity bytes
+  as identical.
 - **Tracing:** opens a `keldstone.request` span with `method`, `path`, optional
   `request_id`, and records `status` and `latency_ms`; it also emits one
   `tracing` info completion event with the same fields. Install a subscriber
@@ -873,6 +901,11 @@ siblings selected by `Accept-Encoding`, cache headers, MIME types, and
 `nosniff`. Path traversal, parent components, root escapes, and symlinks
 resolving outside the configured root are rejected.
 
+Ranges apply only to the identity representation. When a precompressed
+`.br`/`.gz` sibling is selected, `Range` is ignored and the complete encoded
+representation is served; a `multipart/byteranges` container is never labeled
+with the variant's `Content-Encoding`.
+
 The service sets a default `Cache-Control: public, max-age=0, must-revalidate`;
 use `StaticFiles::cache_control(...)`, `precompressed(...)`, and
 `index(...)` to customize it. Multiple satisfiable ranges produce a
@@ -885,7 +918,8 @@ serves the full representation.
 index file exists. Listing URLs redirect (`308`) to a trailing slash, entries
 that resolve outside the root (including symlinks) are omitted, names are
 percent-encoded in links and HTML-escaped in text, and `HEAD` returns headers
-only.
+only with the same `Content-Length`, `Content-Encoding`, `Vary`, and cache
+headers as `GET`.
 
 ### Cookies and sessions
 
@@ -908,7 +942,10 @@ let app = App::new(()).layer(CookieManager::new());
 `Set-Cookie` response headers. Add a signing key with
 `CookieManager::new().with_signing_key(key)` and use `add_signed`/`get_signed`
 for signed cookies. `keldstone::cookies` re-exports `Cookie`, `Key`, and
-`SameSite`.
+`SameSite`. When a cookie name appears more than once in a request, the first
+occurrence wins (browsers order the most specific path first), so later
+duplicates cannot override a session or signed cookie. Contract cookie
+extraction for scalar fields still rejects duplicate values.
 
 Enable `private-cookies` for authenticated encryption through the maintained
 `cookie` crate's AES-256-GCM support. Use a separate encryption key:
@@ -1044,6 +1081,10 @@ Builders can replace or disable policies and add custom headers.
 `ForwardedScheme` extensions. The scheme follows the same right-to-left trust
 selection as the client address, with the rightmost protocol used when the
 forwarded chains differ in length. Invalid forwarded values are ignored.
+IPv4-mapped IPv6 peers are canonicalized before trust checks. IPv4-mapped IPv6
+CIDRs of `/96` or more specific are converted to the equivalent IPv4 network,
+so `::ffff:127.0.0.0/104` matches both mapped and raw `127.0.0.1` peers;
+broader IPv6 CIDRs remain IPv6-only and need explicit IPv4 entries.
 
 ### Rate limiting
 
@@ -1099,8 +1140,9 @@ let response = keldstone::Response::new(
 ```
 
 HTTP/1.1 then uses fixed-length framing and enforces the declared byte count;
-HEAD advertises the length; HTTP/2 sends the content-length header while
-keeping the stream.
+HEAD advertises the length; HTTP/2 and HTTP/3 send the content-length header
+while keeping the stream and reset the stream if the body exceeds or ends
+before the declared count.
 
 ## API documentation and contracts
 
@@ -1471,7 +1513,9 @@ let app = app.with_compression(
 
 Eligible streaming responses get `Content-Encoding: gzip`, `Vary:
 Accept-Encoding`, and no `Content-Length` hint. The gzip trailer is emitted at
-normal stream completion. `text/event-stream` is not compressed.
+normal stream completion. `text/event-stream` is not compressed. Streaming
+compression follows the same `206`/`Content-Range` exemption and weakens a
+strong `ETag`.
 
 ### WebSockets
 
@@ -1830,6 +1874,14 @@ enables it and dispatches only `GET`/`HEAD`/`OPTIONS` early requests, while
 other early requests receive 425 Too Early. Buffered request trailers are
 available through `RawRequest::trailers`, and response trailers are emitted
 after the body; streaming request trailers are not exposed.
+
+HTTP/3 validates the request fields the `h3` crate leaves to the application:
+`Content-Length` must be a single decimal value that matches the body, a
+declared length above `Limits.max_body_bytes` receives 413, connection-specific
+fields are rejected, and `TE` may only name `trailers`. Extended CONNECT is not
+implemented, so `CONNECT` receives 501 and a `:protocol` field on another
+request is rejected. These checks cover the same framing concerns as the
+HTTP/2 engine.
 
 This HTTP/3 surface does not implement WebTransport, extended CONNECT, or
 server push. Requests with an `Expect` header receive 417 because informational

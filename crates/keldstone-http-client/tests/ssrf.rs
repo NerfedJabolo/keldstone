@@ -195,11 +195,35 @@ async fn blocks_private_loopback_link_local_and_ipv6_mapped_answers() {
     let cases = [
         ("private.test", v4(10, 0, 0, 1)),
         ("loopback.test", v4(127, 0, 0, 1)),
+        ("trailing-dot.test.", v4(127, 0, 0, 1)),
         ("link-local.test", v4(169, 254, 169, 254)),
         ("cgnat.test", v4(100, 64, 0, 1)),
+        ("zero-network.test", v4(0, 0, 0, 1)),
+        ("benchmark.test", v4(198, 18, 0, 1)),
+        ("documentation.test", v4(203, 0, 113, 10)),
+        ("reserved.test", v4(240, 0, 0, 1)),
         ("mapped.test", v6([0, 0, 0, 0, 0, 0xffff, 0x7f00, 0x0001])),
+        ("compatible.test", v6([0, 0, 0, 0, 0, 0, 0x7f00, 0x0001])),
+        (
+            "translated.test",
+            v6([0, 0, 0, 0, 0xffff, 0, 0x7f00, 0x0001]),
+        ),
+        ("nat64.test", v6([0x64, 0xff9b, 0, 0, 0, 0, 0x7f00, 0x0001])),
+        (
+            "nat64-metadata.test",
+            v6([0x64, 0xff9b, 0, 0, 0, 0, 0xa9fe, 0xa9fe]),
+        ),
+        ("nat64-local.test", v6([0x64, 0xff9b, 1, 0, 0, 0, 0, 1])),
+        ("6to4.test", v6([0x2002, 0x7f00, 1, 0, 0, 0, 0, 0])),
+        ("teredo.test", v6([0x2001, 0, 0, 0, 0, 0, 0, 1])),
         ("loopback-v6.test", v6([0, 0, 0, 0, 0, 0, 0, 1])),
         ("unique-local-v6.test", v6([0xfc00, 0, 0, 0, 0, 0, 0, 1])),
+        ("link-local-v6.test", v6([0xfe80, 0, 0, 0, 0, 0, 0, 1])),
+        ("multicast-v6.test", v6([0xff02, 0, 0, 0, 0, 0, 0, 1])),
+        (
+            "documentation-v6.test",
+            v6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1]),
+        ),
     ];
     for (host, address) in cases {
         let resolver = Arc::new(TestResolver::new().with_answer(host, vec![vec![address]]));
@@ -220,10 +244,77 @@ async fn blocks_private_loopback_link_local_and_ipv6_mapped_answers() {
 }
 
 #[tokio::test]
+async fn blocks_special_purpose_ip_literals_before_connecting() {
+    let client = HttpClient::builder()
+        .url_policy(UrlPolicy::public_only())
+        .timeout(Duration::from_millis(500))
+        .build()
+        .unwrap();
+    for url in [
+        // Audit cases: 0.0.0.0/8, mapped IPv4, literal loopback forms, NAT64,
+        // and RFC 2544 benchmarking.
+        "http://127.0.0.1:1/",
+        "http://[::ffff:127.0.0.1]:1/",
+        "http://[::ffff:169.254.169.254]:1/",
+        "http://2130706433:1/",
+        "http://0x7f000001:1/",
+        "http://0.0.0.0:1/",
+        "http://0.0.0.1:1/",
+        "http://[64:ff9b::7f00:1]:1/",
+        "http://[64:ff9b::a9fe:a9fe]:1/",
+        "http://198.18.0.1:1/",
+        // Remaining IPv4 special-purpose boundaries.
+        "http://0.255.255.255:1/",
+        "http://10.0.0.1:1/",
+        "http://100.64.0.1:1/",
+        "http://169.254.169.254:1/",
+        "http://172.16.0.1:1/",
+        "http://192.0.0.9:1/",
+        "http://192.0.2.1:1/",
+        "http://192.31.196.1:1/",
+        "http://192.52.193.1:1/",
+        "http://192.88.99.1:1/",
+        "http://192.168.1.1:1/",
+        "http://192.175.48.1:1/",
+        "http://198.19.255.255:1/",
+        "http://198.51.100.1:1/",
+        "http://203.0.113.1:1/",
+        "http://224.0.0.1:1/",
+        "http://240.0.0.1:1/",
+        "http://255.255.255.255:1/",
+        // Remaining IPv6 special-purpose and embedding forms.
+        "http://[::]:1/",
+        "http://[::1]:1/",
+        "http://[::7f00:1]:1/",
+        "http://[::ffff:0:7f00:1]:1/",
+        "http://[64:ff9b:1::7f00:1]:1/",
+        "http://[64:ff9b:1::808:808]:1/",
+        "http://[100::1]:1/",
+        "http://[2001:2::1]:1/",
+        "http://[2001:db8::1]:1/",
+        "http://[2001::1]:1/",
+        "http://[2002:7f00:1::]:1/",
+        "http://[2620:4f:8000::1]:1/",
+        "http://[3fff::1]:1/",
+        "http://[5f00::1]:1/",
+        "http://[fc00::1]:1/",
+        "http://[fe80::1]:1/",
+        "http://[fec0::1]:1/",
+        "http://[ff02::1]:1/",
+    ] {
+        let error = client.get(url).send().await.unwrap_err();
+        assert!(
+            matches!(error, HttpClientError::BlockedUrl),
+            "{url} produced {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn rejects_a_resolution_with_mixed_public_and_private_answers() {
     let resolver = Arc::new(TestResolver::new().with_answer(
         "mixed.test",
-        vec![vec![v4(203, 0, 113, 10), v4(127, 0, 0, 1)]],
+        vec![vec![v4(93, 184, 216, 34), v4(127, 0, 0, 1)]],
     ));
     let client = HttpClient::builder()
         .base_url("http://mixed.test/")
@@ -297,7 +388,7 @@ async fn rejects_dns_rebinding_when_the_connection_answer_becomes_private() {
     let port = listener.local_addr().unwrap().port();
     let resolver = Arc::new(TestResolver::new().with_answer(
         "rebind.test",
-        vec![vec![v4(203, 0, 113, 10)], vec![v4(127, 0, 0, 1)]],
+        vec![vec![v4(93, 184, 216, 34)], vec![v4(127, 0, 0, 1)]],
     ));
     let client = HttpClient::builder()
         .base_url(format!("http://rebind.test:{port}/"))
@@ -332,7 +423,7 @@ async fn rejects_redirect_target_rebinding() {
             .with_answer("source.test", vec![vec![v4(127, 0, 0, 1)]])
             .with_answer(
                 "rebind-target.test",
-                vec![vec![v4(203, 0, 113, 10)], vec![v4(127, 0, 0, 1)]],
+                vec![vec![v4(93, 184, 216, 34)], vec![v4(127, 0, 0, 1)]],
             ),
     );
     let client = HttpClient::builder()

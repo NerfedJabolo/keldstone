@@ -106,10 +106,21 @@ provider is unavailable. Every view applies the same loopback and
 address is treated as non-loopback. Loopback mode also requires the request
 `Host` header to name a loopback host (`localhost` or a loopback IP literal),
 which prevents a DNS-rebinding page from reaching the panel through a
-loopback peer. This is suitable for local development and can unexpectedly
-block in-process test clients: `TestClient` has no TCP peer address, so panel
-requests through it receive 403. Use a real loopback `TestServer` for panel
-tests.
+loopback peer. IPv4-mapped IPv6 loopback addresses (for example
+`::ffff:127.0.0.1` from a dual-stack listener) are canonicalized before the
+peer and `Host` checks.
+
+The panel's host gate reads only the literal `Host` header. The raw request
+snapshot passed to the panel does not carry the HTTP/2 or HTTP/3 `:authority`
+pseudo-header, so HTTP/2 and HTTP/3 panel clients must send a `Host` header
+matching `:authority` (the HTTP layer rejects mismatches) or the request is
+denied. HTTP/1.1 browsers and the loopback dev server send `Host`. The
+`DevErrorPage` does not have this limitation: it reads the request authority
+when `Host` is absent. `Panel::allowed_hosts(...)` has the same constraint.
+
+This is suitable for local development and can unexpectedly block in-process
+test clients: `TestClient` has no TCP peer address, so panel requests through
+it receive 403. Use a real loopback `TestServer` for panel tests.
 
 Remote access requires an explicit opt-in:
 

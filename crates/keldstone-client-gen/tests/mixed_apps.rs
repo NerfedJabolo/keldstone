@@ -205,6 +205,40 @@ fn nullable_path_parameters_fail_strictly_and_are_skipped_when_opted_in() {
 }
 
 #[test]
+fn openapi_head_options_trace_are_rejected_strictly_and_counted_when_skipped() {
+    let mut openapi: Value = serde_json::from_str(OPENAPI_FIXTURE).unwrap();
+    openapi["paths"]["/items"]["head"] = json!({
+        "operationId": "headItem",
+        "responses": {"200": {"description": "No content"}}
+    });
+    openapi["paths"]["/items"]["options"] = json!({
+        "operationId": "optionsItem",
+        "responses": {"204": {"description": "No content"}}
+    });
+    openapi["paths"]["/items"]["trace"] = json!({
+        "operationId": "traceItem",
+        "responses": {"200": {"description": "No content"}}
+    });
+    let document = serde_json::to_string(&openapi).unwrap();
+
+    for language in Language::ALL {
+        let strict = error_text(generate_client_with_language(&document, language));
+        assert!(
+            strict.contains("method `HEAD` is not supported"),
+            "{strict}"
+        );
+        let skipped =
+            generate_client_with_language_and_options(&document, language, skip_unsupported())
+                .unwrap();
+        assert_eq!(skipped.operation_count(), 2);
+        assert_eq!(skipped.skipped_operation_count(), 3);
+        assert!(!skipped.source().contains("head_item"));
+        assert!(!skipped.source().contains("options_item"));
+        assert!(!skipped.source().contains("trace_item"));
+    }
+}
+
+#[test]
 fn mixed_manifest_skips_unsupported_routes_and_keeps_filters() {
     let rust =
         generate_manifest_v6_with_options(MIXED_MANIFEST_FIXTURE, skip_unsupported()).unwrap();

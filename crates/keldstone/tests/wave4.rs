@@ -339,6 +339,7 @@ mod compression_tests {
         ]);
         Response::new(StatusCode::OK, ResponseBody::stream(chunks))
             .with_header(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+            .with_header(header::ETAG, HeaderValue::from_static("\"stream-tag\""))
     }
 
     #[tokio::test]
@@ -359,6 +360,7 @@ mod compression_tests {
         assert_eq!(response.status, 200);
         assert_eq!(response.header("content-encoding"), Some("gzip"));
         assert!(response.header("content-length").is_none());
+        assert_eq!(response.header("etag"), Some("W/\"stream-tag\""));
         let mut decoded = String::new();
         GzDecoder::new(&response.body[..])
             .read_to_string(&mut decoded)
@@ -375,6 +377,7 @@ mod compression_tests {
         .await;
         assert_eq!(response.status, 200);
         assert!(response.header("content-encoding").is_none());
+        assert_eq!(response.header("etag"), Some("\"stream-tag\""));
         assert_eq!(response.body, b"hello world");
         server.stop().await;
     }

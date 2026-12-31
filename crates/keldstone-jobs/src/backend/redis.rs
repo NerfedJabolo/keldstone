@@ -7,7 +7,7 @@ use redis::aio::ConnectionManager;
 
 use crate::backend::{BackendFuture, ClaimRequest, ClaimedJob, FailRequest, JobBackend, NewJob};
 use crate::error::JobError;
-use crate::util::{now_millis_with, time_from_millis};
+use crate::util::{now_millis_with, time_from_millis, truncate_error};
 use crate::{JobFilter, JobId, JobStatus, JobSummary};
 use keldstone_clock::Clock;
 
@@ -764,13 +764,6 @@ fn field(fields: &HashMap<String, String>, name: &str) -> Result<String, JobErro
         .get(name)
         .cloned()
         .ok_or_else(|| JobError::new(format!("Redis jobs job is missing field {name}")))
-}
-
-fn truncate_error(mut error: String) -> String {
-    if error.len() > 2048 {
-        error.truncate(2048);
-    }
-    error
 }
 
 fn redis_error(operation: &str, _error: redis::RedisError) -> JobError {

@@ -1,4 +1,18 @@
 //! Idempotency-Key request deduplication.
+//!
+//! Store keys use a versioned, unambiguous encoding of the namespace, scope,
+//! and `Idempotency-Key`: `v2:` followed by the SHA-256 hex digest of a
+//! domain-separated, length-framed encoding of those three values. Earlier
+//! releases joined them with `:`, so values containing `:` could alias another
+//! namespace/scope/key tuple. Legacy colon-delimited records are neither
+//! generated nor read; they expire under their original TTL.
+//!
+//! By default, dropping a request future before the handler completes leaves
+//! the in-progress claim locked until [`IdempotencyConfig::in_progress_ttl`]
+//! elapses, so retries receive `409 Conflict`. This is the safe default when a
+//! handler may already have started work that cannot be cancelled.
+//! [`IdempotencyConfig::abort_on_cancel`] opts into best-effort asynchronous
+//! release of the claim with [`IdempotencyStore::abort`].
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -286,6 +300,7 @@ pub struct IdempotencyConfig {
     required: bool,
     ttl: Duration,
     in_progress_ttl: Duration,
+    abort_on_cancel: bool,
     max_response_bytes: usize,
     namespace: String,
 }
@@ -305,6 +320,7 @@ impl IdempotencyConfig {
             required: true,
             ttl: Duration::from_secs(24 * 60 * 60),
             in_progress_ttl: Duration::from_secs(30),
+            abort_on_cancel: false,
             max_response_bytes: 1024 * 1024,
             namespace: "default".to_owned(),
         }
@@ -349,6 +365,30 @@ impl IdempotencyConfig {
         self
     }
 
+    /// Release an in-progress claim when the request future is dropped before
+    /// the handler completes.
+    ///
+    /// The default is `false`: a cancelled request leaves its pending claim in
+    /// place until [`Self::in_progress_ttl`] expires, so retries receive `409
+    /// Conflict`. Keep this default when a handler may continue committing
+    /// work (for example in a spawned task) after its request future is
+    /// dropped; releasing the claim early would let a retry run concurrently
+    /// with that work.
+    ///
+    /// When enabled, a drop guard spawns a cleanup task on the current Tokio
+    /// runtime that calls [`IdempotencyStore::abort`] for the cancelled claim.
+    /// Cleanup is best effort: it is skipped when no Tokio runtime is running
+    /// or when the in-progress lease has already expired when the cleanup runs.
+    /// The deadline check and store operation are not atomic, so a cleanup
+    /// delayed until after a later request re-acquires the same key can still
+    /// race that new claim. Enable this only
+    /// when handlers stop work when their future is cancelled and duplicate
+    /// execution is safe if the abort itself cannot be stored.
+    pub fn abort_on_cancel(mut self, abort: bool) -> Self {
+        self.abort_on_cancel = abort;
+        self
+    }
+
     /// Set the maximum replayable response size.
     pub fn max_response_bytes(mut self, bytes: usize) -> Self {
         self.max_response_bytes = bytes;
@@ -363,6 +403,9 @@ impl IdempotencyConfig {
 }
 
 /// Idempotency-Key middleware.
+///
+/// Store keys and cancellation behavior are described in the
+/// [module documentation](self).
 pub struct Idempotency {
     config: IdempotencyConfig,
     store: Arc<dyn IdempotencyStore>,
@@ -467,7 +510,8 @@ where
                         String::new()
                     }
                 });
-            let store_key = format!("{}:{}:{}", self.config.namespace, scope, key);
+            let claim_deadline = self.clock.now().checked_add(self.config.in_progress_ttl);
+            let store_key = store_key_for(&self.config.namespace, &scope, &key);
             let request = IdempotencyRequest {
                 store_key,
                 fingerprint,
@@ -515,14 +559,24 @@ where
                 }
             }
 
+            let mut pending_guard = self.config.abort_on_cancel.then(|| {
+                PendingClaimGuard::new(
+                    Arc::clone(&self.store),
+                    Arc::clone(&self.clock),
+                    request.store_key.clone(),
+                    request.fingerprint.clone(),
+                    claim_deadline,
+                )
+            });
+
             let response = next.run(ctx).await;
             if response.status().is_server_error() {
-                if self
+                let abort = self
                     .store
                     .abort(&request.store_key, &request.fingerprint)
-                    .await
-                    .is_err()
-                {
+                    .await;
+                disarm(&mut pending_guard);
+                if abort.is_err() {
                     return store_unavailable();
                 }
                 return response;
@@ -532,6 +586,7 @@ where
                     .store
                     .abort(&request.store_key, &request.fingerprint)
                     .await;
+                disarm(&mut pending_guard);
                 return response;
             }
             let ResponseBody::Full(body) = response.body() else {
@@ -539,6 +594,7 @@ where
                     .store
                     .abort(&request.store_key, &request.fingerprint)
                     .await;
+                disarm(&mut pending_guard);
                 return problem(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Internal Server Error",
@@ -550,6 +606,7 @@ where
                     .store
                     .abort(&request.store_key, &request.fingerprint)
                     .await;
+                disarm(&mut pending_guard);
                 return problem(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Internal Server Error",
@@ -572,10 +629,85 @@ where
                 .await
                 .is_err()
             {
+                disarm(&mut pending_guard);
                 return store_unavailable();
             }
+            disarm(&mut pending_guard);
             response
         })
+    }
+}
+
+fn store_key_for(namespace: &str, scope: &str, key: &str) -> String {
+    let mut hasher = Sha256::new();
+    update_part(&mut hasher, b"keldstone:idempotency:store-key:v2");
+    update_part(&mut hasher, namespace.as_bytes());
+    update_part(&mut hasher, scope.as_bytes());
+    update_part(&mut hasher, key.as_bytes());
+    format!("v2:{}", hex(&hasher.finalize()))
+}
+
+struct PendingClaimGuard {
+    store: Arc<dyn IdempotencyStore>,
+    clock: Arc<dyn Clock>,
+    key: String,
+    fingerprint: String,
+    expires_at: Option<SystemTime>,
+    armed: bool,
+}
+
+impl PendingClaimGuard {
+    fn new(
+        store: Arc<dyn IdempotencyStore>,
+        clock: Arc<dyn Clock>,
+        key: String,
+        fingerprint: String,
+        expires_at: Option<SystemTime>,
+    ) -> Self {
+        Self {
+            store,
+            clock,
+            key,
+            fingerprint,
+            expires_at,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingClaimGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(expires_at) = self.expires_at else {
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            tracing::debug!(
+                "idempotency cancellation cleanup skipped: no Tokio runtime is running"
+            );
+            return;
+        };
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        let key = std::mem::take(&mut self.key);
+        let fingerprint = std::mem::take(&mut self.fingerprint);
+        handle.spawn(async move {
+            if clock.now() < expires_at {
+                let _ = store.abort(&key, &fingerprint).await;
+            }
+        });
+    }
+}
+
+fn disarm(guard: &mut Option<PendingClaimGuard>) {
+    if let Some(guard) = guard.as_mut() {
+        guard.disarm();
     }
 }
 
@@ -679,4 +811,41 @@ fn problem(status: StatusCode, title: &str, detail: &str) -> Response {
     crate::response::problem_response(
         &keldstone_core::ProblemDetails::new(status, title).with_detail(detail),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_key_encoding_is_unambiguous_for_colons() {
+        let first = store_key_for("api", "user:1", "abc");
+        let second = store_key_for("api", "user", "1:abc");
+        assert_ne!(first, second);
+        assert_ne!(
+            store_key_for("a:b", "c", "d"),
+            store_key_for("a", "b:c", "d")
+        );
+        assert_eq!(first, store_key_for("api", "user:1", "abc"));
+        assert_ne!(first, store_key_for("other", "user:1", "abc"));
+        assert_ne!(first, store_key_for("api", "user:1", "abd"));
+    }
+
+    #[test]
+    fn versioned_store_key_cannot_collide_with_legacy_colon_format() {
+        for (namespace, scope, key) in [
+            ("api", "user:1", "abc"),
+            ("api:user", "1", "abc"),
+            ("", "", ""),
+            ("v2", "null", "v2:0123"),
+        ] {
+            let encoded = store_key_for(namespace, scope, key);
+            assert!(encoded.starts_with("v2:"));
+            assert_eq!(encoded.len(), 3 + 64);
+            // Every legacy key contains two separators. The new key contains
+            // only the version separator, so the formats cannot alias.
+            assert_eq!(encoded.matches(':').count(), 1);
+            assert_ne!(encoded, format!("{namespace}:{scope}:{key}"));
+        }
+    }
 }

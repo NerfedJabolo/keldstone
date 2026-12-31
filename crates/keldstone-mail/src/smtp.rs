@@ -2,14 +2,16 @@
 
 use std::str::FromStr;
 
-use lettre::message::header::{ContentDisposition, ContentTransferEncoding, ContentType};
+use lettre::message::header::{
+    ContentDisposition, ContentTransferEncoding, ContentType, HeaderName, HeaderValue,
+};
 use lettre::message::{Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message as LettreMessage, Tokio1Executor};
 
 use crate::error::{MailError, MailResult};
 use crate::message::{Address, Message};
-use crate::transport::{MailTransport, MailTransportFuture};
+use crate::transport::{MailTransport, MailTransportFuture, validate_custom_header};
 
 /// SMTP TLS mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +130,7 @@ impl MailTransport for SmtpTransport {
     }
 }
 
-fn to_lettre_message(message: &Message) -> MailResult<LettreMessage> {
+pub(crate) fn to_lettre_message(message: &Message) -> MailResult<LettreMessage> {
     let from = message
         .from
         .as_ref()
@@ -148,53 +150,58 @@ fn to_lettre_message(message: &Message) -> MailResult<LettreMessage> {
     for address in &message.reply_to {
         builder = builder.reply_to(to_mailbox(address)?);
     }
+    for (name, value) in &message.headers {
+        validate_custom_header(name, value)?;
+        let name = HeaderName::new_from_ascii(name.clone())
+            .map_err(|_| MailError::new("could not build mail message: invalid header name"))?;
+        builder = builder.raw_header(HeaderValue::new(name, value.clone()));
+    }
 
     let body_part = match (&message.text, &message.html) {
-        (Some(text), Some(html)) => MultiPart::alternative()
-            .singlepart(
-                SinglePart::builder()
-                    .header(ContentType::TEXT_PLAIN)
-                    .body(text.clone()),
-            )
-            .singlepart(
-                SinglePart::builder()
-                    .header(ContentType::TEXT_HTML)
-                    .body(html.clone()),
-            ),
-        (Some(text), None) => {
-            let part = SinglePart::builder()
+        (Some(text), Some(html)) => BodyPart::Alternative(
+            MultiPart::alternative()
+                .singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_PLAIN)
+                        .body(text.clone()),
+                )
+                .singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_HTML)
+                        .body(html.clone()),
+                ),
+        ),
+        (Some(text), None) => BodyPart::Single(
+            SinglePart::builder()
                 .header(ContentType::TEXT_PLAIN)
-                .body(text.clone());
-            return builder
-                .singlepart(part)
-                .map_err(|error| MailError::new(format!("could not build mail message: {error}")));
-        }
-        (None, Some(html)) => {
-            let part = SinglePart::builder()
+                .body(text.clone()),
+        ),
+        (None, Some(html)) => BodyPart::Single(
+            SinglePart::builder()
                 .header(ContentType::TEXT_HTML)
-                .body(html.clone());
-            return builder
-                .singlepart(part)
-                .map_err(|error| MailError::new(format!("could not build mail message: {error}")));
-        }
+                .body(html.clone()),
+        ),
         (None, None) => return Err(MailError::new("message has no text or HTML body")),
     };
 
     if message.attachments.is_empty() {
-        return builder
-            .multipart(body_part)
-            .map_err(|error| MailError::new(format!("could not build mail message: {error}")));
+        return match body_part {
+            BodyPart::Single(part) => builder.singlepart(part),
+            BodyPart::Alternative(part) => builder.multipart(part),
+        }
+        .map_err(|error| MailError::new(format!("could not build mail message: {error}")));
     }
-    let mut mixed = MultiPart::mixed().multipart(body_part);
+    let mut mixed = match body_part {
+        BodyPart::Single(part) => MultiPart::mixed().singlepart(part),
+        BodyPart::Alternative(part) => MultiPart::mixed().multipart(part),
+    };
     for attachment in &message.attachments {
-        let content_type = attachment
-            .content_type
-            .as_deref()
-            .and_then(|value| ContentType::from_str(value).ok())
-            .unwrap_or_else(|| {
-                ContentType::from_str("application/octet-stream")
-                    .expect("application/octet-stream is a valid content type")
-            });
+        let content_type = match attachment.content_type.as_deref() {
+            Some(value) => ContentType::from_str(value.trim())
+                .map_err(|_| MailError::new("attachment content type is invalid"))?,
+            None => ContentType::from_str("application/octet-stream")
+                .expect("application/octet-stream is a valid content type"),
+        };
         let part = SinglePart::builder()
             .header(content_type)
             .header(ContentTransferEncoding::Base64)
@@ -205,6 +212,11 @@ fn to_lettre_message(message: &Message) -> MailResult<LettreMessage> {
     builder
         .multipart(mixed)
         .map_err(|error| MailError::new(format!("could not build mail message: {error}")))
+}
+
+enum BodyPart {
+    Single(SinglePart),
+    Alternative(MultiPart),
 }
 
 fn to_mailbox(address: &Address) -> MailResult<Mailbox> {

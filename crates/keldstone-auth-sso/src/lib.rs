@@ -23,7 +23,9 @@
 //! - [`OidcProvider`] is the protocol boundary. [`OpenIdConnectProvider`] uses
 //!   OIDC discovery, PKCE S256, nonce verification, and ID-token signature,
 //!   issuer, audience, and expiry validation through the `openidconnect`
-//!   crate. Applications and offline tests can inject another provider.
+//!   crate. [`ConfiguredOpenIdConnectProvider`] adds explicit outbound escapes
+//!   for a local development IdP. Applications and offline tests can inject
+//!   another provider.
 //! - [`SsoRouter`] mounts per-connection start/callback routes and signs the
 //!   resolved user into the application session. [`SsoAdminRouter`] mounts
 //!   connection management routes that require the auth-session layer and
@@ -52,6 +54,10 @@
 //! - Admin operations require an owner or admin membership in the organization.
 //!   Organization and connection ids from routes are candidates only; the
 //!   service verifies ownership before mutation.
+//! - The default OIDC provider requires HTTPS and public destinations for the
+//!   issuer, discovered endpoints, and remote JWKS, with connection-time DNS
+//!   validation, no redirects, and no environment proxies. Applications can
+//!   inject an explicitly configured provider for a local development IdP.
 //! - Audit events, when enabled, use `sso.connection.*`, `sso.login.*`, and
 //!   `sso.membership.provision` actions with server-side ids and safe metadata.
 //!   They never contain secrets, tokens, state values, codes, nonces, PKCE
@@ -109,7 +115,8 @@
 //! assertion, metadata, XML-signature, or SAML route support. This slice also
 //! has no discovery cache, IdP group/role sync beyond the default role, OIDC
 //! logout or token storage, key-version rotation for the cipher, background
-//! pending-state purge job, UI, or admin-configurable SSRF egress filtering.
+//! pending-state purge job, UI, or per-connection admin-configurable SSRF egress
+//! filtering (the application can configure the provider's outbound policy).
 //! Discovery helpers are service-level routing hints; applications must
 //! rate-limit login starts and directory lookups. The README documents the
 //! complete API, security model, multi-instance requirements, and limitations.
@@ -126,6 +133,7 @@ mod routes;
 mod service;
 #[cfg(feature = "sqlx")]
 mod sqlx_store;
+mod ssrf;
 mod store;
 mod util;
 
@@ -137,7 +145,8 @@ pub use model::{
     SsoConnectionRecord, SsoLogin, SsoLoginResponse, SsoStart, UpdateSsoConnection,
 };
 pub use provider::{
-    OidcAuthorization, OidcFuture, OidcIdentity, OidcProvider, OpenIdConnectProvider,
+    ConfiguredOpenIdConnectProvider, OidcAuthorization, OidcFuture, OidcIdentity, OidcProvider,
+    OpenIdConnectProvider,
 };
 pub use routes::{SsoAdminRouter, SsoRouter};
 pub use service::{DEFAULT_PENDING_TTL, MAX_PENDING_TTL, MIN_PENDING_TTL, SsoService};

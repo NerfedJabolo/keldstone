@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ClientGenError;
 use crate::InputKind;
+use crate::Language;
 use crate::naming;
+use crate::python_naming;
 
 /// A parsed client contract.
 #[derive(Debug, Clone, PartialEq)]
@@ -169,10 +171,10 @@ fn is_scalar_value(schema: &Schema) -> bool {
     )
 }
 
-pub(crate) fn validate_spec(spec: &ClientSpec) -> Result<(), ClientGenError> {
+pub(crate) fn validate_spec(spec: &ClientSpec, language: Language) -> Result<(), ClientGenError> {
     let mut operation_ids = BTreeSet::new();
     for operation in &spec.operations {
-        validate_operation(operation)?;
+        validate_operation(operation, language)?;
         if !operation_ids.insert(operation.operation_id.clone()) {
             return Err(ClientGenError::new(format!(
                 "{}: duplicate operation id `{}`",
@@ -184,15 +186,39 @@ pub(crate) fn validate_spec(spec: &ClientSpec) -> Result<(), ClientGenError> {
     Ok(())
 }
 
+/// Normalize documentation-only operation metadata at the IR boundary.
+///
+/// Tags are rendered into generated doc comments and docstrings. Collapse
+/// whitespace and control characters to single spaces so a tag can never add a
+/// new line, or a raw control byte, to generated source.
+pub(crate) fn normalize_documentation(spec: &mut ClientSpec) {
+    for operation in &mut spec.operations {
+        operation.tags = operation
+            .tags
+            .iter()
+            .map(|tag| {
+                tag.split(|character: char| character.is_control() || character.is_whitespace())
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|tag| !tag.is_empty())
+            .collect();
+    }
+}
+
 /// Remove operations that use unsupported constructs, accumulating the
 /// skipped count on the contract.
 ///
 /// Operations rejected for malformed or inconsistent contracts still fail.
-pub(crate) fn retain_supported_operations(spec: &mut ClientSpec) -> Result<(), ClientGenError> {
+pub(crate) fn retain_supported_operations(
+    spec: &mut ClientSpec,
+    language: Language,
+) -> Result<(), ClientGenError> {
     let mut kept = Vec::with_capacity(spec.operations.len());
     let mut operation_ids = BTreeSet::new();
     for operation in std::mem::take(&mut spec.operations) {
-        match validate_operation(&operation) {
+        match validate_operation(&operation, language) {
             Ok(()) => {
                 if !operation_ids.insert(operation.operation_id.clone()) {
                     return Err(ClientGenError::new(format!(
@@ -213,11 +239,23 @@ pub(crate) fn retain_supported_operations(spec: &mut ClientSpec) -> Result<(), C
     Ok(())
 }
 
-fn validate_operation(operation: &Operation) -> Result<(), ClientGenError> {
+fn validate_operation(operation: &Operation, language: Language) -> Result<(), ClientGenError> {
     let location = operation.location();
     let operation_error = |message: String| ClientGenError::new(format!("{location}: {message}"));
     if operation.operation_id.is_empty() {
         return Err(operation_error("operation id must not be empty".to_owned()));
+    }
+    if operation.operation_id.chars().any(char::is_control) {
+        return Err(operation_error(
+            "operation id must not contain control characters".to_owned(),
+        ));
+    }
+    for tag in &operation.tags {
+        if tag.chars().any(char::is_control) {
+            return Err(operation_error(
+                "operation tags must not contain control characters".to_owned(),
+            ));
+        }
     }
     if !matches!(
         operation.method.as_str(),
@@ -248,7 +286,7 @@ fn validate_operation(operation: &Operation) -> Result<(), ClientGenError> {
         }
     }
     for field in &operation.path_fields {
-        validate_input_field(field, &location, "path")?;
+        validate_input_field(field, &location, "path", language)?;
         if field.optional || field.repeated {
             return Err(operation_error(format!(
                 "path field `{}` must be required and non-repeated",
@@ -257,10 +295,10 @@ fn validate_operation(operation: &Operation) -> Result<(), ClientGenError> {
         }
     }
     for field in &operation.query_fields {
-        validate_input_field(field, &location, "query")?;
+        validate_input_field(field, &location, "query", language)?;
     }
     for field in &operation.header_fields {
-        validate_input_field(field, &location, "header")?;
+        validate_input_field(field, &location, "header", language)?;
     }
     if let Some(body) = &operation.body {
         if body.name.is_empty() {
@@ -268,10 +306,14 @@ fn validate_operation(operation: &Operation) -> Result<(), ClientGenError> {
                 "request body field name must not be empty".to_owned(),
             ));
         }
-        validate_schema(&body.schema, &format!("{location}: body `{}`", body.name))?;
+        validate_schema(
+            &body.schema,
+            &format!("{location}: body `{}`", body.name),
+            language,
+        )?;
     }
     if let Some(response) = &operation.response {
-        validate_schema(response, &format!("{location}: response"))?;
+        validate_schema(response, &format!("{location}: response"), language)?;
     }
 
     let tokens = parse_path_template(&operation.path).map_err(&operation_error)?;
@@ -311,6 +353,7 @@ fn validate_input_field(
     field: &InputField,
     location: &str,
     kind: &str,
+    language: Language,
 ) -> Result<(), ClientGenError> {
     if field.name.is_empty() {
         return Err(ClientGenError::new(format!(
@@ -320,6 +363,7 @@ fn validate_input_field(
     validate_schema(
         &field.schema,
         &format!("{location}: {kind} field `{}`", field.name),
+        language,
     )?;
     if !is_scalar_value(&field.schema) {
         return Err(ClientGenError::unsupported(format!(
@@ -330,7 +374,11 @@ fn validate_input_field(
     Ok(())
 }
 
-fn validate_schema(schema: &Schema, location: &str) -> Result<(), ClientGenError> {
+fn validate_schema(
+    schema: &Schema,
+    location: &str,
+    language: Language,
+) -> Result<(), ClientGenError> {
     match schema {
         Schema::String | Schema::Number | Schema::Boolean | Schema::Null => Ok(()),
         Schema::Integer { format } => {
@@ -355,19 +403,22 @@ fn validate_schema(schema: &Schema, location: &str) -> Result<(), ClientGenError
                         "{location}: duplicate enum value `{value}`"
                     )));
                 }
-                let variant = naming::enum_variant_identifier(value);
+                let variant = target_enum_identifier(language, value);
                 if let Some(previous) = variants.insert(variant.clone(), value.as_str()) {
                     return Err(ClientGenError::new(format!(
-                        "{location}: enum values `{previous}` and `{value}` both map to Rust variant `{variant}`"
+                        "{location}: enum values `{previous}` and `{value}` both map to {} `{variant}`",
+                        target_enum_label(language)
                     )));
                 }
             }
             Ok(())
         }
-        Schema::Array { items } => validate_schema(items, &format!("{location}: array item")),
+        Schema::Array { items } => {
+            validate_schema(items, &format!("{location}: array item"), language)
+        }
         Schema::Object { fields } => {
             let mut raw_names = BTreeSet::new();
-            let mut rust_names = BTreeMap::new();
+            let mut mapped_names = BTreeMap::new();
             for field in fields {
                 if field.name.is_empty() {
                     return Err(ClientGenError::new(format!(
@@ -380,21 +431,27 @@ fn validate_schema(schema: &Schema, location: &str) -> Result<(), ClientGenError
                         field.name
                     )));
                 }
-                let rust_name = naming::field_identifier(&field.name);
-                if let Some(previous) = rust_names.insert(rust_name.clone(), field.name.as_str()) {
+                let mapped_name = target_field_identifier(language, &field.name);
+                if let Some(previous) =
+                    mapped_names.insert(mapped_name.clone(), field.name.as_str())
+                {
                     return Err(ClientGenError::new(format!(
-                        "{location}: object fields `{previous}` and `{}` both map to Rust field `{rust_name}`",
-                        field.name
+                        "{location}: object fields `{previous}` and `{}` both map to {} `{mapped_name}`",
+                        field.name,
+                        target_field_label(language)
                     )));
                 }
                 validate_schema(
                     &field.schema,
                     &format!("{location}: field `{}`", field.name),
+                    language,
                 )?;
             }
             Ok(())
         }
-        Schema::Map { values } => validate_schema(values, &format!("{location}: map value")),
+        Schema::Map { values } => {
+            validate_schema(values, &format!("{location}: map value"), language)
+        }
         Schema::Union { variants } => {
             if variants.is_empty() {
                 return Err(ClientGenError::new(format!(
@@ -402,10 +459,44 @@ fn validate_schema(schema: &Schema, location: &str) -> Result<(), ClientGenError
                 )));
             }
             for (index, variant) in variants.iter().enumerate() {
-                validate_schema(variant, &format!("{location}: union variant {}", index + 1))?;
+                validate_schema(
+                    variant,
+                    &format!("{location}: union variant {}", index + 1),
+                    language,
+                )?;
             }
             Ok(())
         }
-        Schema::Nullable { schema } => validate_schema(schema, &format!("{location}: nullable")),
+        Schema::Nullable { schema } => {
+            validate_schema(schema, &format!("{location}: nullable"), language)
+        }
+    }
+}
+
+fn target_field_identifier(language: Language, value: &str) -> String {
+    match language {
+        Language::Rust => naming::field_identifier(value),
+        Language::Python => python_naming::field_identifier(value),
+    }
+}
+
+fn target_enum_identifier(language: Language, value: &str) -> String {
+    match language {
+        Language::Rust => naming::enum_variant_identifier(value),
+        Language::Python => python_naming::enum_member_identifier(value),
+    }
+}
+
+fn target_field_label(language: Language) -> &'static str {
+    match language {
+        Language::Rust => "Rust field",
+        Language::Python => "Python field",
+    }
+}
+
+fn target_enum_label(language: Language) -> &'static str {
+    match language {
+        Language::Rust => "Rust variant",
+        Language::Python => "Python enum member",
     }
 }

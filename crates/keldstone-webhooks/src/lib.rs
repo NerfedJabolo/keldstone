@@ -9,7 +9,12 @@
 //! - [`keldstone_http_client`] performs the bounded outbound HTTP request. The
 //!   default URL policy is [`keldstone_http_client::UrlPolicy::public_only`];
 //!   permit a specific host (for example a loopback receiver in tests) with
-//!   [`WebhookConfig::url_policy`] or [`WebhookConfig::allow_host`].
+//!   [`WebhookConfig::url_policy`] or [`WebhookConfig::allow_host`]. Endpoint
+//!   URLs must use HTTPS unless the destination is loopback; plaintext HTTP to
+//!   a public or other non-loopback host requires the explicit
+//!   [`WebhookDispatcher::allow_insecure_http`] opt-in. Deliveries never follow
+//!   redirects, and the scheme rule is re-checked when a delivery is sent so
+//!   custom stores or legacy rows cannot bypass it.
 //! - [`keldstone_webhook`] provides the timestamped HMAC-SHA256 signature used
 //!   by the `x-keldstone-signature` header.
 //!
@@ -35,6 +40,21 @@
 //! [`WebhookDispatcher::purge_deliveries`] call with a report. The default
 //! policy recommendations are 30 days and 1,000 newest terminal deliveries per
 //! endpoint, with at most 10,000 removals per call.
+//!
+//! Delivery insertion and job enqueue are not one transaction. Each enqueue
+//! uses the delivery id as the jobs unique key, job ids are attached with a
+//! compare-and-set that never changes delivery progress (so a concurrently
+//! completing worker is not overwritten back to `queued`), and
+//! [`WebhookDispatcher::reconcile_pending_deliveries`] is the explicit,
+//! bounded recovery path for a process that stopped between committing a
+//! delivery row and recording its job id: it re-enqueues non-terminal
+//! deliveries that have no recorded job id, oldest first, and reports what it
+//! examined, requeued, failed, or skipped. Like retention, reconciliation is
+//! not automatic; run it from the application's maintenance loop or after a
+//! restart. The `keldstone-stack` housekeeping bundle can schedule it with
+//! `Housekeeping::webhooks_reconcile`; this crate remains scheduler-free.
+//! Endpoint creation with its initial secret, and endpoint deletion with its
+//! secrets, are atomic in the in-memory and SQLx stores.
 //!
 //! A terminal dead-lettered delivery can be redelivered with
 //! [`WebhookDispatcher::redeliver_delivery`]. Redelivery creates a new delivery
@@ -149,6 +169,7 @@ mod delivery;
 mod dispatcher;
 mod error;
 mod model;
+mod reconcile;
 mod retention;
 mod signing;
 #[cfg(feature = "sqlx")]
@@ -170,6 +191,10 @@ pub use model::{
     CreatedWebhookEndpoint, DeliveryId, DeliveryStatus, EndpointId, NewWebhookEndpoint,
     SecretKeyId, WebhookDelivery, WebhookEndpoint, WebhookEndpointUpdate, WebhookEvent,
     WebhookSecret,
+};
+pub use reconcile::{
+    DEFAULT_DELIVERY_RECONCILIATION_LIMIT, DeliveryReconciliationReport,
+    MAX_DELIVERY_RECONCILIATION_LIMIT,
 };
 pub use retention::{
     DEFAULT_DELIVERY_RETENTION_AGE, DEFAULT_DELIVERY_RETENTION_LIMIT,

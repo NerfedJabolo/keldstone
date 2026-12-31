@@ -2260,6 +2260,12 @@ async fn routers_integrate_with_auth_session_orgs_and_admin_authorization() {
     let body = response.text().expect("connection body").to_owned();
     assert!(!body.contains("<md:EntityDescriptor"));
     assert!(!body.contains("idpMetadataXml"));
+    assert_eq!(response.header_str("cache-control"), Some("no-store"));
+    assert_eq!(response.header_str("pragma"), Some("no-cache"));
+    assert_eq!(
+        response.header_str("x-content-type-options"),
+        Some("nosniff")
+    );
     let connection: SamlConnection = serde_json::from_str(&body).expect("connection response");
     assert_eq!(connection.id, "route-saml");
 
@@ -2293,6 +2299,8 @@ async fn routers_integrate_with_auth_session_orgs_and_admin_authorization() {
         .await
         .expect("start route");
     assert_eq!(response.status().as_u16(), 302);
+    assert_eq!(response.header_str("cache-control"), Some("no-store"));
+    assert_eq!(response.header_str("pragma"), Some("no-cache"));
     let location = response
         .header("location")
         .expect("start location")
@@ -2447,6 +2455,12 @@ async fn acs_returns_a_safe_login_response_without_a_redirect() {
         String::from_utf8_lossy(response.body())
     );
     assert!(response.header("set-cookie").is_some());
+    assert_eq!(response.header_str("cache-control"), Some("no-store"));
+    assert_eq!(response.header_str("pragma"), Some("no-cache"));
+    assert_eq!(
+        response.header_str("x-content-type-options"),
+        Some("nosniff")
+    );
     let login: SamlLoginResponse = response.json().expect("login response");
     assert_eq!(login.user.email, "json@acme.test");
     assert_eq!(login.connection_id, connection.id);

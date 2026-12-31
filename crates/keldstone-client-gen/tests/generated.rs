@@ -9,6 +9,7 @@ use common::{
     TempDir, shared_cargo_target, workspace_crate,
 };
 use keldstone_client_gen::{GenerationOptions, generate_client, generate_client_with_options};
+use serde_json::{Value, json};
 
 fn cargo() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
@@ -74,7 +75,7 @@ fn generated_clients_compile_in_a_temporary_cargo_project() {
     write_project_manifest(&temp, "generated-client-compile", false);
     temp.write(
         "src/lib.rs",
-        "#![deny(missing_docs, warnings)]\n//! Generated-client compile fixture.\n\n/// Manifest-generated client module.\npub mod manifest_client;\n/// OpenAPI-generated client module.\npub mod openapi_client;\n/// Mixed manifest-generated client module.\npub mod mixed_manifest_client;\n/// Mixed OpenAPI-generated client module.\npub mod mixed_openapi_client;\n",
+        "#![deny(missing_docs, warnings)]\n//! Generated-client compile fixture.\n\n/// Manifest-generated client module.\npub mod manifest_client;\n/// OpenAPI-generated client module.\npub mod openapi_client;\n/// Mixed manifest-generated client module.\npub mod mixed_manifest_client;\n/// Mixed OpenAPI-generated client module.\npub mod mixed_openapi_client;\n/// Manifest-generated client with normalized operation metadata.\npub mod tagged_client;\n",
     );
     temp.write(
         "src/manifest_client.rs",
@@ -96,6 +97,15 @@ fn generated_clients_compile_in_a_temporary_cargo_project() {
     temp.write(
         "src/mixed_openapi_client.rs",
         generate_client_with_options(MIXED_OPENAPI_FIXTURE, mixed_options)
+            .unwrap()
+            .source(),
+    );
+    let mut tagged: Value = serde_json::from_str(MANIFEST_FIXTURE).unwrap();
+    tagged["routes"][0]["tags"] =
+        json!(["admin\n/// pub async fn injected() {}", "ops\u{7}\t/team"]);
+    temp.write(
+        "src/tagged_client.rs",
+        generate_client(&serde_json::to_string(&tagged).unwrap())
             .unwrap()
             .source(),
     );

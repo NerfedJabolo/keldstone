@@ -168,6 +168,54 @@ fn generate_route_and_resource_reject_invalid_names_without_writing() {
 }
 
 #[test]
+fn generate_route_rejects_paths_that_could_escape_generated_rust() {
+    let cases = [
+        "/widgets\"); pub async fn injected() {}; //",
+        "/widgets\\",
+        "/widgets\npub async fn injected() {}",
+        "/widgets\r",
+        "/widgets\u{1b}[31m",
+        "/widgets\u{7}",
+    ];
+    for path in cases {
+        let root = temp_dir("generate-route-path");
+        let stderr = run_fail(
+            cli()
+                .args(["generate", "route", "widgets", "--path", path])
+                .current_dir(&root),
+        );
+        assert!(
+            stderr.contains("route `--path`"),
+            "`{path:?}` should be rejected as a route path: {stderr}"
+        );
+        assert!(
+            snapshot(&root).is_empty(),
+            "`{path:?}` wrote partial files: {:?}",
+            snapshot(&root)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    let root = temp_dir("generate-route-path-valid");
+    fs::create_dir_all(root.join("src/routes")).unwrap();
+    fs::write(
+        root.join("src/routes/mod.rs"),
+        "// keldstone:module-declarations\n\n// keldstone:registrations\n",
+    )
+    .unwrap();
+    run_ok(
+        cli()
+            .args(["generate", "route", "widgets", "--path", "/widgets/list"])
+            .current_dir(&root),
+    );
+    let route = fs::read_to_string(root.join("src/routes/widgets.rs")).unwrap();
+    assert!(route.contains("// app.get(\"/widgets/list\")"), "{route}");
+    let routes = fs::read_to_string(root.join("src/routes/mod.rs")).unwrap();
+    assert!(routes.contains("_app.get(\"/widgets/list\")"), "{routes}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn generate_job_mailer_test_reject_invalid_derived_names() {
     let cases: &[(&str, &str, &str)] = &[
         ("job", "self_", "Rust keyword"),
@@ -334,6 +382,50 @@ fn generated_mailer_subject_is_readable() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn generated_mailer_uses_the_current_mailer_api() {
+    let root = temp_dir("mailer-api");
+    run_ok(
+        cli()
+            .args(["generate", "mailer", "welcome_email"])
+            .current_dir(&root),
+    );
+    let source = fs::read_to_string(root.join("src/mail/welcome_email.rs")).unwrap();
+    assert!(
+        source.contains(
+            "// let mailer = keldstone_mail::Mailer::new(keldstone_mail::MemoryTransport::new())"
+        ),
+        "{source}"
+    );
+    assert!(
+        source.contains("//     .with_default_from(\"no-reply@example.com\");"),
+        "{source}"
+    );
+    assert!(
+        source.contains("// mailer.send_now(&welcome_email_message(\"user@example.com\")).await?;"),
+        "{source}"
+    );
+    assert!(!source.contains("Mailer::memory"), "{source}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn generated_job_registration_keeps_the_registered_worker() {
+    let root = temp_dir("job-register");
+    run_ok(
+        cli()
+            .args(["generate", "job", "welcome_email"])
+            .current_dir(&root),
+    );
+    let source = fs::read_to_string(root.join("src/jobs/welcome_email.rs")).unwrap();
+    assert!(
+        source.contains("// let worker = worker.register::<WelcomeEmailJob, _, _>("),
+        "{source}"
+    );
+    assert!(!source.contains("// worker.register::<"), "{source}");
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn stack_fixture(root: &Path) {
     fs::write(
         root.join("Cargo.toml"),
@@ -381,7 +473,11 @@ fn generated_crud_registers_routes_and_emits_safe_http_semantics() {
         source.contains("x-content-type-options")
             && source.contains("\"nosniff\"")
             && source.contains("CACHE_CONTROL")
-            && source.contains("\"no-store\""),
+            && source.contains("\"no-store\"")
+            && source.contains("x-frame-options")
+            && source.contains("\"DENY\"")
+            && source.contains("content-security-policy")
+            && source.contains("frame-ancestors 'none'"),
         "{source}"
     );
 
@@ -417,5 +513,74 @@ fn generated_crud_registers_routes_and_emits_safe_http_semantics() {
     let routes = fs::read_to_string(root.join("src/routes/mod.rs")).unwrap();
     assert!(routes.contains("pub mod orders;"), "{routes}");
     assert!(root.join("src/routes/orders.rs").is_file());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn generated_dockerfile_uses_the_project_binary_name() {
+    let root = temp_dir("deployment-docker");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"widgets\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    run_ok(
+        cli()
+            .args(["generate", "deployment", "docker"])
+            .current_dir(&root),
+    );
+    let dockerfile = fs::read_to_string(root.join("Dockerfile")).unwrap();
+    assert!(
+        dockerfile.contains("COPY --from=builder /app/target/release/widgets /usr/local/bin/app"),
+        "{dockerfile}"
+    );
+    assert!(dockerfile.contains("ENTRYPOINT [\"app\"]"), "{dockerfile}");
+    assert!(!dockerfile.contains("/release/app"), "{dockerfile}");
+
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"widgets\"\nversion = \"0.1.0\"\nedition = \"2024\"\ndefault-run = \"widgets-server\"\n",
+    )
+    .unwrap();
+    run_ok(
+        cli()
+            .args(["generate", "deployment", "docker"])
+            .current_dir(&root),
+    );
+    let dockerfile = fs::read_to_string(root.join("Dockerfile")).unwrap();
+    assert!(
+        dockerfile
+            .contains("COPY --from=builder /app/target/release/widgets-server /usr/local/bin/app"),
+        "{dockerfile}"
+    );
+    assert!(dockerfile.contains("ENTRYPOINT [\"app\"]"), "{dockerfile}");
+
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"widgets\"\nversion = \"0.1.0\"\nedition = \"2024\"\ndefault-run = \"widgets\\nRUN injected\"\n",
+    )
+    .unwrap();
+    let stderr = run_fail(
+        cli()
+            .args(["generate", "deployment", "docker"])
+            .current_dir(&root),
+    );
+    assert!(stderr.contains("Cargo binary"), "{stderr}");
+    assert!(
+        !fs::read_to_string(root.join("Dockerfile"))
+            .unwrap()
+            .contains("RUN injected"),
+        "an invalid binary name must not reach the Dockerfile"
+    );
+
+    let missing = temp_dir("deployment-docker-missing");
+    let stderr = run_fail(
+        cli()
+            .args(["generate", "deployment", "docker"])
+            .current_dir(&missing),
+    );
+    assert!(stderr.contains("needs a project Cargo.toml"), "{stderr}");
+    assert!(!missing.join("Dockerfile").exists());
+    fs::remove_dir_all(&missing).unwrap();
     fs::remove_dir_all(root).unwrap();
 }

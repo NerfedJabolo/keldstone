@@ -4,18 +4,44 @@ use std::sync::Arc;
 
 use keldstone::http::{HeaderValue, StatusCode, header};
 use keldstone::sessions::Session;
-use keldstone::{App, Ctx, Input, IntoResponse, Json, NoContent, Redirect, Response, RouteError};
+use keldstone::{
+    App, Ctx, Input, IntoResponse, Json, NoContent, Redirect, Response, ResponseContract,
+    RouteError,
+};
 use keldstone_auth_session::{AuthStore, CurrentUser};
 use keldstone_orgs::{OrgStore, Role};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::{SamlError, SamlResult};
+use crate::headers::apply_sensitive_headers;
 use crate::model::{NewSamlConnection, SamlConnection, SamlLoginResponse, UpdateSamlConnection};
 use crate::service::SamlService;
 use crate::store::SamlStore;
 
 const SAML_METADATA_CONTENT_TYPE: &str = "application/samlmetadata+xml; charset=utf-8";
+
+/// A sensitive SAML response with no-store and nosniff headers.
+///
+/// The wrapper delegates the response contract so generated clients and
+/// OpenAPI output keep the same schemas as the wrapped response.
+struct Sensitive<T>(T);
+
+impl<T: IntoResponse> IntoResponse for Sensitive<T> {
+    fn into_response(self) -> Response {
+        let mut response = self.0.into_response();
+        apply_sensitive_headers(&mut response);
+        response
+    }
+
+    fn contract() -> Option<ResponseContract> {
+        T::contract()
+    }
+}
+
+fn sensitive_json<T>(value: T) -> Sensitive<Json<T>> {
+    Sensitive(Json(value))
+}
 
 #[derive(Input)]
 struct StartInput {
@@ -292,7 +318,9 @@ where
     S: SamlStore,
 {
     let start = service.start(&ctx.input.connection_id).await?;
-    Ok(Redirect::found(start.authorization_url).into_response())
+    let mut response = Redirect::found(start.authorization_url).into_response();
+    apply_sensitive_headers(&mut response);
+    Ok(response)
 }
 
 async fn acs<AppState, B, O, S>(
@@ -329,11 +357,13 @@ where
         .sign_in_session(&session, &login.user)
         .await
         .map_err(|_| SamlError::internal("could not create session"))?;
-    if let Some(location) = success_redirect {
-        Ok(Redirect::found(location).into_response())
+    let mut response = if let Some(location) = success_redirect {
+        Redirect::found(location).into_response()
     } else {
-        Ok(Json(SamlLoginResponse::from(&login)).into_response())
-    }
+        Json(SamlLoginResponse::from(&login)).into_response()
+    };
+    apply_sensitive_headers(&mut response);
+    Ok(response)
 }
 
 async fn metadata<AppState, B, O, S>(
@@ -517,7 +547,7 @@ where
 async fn create_connection<AppState, B, O, S>(
     service: Arc<SamlService<B, O, S>>,
     ctx: Ctx<CreateConnectionInput, AppState>,
-) -> SamlResult<Json<SamlConnection>>
+) -> SamlResult<Sensitive<Json<SamlConnection>>>
 where
     AppState: Send + Sync + 'static,
     B: AuthStore,
@@ -539,13 +569,13 @@ where
         }
         None => service.create_connection(&current.0.id, input).await?,
     };
-    Ok(Json(connection))
+    Ok(sensitive_json(connection))
 }
 
 async fn list_connections<AppState, B, O, S>(
     service: Arc<SamlService<B, O, S>>,
     ctx: Ctx<OrganizationInput, AppState>,
-) -> SamlResult<Json<Vec<SamlConnection>>>
+) -> SamlResult<Sensitive<Json<Vec<SamlConnection>>>>
 where
     AppState: Send + Sync + 'static,
     B: AuthStore,
@@ -556,13 +586,13 @@ where
     service
         .list_connections(&current.0.id, &ctx.input.organization_id)
         .await
-        .map(Json)
+        .map(sensitive_json)
 }
 
 async fn get_connection<AppState, B, O, S>(
     service: Arc<SamlService<B, O, S>>,
     ctx: Ctx<ConnectionInput, AppState>,
-) -> SamlResult<Json<SamlConnection>>
+) -> SamlResult<Sensitive<Json<SamlConnection>>>
 where
     AppState: Send + Sync + 'static,
     B: AuthStore,
@@ -577,13 +607,13 @@ where
             &ctx.input.connection_id,
         )
         .await
-        .map(Json)
+        .map(sensitive_json)
 }
 
 async fn update_connection<AppState, B, O, S>(
     service: Arc<SamlService<B, O, S>>,
     ctx: Ctx<UpdateConnectionInput, AppState>,
-) -> SamlResult<Json<SamlConnection>>
+) -> SamlResult<Sensitive<Json<SamlConnection>>>
 where
     AppState: Send + Sync + 'static,
     B: AuthStore,
@@ -604,13 +634,13 @@ where
             body.into_update(),
         )
         .await
-        .map(Json)
+        .map(sensitive_json)
 }
 
 async fn enable_connection<AppState, B, O, S>(
     service: Arc<SamlService<B, O, S>>,
     ctx: Ctx<ConnectionInput, AppState>,
-) -> SamlResult<Json<SamlConnection>>
+) -> SamlResult<Sensitive<Json<SamlConnection>>>
 where
     AppState: Send + Sync + 'static,
     B: AuthStore,
@@ -625,13 +655,13 @@ where
             &ctx.input.connection_id,
         )
         .await
-        .map(Json)
+        .map(sensitive_json)
 }
 
 async fn disable_connection<AppState, B, O, S>(
     service: Arc<SamlService<B, O, S>>,
     ctx: Ctx<ConnectionInput, AppState>,
-) -> SamlResult<Json<SamlConnection>>
+) -> SamlResult<Sensitive<Json<SamlConnection>>>
 where
     AppState: Send + Sync + 'static,
     B: AuthStore,
@@ -646,13 +676,13 @@ where
             &ctx.input.connection_id,
         )
         .await
-        .map(Json)
+        .map(sensitive_json)
 }
 
 async fn delete_connection<AppState, B, O, S>(
     service: Arc<SamlService<B, O, S>>,
     ctx: Ctx<ConnectionInput, AppState>,
-) -> SamlResult<NoContent>
+) -> SamlResult<Sensitive<NoContent>>
 where
     AppState: Send + Sync + 'static,
     B: AuthStore,
@@ -667,5 +697,5 @@ where
             &ctx.input.connection_id,
         )
         .await?;
-    Ok(NoContent)
+    Ok(Sensitive(NoContent))
 }

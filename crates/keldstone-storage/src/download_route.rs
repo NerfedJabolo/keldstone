@@ -4,12 +4,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use keldstone::http::{HeaderValue, StatusCode, header};
+use keldstone::http::{HeaderName, HeaderValue, StatusCode, header};
 use keldstone::{IntoResponse, ProblemDetails, RawCtx, RawHandler, Response, ResponseBody};
 use keldstone_clock::{Clock, SystemClock};
 
 use crate::Storage;
 use crate::signed_upload::verify_download_at;
+
+const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
+const DOWNLOAD_CACHE_CONTROL: &str = "private, no-store";
 
 /// Raw handler that verifies `x-keldstone-download-token` and serves the object.
 pub struct SignedDownloadHandler {
@@ -60,7 +63,7 @@ impl<S: Send + Sync + 'static> RawHandler<S> for SignedDownloadHandler {
                 };
             let bytes = match storage.get(&key).await {
                 Ok(bytes) => bytes,
-                Err(_) => return problem("object not found"),
+                Err(_) => return not_found("object not found"),
             };
             let range = ctx
                 .request
@@ -85,7 +88,10 @@ impl<S: Send + Sync + 'static> RawHandler<S> for SignedDownloadHandler {
                         HeaderValue::from_str(&format!("bytes */{}", bytes.len()))
                             .unwrap_or_else(|_| HeaderValue::from_static("bytes */0")),
                     );
-                    return response;
+                    response
+                        .headers_mut()
+                        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                    return with_security_headers(response);
                 }
                 None => (StatusCode::OK, bytes.clone(), None),
             };
@@ -103,7 +109,14 @@ impl<S: Send + Sync + 'static> RawHandler<S> for SignedDownloadHandler {
             {
                 response.headers_mut().insert(header::CONTENT_RANGE, value);
             }
-            response
+            // The token's content type is application-controlled and may be
+            // active HTML. Never let a browser render a signed object inline,
+            // even with nosniff set.
+            response.headers_mut().insert(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment"),
+            );
+            with_security_headers(response)
         })
     }
 }
@@ -141,9 +154,29 @@ fn parse_range(value: &str, len: usize) -> Result<(usize, usize), ()> {
 }
 
 fn problem(detail: &str) -> Response {
-    ProblemDetails::new(StatusCode::BAD_REQUEST, "Bad Request")
-        .with_detail(detail)
-        .into_response()
+    with_security_headers(
+        ProblemDetails::new(StatusCode::BAD_REQUEST, "Bad Request")
+            .with_detail(detail)
+            .into_response(),
+    )
+}
+
+fn not_found(detail: &str) -> Response {
+    with_security_headers(
+        ProblemDetails::new(StatusCode::NOT_FOUND, "Not Found")
+            .with_detail(detail)
+            .into_response(),
+    )
+}
+
+fn with_security_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(DOWNLOAD_CACHE_CONTROL),
+    );
+    response
 }
 
 #[cfg(test)]
@@ -164,10 +197,7 @@ mod tests {
         storage.put("a.txt", "hello").await.expect("put");
         let mut app = App::new(());
         app.get("/download")
-            .handle_raw(SignedDownloadHandler::new(
-                storage.clone(),
-                b"secret".to_vec(),
-            ))
+            .handle_raw(SignedDownloadHandler::new(storage, b"secret".to_vec()))
             .expect("route");
         let client = TestClient::new(app);
         let expires = SystemTime::now()
@@ -188,6 +218,20 @@ mod tests {
             full.header("content-type").and_then(|v| v.to_str().ok()),
             Some("text/plain")
         );
+        assert_eq!(
+            full.header("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            full.header("content-disposition")
+                .and_then(|v| v.to_str().ok()),
+            Some("attachment")
+        );
+        assert_eq!(
+            full.header("cache-control").and_then(|v| v.to_str().ok()),
+            Some("private, no-store")
+        );
         let partial = client
             .get("/download")
             .header("x-keldstone-download-token", &token)
@@ -203,6 +247,12 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("bytes 1-3/5")
         );
+        assert_eq!(
+            partial
+                .header("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
         let invalid = client
             .get("/download")
             .header("x-keldstone-download-token", &token)
@@ -211,6 +261,18 @@ mod tests {
             .await
             .expect("range error");
         assert_eq!(invalid.status(), 416);
+        assert_eq!(
+            invalid
+                .header("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            invalid
+                .header("accept-ranges")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
         let expired = crate::signed_upload::sign_download(b"secret", "a.txt", 0, "text/plain");
         let response = client
             .get("/download")
@@ -219,11 +281,98 @@ mod tests {
             .await
             .expect("download");
         assert_eq!(response.status(), 400);
+        assert_eq!(
+            response
+                .header("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
         assert!(
             response
                 .text()
                 .expect("problem body")
                 .contains("download token expired")
+        );
+    }
+
+    #[tokio::test]
+    async fn signed_download_serves_html_as_an_attachment_and_404s_missing_objects() {
+        let storage = Storage::memory();
+        storage
+            .put("evil.html", "<script>alert(1)</script>")
+            .await
+            .expect("put");
+        let mut app = App::new(());
+        app.get("/download")
+            .handle_raw(SignedDownloadHandler::new(
+                storage.clone(),
+                b"secret".to_vec(),
+            ))
+            .expect("route");
+        let client = TestClient::new(app);
+        let expires = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            + 60;
+        let token =
+            crate::signed_upload::sign_download(b"secret", "evil.html", expires, "text/html");
+
+        let head = client
+            .head("/download")
+            .header("x-keldstone-download-token", &token)
+            .send()
+            .await
+            .expect("head");
+        assert_eq!(head.status(), 200);
+        assert_eq!(
+            head.header("content-type").and_then(|v| v.to_str().ok()),
+            Some("text/html")
+        );
+        assert_eq!(
+            head.header("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            head.header("content-disposition")
+                .and_then(|v| v.to_str().ok()),
+            Some("attachment")
+        );
+        assert_eq!(
+            head.header("cache-control").and_then(|v| v.to_str().ok()),
+            Some("private, no-store")
+        );
+
+        let missing_token = client.get("/download").send().await.expect("missing token");
+        assert_eq!(missing_token.status(), 400);
+        assert_eq!(
+            missing_token
+                .header("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        let missing_object =
+            crate::signed_upload::sign_download(b"secret", "missing.txt", expires, "text/plain");
+        let missing = client
+            .get("/download")
+            .header("x-keldstone-download-token", &missing_object)
+            .send()
+            .await
+            .expect("missing object");
+        assert_eq!(missing.status(), 404);
+        assert_eq!(
+            missing
+                .header("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            missing
+                .header("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("private, no-store")
         );
     }
 

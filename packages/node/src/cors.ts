@@ -24,7 +24,10 @@ const STANDARD_METHODS = [
 
 /** CORS policy configuration. */
 export interface CorsOptions {
-  /** Exact origins, a single origin, or `"*"` for any origin. */
+  /**
+   * Exact origins, a single origin, or `"*"` for any origin. With
+   * `allowCredentials`, any-origin policies grant no origins.
+   */
   origins: string | readonly string[];
   /** Methods allowed in preflights. Defaults to standard HTTP methods. */
   methods?: readonly string[];
@@ -32,7 +35,10 @@ export interface CorsOptions {
   allowedHeaders?: readonly string[] | "*";
   /** Response headers exposed to browser scripts. */
   exposedHeaders?: readonly string[];
-  /** Allow browser credentials. */
+  /**
+   * Allow browser credentials. Requires an exact origin allowlist: any-origin
+   * policies grant no origins, and `Origin: null` is rejected even when listed.
+   */
   allowCredentials?: boolean;
   /** Preflight cache lifetime in seconds. */
   maxAgeSeconds?: number;
@@ -188,6 +194,14 @@ function originAllowed(
 ): boolean {
   if (!visibleAscii(origin)) {
     return false;
+  }
+  if (options.allowCredentials) {
+    if (origin.toLowerCase() === "null") {
+      return false;
+    }
+    if (options.origins === "*") {
+      return false;
+    }
   }
   return options.origins === "*" || options.origins.has(origin);
 }

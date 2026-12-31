@@ -307,6 +307,36 @@ fn collisions_and_path_mismatches_fail_clearly() {
     let error = error_text(generate_value(&enum_collision));
     assert!(error.contains("both map to Rust variant"));
 
+    let mut object_collision = manifest_value();
+    object_collision["routes"][0]["response"]["body"]["fields"] = json!([
+        {"name": "user-id", "optional": false, "schema": {"kind": "string"}},
+        {"name": "user_id", "optional": false, "schema": {"kind": "string"}}
+    ]);
+    let error = error_text(generate_value(&object_collision));
+    assert!(
+        error.contains("object fields `user-id` and `user_id` both map to Rust field `user_id`"),
+        "{error}"
+    );
+    assert!(!error.contains("Python"), "{error}");
+
+    let mut normalized_operation = manifest_value();
+    normalized_operation["routes"][0]["operationId"] = json!("getUser");
+    normalized_operation["routes"][1]["operationId"] = json!("get_user");
+    let error = error_text(generate_value(&normalized_operation));
+    assert!(
+        error.contains("generated method name `get_user` collides"),
+        "{error}"
+    );
+
+    let mut input_collision = manifest_value();
+    input_collision["routes"][3]["input"]["query"][0]["name"] = json!("user-id");
+    input_collision["routes"][3]["input"]["headers"][0]["name"] = json!("user_id");
+    let error = error_text(generate_value(&input_collision));
+    assert!(
+        error.contains("input fields `user-id` and `user_id` both map to Rust field `user_id`"),
+        "{error}"
+    );
+
     let mut path_mismatch = manifest_value();
     path_mismatch["routes"][3]["path"] = json!("/items/{other_id}");
     let error = error_text(generate_value(&path_mismatch));
@@ -316,6 +346,45 @@ fn collisions_and_path_mismatches_fail_clearly() {
     duplicate_input["routes"][3]["input"]["headers"][1]["name"] = json!("q");
     let error = error_text(generate_value(&duplicate_input));
     assert!(error.contains("duplicate input field wire name `q`"));
+}
+
+#[test]
+fn operation_metadata_cannot_escape_generated_comments() {
+    let mut newline_operation = manifest_value();
+    newline_operation["routes"][0]["operationId"] =
+        json!("adminStatus\npub async fn injected() {}");
+    let error = error_text(generate_value(&newline_operation));
+    assert!(
+        error.contains("operation id must not contain control characters"),
+        "{error}"
+    );
+
+    let mut control_operation = manifest_value();
+    control_operation["routes"][0]["operationId"] = json!("adminStatus\u{7}");
+    let error = error_text(generate_value(&control_operation));
+    assert!(
+        error.contains("operation id must not contain control characters"),
+        "{error}"
+    );
+
+    let mut tagged = manifest_value();
+    tagged["routes"][0]["tags"] = json!(["admin\npub async fn injected() {}", "ops\u{7}\t/team"]);
+    let generated = generate_value(&tagged).unwrap();
+    let source = generated.source();
+    assert!(
+        source.contains("    /// Tags: admin pub async fn injected() {}, ops /team."),
+        "{source}"
+    );
+    assert!(!source.contains("\npub async fn injected"), "{source}");
+    for line in source
+        .lines()
+        .filter(|line| line.contains("pub async fn injected"))
+    {
+        assert!(
+            line.trim_start().starts_with("///"),
+            "operation metadata escaped its doc comment: {line}"
+        );
+    }
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use keldstone::http::{StatusCode, header};
+use keldstone::http::{HeaderValue, StatusCode, header};
 use keldstone::{IntoResponse, Response};
 
 use crate::model::SCIM_ERROR_SCHEMA;
@@ -157,6 +157,7 @@ impl IntoResponse for ScimError {
             header::CONTENT_TYPE,
             header::HeaderValue::from_static(SCIM_CONTENT_TYPE),
         );
+        apply_sensitive_headers(&mut response);
         if self.status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
@@ -179,10 +180,23 @@ pub(crate) fn scim_json_response(status: StatusCode, body: &serde_json::Value) -
                 header::CONTENT_TYPE,
                 header::HeaderValue::from_static(SCIM_CONTENT_TYPE),
             );
+            apply_sensitive_headers(&mut response);
             response
         }
         Err(_) => ScimError::internal().into_response(),
     }
+}
+
+/// SCIM resources and tokens contain provisioning data and must not be cached
+/// or MIME-sniffed.
+fn apply_sensitive_headers(response: &mut Response) {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
 }
 
 #[cfg(test)]

@@ -5,6 +5,8 @@ use std::fmt;
 use keldstone::http::StatusCode;
 use keldstone::{IntoResponse, ProblemDetails, Response};
 
+use crate::headers::apply_sensitive_headers;
+
 /// A SAML operation failure with a safe, bounded detail message.
 ///
 /// Protocol errors from samael are never copied into the detail text. Callers
@@ -109,7 +111,9 @@ impl std::error::Error for SamlError {}
 
 impl IntoResponse for SamlError {
     fn into_response(self) -> Response {
-        self.problem_details().into_response()
+        let mut response = self.problem_details().into_response();
+        apply_sensitive_headers(&mut response);
+        response
     }
 }
 
