@@ -1,6 +1,8 @@
 # Keldstone 1.5.0 release roadmap
 
-- Status: release candidate (final verification and publication pending)
+- Status: 1.5.0 released 2026-12-31 (48 Rust crates at 1.5.0;
+  `keldstone-client` remains 1.1.0; `keldstone-node` 0.3.0-experimental.0 was
+  published to the experimental npm channel)
 - Scope: the 1.4.0 audit fixes and broad safety/reliability sweep; no new
   publishable crate names
 - MSRV: Rust 1.95
