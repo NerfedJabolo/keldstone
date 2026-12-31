@@ -3,8 +3,8 @@
 This document tracks packaging, publishing, and release automation for the
 Rust crates and the experimental Node adapter. The public project home is
 <https://github.com/NerfedJabolo/keldstone>. The current release target is
-Keldstone 1.5.0. Keldstone 1.4.0 is the published SemVer baseline; 1.5.0 is a
-backward-compatible minor release.
+Keldstone 1.5.1. Keldstone 1.5.0 is the published SemVer baseline; 1.5.1 is a
+backward-compatible patch release.
 
 The compatibility and support commitments for a release are defined in the
 [stability policy](stability.md). Security reporting and supported-version
@@ -237,7 +237,7 @@ usage of:
 ```
 
 The action compares each selected crate with its latest published crates.io
-baseline. Keldstone 1.4.0 is the baseline for the 1.5.0 release. New companion
+baseline. Keldstone 1.5.0 is the baseline for the 1.5.1 release. New companion
 crates without a baseline are skipped individually; a SemVer failure for a
 published crate fails the job.
 
@@ -256,7 +256,7 @@ Build the release bundle from a clean tag checkout:
 
 ```sh
 pnpm install --frozen-lockfile
-python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.5.0
+python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.5.1
 pnpm --filter keldstone-client pack --dry-run
 ```
 
@@ -395,16 +395,20 @@ publication is requested) is missing. Protect `v*` tags with a repository
 ruleset so only authorized releases can create the tag that triggers a tag
 publish.
 
-### Release procedure for 1.5.0
+### Release procedure for 1.5.1
 
 1. Ensure `Cargo.lock` is refreshed for the release and committed.
 2. Set the shared workspace and publishable crate versions to the release
-   version, keeping the Node packages on their own versioning rules below.
+   version with `python3 scripts/bump_version.py <version>`, which updates
+   manifests, internal dependency versions, CLI/template/fixture assets,
+   current documentation snippets, and `Cargo.lock`. It intentionally leaves
+   narrative release documents for manual review. Keep the Node packages on
+   their own versioning rules below.
 3. Run `bash scripts/release-check.sh`, `bash scripts/test-starters.sh
    --release`, and `bash scripts/test-consumers.sh` on the final tree (the
    consumer suite uses PostgreSQL/Redis service URLs when provided). The release
    workflow also runs these gates before publication.
-4. Tag the release (for this cycle, `v1.5.0`) and push the tag. Approve the
+4. Tag the release (for this cycle, `v1.5.1`) and push the tag. Approve the
    `release` environment when the Rust publish batches request it. Normal
    releases update existing crate names; initial releases with many new crate
    names are paced at crates.io's new-crate limit. This minor has no new crate
@@ -419,11 +423,10 @@ publish.
    `publish_npm` enabled. `publish_client` defaults to true and publishes
    `keldstone-client`; set it to false for a Node-only release. `keldstone-node`
    is published with dist-tag `experimental` unless `publish_node=false` is
-   selected. For 1.5.0, `keldstone-client` remains at 1.1.0 and is already
-   published, while the changed Node adapter is published for the first time as
-   `0.3.0-experimental.0`: dispatch with `publish_client=false` and
-   `publish_node=true`. Enable `publish_node_native` only when the preview
-   package is intentionally being published.
+   selected. For 1.5.1 no npm dispatch is required: the Node packages do not
+   change and remain at `1.1.0` and `0.3.0-experimental.0`. Enable
+   `publish_node_native` only when the preview package is intentionally being
+   published.
 7. Verify `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features
    --no-deps` and the published API reference, then create/update the GitHub
    release notes from the tag and artifact evidence as needed.

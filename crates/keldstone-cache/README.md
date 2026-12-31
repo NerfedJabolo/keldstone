@@ -119,7 +119,7 @@ attaches exact tags for one write. Empty and duplicate tags are ignored.
 ## Redis feature
 
 ```toml
-keldstone-cache = { version = "1.5.0", features = ["redis"] }
+keldstone-cache = { version = "1.5.1", features = ["redis"] }
 ```
 
 ```rust

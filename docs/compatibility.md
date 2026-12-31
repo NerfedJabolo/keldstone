@@ -3,7 +3,7 @@
 This is the consolidated compatibility reference for the Keldstone 1.5 Rust
 crates. It records what each Cargo feature enables, how the official companion
 crates compose, and which contract-manifest versions are supported. See the
-[1.5.0 roadmap](roadmap-1.5.md). The core `keldstone` default feature set is
+[1.5.1 roadmap](roadmap-1.5.md). The core `keldstone` default feature set is
 empty.
 
 The [stability policy](stability.md) defines the compatibility contract behind
@@ -32,12 +32,12 @@ Values come from the workspace and crate manifests in this repository.
 
 | Item | Value |
 | --- | --- |
-| Workspace and crate version | `1.5.0` |
+| Workspace and crate version | `1.5.1` |
 | Rust edition | 2024 |
 | MSRV (`rust-version`) | Rust 1.95 (required by OpenDAL 0.60 / current storage stack; SQLx 0.9 and SeaORM 2.0 require 1.94) |
 | Toolchain file | `stable` with `rustfmt` and `clippy` |
 | License | MIT OR Apache-2.0 |
-| Internal path dependencies | Version `1.5.0` |
+| Internal path dependencies | Version `1.5.1` |
 | Core default features | none |
 | Publication order | [release checklist](release.md) |
 
@@ -341,7 +341,7 @@ A lean, direct-TLS API dependency could look like this:
 
 ```toml
 [dependencies]
-keldstone = { version = "1.5.0", default-features = false, features = [
+keldstone = { version = "1.5.1", default-features = false, features = [
   "tls", "http2", "security", "health", "metrics",
   "request-limits", "validation",
 ] }

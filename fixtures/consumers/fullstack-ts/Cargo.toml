@@ -14,7 +14,7 @@ name = "export"
 path = "src/bin/export.rs"
 
 [dependencies]
-keldstone = { version = "1.5.0", path = "../../../crates/keldstone", features = ["batteries"] }
+keldstone = { version = "1.5.1", path = "../../../crates/keldstone", features = ["batteries"] }
 schemars = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }

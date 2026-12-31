@@ -1,13 +1,22 @@
 # Keldstone 1.5.0 release roadmap
 
-- Status: 1.5.0 released 2026-12-31 (48 Rust crates at 1.5.0;
-  `keldstone-client` remains 1.1.0; `keldstone-node` 0.3.0-experimental.0 was
-  published to the experimental npm channel)
+- Status: 1.5.1 release candidate (final verification and publication pending)
+  following the 1.5.0 release; the 1.5.1 patch updates all 48 Rust crates,
+  while `keldstone-client` remains 1.1.0 and `keldstone-node` remains
+  0.3.0-experimental.0
 - Scope: the 1.4.0 audit fixes and broad safety/reliability sweep; no new
   publishable crate names
 - MSRV: Rust 1.95
 - Positioning: harden existing functionality and close correctness/security
   gaps without expanding the product surface
+
+## 1.5.1 patch
+
+- `keldstone generate route --path` now validates the complete route pattern
+  accepted by the router, including `?`/`#`, malformed or duplicate
+  parameters, and catch-all placement.
+- `keldstone-mail` rejects custom `Date`, `Message-ID`, and `Received`
+  headers reserved by the transport/envelope layer.
 
 ## Security and correctness
 
@@ -41,8 +50,9 @@
 
 ## Compatibility
 
-- 48 Rust crates at 1.5.0; no new crate names. `keldstone-client` remains
+- 48 Rust crates at 1.5.1; no new crate names. `keldstone-client` remains
   1.1.0; `keldstone-node` remains `0.3.0-experimental.0` and is published to
   the experimental npm channel after the Rust release.
-- The SemVer baseline is 1.4.0. Full `cargo-semver-checks` verification passed
-  for all baseline-available crates; public additions are backward-compatible.
+- The SemVer baseline for the 1.5.1 patch is 1.5.0. Full
+  `cargo-semver-checks` verification passed for all baseline-available crates;
+  public additions from 1.5.0 are backward-compatible.

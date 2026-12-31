@@ -14,11 +14,11 @@ categories.workspace = true
 [dependencies]
 http.workspace = true
 instant-acme = { version = "0.8", features = ["rcgen"] }
-keldstone = { version = "1.5.0", path = "../keldstone", default-features = false, features = ["tls"] }
+keldstone = { version = "1.5.1", path = "../keldstone", default-features = false, features = ["tls"] }
 serde_json.workspace = true
 
 [dev-dependencies]
-keldstone = { version = "1.5.0", path = "../keldstone", default-features = false, features = ["tls", "testing"] }
+keldstone = { version = "1.5.1", path = "../keldstone", default-features = false, features = ["tls", "testing"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [lints]

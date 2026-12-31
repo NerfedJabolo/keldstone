@@ -16,7 +16,7 @@ base64 = { workspace = true }
 form_urlencoded = { workspace = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http = { workspace = true }
-keldstone = { version = "1.5.0", path = "../keldstone", default-features = false, features = ["in-process"] }
+keldstone = { version = "1.5.1", path = "../keldstone", default-features = false, features = ["in-process"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

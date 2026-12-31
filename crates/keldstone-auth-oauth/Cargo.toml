@@ -13,16 +13,16 @@ categories.workspace = true
 
 [dependencies]
 openidconnect = { version = "4.1", features = ["reqwest", "rustls-tls"] }
-keldstone = { version = "1.5.0", path = "../keldstone", default-features = false, features = ["sessions"] }
-keldstone-auth-session = { version = "1.5.0", path = "../keldstone-auth-session" }
-keldstone-clock = { version = "1.5.0", path = "../keldstone-clock" }
+keldstone = { version = "1.5.1", path = "../keldstone", default-features = false, features = ["sessions"] }
+keldstone-auth-session = { version = "1.5.1", path = "../keldstone-auth-session" }
+keldstone-clock = { version = "1.5.1", path = "../keldstone-clock" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
-keldstone = { version = "1.5.0", path = "../keldstone", features = ["sessions", "cookies", "testing"] }
-keldstone-auth-session = { version = "1.5.0", path = "../keldstone-auth-session" }
+keldstone = { version = "1.5.1", path = "../keldstone", features = ["sessions", "cookies", "testing"] }
+keldstone-auth-session = { version = "1.5.1", path = "../keldstone-auth-session" }
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "net", "time"] }
 
 [lints]

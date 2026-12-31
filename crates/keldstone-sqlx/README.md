@@ -143,7 +143,7 @@ The `telemetry` feature configures SQLx's built-in statement and
 slow-statement logging without adding query spans or changing query execution:
 
 ```toml
-keldstone-sqlx = { version = "1.5.0", features = ["telemetry"] }
+keldstone-sqlx = { version = "1.5.1", features = ["telemetry"] }
 ```
 
 ```rust
@@ -227,7 +227,7 @@ a level in `SqlxStatementLogging` does not change global filtering.
 Enable `spans` for explicit, safe-by-default SQLx query spans:
 
 ```toml
-keldstone-sqlx = { version = "1.5.0", features = ["spans"] }
+keldstone-sqlx = { version = "1.5.1", features = ["spans"] }
 ```
 
 SQLx has no global per-query interception hook, and this crate does not wrap
@@ -395,7 +395,7 @@ the store immediately treats as expired.
 Enable `idempotency` to back the core `Idempotency` middleware with SQL:
 
 ```toml
-keldstone-sqlx = { version = "1.5.0", features = ["idempotency"] }
+keldstone-sqlx = { version = "1.5.1", features = ["idempotency"] }
 ```
 
 Create the fixed `keldstone_idempotency` table in an application migration, or

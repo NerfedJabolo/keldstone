@@ -10,16 +10,16 @@ publish = false
 
 [dependencies]
 bytes = "1"
-keldstone = { version = "1.5.0", path = "../../../crates/keldstone", features = ["batteries"] }
-keldstone-audit = { version = "1.5.0", path = "../../../crates/keldstone-audit", features = ["postgres"] }
-keldstone-auth-session = { version = "1.5.0", path = "../../../crates/keldstone-auth-session", features = ["audit"] }
-keldstone-auth-sqlx = { version = "1.5.0", path = "../../../crates/keldstone-auth-sqlx", features = ["postgres", "lockout"] }
-keldstone-clock = { version = "1.5.0", path = "../../../crates/keldstone-clock" }
-keldstone-jobs = { version = "1.5.0", path = "../../../crates/keldstone-jobs", features = ["postgres", "redis"] }
-keldstone-orgs = { version = "1.5.0", path = "../../../crates/keldstone-orgs", features = ["postgres", "audit"] }
-keldstone-redis = { version = "1.5.0", path = "../../../crates/keldstone-redis", features = ["sessions", "rate-limit", "idempotency", "response-cache", "auth-lockout"] }
-keldstone-sqlx = { version = "1.5.0", path = "../../../crates/keldstone-sqlx", features = ["postgres", "sessions", "idempotency", "readiness"] }
-keldstone-webhooks = { version = "1.5.0", path = "../../../crates/keldstone-webhooks", features = ["postgres", "audit"] }
+keldstone = { version = "1.5.1", path = "../../../crates/keldstone", features = ["batteries"] }
+keldstone-audit = { version = "1.5.1", path = "../../../crates/keldstone-audit", features = ["postgres"] }
+keldstone-auth-session = { version = "1.5.1", path = "../../../crates/keldstone-auth-session", features = ["audit"] }
+keldstone-auth-sqlx = { version = "1.5.1", path = "../../../crates/keldstone-auth-sqlx", features = ["postgres", "lockout"] }
+keldstone-clock = { version = "1.5.1", path = "../../../crates/keldstone-clock" }
+keldstone-jobs = { version = "1.5.1", path = "../../../crates/keldstone-jobs", features = ["postgres", "redis"] }
+keldstone-orgs = { version = "1.5.1", path = "../../../crates/keldstone-orgs", features = ["postgres", "audit"] }
+keldstone-redis = { version = "1.5.1", path = "../../../crates/keldstone-redis", features = ["sessions", "rate-limit", "idempotency", "response-cache", "auth-lockout"] }
+keldstone-sqlx = { version = "1.5.1", path = "../../../crates/keldstone-sqlx", features = ["postgres", "sessions", "idempotency", "readiness"] }
+keldstone-webhooks = { version = "1.5.1", path = "../../../crates/keldstone-webhooks", features = ["postgres", "audit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }

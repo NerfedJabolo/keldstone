@@ -10,20 +10,20 @@ publish = false
 [workspace]
 
 [dependencies]
-keldstone = { version = "1.5.0", path = "../../../crates/keldstone", features = ["batteries"] }
-keldstone-audit = { version = "1.5.0", path = "../../../crates/keldstone-audit", features = ["sqlite"] }
-keldstone-auth-session = { version = "1.5.0", path = "../../../crates/keldstone-auth-session", features = ["audit"] }
-keldstone-auth-sqlx = { version = "1.5.0", path = "../../../crates/keldstone-auth-sqlx", features = ["sqlite", "lockout"] }
-keldstone-clock = { version = "1.5.0", path = "../../../crates/keldstone-clock" }
-keldstone-flags = { version = "1.5.0", path = "../../../crates/keldstone-flags" }
-keldstone-http-client = { version = "1.5.0", path = "../../../crates/keldstone-http-client", features = ["ssrf"] }
-keldstone-jobs = { version = "1.5.0", path = "../../../crates/keldstone-jobs", features = ["sqlite", "cron"] }
-keldstone-orgs = { version = "1.5.0", path = "../../../crates/keldstone-orgs", features = ["sqlite", "audit"] }
-keldstone-panel = { version = "1.5.0", path = "../../../crates/keldstone-panel", features = ["audit", "flags", "jobs", "metrics", "webhooks"] }
-keldstone-sqlx = { version = "1.5.0", path = "../../../crates/keldstone-sqlx", features = ["sqlite", "sessions", "idempotency", "readiness"] }
-keldstone-stack = { version = "1.5.0", path = "../../../crates/keldstone-stack", features = ["jobs", "sqlx", "storage"] }
-keldstone-webhook = { version = "1.5.0", path = "../../../crates/keldstone-webhook" }
-keldstone-webhooks = { version = "1.5.0", path = "../../../crates/keldstone-webhooks", features = ["sqlite", "audit"] }
+keldstone = { version = "1.5.1", path = "../../../crates/keldstone", features = ["batteries"] }
+keldstone-audit = { version = "1.5.1", path = "../../../crates/keldstone-audit", features = ["sqlite"] }
+keldstone-auth-session = { version = "1.5.1", path = "../../../crates/keldstone-auth-session", features = ["audit"] }
+keldstone-auth-sqlx = { version = "1.5.1", path = "../../../crates/keldstone-auth-sqlx", features = ["sqlite", "lockout"] }
+keldstone-clock = { version = "1.5.1", path = "../../../crates/keldstone-clock" }
+keldstone-flags = { version = "1.5.1", path = "../../../crates/keldstone-flags" }
+keldstone-http-client = { version = "1.5.1", path = "../../../crates/keldstone-http-client", features = ["ssrf"] }
+keldstone-jobs = { version = "1.5.1", path = "../../../crates/keldstone-jobs", features = ["sqlite", "cron"] }
+keldstone-orgs = { version = "1.5.1", path = "../../../crates/keldstone-orgs", features = ["sqlite", "audit"] }
+keldstone-panel = { version = "1.5.1", path = "../../../crates/keldstone-panel", features = ["audit", "flags", "jobs", "metrics", "webhooks"] }
+keldstone-sqlx = { version = "1.5.1", path = "../../../crates/keldstone-sqlx", features = ["sqlite", "sessions", "idempotency", "readiness"] }
+keldstone-stack = { version = "1.5.1", path = "../../../crates/keldstone-stack", features = ["jobs", "sqlx", "storage"] }
+keldstone-webhook = { version = "1.5.1", path = "../../../crates/keldstone-webhook" }
+keldstone-webhooks = { version = "1.5.1", path = "../../../crates/keldstone-webhooks", features = ["sqlite", "audit"] }
 schemars = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -32,5 +32,5 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-keldstone-testkit = { version = "1.5.0", path = "../../../crates/keldstone-testkit", features = ["http", "jobs", "sqlite", "storage"] }
+keldstone-testkit = { version = "1.5.1", path = "../../../crates/keldstone-testkit", features = ["http", "jobs", "sqlite", "storage"] }
 

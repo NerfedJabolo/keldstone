@@ -1,4 +1,11 @@
-## Unreleased
+## 1.5.1 — 2026-12-31
+
+### Added
+
+- `scripts/bump_version.py` updates the shared workspace/crate versions,
+  internal dependency versions, CLI/template/fixture references, current
+  documentation snippets, and `Cargo.lock` in one command; narrative release
+  documents remain a manual review step.
 
 ### Fixed
 

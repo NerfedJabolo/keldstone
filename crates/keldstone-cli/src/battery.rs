@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 /// Version used for generated companion-crate dependencies. Generated starters
 /// use caret requirements, so this stays compatible with newer 1.x releases.
-pub(crate) const BATTERY_VERSION: &str = "1.5.0";
+pub(crate) const BATTERY_VERSION: &str = "1.5.1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Battery {

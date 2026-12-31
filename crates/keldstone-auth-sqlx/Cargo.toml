@@ -20,13 +20,13 @@ api-keys = ["dep:keldstone-auth-api-key"]
 lockout = []
 
 [dependencies]
-keldstone-auth-session = { version = "1.5.0", path = "../keldstone-auth-session" }
-keldstone-auth-api-key = { version = "1.5.0", path = "../keldstone-auth-api-key", optional = true }
+keldstone-auth-session = { version = "1.5.1", path = "../keldstone-auth-session" }
+keldstone-auth-api-key = { version = "1.5.1", path = "../keldstone-auth-api-key", optional = true }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"] }
 uuid.workspace = true
 
 [dev-dependencies]
-keldstone-auth-session = { version = "1.5.0", path = "../keldstone-auth-session" }
+keldstone-auth-session = { version = "1.5.1", path = "../keldstone-auth-session" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

@@ -29,14 +29,14 @@ bytes.workspace = true
 futures-util = "0.3"
 hmac = { version = "0.12", optional = true }
 opendal = { version = "0.60", optional = true, default-features = false, features = ["executors-tokio", "http-transport-reqwest-rustls", "reqsign-rustcrypto"] }
-keldstone = { version = "1.5.0", path = "../keldstone", optional = true, default-features = false }
-keldstone-clock = { version = "1.5.0", path = "../keldstone-clock", optional = true }
+keldstone = { version = "1.5.1", path = "../keldstone", optional = true, default-features = false }
+keldstone-clock = { version = "1.5.1", path = "../keldstone-clock", optional = true }
 sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["fs", "io-util", "rt", "sync"] }
 
 [dev-dependencies]
-keldstone = { version = "1.5.0", path = "../keldstone", features = ["testing"] }
+keldstone = { version = "1.5.1", path = "../keldstone", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
