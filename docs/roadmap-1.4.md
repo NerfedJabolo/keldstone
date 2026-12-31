@@ -1,6 +1,7 @@
 # Keldstone 1.4.0 release roadmap
 
-- Status: release candidate (final verification and publication pending)
+- Status: 1.4.0 released 2026-12-31 (48 Rust crates at 1.4.0;
+  `keldstone-client` remains 1.1.0 on npm)
 - Scope: close the 1.3.0 audit findings and add the required additive APIs
   without adding new publishable crates
 - MSRV: Rust 1.95
