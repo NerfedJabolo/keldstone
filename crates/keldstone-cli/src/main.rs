@@ -1845,7 +1845,7 @@ mod tests {
             let target = temp_target(name);
             create_project(&target, name, template, &[Battery::Panel]).unwrap();
             let cargo = fs::read_to_string(target.join("Cargo.toml")).unwrap();
-            assert!(cargo.contains("keldstone-panel = \"1.3.0\""), "{name}");
+            assert!(cargo.contains("keldstone-panel = \"1.4.0\""), "{name}");
             assert!(!cargo.contains("__PANEL_DEPENDENCY__"), "{name}");
             let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
             assert!(main.contains("keldstone_panel::Panel::new()"), "{name}");

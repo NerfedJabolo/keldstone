@@ -337,7 +337,7 @@ fn generated_mailer_subject_is_readable() {
 fn stack_fixture(root: &Path) {
     fs::write(
         root.join("Cargo.toml"),
-        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nkeldstone-stack = \"1.3.0\"\nkeldstone-sqlx = \"1.3.0\"\n",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nkeldstone-stack = \"1.4.0\"\nkeldstone-sqlx = \"1.4.0\"\n",
     )
     .unwrap();
     fs::create_dir_all(root.join("src/routes")).unwrap();

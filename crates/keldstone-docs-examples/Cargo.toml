@@ -12,7 +12,7 @@ description = "Compile-tested examples backing the Keldstone documentation"
 bytes = { workspace = true }
 http = { workspace = true }
 http-body-util = "0.1"
-keldstone = { version = "1.3.0", path = "../keldstone", features = [
+keldstone = { version = "1.4.0", path = "../keldstone", features = [
     "cookies",
     "csrf",
     "health",
@@ -28,31 +28,31 @@ keldstone = { version = "1.3.0", path = "../keldstone", features = [
     "authorization",
     "openapi",
 ] }
-keldstone-auth-session = { version = "1.3.0", path = "../keldstone-auth-session", features = ["i18n", "mail"] }
-keldstone-cache = { version = "1.3.0", path = "../keldstone-cache" }
-keldstone-client-gen = { version = "1.3.0", path = "../keldstone-client-gen" }
-keldstone-clock = { version = "1.3.0", path = "../keldstone-clock" }
-keldstone-flags = { version = "1.3.0", path = "../keldstone-flags" }
-keldstone-http-client = { version = "1.3.0", path = "../keldstone-http-client", features = ["ssrf"] }
-keldstone-i18n = { version = "1.3.0", path = "../keldstone-i18n" }
-keldstone-jobs = { version = "1.3.0", path = "../keldstone-jobs", features = ["outbox", "sqlite"] }
-keldstone-lambda = { version = "1.3.0", path = "../keldstone-lambda" }
-keldstone-lease = { version = "1.3.0", path = "../keldstone-lease" }
-keldstone-mail = { version = "1.3.0", path = "../keldstone-mail", features = ["activity", "jobs"] }
-keldstone-notify = { version = "1.3.0", path = "../keldstone-notify", features = ["email", "jobs"] }
-keldstone-orgs = { version = "1.3.0", path = "../keldstone-orgs", features = ["sqlx"] }
-keldstone-sqlx = { version = "1.3.0", path = "../keldstone-sqlx", features = [
+keldstone-auth-session = { version = "1.4.0", path = "../keldstone-auth-session", features = ["i18n", "mail"] }
+keldstone-cache = { version = "1.4.0", path = "../keldstone-cache" }
+keldstone-client-gen = { version = "1.4.0", path = "../keldstone-client-gen" }
+keldstone-clock = { version = "1.4.0", path = "../keldstone-clock" }
+keldstone-flags = { version = "1.4.0", path = "../keldstone-flags" }
+keldstone-http-client = { version = "1.4.0", path = "../keldstone-http-client", features = ["ssrf"] }
+keldstone-i18n = { version = "1.4.0", path = "../keldstone-i18n" }
+keldstone-jobs = { version = "1.4.0", path = "../keldstone-jobs", features = ["outbox", "sqlite"] }
+keldstone-lambda = { version = "1.4.0", path = "../keldstone-lambda" }
+keldstone-lease = { version = "1.4.0", path = "../keldstone-lease" }
+keldstone-mail = { version = "1.4.0", path = "../keldstone-mail", features = ["activity", "jobs"] }
+keldstone-notify = { version = "1.4.0", path = "../keldstone-notify", features = ["email", "jobs"] }
+keldstone-orgs = { version = "1.4.0", path = "../keldstone-orgs", features = ["sqlx"] }
+keldstone-sqlx = { version = "1.4.0", path = "../keldstone-sqlx", features = [
     "idempotency",
     "migrate",
     "sessions",
     "sqlite",
 ] }
-keldstone-stack = { version = "1.3.0", path = "../keldstone-stack", features = ["jobs", "lifecycle", "runtime", "scope"] }
-keldstone-telemetry = { version = "1.3.0", path = "../keldstone-telemetry" }
-keldstone-testkit = { version = "1.3.0", path = "../keldstone-testkit", features = ["http"] }
-keldstone-tower = { version = "1.3.0", path = "../keldstone-tower" }
-keldstone-webhook = { version = "1.3.0", path = "../keldstone-webhook" }
-keldstone-webhooks = { version = "1.3.0", path = "../keldstone-webhooks", features = ["sqlx"] }
+keldstone-stack = { version = "1.4.0", path = "../keldstone-stack", features = ["jobs", "lifecycle", "runtime", "scope"] }
+keldstone-telemetry = { version = "1.4.0", path = "../keldstone-telemetry" }
+keldstone-testkit = { version = "1.4.0", path = "../keldstone-testkit", features = ["http"] }
+keldstone-tower = { version = "1.4.0", path = "../keldstone-tower" }
+keldstone-webhook = { version = "1.4.0", path = "../keldstone-webhook" }
+keldstone-webhooks = { version = "1.4.0", path = "../keldstone-webhooks", features = ["sqlx"] }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -61,25 +61,25 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [dev-dependencies]
-keldstone-audit = { version = "1.3.0", path = "../keldstone-audit" }
-keldstone-auth-api-key = { version = "1.3.0", path = "../keldstone-auth-api-key" }
-keldstone-auth-jwt = { version = "1.3.0", path = "../keldstone-auth-jwt" }
-keldstone-auth-oauth = { version = "1.3.0", path = "../keldstone-auth-oauth" }
-keldstone-auth-passkey = { version = "1.3.0", path = "../keldstone-auth-passkey" }
-keldstone-auth-saml = { version = "1.3.0", path = "../keldstone-auth-saml", features = ["sqlx"] }
-keldstone-auth-sqlx = { version = "1.3.0", path = "../keldstone-auth-sqlx", features = ["api-keys", "lockout"] }
-keldstone-auth-sso = { version = "1.3.0", path = "../keldstone-auth-sso", features = ["sqlx"] }
-keldstone-auth-totp = { version = "1.3.0", path = "../keldstone-auth-totp", features = ["sqlx"] }
-keldstone-pubsub = { version = "1.3.0", path = "../keldstone-pubsub" }
-keldstone-scim = { version = "1.3.0", path = "../keldstone-scim", features = ["sqlx"] }
-keldstone-storage = { version = "1.3.0", path = "../keldstone-storage", features = [
+keldstone-audit = { version = "1.4.0", path = "../keldstone-audit" }
+keldstone-auth-api-key = { version = "1.4.0", path = "../keldstone-auth-api-key" }
+keldstone-auth-jwt = { version = "1.4.0", path = "../keldstone-auth-jwt" }
+keldstone-auth-oauth = { version = "1.4.0", path = "../keldstone-auth-oauth" }
+keldstone-auth-passkey = { version = "1.4.0", path = "../keldstone-auth-passkey" }
+keldstone-auth-saml = { version = "1.4.0", path = "../keldstone-auth-saml", features = ["sqlx"] }
+keldstone-auth-sqlx = { version = "1.4.0", path = "../keldstone-auth-sqlx", features = ["api-keys", "lockout"] }
+keldstone-auth-sso = { version = "1.4.0", path = "../keldstone-auth-sso", features = ["sqlx"] }
+keldstone-auth-totp = { version = "1.4.0", path = "../keldstone-auth-totp", features = ["sqlx"] }
+keldstone-pubsub = { version = "1.4.0", path = "../keldstone-pubsub" }
+keldstone-scim = { version = "1.4.0", path = "../keldstone-scim", features = ["sqlx"] }
+keldstone-storage = { version = "1.4.0", path = "../keldstone-storage", features = [
     "download-route",
     "upload-route",
 ] }
-keldstone-tenancy = { version = "1.3.0", path = "../keldstone-tenancy" }
+keldstone-tenancy = { version = "1.4.0", path = "../keldstone-tenancy" }
 
 [build-dependencies]
-keldstone-client-gen = { version = "1.3.0", path = "../keldstone-client-gen" }
+keldstone-client-gen = { version = "1.4.0", path = "../keldstone-client-gen" }
 
 [lints]
 workspace = true

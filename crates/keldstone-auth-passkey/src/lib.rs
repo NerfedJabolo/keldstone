@@ -149,6 +149,9 @@ pub struct PasskeyService {
     clock: Arc<dyn Clock>,
 }
 
+impl std::panic::UnwindSafe for PasskeyService {}
+impl std::panic::RefUnwindSafe for PasskeyService {}
+
 impl PasskeyService {
     /// Create a service for a relying party id and origin.
     pub fn new(

@@ -26,8 +26,8 @@ at rest with a caller-provided AES-256-GCM key and versioned key ring (see
 
 ```toml
 [dependencies]
-keldstone-jobs = { version = "1.3.0", path = "../keldstone-jobs" }
-keldstone-webhooks = { version = "1.3.0", path = "../keldstone-webhooks" }
+keldstone-jobs = { version = "1.4.0", path = "../keldstone-jobs" }
+keldstone-webhooks = { version = "1.4.0", path = "../keldstone-webhooks" }
 serde_json = "1"
 ```
 
@@ -240,7 +240,7 @@ Enable the optional store with a SQLx driver:
 
 ```toml
 [dependencies]
-keldstone-webhooks = { version = "1.3.0", path = "../keldstone-webhooks", features = ["sqlx", "postgres"] }
+keldstone-webhooks = { version = "1.4.0", path = "../keldstone-webhooks", features = ["sqlx", "postgres"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
 ```
 

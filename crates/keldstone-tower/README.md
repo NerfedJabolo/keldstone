@@ -17,7 +17,7 @@ in this first slice.
 
 ```toml
 [dependencies]
-keldstone-tower = "1.3.0"
+keldstone-tower = "1.4.0"
 tower = "0.5"
 http = "1"
 http-body-util = "0.1"

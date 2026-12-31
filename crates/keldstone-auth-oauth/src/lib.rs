@@ -133,6 +133,9 @@ pub struct OAuthClient {
     clock: Arc<dyn Clock>,
 }
 
+impl std::panic::UnwindSafe for OAuthClient {}
+impl std::panic::RefUnwindSafe for OAuthClient {}
+
 impl OAuthClient {
     /// Create a client with an empty provider set and a 10-minute state TTL.
     pub fn new() -> Self {

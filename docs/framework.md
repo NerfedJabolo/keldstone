@@ -241,7 +241,7 @@ pointers below `#/body`.
 Three independent opt-in features extend typed bodies beyond JSON and forms:
 
 ```toml
-keldstone = { version = "1.3.0", features = ["xml", "yaml", "messagepack"] }
+keldstone = { version = "1.4.0", features = ["xml", "yaml", "messagepack"] }
 ```
 
 ```rust
@@ -1864,7 +1864,7 @@ web surface:
 
 ```toml
 [dependencies]
-keldstone = { version = "1.3.0", features = ["batteries"] }
+keldstone = { version = "1.4.0", features = ["batteries"] }
 ```
 
 It enables the Wave 2–4 web features plus TLS, HTTP/2, HTTP/3, validation, and
