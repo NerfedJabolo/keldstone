@@ -11,7 +11,7 @@ session, JWT, API-key, organization, or tenancy layers.
 
 ```toml
 [dependencies]
-keldstone-sqlx = "1.2.0"
+keldstone-sqlx = "1.3.0"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
 ```
 
@@ -52,7 +52,7 @@ The optional `telemetry` feature configures SQLx's built-in statement logging
 without adding query spans or changing query execution:
 
 ```toml
-keldstone-sqlx = { version = "1.2.0", features = ["telemetry"] }
+keldstone-sqlx = { version = "1.3.0", features = ["telemetry"] }
 ```
 
 ```rust
@@ -148,7 +148,7 @@ sessions in the fixed `keldstone_sessions` table and supports SQLite, PostgreSQL
 and MySQL placeholder styles:
 
 ```toml
-keldstone-sqlx = { version = "1.2.0", features = ["sessions"] }
+keldstone-sqlx = { version = "1.3.0", features = ["sessions"] }
 ```
 
 Create the table during application migration (applications own the schema):
@@ -219,7 +219,7 @@ the core or default dependency graph. Use
 as Pebble; public ACME providers use the platform trust store by default:
 
 ```toml
-keldstone-acme = "1.2.0"
+keldstone-acme = "1.3.0"
 ```
 
 ```rust
@@ -285,7 +285,7 @@ the host running the test.
 
 ```toml
 [dependencies]
-keldstone-templates = { version = "1.2.0", features = ["askama"] }
+keldstone-templates = { version = "1.3.0", features = ["askama"] }
 # or features = ["minijinja"]
 askama = "0.15" # required when using the askama wrapper
 ```
@@ -330,7 +330,7 @@ proxy concerns.
 
 ```toml
 [dependencies]
-keldstone-redis = "1.2.0"
+keldstone-redis = "1.3.0"
 ```
 
 The crate enables both the `sessions` and `rate-limit` features by default and
@@ -363,7 +363,7 @@ Sentinel discovery are not included.
 The crate also has opt-in `idempotency` and `response-cache` features:
 
 ```toml
-keldstone-redis = { version = "1.2.0", default-features = false, features = ["idempotency", "response-cache"] }
+keldstone-redis = { version = "1.3.0", default-features = false, features = ["idempotency", "response-cache"] }
 ```
 
 `RedisIdempotencyStore` implements the `IdempotencyStore` claim/complete/abort
@@ -394,10 +394,10 @@ include crypto or HTTP client stacks:
 
 ```toml
 [dependencies]
-keldstone-auth-jwt = "1.2.0"
-keldstone-auth-password = "1.2.0"
+keldstone-auth-jwt = "1.3.0"
+keldstone-auth-password = "1.3.0"
 # optional policy engine
-keldstone-authz-casbin = "1.2.0"
+keldstone-authz-casbin = "1.3.0"
 ```
 
 - `keldstone` feature `authorization` provides `Principal`, `Authorizer`,
@@ -433,8 +433,8 @@ verifier.
 cookies, `Principal`, Argon2id, and the optional mail/jobs crates:
 
 ```toml
-keldstone-auth-session = { version = "1.2.0", features = ["mail"] }
-keldstone-auth-sqlx = { version = "1.2.0", features = ["sqlite"] }
+keldstone-auth-session = { version = "1.3.0", features = ["mail"] }
+keldstone-auth-sqlx = { version = "1.3.0", features = ["sqlite"] }
 ```
 
 Implement `AuthStore` for application tables or use
@@ -601,7 +601,7 @@ opt-in:
 
 ```toml
 [dependencies]
-keldstone-jobs = { version = "1.2.0", features = ["sqlite", "cron"] }
+keldstone-jobs = { version = "1.3.0", features = ["sqlite", "cron"] }
 ```
 
 Define a serializable job and register a typed handler:
@@ -684,7 +684,7 @@ Redis enqueue is not coordinated with SQL transactions.
 and optional queued delivery through `keldstone-jobs`:
 
 ```toml
-keldstone-mail = { version = "1.2.0", features = ["smtp", "jobs"] }
+keldstone-mail = { version = "1.3.0", features = ["smtp", "jobs"] }
 ```
 
 `Mailer::send_now` validates and delivers immediately; `send_later` enqueues a
@@ -697,7 +697,7 @@ mail delivery is at-least-once when queued.
 webhooks, and Slack:
 
 ```toml
-keldstone-notify = { version = "1.2.0", features = ["email", "webhook", "slack", "jobs"] }
+keldstone-notify = { version = "1.3.0", features = ["email", "webhook", "slack", "jobs"] }
 ```
 
 Webhook bodies are signed with HMAC-SHA256 and `verify_webhook_signature`

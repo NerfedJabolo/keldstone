@@ -3,7 +3,7 @@
 This document tracks packaging, publishing, and release automation for the
 Rust crates and the experimental Node adapter. The public project home is
 <https://github.com/NerfedJabolo/keldstone>. The current release target is
-Keldstone 1.2.0. Keldstone 1.1.1 is the published SemVer baseline; 1.2.0 is a
+Keldstone 1.3.0. Keldstone 1.2.0 is the published SemVer baseline; 1.3.0 is a
 backward-compatible minor release.
 
 The compatibility and support commitments for a release are defined in the
@@ -237,7 +237,7 @@ usage of:
 ```
 
 The action compares each selected crate with its latest published crates.io
-baseline. Keldstone 1.1.1 is the baseline for the 1.2.0 release. New companion
+baseline. Keldstone 1.2.0 is the baseline for the 1.3.0 release. New companion
 crates without a baseline are skipped individually; a SemVer failure for a
 published crate fails the job.
 
@@ -256,7 +256,7 @@ Build the release bundle from a clean tag checkout:
 
 ```sh
 pnpm install --frozen-lockfile
-python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.2.0
+python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.3.0
 pnpm --filter keldstone-client pack --dry-run
 ```
 
@@ -393,13 +393,16 @@ publication is requested) is missing. Protect `v*` tags with a repository
 ruleset so only authorized releases can create the tag that triggers a tag
 publish.
 
-### Release procedure for 1.2.0
+### Release procedure for 1.3.0
 
 1. Ensure `Cargo.lock` is refreshed for the release and committed.
 2. Set the shared workspace and publishable crate versions to the release
    version, keeping the Node packages on their own versioning rules below.
-3. Run `bash scripts/release-check.sh` on the final tree.
-4. Tag the release (for this cycle, `v1.2.0`) and push the tag. Approve the
+3. Run `bash scripts/release-check.sh`, `bash scripts/test-starters.sh
+   --release`, and `bash scripts/test-consumers.sh` on the final tree (the
+   consumer suite uses PostgreSQL/Redis service URLs when provided). The release
+   workflow also runs these gates before publication.
+4. Tag the release (for this cycle, `v1.3.0`) and push the tag. Approve the
    `release` environment when the Rust publish batches request it. Normal
    releases update existing crate names; initial releases with many new crate
    names are paced at crates.io's new-crate limit. This minor has no new crate
@@ -413,7 +416,7 @@ publish.
 6. For npm, dispatch the Release workflow on the tag with `confirm_publish` and
    `publish_npm` enabled. The client is published first; `keldstone-node` is
    published with dist-tag `experimental` unless `publish_node=false` is
-   selected. For 1.2.0 no npm dispatch is required: the Rust changes do not
+   selected. For 1.3.0 no npm dispatch is required: the Rust changes do not
    change the client package, which remains at 1.1.0. Enable
    `publish_node_native` only when the preview package is intentionally being
    published.

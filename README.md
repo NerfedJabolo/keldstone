@@ -8,7 +8,7 @@ adapter for TypeScript-only servers.
 The M0 foundations, the M1 HTTP/1.1 engine, the M2 typed Rust framework core,
 the M3 generated TypeScript client, the M4 Rust v1 hardening, and the M5 Node
 adapter are implemented, followed by the M6 native TLS/HTTP2 work and the
-Node adapter TLS/HTTP2 follow-up. The Rust crates are at **1.2.0**, the
+Node adapter TLS/HTTP2 follow-up. The Rust crates are at **1.3.0**, the
 `keldstone-client` package is at **1.1.0**, and `keldstone-node` is
 **0.3.0-experimental.0** on the experimental npm channel.
 
@@ -16,7 +16,7 @@ The public core package and library crate are both **`keldstone`**, so
 imports are `use keldstone::...`:
 
 ```toml
-keldstone = { version = "1.2.0", features = ["batteries"] }
+keldstone = { version = "1.3.0", features = ["batteries"] }
 ```
 
 The proc-macro package is `keldstone-derive` and the CLI package is
@@ -178,18 +178,19 @@ Platform-layer foundations add SQLx migration status/verify/rollback and DB
 admin binaries, `keldstone-seaorm`, ordered stack lifecycle hooks, API keys/PATs,
 append-only audit events, an optional outbound HTTP client, and typed
 transactional outbox events over jobs (ADR 0052).
-Keldstone 1.2.0 is the current minor release, with 1.1.1 as its published
-SemVer baseline. It adds `CtxParts` and typed extension helpers,
-`ProblemDetails` shorthand constructors, richer test header/WebSocket/SSE
-helpers, typed NDJSON/CSV streaming responses, allowlisted SQLx sort/filter
-helpers, `keldstone add` and interactive project creation, companion migration
-generation, `.env` loading in `keldstone dev`, a generated local dev stack,
-panel webhook/audit/feature-flag/migration views with opt-in mutations,
-housekeeping bundles, a billing recipe and compile-tested example, searchable
-documentation, and the 1.2 project-hygiene baseline. The 1.1 line added the
-opt-in `keldstone-auth-saml` companion, deterministic clocks, SafeU53
-contracts, additional protocol/outbound hardening, and multi-instance
-operability. See the [1.2.0 release roadmap](docs/roadmap-1.2.md), the
+Keldstone 1.3.0 is the current minor release, with 1.2.0 as its published
+SemVer baseline. It closes the 1.2.0 consumer-feedback items: nullable
+query/header parameters and mixed-app `--skip-unsupported` generation in
+`keldstone-client-gen`, dependency placement inside `keldstone add` markers,
+`Deserialize` for `keldstone_sqlx::Page<T>`, and clock-aware transactional job
+enqueue helpers. It also adds the verification baseline for the next release:
+past/future `ManualClock` gates, a packaged-consumer acceptance suite, manifest
+v2–v6 and TypeScript contract sweeps, expanded middleware placement matrices,
+additional fuzz targets, release-mode starter checks, and graceful-shutdown and
+write-timeout abuse coverage. The 1.2 line added the ergonomics, CLI onboarding,
+panel workbench, housekeeping, and project-hygiene baseline. See the
+[1.3.0 release roadmap](docs/roadmap-1.3.md), the
+[1.2.0 release roadmap](docs/roadmap-1.2.md), the
 [1.1.0 release roadmap](docs/roadmap-1.1.md), and
 [ADR 0062](docs/adr/0062-housekeeping-and-maintenance-tasks.md). The benchmark
 harness and reporting procedure are included; certified dedicated-host
@@ -198,6 +199,7 @@ See the [application capability roadmap](docs/application-capabilities-roadmap.m
 the [batteries and feature reference](docs/batteries.md), the
 [recipes and playbooks](docs/recipes.md), the
 [1.0.0 release roadmap](docs/roadmap-1.0.md),
+the [1.3.0 release roadmap](docs/roadmap-1.3.md),
 the [1.2.0 release roadmap](docs/roadmap-1.2.md),
 the [1.1.0 release roadmap](docs/roadmap-1.1.md),
 [compatibility matrix](docs/compatibility.md), the

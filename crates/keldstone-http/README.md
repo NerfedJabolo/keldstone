@@ -29,9 +29,9 @@ The facade forwards the transport, listener, in-process, and testing features
 (not the internal `fuzz` feature):
 
 ```toml
-keldstone = { version = "1.2.0", features = ["tls", "http2"] }
+keldstone = { version = "1.3.0", features = ["tls", "http2"] }
 # or, when embedding the engine directly:
-keldstone-http = { version = "1.2.0", features = ["tls", "http2"] }
+keldstone-http = { version = "1.3.0", features = ["tls", "http2"] }
 ```
 
 ## Key API

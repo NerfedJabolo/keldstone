@@ -27,7 +27,7 @@ body:
     attributes:
       label: Keldstone version
       description: The crate or package version from Cargo.toml, Cargo.lock, crates.io, or npm, or the commit SHA.
-      placeholder: "1.2.0"
+      placeholder: "1.3.0"
     validations:
       required: true
 
