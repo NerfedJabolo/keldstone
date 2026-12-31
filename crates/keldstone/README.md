@@ -41,7 +41,7 @@ The default build is lean. Enable individual features or the `batteries`
 meta-feature:
 
 ```toml
-keldstone = { version = "1.4.0", features = ["batteries"] }
+keldstone = { version = "1.5.0", features = ["batteries"] }
 ```
 
 Credentialed CORS requires an exact origin allowlist:

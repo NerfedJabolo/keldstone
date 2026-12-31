@@ -142,7 +142,7 @@ let limiter = RateLimit::new(100, std::time::Duration::from_secs(60))
 
 ```toml
 [dependencies]
-keldstone = { version = "1.4.0", features = ["batteries"] }
+keldstone = { version = "1.5.0", features = ["batteries"] }
 ```
 
 ```rust
@@ -268,8 +268,8 @@ Use the optional companion crates for durable work instead of blocking a
 request handler:
 
 ```toml
-keldstone-jobs = { version = "1.4.0", features = ["sqlite", "cron"] }
-keldstone-mail = { version = "1.4.0", features = ["smtp", "jobs"] }
+keldstone-jobs = { version = "1.5.0", features = ["sqlite", "cron"] }
+keldstone-mail = { version = "1.5.0", features = ["smtp", "jobs"] }
 ```
 
 The full starter includes `src/bin/worker.rs` and `src/bin/jobs.rs`:

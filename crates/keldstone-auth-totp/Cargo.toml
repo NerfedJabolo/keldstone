@@ -22,7 +22,7 @@ mysql = ["sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 base64.workspace = true
 hmac = "0.12"
-keldstone-clock = { version = "1.4.0", path = "../keldstone-clock" }
+keldstone-clock = { version = "1.5.0", path = "../keldstone-clock" }
 sha1 = "0.10"
 sha2.workspace = true
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"], optional = true }

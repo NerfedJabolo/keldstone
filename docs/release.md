@@ -3,7 +3,7 @@
 This document tracks packaging, publishing, and release automation for the
 Rust crates and the experimental Node adapter. The public project home is
 <https://github.com/NerfedJabolo/keldstone>. The current release target is
-Keldstone 1.4.0. Keldstone 1.3.0 is the published SemVer baseline; 1.4.0 is a
+Keldstone 1.5.0. Keldstone 1.4.0 is the published SemVer baseline; 1.5.0 is a
 backward-compatible minor release.
 
 The compatibility and support commitments for a release are defined in the
@@ -237,7 +237,7 @@ usage of:
 ```
 
 The action compares each selected crate with its latest published crates.io
-baseline. Keldstone 1.3.0 is the baseline for the 1.4.0 release. New companion
+baseline. Keldstone 1.4.0 is the baseline for the 1.5.0 release. New companion
 crates without a baseline are skipped individually; a SemVer failure for a
 published crate fails the job.
 
@@ -256,7 +256,7 @@ Build the release bundle from a clean tag checkout:
 
 ```sh
 pnpm install --frozen-lockfile
-python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.4.0
+python3 scripts/release_artifacts.py --output-dir target/release-artifacts --tag v1.5.0
 pnpm --filter keldstone-client pack --dry-run
 ```
 
@@ -301,9 +301,11 @@ and is not a publication step.
   `confirm_publish` input (default `false`) before the publish jobs can run. A
   dispatch with confirmation false verifies and builds artifacts only;
 - npm publication is never automatic on a tag push. It requires a manual
-  dispatch with `publish_npm` set to true. `keldstone-node` is published unless
-  `publish_node` is set to false, and `keldstone-node-native` requires the
-  additional `publish_node_native` opt-in together with `publish_node`.
+  dispatch with `publish_npm` set to true. `publish_client` controls whether
+  `keldstone-client` is published (default true); `keldstone-node` is
+  published unless `publish_node` is set to false, and `keldstone-node-native`
+  requires the additional `publish_node_native` opt-in together with
+  `publish_node`.
 
 The verification job checks out the tag, validates it and all publishable
 crate versions with `scripts/verify_release_tag.py`, runs
@@ -393,7 +395,7 @@ publication is requested) is missing. Protect `v*` tags with a repository
 ruleset so only authorized releases can create the tag that triggers a tag
 publish.
 
-### Release procedure for 1.4.0
+### Release procedure for 1.5.0
 
 1. Ensure `Cargo.lock` is refreshed for the release and committed.
 2. Set the shared workspace and publishable crate versions to the release
@@ -402,7 +404,7 @@ publish.
    --release`, and `bash scripts/test-consumers.sh` on the final tree (the
    consumer suite uses PostgreSQL/Redis service URLs when provided). The release
    workflow also runs these gates before publication.
-4. Tag the release (for this cycle, `v1.4.0`) and push the tag. Approve the
+4. Tag the release (for this cycle, `v1.5.0`) and push the tag. Approve the
    `release` environment when the Rust publish batches request it. Normal
    releases update existing crate names; initial releases with many new crate
    names are paced at crates.io's new-crate limit. This minor has no new crate
@@ -414,12 +416,14 @@ publish.
    After publication, run `python3 scripts/release_artifacts.py --skip-npm` on
    the clean tag checkout to archive the `.crate` snapshots.
 6. For npm, dispatch the Release workflow on the tag with `confirm_publish` and
-   `publish_npm` enabled. The client is published first; `keldstone-node` is
-   published with dist-tag `experimental` unless `publish_node=false` is
-   selected. For 1.4.0 no npm dispatch is required: the Rust changes do not
-   change the client package, which remains at 1.1.0. Enable
-   `publish_node_native` only when the preview package is intentionally being
-   published.
+   `publish_npm` enabled. `publish_client` defaults to true and publishes
+   `keldstone-client`; set it to false for a Node-only release. `keldstone-node`
+   is published with dist-tag `experimental` unless `publish_node=false` is
+   selected. For 1.5.0, `keldstone-client` remains at 1.1.0 and is already
+   published, while the changed Node adapter is published for the first time as
+   `0.3.0-experimental.0`: dispatch with `publish_client=false` and
+   `publish_node=true`. Enable `publish_node_native` only when the preview
+   package is intentionally being published.
 7. Verify `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features
    --no-deps` and the published API reference, then create/update the GitHub
    release notes from the tag and artifact evidence as needed.

@@ -77,7 +77,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--tag",
         required=True,
-        help="release tag, for example v1.4.0",
+        help="release tag, for example v1.5.0",
     )
     parser.add_argument(
         "--manifest-path",

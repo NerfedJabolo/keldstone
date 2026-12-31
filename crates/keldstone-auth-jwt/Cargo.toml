@@ -19,13 +19,13 @@ http.workspace = true
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 openidconnect = { version = "4.1", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-keldstone = { version = "1.4.0", path = "../keldstone", default-features = false, features = ["authorization"] }
+keldstone = { version = "1.5.0", path = "../keldstone", default-features = false, features = ["authorization"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["net", "sync", "time"] }
 
 [dev-dependencies]
-keldstone = { version = "1.4.0", path = "../keldstone", default-features = false, features = ["authorization", "testing"] }
+keldstone = { version = "1.5.0", path = "../keldstone", default-features = false, features = ["authorization", "testing"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 
 [lints]

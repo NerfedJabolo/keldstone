@@ -38,8 +38,8 @@ This table reflects the current release state:
 
 | Release line | Support status | Security fixes |
 | --- | --- | --- |
-| Latest 1.x minor (currently `1.4.x`) | Supported | All security fixes |
-| Previous 1.x minor (currently `1.3.x`) | Security fixes only | High-impact fixes when practical |
+| Latest 1.x minor (currently `1.5.x`) | Supported | All security fixes |
+| Previous 1.x minor (currently `1.4.x`) | Security fixes only | High-impact fixes when practical |
 | Older 1.x releases | Unsupported | None guaranteed; upgrade to a supported line |
 | `rustify-*` 1.0.0 legacy crates | Unsupported | None; those crates are yanked in favor of Keldstone |
 

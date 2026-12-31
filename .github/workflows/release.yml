@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to verify and publish (for example v1.4.0)"
+        description: "Existing release tag to verify and publish (for example v1.5.0)"
         required: true
         type: string
       confirm_publish:
@@ -20,6 +20,11 @@ on:
         required: true
         type: boolean
         default: false
+      publish_client:
+        description: "Publish keldstone-client to npm when publish_npm is enabled"
+        required: false
+        type: boolean
+        default: true
       publish_node:
         description: "Publish keldstone-node to npm when publish_npm is enabled"
         required: false
@@ -87,6 +92,7 @@ jobs:
         env:
           DISPATCH_TAG: ${{ github.event.inputs.tag }}
           NPM_PUBLISH: ${{ github.event.inputs.publish_npm }}
+          PUBLISH_CLIENT: ${{ github.event.inputs.publish_client }}
           PUBLISH_NODE: ${{ github.event.inputs.publish_node }}
           NODE_NATIVE: ${{ github.event.inputs.publish_node_native }}
         run: |
@@ -101,6 +107,10 @@ jobs:
           fi
           if [[ "${NODE_NATIVE:-false}" == "true" && "${PUBLISH_NODE:-true}" != "true" ]]; then
             echo "publish_node_native requires publish_node=true" >&2
+            exit 1
+          fi
+          if [[ "${NPM_PUBLISH:-false}" == "true" && "${PUBLISH_CLIENT:-true}" != "true" && "${PUBLISH_NODE:-true}" != "true" ]]; then
+            echo "publish_npm=true requires publish_client=true or publish_node=true" >&2
             exit 1
           fi
 
@@ -302,6 +312,7 @@ jobs:
           fi
 
       - name: Publish keldstone-client (latest)
+        if: github.event.inputs.publish_client != 'false'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |

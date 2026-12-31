@@ -123,12 +123,12 @@ yaml_serde = { workspace = true, optional = true }
 negotiator = { workspace = true, optional = true }
 multer = { version = "3", optional = true }
 opentelemetry = { version = "0.31", optional = true }
-keldstone-trace = { version = "1.4.0", path = "../keldstone-trace", optional = true, features = ["otel"] }
+keldstone-trace = { version = "1.5.0", path = "../keldstone-trace", optional = true, features = ["otel"] }
 regex = { workspace = true, optional = true }
-keldstone-clock = { version = "1.4.0", path = "../keldstone-clock", optional = true }
-keldstone-core = { version = "1.4.0", path = "../keldstone-core" }
-keldstone-derive = { version = "1.4.0", path = "../keldstone-derive" }
-keldstone-http = { version = "1.4.0", path = "../keldstone-http" }
+keldstone-clock = { version = "1.5.0", path = "../keldstone-clock", optional = true }
+keldstone-core = { version = "1.5.0", path = "../keldstone-core" }
+keldstone-derive = { version = "1.5.0", path = "../keldstone-derive" }
+keldstone-http = { version = "1.5.0", path = "../keldstone-http" }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
