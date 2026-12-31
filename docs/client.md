@@ -333,7 +333,7 @@ generation for each registered router and for a combined app; its checked-in
 manifest snapshots are consumed by
 `packages/client/tests/contract_safety.test.mjs` to cover TypeScript generation
 for every router with an exportable manifest. Its current allowlisted contract
-gaps (passkey, OAuth/SSO login and SAML login/metadata routes, and raw SCIM
+gaps (OAuth/SSO login and SAML login/metadata routes, and raw SCIM
 routes) are recorded in
 [limitations](limitations.md#rust-framework).
 

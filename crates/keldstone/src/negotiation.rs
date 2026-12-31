@@ -13,6 +13,7 @@ use http::header::{self, HeaderValue};
 use keldstone_http::Request;
 
 use crate::ProblemDetails;
+use crate::accept::sanitize_accept;
 use crate::response::IntoResponse;
 
 /// A parsed media type such as `application/json` or `text/html; charset=utf-8`.
@@ -96,7 +97,8 @@ impl std::error::Error for MediaTypeError {}
 ///
 /// `Accept` is absent by default, which accepts every available media type.
 /// Explicitly empty or unparsable values accept nothing, matching the
-/// underlying negotiator behavior.
+/// underlying negotiator behavior. Media ranges with a malformed or
+/// out-of-range `q` value are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Accept {
     raw: Option<String>,
@@ -131,11 +133,14 @@ impl Accept {
     ///
     /// Quality values, wildcards, and specificity are evaluated by
     /// `negotiator`; available order breaks ties. Returns `None` when no
-    /// available type is acceptable (including an explicit `q=0`).
+    /// available type is acceptable (including an explicit `q=0`). Media
+    /// ranges whose `q` parameter is outside the RFC 9110 qvalue syntax are
+    /// ignored before negotiation.
     pub fn best_of<'a>(&self, available: &'a [MediaType]) -> Option<&'a MediaType> {
         let provided: Vec<&str> = available.iter().map(MediaType::as_str).collect();
+        let raw = self.raw.as_deref().map(sanitize_accept);
         let preferred =
-            negotiator::preferred_media_types(self.raw.as_deref(), Some(provided.as_slice()));
+            negotiator::preferred_media_types(raw.as_deref(), Some(provided.as_slice()));
         let selected = preferred.first()?;
         available
             .iter()

@@ -68,3 +68,45 @@ async fn dev_error_page_keeps_custom_html_status_handlers() {
         .unwrap();
     assert_eq!(response.text().unwrap(), "<p>custom</p>");
 }
+
+#[tokio::test]
+async fn dev_error_page_negotiates_accept_quality_and_parameters() {
+    let cases: &[(Option<&str>, bool)] = &[
+        (None, false),
+        (Some(""), false),
+        (Some("application/json"), false),
+        (Some("text/html"), true),
+        (Some("TEXT/HTML; Q=0.8; level=1"), true),
+        (Some("text/html;q=0"), false),
+        (Some("text/html;q=0, application/json"), false),
+        (Some("text/html;q=0, */*;q=0.5"), false),
+        (Some("text/html;q=0.5, application/json;q=0.9"), false),
+        (Some("text/html;q=0.9, application/json;q=0.5"), true),
+        (Some("text/html;q=0.9, */*;q=0.8"), true),
+        (Some("application/json;q=0.9, */*;q=0.8"), false),
+        (Some("text/*"), true),
+        (Some("*/*"), false),
+        (Some("application/json, */*"), false),
+        (Some("text/html, */*"), true),
+        (Some("text/html, application/json"), true),
+        (Some("text/html;q=1.5"), false),
+        (Some("text/html;q=abc"), false),
+        (Some("not a media range"), false),
+    ];
+    for &(accept, expect_html) in cases {
+        let app = App::new(()).with_dev_error_page(DevErrorPage::new().allow_remote());
+        let client = app.test_client();
+        let mut request = client.get("/missing");
+        if let Some(accept) = accept {
+            request = request.header("accept", accept);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let content_type = response.header_str("content-type").unwrap_or_default();
+        assert_eq!(
+            content_type.starts_with("text/html"),
+            expect_html,
+            "unexpected dev error content negotiation for Accept {accept:?}: {content_type}"
+        );
+    }
+}

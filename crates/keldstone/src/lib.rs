@@ -69,6 +69,8 @@
 
 extern crate self as keldstone;
 
+#[cfg(any(feature = "dev-errors", feature = "negotiation"))]
+mod accept;
 pub mod alt_svc;
 pub mod app;
 #[cfg(feature = "auth")]

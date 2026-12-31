@@ -245,7 +245,7 @@ where
                     if let Some(client) = client_from_forwarded_for(ctx.headers(), self) {
                         ctx.extensions_mut().insert(ClientIp(client));
                     }
-                    if let Some(scheme) = scheme_from_forwarded_proto(ctx.headers()) {
+                    if let Some(scheme) = scheme_from_forwarded_proto(ctx.headers(), self) {
                         ctx.extensions_mut().insert(ForwardedScheme(scheme));
                     }
                 }
@@ -283,7 +283,6 @@ fn forwarded_headers(headers: RequestHeaders<'_>, proxies: &TrustedProxies) -> F
         return ForwardedResolution::Invalid;
     };
     let mut chain = Vec::new();
-    let mut scheme = None;
     for stanza in forwarded.iter() {
         let Some(identifier) = &stanza.forwarded_for else {
             return ForwardedResolution::Invalid;
@@ -291,30 +290,37 @@ fn forwarded_headers(headers: RequestHeaders<'_>, proxies: &TrustedProxies) -> F
         let Some(address) = identifier.ip() else {
             return ForwardedResolution::Invalid;
         };
-        chain.push(address);
-        if scheme.is_none() {
-            scheme = stanza.forwarded_proto.map(|protocol| match protocol {
-                Protocol::Http => Scheme::Http,
-                Protocol::Https => Scheme::Https,
-            });
-        }
+        let scheme = stanza.forwarded_proto.map(|protocol| match protocol {
+            Protocol::Http => Scheme::Http,
+            Protocol::Https => Scheme::Https,
+        });
+        chain.push((address, scheme));
     }
     if chain.is_empty() {
         return ForwardedResolution::Invalid;
     }
-    let client = chain
+    let selected = chain
         .iter()
+        .enumerate()
         .rev()
-        .find(|address| !proxies.trusts(**address))
-        .copied()
-        .or_else(|| chain.first().copied());
-    ForwardedResolution::Valid { client, scheme }
+        .find(|(_, (address, _))| !proxies.trusts(*address))
+        .map_or(0, |(index, _)| index);
+    let (client, scheme) = chain[selected];
+    ForwardedResolution::Valid {
+        client: Some(client),
+        scheme,
+    }
 }
 
 fn client_from_forwarded_for(
     headers: RequestHeaders<'_>,
     trusted: &TrustedProxies,
 ) -> Option<IpAddr> {
+    let chain = forwarded_for_chain(headers)?;
+    Some(chain[selected_hop_index(&chain, trusted)])
+}
+
+fn forwarded_for_chain(headers: RequestHeaders<'_>) -> Option<Vec<IpAddr>> {
     let mut chain = Vec::new();
     for header in headers.iter() {
         if !header.name_eq_ignore_ascii_case("x-forwarded-for") {
@@ -332,20 +338,46 @@ fn client_from_forwarded_for(
     if chain.is_empty() {
         return None;
     }
-    Some(
-        chain
-            .iter()
-            .rev()
-            .find(|address| !trusted.trusts(**address))
-            .copied()
-            .unwrap_or(chain[0]),
-    )
+    Some(chain)
 }
 
-fn scheme_from_forwarded_proto(headers: RequestHeaders<'_>) -> Option<Scheme> {
-    let value = headers.get("x-forwarded-proto")?;
-    let text = std::str::from_utf8(value).ok()?;
-    let scheme = text.split(',').next()?.trim();
+fn selected_hop_index(chain: &[IpAddr], trusted: &TrustedProxies) -> usize {
+    chain
+        .iter()
+        .rposition(|address| !trusted.trusts(*address))
+        .unwrap_or(0)
+}
+
+fn forwarded_proto_chain<'a>(headers: RequestHeaders<'a>) -> Option<Vec<&'a str>> {
+    let mut protocols = Vec::new();
+    for header in headers
+        .iter()
+        .filter(|header| header.name_eq_ignore_ascii_case("x-forwarded-proto"))
+    {
+        let text = std::str::from_utf8(header.value).ok()?;
+        for part in text.split(',') {
+            let part = part.trim();
+            if !part.is_empty() {
+                protocols.push(part);
+            }
+        }
+    }
+    if protocols.is_empty() {
+        return None;
+    }
+    Some(protocols)
+}
+
+fn scheme_from_forwarded_proto(
+    headers: RequestHeaders<'_>,
+    trusted: &TrustedProxies,
+) -> Option<Scheme> {
+    let protocols = forwarded_proto_chain(headers)?;
+    let index = match forwarded_for_chain(headers) {
+        Some(chain) if chain.len() == protocols.len() => selected_hop_index(&chain, trusted),
+        _ => protocols.len() - 1,
+    };
+    let scheme = *protocols.get(index)?;
     if scheme.eq_ignore_ascii_case("https") {
         Some(Scheme::Https)
     } else if scheme.eq_ignore_ascii_case("http") {

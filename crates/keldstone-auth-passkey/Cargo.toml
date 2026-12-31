@@ -14,6 +14,7 @@ categories.workspace = true
 [dependencies]
 keldstone = { version = "1.3.0", path = "../keldstone", default-features = false, features = ["sessions"] }
 keldstone-auth-session = { version = "1.3.0", path = "../keldstone-auth-session" }
+keldstone-clock = { version = "1.3.0", path = "../keldstone-clock" }
 schemars.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
@@ -23,7 +24,7 @@ webauthn-rs = { version = "0.6.3", default-features = false }
 [dev-dependencies]
 keldstone = { version = "1.3.0", path = "../keldstone", features = ["sessions", "cookies", "testing"] }
 keldstone-auth-session = { version = "1.3.0", path = "../keldstone-auth-session" }
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 webauthn-authenticator-rs = { version = "0.6.3", features = ["softpasskey"] }
 
 [lints]

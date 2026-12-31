@@ -487,7 +487,7 @@ fn parse_user_input(body: &Value) -> ScimResult<ScimUserInput> {
     let active = optional_bool(object, "active")?.unwrap_or(true);
     let external_id = optional_string(object, "externalId")?;
     let display_name = optional_string(object, "displayName")?;
-    let name = match object.get("name") {
+    let name = match attribute(object, "name") {
         None | Some(Value::Null) => ScimName::default(),
         Some(value) => parse_name(value)?,
     };
@@ -508,7 +508,7 @@ fn parse_group_input(body: &Value) -> ScimResult<ScimGroupInput> {
         .ok_or_else(|| ScimError::invalid_syntax("SCIM Group body must be a JSON object"))?;
     let display_name = required_string(object, "displayName", "displayName is required")?;
     let external_id = optional_string(object, "externalId")?;
-    let members = match object.get("members") {
+    let members = match attribute(object, "members") {
         None | Some(Value::Null) => Vec::new(),
         Some(value) => parse_member_values(value)?,
     };
@@ -520,7 +520,10 @@ fn parse_group_input(body: &Value) -> ScimResult<ScimGroupInput> {
 }
 
 fn reject_password(object: &Map<String, Value>) -> ScimResult<()> {
-    if object.get("password").is_some_and(|value| !value.is_null()) {
+    if object
+        .iter()
+        .any(|(key, value)| key.eq_ignore_ascii_case("password") && !value.is_null())
+    {
         return Err(ScimError::invalid_value(
             "SCIM password provisioning is not supported",
         ));
@@ -528,12 +531,19 @@ fn reject_password(object: &Map<String, Value>) -> ScimResult<()> {
     Ok(())
 }
 
+fn attribute<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+    object
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value)
+}
+
 fn required_string(
     object: &Map<String, Value>,
     key: &str,
     message: &'static str,
 ) -> ScimResult<String> {
-    match object.get(key) {
+    match attribute(object, key) {
         Some(Value::String(value)) => Ok(value.clone()),
         Some(Value::Null) | None => Err(ScimError::invalid_value(message)),
         Some(_) => Err(ScimError::invalid_value(message)),
@@ -541,7 +551,7 @@ fn required_string(
 }
 
 fn optional_string(object: &Map<String, Value>, key: &str) -> ScimResult<Option<String>> {
-    match object.get(key) {
+    match attribute(object, key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => Ok(Some(value.clone())),
         Some(_) => Err(ScimError::invalid_value(format!("{key} must be a string"))),
@@ -549,7 +559,7 @@ fn optional_string(object: &Map<String, Value>, key: &str) -> ScimResult<Option<
 }
 
 fn optional_bool(object: &Map<String, Value>, key: &str) -> ScimResult<Option<bool>> {
-    match object.get(key) {
+    match attribute(object, key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(value)) => Ok(Some(*value)),
         Some(_) => Err(ScimError::invalid_value(format!("{key} must be a boolean"))),
@@ -568,7 +578,7 @@ fn parse_name(value: &Value) -> ScimResult<ScimName> {
 }
 
 fn primary_email(object: &Map<String, Value>) -> ScimResult<Option<String>> {
-    let Some(emails) = object.get("emails") else {
+    let Some(emails) = attribute(object, "emails") else {
         return Ok(None);
     };
     if emails.is_null() {
@@ -582,10 +592,10 @@ fn primary_email(object: &Map<String, Value>) -> ScimResult<Option<String>> {
         let Some(email) = email.as_object() else {
             return Err(ScimError::invalid_value("each email must be an object"));
         };
-        let Some(value) = email.get("value").and_then(Value::as_str) else {
+        let Some(value) = attribute(email, "value").and_then(Value::as_str) else {
             continue;
         };
-        if email.get("primary").and_then(Value::as_bool) == Some(true) {
+        if attribute(email, "primary").and_then(Value::as_bool) == Some(true) {
             return Ok(Some(value.to_owned()));
         }
         if first.is_none() {
@@ -614,8 +624,7 @@ fn parse_member_values(value: &Value) -> ScimResult<Vec<String>> {
 fn parse_member_value(value: &Value) -> ScimResult<String> {
     match value {
         Value::String(value) => Ok(value.clone()),
-        Value::Object(object) => object
-            .get("value")
+        Value::Object(object) => attribute(object, "value")
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| ScimError::invalid_value("group member value is required")),
@@ -629,9 +638,7 @@ fn patch_operations(body: &Value) -> ScimResult<&[Value]> {
     let object = body
         .as_object()
         .ok_or_else(|| ScimError::invalid_syntax("SCIM PatchOp body must be a JSON object"))?;
-    let operations = object
-        .get("Operations")
-        .or_else(|| object.get("operations"))
+    let operations = attribute(object, "Operations")
         .ok_or_else(|| ScimError::invalid_syntax("PatchOp Operations are required"))?
         .as_array()
         .ok_or_else(|| ScimError::invalid_syntax("PatchOp Operations must be an array"))?;
@@ -644,17 +651,16 @@ fn parse_user_patch(body: &Value) -> ScimResult<Vec<ScimUserPatch>> {
         let object = operation
             .as_object()
             .ok_or_else(|| ScimError::invalid_syntax("each patch operation must be an object"))?;
-        let op = object
-            .get("op")
+        let op = attribute(object, "op")
             .and_then(Value::as_str)
             .ok_or_else(|| ScimError::invalid_syntax("patch op is required"))?
             .to_ascii_lowercase();
-        let path = match object.get("path") {
+        let path = match attribute(object, "path") {
             None | Some(Value::Null) => None,
             Some(Value::String(path)) => Some(path.trim().to_owned()),
             Some(_) => return Err(ScimError::invalid_path("patch path must be a string")),
         };
-        let value = object.get("value");
+        let value = attribute(object, "value");
         match (path.as_deref(), op.as_str()) {
             (None, "add" | "replace") => {
                 let value = value.ok_or_else(|| {
@@ -831,17 +837,16 @@ fn parse_group_patch(body: &Value) -> ScimResult<Vec<ScimGroupPatch>> {
         let object = operation
             .as_object()
             .ok_or_else(|| ScimError::invalid_syntax("each patch operation must be an object"))?;
-        let op = object
-            .get("op")
+        let op = attribute(object, "op")
             .and_then(Value::as_str)
             .ok_or_else(|| ScimError::invalid_syntax("patch op is required"))?
             .to_ascii_lowercase();
-        let path = match object.get("path") {
+        let path = match attribute(object, "path") {
             None | Some(Value::Null) => None,
             Some(Value::String(path)) => Some(path.trim().to_owned()),
             Some(_) => return Err(ScimError::invalid_path("patch path must be a string")),
         };
-        let value = object.get("value");
+        let value = attribute(object, "value");
         match (path.as_deref(), op.as_str()) {
             (None, "add" | "replace") => {
                 let value = value.ok_or_else(|| {

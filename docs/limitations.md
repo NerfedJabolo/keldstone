@@ -233,10 +233,9 @@ The 1.1 correctness foundations and SAML companion are covered by
   allowlist entry. TypeScript generation is covered by a checked-in manifest
   snapshot consumed by `packages/client/tests/contract_safety.test.mjs`, which
   runs with the existing `pnpm --filter keldstone-client test`; the Rust sweep
-  itself does not require Node. Recorded gaps: passkey routes using
-  `serde_json::Value` fail manifest lowering, so passkey is excluded from the
-  combined app and has no TypeScript manifest (the snapshot records the export
-  error and reason); OAuth and SSO start/callback routes and SAML
+  itself does not require Node. The passkey router's typed responses now
+  participate in manifest v2–v6 and TypeScript snapshots. Recorded gaps: OAuth
+  and SSO start/callback routes and SAML
   start/ACS/metadata routes have untyped `Response` handlers and produce no
   manifest operations; SCIM routes are raw handlers with no typed contracts. No
   registry fixture uses multipart file fields or NDJSON request streaming, so
@@ -327,7 +326,8 @@ The 1.1 correctness foundations and SAML companion are covered by
 - Wave-one trace propagation covers inbound requests, outbound HTTP, jobs
   (persisted `trace_parent`/`trace_state` fields and existing-schema ALTER
   migrations), notify, and telemetry. Clock injection covers API keys,
-  webhooks, auth services, rate limits, core sessions, idempotency, response
+  webhooks, auth services (including OAuth pending state and passkey
+  ceremonies), rate limits, core sessions, idempotency, response
   caching, jobs clients/backends/schedulers, signed storage URL handlers,
   the in-memory lease backend, cache, and core service tests. It is not
   universal: Postgres/Redis lease timing, the Redis cache store, and

@@ -48,9 +48,12 @@ The canonical battery flag is `--with <name>[,<name>...]` with the names
 `auth-saml`, `auth-sso`, `scim`, `audit`, and `webhooks`. Each template accepts
 a documented subset and unsupported combinations fail before files are written.
 Missing prerequisites are added automatically. `--with-panel` and
-`--with-auth-ui` remain compatibility aliases. `--with-panel` mounts the
-loopback developer panel in debug builds only; `--with-auth-ui` adds the
-optional embedded account pages to the full starter.
+`--with-auth-ui` remain compatibility aliases. `--with-panel` enables the
+loopback developer panel in debug builds only; `api`, `web`, `full`, and
+`fullstack` add the direct `keldstone-panel` dependency, while the `stack`
+starter already ships the panel through `keldstone-stack`'s `panel` feature and
+mounts it via `AppContext::mount_panel`. `--with-auth-ui` adds the optional
+embedded account pages to the full starter.
 
 Generated projects carry `[package.metadata.keldstone]` metadata
 (`template`, `batteries`, `version`) and `// keldstone:battery-*` marker regions.
@@ -88,7 +91,12 @@ for production schema ownership.
     project through its metadata and marker regions.
   - `keldstone generate <route|resource|job|mailer|test|migration|deployment> <name>`
     creates app-owned skeletons; `migration --down` writes reversible SQLx
-    files. `resource --crud` and `--admin` target stack/fullstack projects with
+    files. Derived snake_case/PascalCase identifiers are validated for
+    keywords, empty or digit-leading forms, and resource type collisions;
+    migration prefixes stay monotonic across same-second runs. SQLx 0.9 accepts
+    simple and reversible migrations side by side, so `--down` works in stock
+    starters.
+    `resource --crud` and `--admin` target stack/fullstack projects with
     SQLite; generated admin pages still require your auth.
   - `keldstone db ...` and `keldstone jobs ...` delegate to the project's
     `src/bin/db.rs` and `src/bin/jobs.rs` binaries.
@@ -143,5 +151,6 @@ catalog, or OpenAPI), then falls back to `contract-manifest.json` (and
 - [`keldstone`](../keldstone) — framework consumed by generated starters.
 - [`keldstone-client`](../../packages/client/README.md) — TypeScript runtime and
   generator used by `keldstone client`.
-- [`keldstone-panel`](../keldstone-panel) — optional debug panel added by
-  `--with-panel`.
+- [`keldstone-panel`](../keldstone-panel) — optional debug panel enabled by
+  `--with-panel` (direct dependency for `api`/`web`/`full`/`fullstack`; `stack`
+  uses `keldstone-stack`'s `panel` feature).

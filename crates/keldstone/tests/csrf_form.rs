@@ -1,10 +1,13 @@
 #![cfg(feature = "csrf")]
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use keldstone::sessions::{Key, MemorySessionStore, Sessions};
 use keldstone::{App, Csrf, CsrfToken, Ctx, RawCtx, Text};
 use support::{TestServer, send};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 mod support;
 
@@ -20,6 +23,23 @@ async fn token(ctx: Ctx<(), ()>) -> Text<String> {
 
 async fn echo(ctx: RawCtx<()>) -> Text<String> {
     Text(String::from_utf8_lossy(&ctx.request.body).into_owned())
+}
+
+async fn raw_status(addr: SocketAddr, request: &[u8]) -> u16 {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request).await.unwrap();
+    let _ = stream.shutdown().await;
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut raw))
+        .await
+        .expect("response timed out")
+        .unwrap();
+    String::from_utf8_lossy(&raw)
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|status| status.parse().ok())
+        .expect("status line")
 }
 
 fn app() -> App<()> {
@@ -124,5 +144,95 @@ async fn csrf_form_token_rejects_invalid_tokens_and_keeps_header_precedence() {
     )
     .await;
     assert_eq!(header_ok.status, 200);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn csrf_form_token_rejects_duplicate_fields() {
+    let server = TestServer::start(app()).await;
+    let response = send(server.addr, "GET", "/csrf", &[], b"").await;
+    assert_eq!(response.status, 200);
+    let token = response.text().expect("token").to_owned();
+    let cookie = response.cookie_header();
+
+    for body in [
+        format!("_csrf=bad&_csrf={token}"),
+        format!("_csrf={token}&_csrf=bad"),
+        format!("_csrf={token}&_csrf={token}"),
+    ] {
+        let response = send(
+            server.addr,
+            "POST",
+            "/echo",
+            &[
+                ("Cookie", cookie.as_str()),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(
+            response.status, 403,
+            "duplicate CSRF form field must fail closed: {body}"
+        );
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn csrf_rejects_duplicate_headers() {
+    let server = TestServer::start(app()).await;
+    let response = send(server.addr, "GET", "/csrf", &[], b"").await;
+    assert_eq!(response.status, 200);
+    let token = response.text().expect("token").to_owned();
+    let cookie = response.cookie_header();
+
+    let body = format!("_csrf={token}");
+    let response = send(
+        server.addr,
+        "POST",
+        "/echo",
+        &[
+            ("Cookie", cookie.as_str()),
+            ("X-CSRF-Token", token.as_str()),
+            ("X-CSRF-Token", token.as_str()),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        response.status, 403,
+        "duplicate CSRF headers must fail closed even when both tokens are valid"
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn csrf_rejects_invalid_utf8_header_without_form_fallback() {
+    let server = TestServer::start(app()).await;
+    let response = send(server.addr, "GET", "/csrf", &[], b"").await;
+    assert_eq!(response.status, 200);
+    let token = response.text().expect("token").to_owned();
+    let cookie = response.cookie_header();
+
+    let body = format!("_csrf={token}");
+    let mut request =
+        format!("POST /echo HTTP/1.1\r\nHost: test\r\nCookie: {cookie}\r\nX-CSRF-Token: ")
+            .into_bytes();
+    request.push(0xff);
+    request.extend_from_slice(
+        format!(
+            "\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+
+    let status = raw_status(server.addr, &request).await;
+    assert_eq!(
+        status, 403,
+        "invalid UTF-8 header must be rejected without falling through to the form"
+    );
     server.stop().await;
 }

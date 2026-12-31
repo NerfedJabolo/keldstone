@@ -89,9 +89,13 @@ mounted.
   ignored.
 - RFC 7239 `Forwarded` is preferred; malformed `Forwarded` chains fail closed.
   `X-Forwarded-For`/`X-Forwarded-Proto` are the legacy fallback when `Forwarded`
-  is absent. Parsed values become `ClientIp` and `ForwardedScheme` extensions.
-  Rate limiting uses the resolved client IP, and HSTS depends on the resolved
-  scheme, so bad proxy configuration changes security decisions.
+  is absent. The client address and scheme follow the same right-to-left trust
+  selection; when `X-Forwarded-For` and `X-Forwarded-Proto` lengths differ, the
+  rightmost protocol is used. A spoofed proto cannot override the hop selected
+  for the client. Parsed values become `ClientIp` and
+  `ForwardedScheme` extensions. Rate limiting uses the resolved client IP, and
+  HSTS depends on the resolved scheme, so bad proxy configuration changes
+  security decisions.
 - Configure the reverse proxy to overwrite, not append untrusted client values
   for the headers it is responsible for. Do not reach the application directly
   from an untrusted network when it trusts a proxy.
@@ -152,9 +156,10 @@ deliberately opt out of `Secure` for development. Set the session signing key
 create/expose a session token. Unsafe methods require the token in the
 `x-csrf-token` header or, only when configured, in a buffered URL-encoded form
 field. Multipart, streaming, oversized, or non-form bodies still require the
-header. The comparison is constant-time. A missing session returns a safe
-server error; an invalid token returns 403 Problem Details. Do not put CSRF
-tokens in URLs or logs. See [cookies and sessions](framework.md#cookies-and-sessions).
+header. The comparison is constant-time. Duplicate CSRF form fields or header
+lines and invalid UTF-8 token values fail closed. A missing session returns a
+safe server error; an invalid token returns 403 Problem Details. Do not put
+CSRF tokens in URLs or logs. See [cookies and sessions](framework.md#cookies-and-sessions).
 
 **CORS and trusted origins.** CORS is a browser read policy, not authentication
 or CSRF protection. Configure exact origins; credentials are only safe for
@@ -248,7 +253,12 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   pending ceremony state server-side with a TTL, and update counters through
   your `PasskeyStore`. `MemoryPasskeyStore` is for tests; never auto-link a
   passkey to an unverified email. Browser WebAuthn flows are manual/operator
-  verified rather than CI-browser-tested.
+  verified rather than CI-browser-tested. `/auth/passkeys/login/start` returns
+  the same generic 401 for unknown and passkeyless accounts; accounts with a
+  registered passkey still receive a challenge, so rate-limit and monitor the
+  endpoint if hiding passkey-enabled accounts matters. The unknown and
+  passkeyless paths also differ in lookup work, so rate-limit the endpoint if
+  timing is in your threat model.
 
 ### API keys, TOTP, and step-up details
 
@@ -380,6 +390,11 @@ exactly. The panel's browser tester is constrained to the panel's origin.
   is unavailable. It refuses streaming requests and oversized responses.
   Use the shared Redis store when replicas must agree, and retain keys for the
   client's retry window. See [idempotency behavior](limitations.md#rust-framework).
+- **Response caching:** `ResponseCache` does not store responses marked
+  `private` (including qualified `private="..."`), `no-store`, `no-cache`
+  (including qualified forms), `max-age=0`, or `s-maxage=0`; directive names
+  and quoted values are parsed explicitly. Request-side bypass directives follow
+  the same rules.
 - **Outbound customer webhooks:** deliveries are jobs and therefore
   at-least-once; retries end in dead-letter and auto-disable after configured
   consecutive failures. Each delivery signs `{timestamp}.{body}` with

@@ -7,6 +7,7 @@ use http::{Method, StatusCode};
 use keldstone_http::{Response, ResponseBody};
 
 use crate::ProblemDetails;
+use crate::accept::accepted_quality;
 use crate::catalog::RouteCatalog;
 use crate::fallback::StatusContext;
 
@@ -188,11 +189,37 @@ impl DevErrorPage {
     }
 }
 
+/// Whether the request accepts HTML at least as strongly as JSON.
+///
+/// An absent `Accept` header keeps the normal Problem Details response. The
+/// shared parser honors qvalues, wildcards, media parameters, and malformed
+/// ranges instead of matching the `text/html` substring.
 fn accepts_html(headers: &http::HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.to_ascii_lowercase().contains("text/html"))
+    let mut values = Vec::new();
+    let mut present = false;
+    for value in headers.get_all(header::ACCEPT) {
+        present = true;
+        let Ok(value) = value.to_str() else {
+            return false;
+        };
+        values.push(value);
+    }
+    if !present {
+        return false;
+    }
+    let accept = values.join(", ");
+    let html = accepted_quality(&accept, "text/html");
+    if html.quality <= 0.0 {
+        return false;
+    }
+    let json = accepted_quality(&accept, "application/json");
+    if html.quality != json.quality {
+        return html.quality > json.quality;
+    }
+    if html.specificity != json.specificity {
+        return html.specificity > json.specificity;
+    }
+    html.specificity > 0
 }
 
 fn parse_problem(response: &Response) -> Option<ProblemDetails> {

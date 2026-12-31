@@ -298,7 +298,10 @@ pub(crate) fn dependency_specs(template: &str, batteries: &[Battery]) -> Vec<Dep
         audit_features.push("audit");
     }
 
-    if contains(batteries, Battery::Panel) {
+    // The stack starter enables the panel through `keldstone-stack`'s `panel`
+    // feature and mounts it through `AppContext::mount_panel`; a direct
+    // dependency would be unused in release builds.
+    if contains(batteries, Battery::Panel) && template != "stack" {
         push_dependency(&mut specs, "keldstone-panel", BATTERY_VERSION, &[]);
     }
     if contains(batteries, Battery::AuthUi) {

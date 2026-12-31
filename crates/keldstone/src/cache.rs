@@ -500,10 +500,13 @@ fn request_cache_control_bypasses(request: &Request<'_>) -> bool {
         let Ok(text) = std::str::from_utf8(header.value) else {
             return true;
         };
-        if text.split(',').any(|directive| {
-            let directive = directive.trim().to_ascii_lowercase();
-            directive == "no-store" || directive == "no-cache"
-        }) {
+        let Some(directives) = parse_cache_control(text) else {
+            return true;
+        };
+        if directives
+            .iter()
+            .any(CacheControlDirective::bypasses_request_cache)
+        {
             return true;
         }
     }
@@ -518,14 +521,108 @@ fn response_cache_control_forbids(response: &Response) -> bool {
         let Ok(text) = value.to_str() else {
             return true;
         };
-        if text.split(',').any(|directive| {
-            let directive = directive.trim().to_ascii_lowercase();
-            directive == "no-store" || directive == "no-cache" || directive == "private"
-        }) {
+        let Some(directives) = parse_cache_control(text) else {
+            return true;
+        };
+        if directives
+            .iter()
+            .any(CacheControlDirective::forbids_shared_cache)
+        {
             return true;
         }
     }
     false
+}
+
+struct CacheControlDirective<'a> {
+    name: &'a str,
+    value: Option<&'a str>,
+}
+
+impl CacheControlDirective<'_> {
+    fn is(&self, name: &str) -> bool {
+        self.name.eq_ignore_ascii_case(name)
+    }
+
+    fn delta_seconds(&self) -> Option<u64> {
+        self.value?.parse().ok()
+    }
+
+    fn forbids_shared_cache(&self) -> bool {
+        if self.is("private") || self.is("no-store") || self.is("no-cache") {
+            return true;
+        }
+        (self.is("max-age") || self.is("s-maxage"))
+            && self.delta_seconds().is_none_or(|seconds| seconds == 0)
+    }
+
+    fn bypasses_request_cache(&self) -> bool {
+        if self.is("no-store") || self.is("no-cache") {
+            return true;
+        }
+        self.is("max-age") && self.delta_seconds().is_none_or(|seconds| seconds == 0)
+    }
+}
+
+fn parse_cache_control(value: &str) -> Option<Vec<CacheControlDirective<'_>>> {
+    let mut directives = Vec::new();
+    for raw in split_cache_control(value)? {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let (name, value) = match raw.split_once('=') {
+            Some((name, value)) => (name.trim(), Some(value)),
+            None => (raw, None),
+        };
+        if name.is_empty() {
+            return None;
+        }
+        let value = match value {
+            Some(value) => Some(unquote_cache_control_value(value)?),
+            None => None,
+        };
+        directives.push(CacheControlDirective { name, value });
+    }
+    Some(directives)
+}
+
+fn split_cache_control(value: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in value.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                parts.push(&value[start..index]);
+                start = index + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if quoted || escaped {
+        return None;
+    }
+    parts.push(&value[start..]);
+    Some(parts)
+}
+
+fn unquote_cache_control_value(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if let Some(rest) = value.strip_prefix('"') {
+        rest.strip_suffix('"')
+    } else if value.contains('"') {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 fn is_cacheable(response: &Response, config: &ResponseCacheConfig) -> bool {

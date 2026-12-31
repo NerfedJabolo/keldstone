@@ -25,6 +25,11 @@ keldstone new my-b2b-app --template stack --with orgs,auth-saml,scim
 keldstone new --wizard
 ```
 
+Project names must form a valid Rust crate identifier after `-` is replaced
+with `_`. Rust strict and reserved keywords (for example `match`, `type`,
+`self`, `async`, or `gen`) are rejected before any files are written; ordinary
+names such as `matchbox` remain valid.
+
 The `api` template creates a typed JSON route with OpenAPI metadata and an
 exporter. The `web` template adds a static `public/` site, health endpoints,
 and a typed status API. The `full` template adds SQLx SQLite, a migration,
@@ -100,10 +105,14 @@ still supply positional/flag defaults to prefill the prompts.
 `keldstone new` refuses to overwrite an existing target directory. `JsonSchema`
 derives need `schemars` in the generated project, which the templates include.
 
-Pass `--with-panel` to add the optional `keldstone-panel` companion crate. Debug
-builds mount the panel at `/_keldstone/` in `main` and print its URL; release
-builds do not mount it. The generated `src/lib.rs` remains unchanged so export
-and test binaries do not include panel routes.
+Pass `--with-panel` to enable the developer panel. The `api`, `web`, `full`, and
+`fullstack` starters add the optional `keldstone-panel` dependency directly; the
+`stack` starter already enables the panel through `keldstone-stack`'s `panel`
+feature and mounts it via `AppContext::mount_panel`, so selecting `panel` there
+does not add a separate direct dependency. Debug builds mount the panel at
+`/_keldstone/` in `main` and print its URL; release builds do not mount it. The
+generated `src/lib.rs` remains unchanged so export and test binaries do not
+include panel routes.
 
 ## Add a battery to a generated project
 
@@ -335,6 +344,10 @@ keldstone asyncapi contract-manifest-v5.json --out asyncapi.json
   a conservative breaking-change subset; use `--fail-on-breaking` in CI.
 - `check` composes format, clippy, tests, optional client drift, contract diff,
   DB status, and production doctor checks.
+- `doctor` delegates to a project doctor binary when present; otherwise the
+  built-in checks report an absent optional `config/default.toml` as a skipped,
+  non-failing check while real failures (missing manifest, invalid
+  `KELDSTONE_ADDR`, missing cargo, and production checks) still exit nonzero.
 - `asyncapi` exports WebSocket and streaming HTTP routes as AsyncAPI 3 JSON.
 - Manifest v6 adds per-route error and deprecation metadata. `--manifest-v6` is
   explicit; v1–v6 and the default v2 exporter remain compatible. Routes can
@@ -350,16 +363,42 @@ AsyncAPI 3, Rust/Python client generation, and a combined app mounting every
 exportable representative router against a checked-in route inventory. New
 routers and typed routes require explicit registry/inventory updates. The
 client package's test suite consumes checked-in manifest snapshots to cover
-TypeScript generation. Documented allowlisted gaps: passkey routes using
-`serde_json::Value` fail manifest lowering; OAuth and SSO start/callback routes
-and SAML start/ACS/metadata routes have untyped `Response` handlers and produce
-no manifest operations; SCIM routes are raw handlers. See [limitations](limitations.md#rust-framework).
+TypeScript generation. Passkey routes have typed contracts and participate in
+manifest v2–v6 and TypeScript snapshots. Documented allowlisted gaps: OAuth and
+SSO start/callback routes and SAML start/ACS/metadata routes have untyped
+`Response` handlers and produce no manifest operations; SCIM routes are raw
+handlers. See [limitations](limitations.md#rust-framework).
 
 `keldstone generate` creates app-owned skeletons (`route`, `resource`, `job`,
 `mailer`, `test`, `migration`, `deployment`). Route and default resource files
 are added to a starter's `src/routes/mod.rs` registration markers when present;
 other layouts still receive printed registration instructions. `keldstone generate
 migration <name> --down` creates SQLx reversible `.up.sql`/`.down.sql` files.
+Generator names are normalized to snake_case and PascalCase identifiers, and
+both forms are validated before any files are written. Names that normalize to a
+keyword (`type`, `match`, or `self_` becoming `Self`), an empty identifier (`_`),
+or a digit-leading identifier (`_5` becoming `5`) are rejected with guidance.
+Resource names whose generated type would collide with imports or prelude types
+used by the generated module are also rejected (for example `json` becoming
+`Json`, `result` becoming `Result`, or `id_input` becoming `IdInput`); ordinary
+names such as `matchbox`, `items`, and `APIKey` remain valid.
+
+Scaffold-generated migration prefixes (`generate resource` and app-owned
+`generate migration`) are strictly monotonic: the CLI uses the current Unix
+timestamp or one greater than the highest existing numeric prefix, whichever is
+larger, so same-second generations do not collide. Companion-schema migrations
+use four-digit versions and continue from the highest existing numeric prefix
+plus one (`0001` for an empty directory).
+
+SQLx 0.9 accepts simple `*.sql` migrations and reversible
+`*.up.sql`/`*.down.sql` pairs in the same directory; the runtime skips
+`.down.sql` files when applying migrations. `generate migration <name> --down`
+therefore works in stock `full` and `stack` starters next to their
+`0001_init.sql`. Generated CRUD resources return `201 Created` on create and
+`404 Not Found` for missing resources on get, update, and delete; generated admin
+pages send `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` and
+surface failed create/delete requests, including network and parse failures, in
+the page instead of silently ignoring them.
 `keldstone db` delegates to a project
 `src/bin/db.rs` binary, and `keldstone upgrade --check|--apply` reports/applies
 small generated-file migrations. `keldstone new --with-auth-ui` adds the optional
@@ -388,8 +427,8 @@ instead of emitting unverified SQL. `--dialect` is required and must be
 positional name. Output defaults to `migrations/`; `--out`, `--output`, and
 `--out-dir` accept a directory or a `.sql` file path, and `--path` is an alias
 for companion migrations. Existing migration files are never overwritten: a
-directory target gets the next leading numeric version, and an explicit file
-target must not exist.
+directory target gets the highest existing numeric prefix plus one (`0001` for
+an empty directory), and an explicit file target must not exist.
 
 The generated file starts with a header naming the dialect, selected companions,
 generator version, and inventory format. Executable statements are restricted to
@@ -403,7 +442,8 @@ generated from the companions' public schema declarations, with a drift test in
 rendered as comments for that dialect. Create them with the companion setup
 helpers (`setup_audit_indexes`, `setup_retention_indexes`) or by hand. Companion
 migrations are forward-only, so `--down` is rejected for this mode. The legacy
-blank app-owned `generate migration <name>` scaffold is unchanged.
+blank app-owned `generate migration <name>` scaffold still writes a simple
+forward migration, which SQLx 0.9 can run alongside reversible migrations.
 
 These companion migrations are fresh-schema DDL. They intentionally contain only
 idempotent `CREATE TABLE`/`INDEX`/`SEQUENCE` statements, so additive upgrade

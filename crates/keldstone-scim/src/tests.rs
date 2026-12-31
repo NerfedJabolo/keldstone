@@ -740,6 +740,247 @@ async fn discovery_users_crud_filtering_pagination_and_errors() {
 }
 
 #[tokio::test]
+async fn password_attribute_is_rejected_case_insensitively() {
+    let fixture = fixture(ScimConfig::new());
+    let (owner, organization) = fixture.owner("owner@example.com", "Acme").await;
+    let raw_token = fixture.token(&owner, &organization).await;
+    let client = scim_app(&fixture);
+    let passwords = ["password", "Password", "PASSWORD", "pAsSwOrD"];
+
+    for (index, password_key) in passwords.into_iter().enumerate() {
+        let email = format!("create-{index}@example.com");
+        let mut body = json!({
+            "userName": email.clone(),
+            "emails": [{"value": email, "primary": true}],
+        });
+        body.as_object_mut()
+            .expect("create body object")
+            .insert(password_key.to_owned(), json!("not-supported"));
+        let response = client
+            .post("/scim/v2/Users")
+            .bearer(&raw_token)
+            .json(&body)
+            .expect("create password json")
+            .send()
+            .await
+            .expect("create password");
+        assert_scim_error(&response, StatusCode::BAD_REQUEST, Some("invalidValue"));
+    }
+    let response = client
+        .get("/scim/v2/Users")
+        .bearer(&raw_token)
+        .send()
+        .await
+        .expect("list after rejected creates");
+    let users: Value = response.json().expect("users after rejected creates");
+    assert_eq!(users["totalResults"], 0);
+
+    let response = client
+        .post("/scim/v2/Users")
+        .bearer(&raw_token)
+        .json(&json!({
+            "userName": "alice@example.com",
+            "emails": [{"value": "alice@example.com", "primary": true}]
+        }))
+        .expect("create alice json")
+        .send()
+        .await
+        .expect("create alice");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created: Value = response.json().expect("created alice");
+    let user_id = created["id"].as_str().expect("alice id").to_owned();
+
+    for password_key in passwords {
+        let mut body = json!({
+            "userName": "alice@example.com",
+            "emails": [{"value": "alice@example.com", "primary": true}],
+        });
+        body.as_object_mut()
+            .expect("replace body object")
+            .insert(password_key.to_owned(), json!("not-supported"));
+        let response = client
+            .put(&format!("/scim/v2/Users/{user_id}"))
+            .bearer(&raw_token)
+            .json(&body)
+            .expect("replace password json")
+            .send()
+            .await
+            .expect("replace password");
+        assert_scim_error(&response, StatusCode::BAD_REQUEST, Some("invalidValue"));
+    }
+
+    for password_key in passwords {
+        let response = client
+            .patch(&format!("/scim/v2/Users/{user_id}"))
+            .bearer(&raw_token)
+            .json(&json!({
+                "Operations": [{"op": "replace", "path": password_key, "value": "x"}]
+            }))
+            .expect("patch password path json")
+            .send()
+            .await
+            .expect("patch password path");
+        assert_scim_error(&response, StatusCode::BAD_REQUEST, Some("invalidValue"));
+    }
+
+    for password_key in passwords {
+        let mut value = json!({"active": true});
+        value
+            .as_object_mut()
+            .expect("patch value object")
+            .insert(password_key.to_owned(), json!("not-supported"));
+        let response = client
+            .patch(&format!("/scim/v2/Users/{user_id}"))
+            .bearer(&raw_token)
+            .json(&json!({
+                "Operations": [{"op": "replace", "value": value}]
+            }))
+            .expect("pathless password json")
+            .send()
+            .await
+            .expect("pathless password");
+        assert_scim_error(&response, StatusCode::BAD_REQUEST, Some("invalidValue"));
+    }
+
+    let response = client
+        .get("/scim/v2/Users")
+        .bearer(&raw_token)
+        .send()
+        .await
+        .expect("list after rejected updates");
+    let users: Value = response.json().expect("users after rejected updates");
+    assert_eq!(users["totalResults"], 1);
+    assert_eq!(users["Resources"][0]["id"], user_id);
+}
+
+#[tokio::test]
+async fn scim_resource_attribute_names_are_case_insensitive() {
+    let fixture = fixture(ScimConfig::new());
+    let (owner, organization) = fixture.owner("owner@example.com", "Acme").await;
+    let raw_token = fixture.token(&owner, &organization).await;
+    let client = scim_app(&fixture);
+
+    let response = client
+        .post("/scim/v2/Users")
+        .bearer(&raw_token)
+        .json(&json!({
+            "schemas": [SCIM_USER_SCHEMA],
+            "USERNAME": "Case@Example.com",
+            "EXTERNALID": "ext-case",
+            "DISPLAYNAME": "Case User",
+            "NAME": {
+                "FORMATTED": "Case User",
+                "GIVENNAME": "Case",
+                "FAMILYNAME": "Example"
+            },
+            "EMAILS": [
+                {"VALUE": "secondary@example.com", "PRIMARY": false},
+                {"VALUE": "case@example.com", "PRIMARY": true}
+            ],
+            "ACTIVE": true
+        }))
+        .expect("case-insensitive create json")
+        .send()
+        .await
+        .expect("case-insensitive create");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let user: Value = response.json().expect("created case user");
+    assert_eq!(user["userName"], "Case@Example.com");
+    assert_eq!(user["externalId"], "ext-case");
+    assert_eq!(user["displayName"], "Case User");
+    assert_eq!(user["name"]["formatted"], "Case User");
+    assert_eq!(user["name"]["givenName"], "Case");
+    assert_eq!(user["name"]["familyName"], "Example");
+    assert_eq!(user["emails"][0]["value"], "case@example.com");
+    let user_id = user["id"].as_str().expect("case user id").to_owned();
+
+    let response = client
+        .put(&format!("/scim/v2/Users/{user_id}"))
+        .bearer(&raw_token)
+        .json(&json!({
+            "UserName": "Case@Example.com",
+            "ExternalId": "ext-case-2",
+            "DisplayName": "Case Updated",
+            "Name": {"GivenName": "Cased"},
+            "Emails": [{"Value": "case@example.com", "Primary": true}],
+            "Active": true
+        }))
+        .expect("case-insensitive replace json")
+        .send()
+        .await
+        .expect("case-insensitive replace");
+    assert_eq!(response.status(), StatusCode::OK);
+    let replaced: Value = response.json().expect("replaced case user");
+    assert_eq!(replaced["externalId"], "ext-case-2");
+    assert_eq!(replaced["displayName"], "Case Updated");
+    assert_eq!(replaced["name"]["givenName"], "Cased");
+    assert!(replaced["name"].get("familyName").is_none());
+
+    let response = client
+        .patch(&format!("/scim/v2/Users/{user_id}"))
+        .bearer(&raw_token)
+        .json(&json!({
+            "OPERATIONS": [
+                {"OP": "replace", "VALUE": {"DisplayName": "Case Patched", "Active": true}},
+                {"OP": "replace", "PATH": "NAME.FAMILYNAME", "VALUE": "Patched"}
+            ]
+        }))
+        .expect("case-insensitive patch json")
+        .send()
+        .await
+        .expect("case-insensitive patch");
+    assert_eq!(response.status(), StatusCode::OK);
+    let patched: Value = response.json().expect("patched case user");
+    assert_eq!(patched["displayName"], "Case Patched");
+    assert_eq!(patched["name"]["familyName"], "Patched");
+
+    let response = client
+        .get("/scim/v2/Users?filter=USERNAME%20eq%20%22case%40example.com%22")
+        .bearer(&raw_token)
+        .send()
+        .await
+        .expect("case-insensitive filter");
+    let filtered: Value = response.json().expect("filtered case user");
+    assert_eq!(filtered["totalResults"], 1);
+    assert_eq!(filtered["Resources"][0]["id"], user_id);
+
+    let response = client
+        .post("/scim/v2/Groups")
+        .bearer(&raw_token)
+        .json(&json!({
+            "DISPLAYNAME": "Case Admins",
+            "EXTERNALID": "group-case",
+            "MEMBERS": [{"VALUE": user_id}]
+        }))
+        .expect("case-insensitive group create json")
+        .send()
+        .await
+        .expect("case-insensitive group create");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let group: Value = response.json().expect("created case group");
+    assert_eq!(group["displayName"], "Case Admins");
+    assert_eq!(group["externalId"], "group-case");
+    assert_eq!(group["members"][0]["value"], user_id);
+    let group_id = group["id"].as_str().expect("case group id").to_owned();
+
+    let response = client
+        .patch(&format!("/scim/v2/Groups/{group_id}"))
+        .bearer(&raw_token)
+        .json(&json!({
+            "OPERATIONS": [
+                {"OP": "replace", "PATH": "DISPLAYNAME", "VALUE": "Case Patched"}
+            ]
+        }))
+        .expect("case-insensitive group patch json")
+        .send()
+        .await
+        .expect("case-insensitive group patch");
+    assert_eq!(response.status(), StatusCode::OK);
+    let patched: Value = response.json().expect("patched case group");
+    assert_eq!(patched["displayName"], "Case Patched");
+}
+
+#[tokio::test]
 async fn groups_filtering_membership_and_role_convergence() {
     let config = ScimConfig::new().with_role_mapping(
         ScimRoleMapping::new()
@@ -832,6 +1073,18 @@ async fn groups_filtering_membership_and_role_convergence() {
         .expect("filter group member");
     let filtered: Value = response.json().expect("member filter json");
     assert_eq!(filtered["totalResults"], 1);
+    let response = client
+        .get(&format!(
+            "/scim/v2/Groups?filter=MEMBERS%5BVALUE%20eq%20%22{}%22%5D",
+            alice.id
+        ))
+        .bearer(&raw_token)
+        .send()
+        .await
+        .expect("filter group member value path mixed case");
+    let filtered: Value = response.json().expect("mixed-case member filter json");
+    assert_eq!(filtered["totalResults"], 1);
+    assert_eq!(filtered["Resources"][0]["id"], group_id);
     let response = client
         .get("/scim/v2/Groups?filter=owner%20eq%20%22x%22")
         .bearer(&raw_token)

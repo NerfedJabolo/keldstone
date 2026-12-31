@@ -19,6 +19,7 @@ pub const COMBINED_APP_ID: &str = "combined-app";
 pub const COMBINED_APP_INCLUDED: &[&str] = &[
     "auth-api-key",
     "auth-oauth",
+    "auth-passkey",
     "auth-saml",
     "auth-saml-admin",
     "auth-session",
@@ -41,10 +42,7 @@ pub struct CombinedAppExclusion {
 }
 
 /// Fixtures that the combined app cannot mount without invalidating its purpose.
-pub const COMBINED_APP_EXCLUDED: &[CombinedAppExclusion] = &[CombinedAppExclusion {
-    fixture: "auth-passkey",
-    reason: "All four passkey routes have recorded contract lowering errors (see PASSKEY_CONTRACT_ERROR_REASON), so mounting PasskeyRouter would make every combined manifest export v2-v6 fail. The router remains covered by the per-router fixture; the combined app is the manifest/OpenAPI/AsyncAPI/client baseline for every router that does not make manifest export fail.",
-}];
+pub const COMBINED_APP_EXCLUDED: &[CombinedAppExclusion] = &[];
 
 /// How an older manifest version is expected to differ from the current one.
 #[allow(dead_code)]
@@ -85,6 +83,7 @@ pub enum ClientSupport {
     /// Generation must fail with a clear error containing this fragment.
     Unsupported(&'static str),
     /// The manifest cannot be produced, so generation is not applicable.
+    #[allow(dead_code)]
     NotApplicable(&'static str),
 }
 
@@ -140,13 +139,6 @@ const SAML_CONTRACTLESS: &[&str] = &[
     "GET /auth/saml/{connection_id}/start",
 ];
 
-const PASSKEY_CONTRACT_ERRORS: &[&str] = &[
-    "POST /auth/passkeys/login/finish",
-    "POST /auth/passkeys/login/start",
-    "POST /auth/passkeys/register/finish",
-    "POST /auth/passkeys/register/start",
-];
-
 const SCIM_RAW: &[&str] = &[
     "GET /scim/v2/Groups",
     "POST /scim/v2/Groups",
@@ -179,8 +171,6 @@ const SCIM_ADMIN_RAW_REASON: &str = "SCIM token administration intentionally use
 const SCIM_NOT_SCHEMA_REASON: &str = "The SCIM routers expose raw handlers only; no `Input`/`JsonSchema` route contract is registered. They are audited through the route catalog and explicit raw allowlist instead.";
 
 const ROUTER_CONTRACTLESS_REASON: &str = "The handlers return an untyped `Response` (redirects, form responses, or XML/JSON depending on the branch), so keldstone cannot lower a response contract for manifest v6. The typed inputs remain visible in the route catalog and are recorded in the inventory.";
-
-const PASSKEY_CONTRACT_ERROR_REASON: &str = "Pre-existing unsupported schemas: `serde_json::Value` request credentials and start responses lower to boolean `true` schemas, which manifest v6 rejects. The exact errors are recorded in the route inventory; client generation is blocked until those handlers use typed schemas.";
 
 /// Every fixture that must remain covered.
 pub const REGISTRY: &[AuditEntry] = &[
@@ -229,13 +219,11 @@ pub const REGISTRY: &[AuditEntry] = &[
         raw_reason: NO_REASON,
         contractless_routes: &[],
         contractless_reason: NO_REASON,
-        contract_error_routes: PASSKEY_CONTRACT_ERRORS,
-        contract_error_reason: PASSKEY_CONTRACT_ERROR_REASON,
-        client: ClientSupport::NotApplicable(
-            "manifest v6 export fails on the recorded passkey contract errors",
-        ),
+        contract_error_routes: &[],
+        contract_error_reason: NO_REASON,
+        client: ClientSupport::Supported,
         has_async_routes: false,
-        notes: "Known contract gap: all four routes remain in the catalog but cannot be lowered into manifest v6, so no generated client can cover them.",
+        notes: "WebAuthn registration and authentication routes with typed credential bodies and ceremony start responses.",
     },
     AuditEntry {
         id: "auth-saml",

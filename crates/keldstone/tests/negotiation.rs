@@ -41,6 +41,51 @@ fn accept_quality_wildcards_and_specificity_are_resolved() {
     assert!(MediaType::parse("not a media type").is_err());
 }
 
+#[test]
+fn accept_quality_values_must_be_valid_rfc_9110_qvalues() {
+    let json = media("application/json");
+    let xml = media("application/xml");
+
+    for accept in [
+        "application/json;q=1.5",
+        "application/json;q=2",
+        "application/json;q=NaN",
+        "application/json;q=Infinity",
+        "application/json;q=-0.1",
+        "application/json;q=.5",
+        "application/json;q=0.1234",
+        "application/json;q=1.001",
+        "application/json;q=abc",
+    ] {
+        assert_eq!(
+            Accept::parse(accept).best_of(std::slice::from_ref(&json)),
+            None,
+            "{accept} must not accept a media range with an invalid qvalue"
+        );
+    }
+
+    let accept = Accept::parse("application/json;q=1.5, application/xml;q=0.5");
+    assert_eq!(
+        accept.best_of(&[json.clone(), xml.clone()]),
+        Some(&xml),
+        "an invalid-q range must not outrank a valid range"
+    );
+
+    for (accept, expected) in [
+        ("application/json;q=0", false),
+        ("application/json;q=0.0", false),
+        ("application/json;q=0.500", true),
+        ("application/json;q=1", true),
+        ("application/json;q=1.000", true),
+    ] {
+        assert_eq!(
+            Accept::parse(accept).accepts(&json),
+            expected,
+            "valid qvalue handling regressed for {accept}"
+        );
+    }
+}
+
 async fn negotiate(ctx: Ctx<(), ()>) -> Response {
     let accepted = ctx.extensions().get::<Accepted>().unwrap();
     let available = [media("application/json"), media("text/html")];

@@ -931,6 +931,9 @@ emits a standalone stdlib-only module.
 ## Wave-one production foundations
 
 `keldstone-trace` validates and formats W3C `traceparent`/`tracestate` values.
+Use `TraceContext::headers()` when emitting outbound headers; it omits the
+`tracestate` header when absent (the older `header_pairs()` helper is
+deprecated for 1.x source compatibility).
 With the `otel` feature, Keldstone extracts incoming context into the request
 extensions and parents the request span; `keldstone-http-client` and
 `keldstone-notify` inject current context into outbound requests. `keldstone-jobs`

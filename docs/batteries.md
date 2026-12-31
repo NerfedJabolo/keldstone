@@ -385,9 +385,10 @@ contract-safety sweep: it discovers public `*Router` types and checks route
 catalogs, manifest v2-v6, OpenAPI, AsyncAPI, Rust/Python client generation,
 and a combined app mounting every exportable representative router against a
 checked-in route inventory. TypeScript generation consumes checked-in manifest
-snapshots in the `keldstone-client` package test suite. Known allowlisted gaps
-are passkey `serde_json::Value` lowering failures, untyped OAuth/SSO
-start/callback and SAML start/ACS/metadata responses, and raw SCIM handlers.
+snapshots in the `keldstone-client` package test suite. Passkey's typed
+responses now export manifest operations. Remaining allowlisted gaps are
+untyped OAuth/SSO start/callback and SAML start/ACS/metadata responses, and raw
+SCIM handlers.
 
 **`keldstone-acme`** — optional HTTP-01 ACME provisioning for the native TLS
 certificate reloader.

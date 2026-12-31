@@ -92,17 +92,21 @@ where
                 let Some(expected) = existing else {
                     return forbidden();
                 };
-                let actual = ctx
+                let mut csrf_headers = ctx
                     .headers()
-                    .get(self.header.as_str())
-                    .and_then(|value| std::str::from_utf8(value).ok());
-                if let Some(actual) = actual {
-                    if !constant_time_eq(actual, &expected) {
-                        return forbidden();
-                    }
-                } else if !self.form_field.as_deref().is_some_and(|field| {
-                    form_token_matches(&ctx, field, &expected, self.max_form_bytes)
-                }) {
+                    .iter()
+                    .filter(|header| header.name_eq_ignore_ascii_case(self.header.as_str()));
+                let header = csrf_headers.next().map(|header| header.value);
+                let duplicate_header = csrf_headers.next().is_some();
+                let matches = !duplicate_header
+                    && match header {
+                        Some(value) => std::str::from_utf8(value)
+                            .is_ok_and(|actual| constant_time_eq(actual, &expected)),
+                        None => self.form_field.as_deref().is_some_and(|field| {
+                            form_token_matches(&ctx, field, &expected, self.max_form_bytes)
+                        }),
+                    };
+                if !matches {
                     return forbidden();
                 }
                 expected
@@ -135,8 +139,19 @@ fn form_token_matches<S>(
     if !media.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
         return false;
     }
-    form_urlencoded::parse(body)
-        .any(|(name, value)| name == field && constant_time_eq(value.as_ref(), expected))
+    let mut seen = false;
+    let mut matched = false;
+    for (name, value) in form_urlencoded::parse(body) {
+        if name != field {
+            continue;
+        }
+        if seen {
+            return false;
+        }
+        seen = true;
+        matched = constant_time_eq(value.as_ref(), expected);
+    }
+    seen && matched
 }
 
 fn is_safe_method(method: &Method) -> bool {

@@ -1,3 +1,45 @@
+## Unreleased
+
+### Security
+
+- `TrustedProxies` now derives the forwarded scheme from the same selected hop
+  used for the client address, including mismatched
+  `X-Forwarded-For`/`X-Forwarded-Proto` chains; leftmost spoofed proto values
+  no longer influence HSTS or `ForwardedScheme`.
+- `ResponseCache` rejects shared caching for qualified `private`, `no-store`,
+  qualified `no-cache`, `max-age=0`, and `s-maxage=0` directives.
+- Passkey `login/start` returns a uniform generic 401 for unknown and
+  passkeyless accounts; passkey-enabled accounts still receive a challenge.
+- SCIM attribute lookups (including `password` rejection) are case-insensitive.
+- CSRF duplicate form fields/headers and invalid UTF-8 header values fail
+  closed; Accept qvalues are validated against RFC 9110; DevErrorPage honors
+  `text/html;q=0` and specificity.
+
+### Added
+
+- `OAuthClient::with_clock` and `PasskeyService::with_clock` for deterministic
+  pending-state and ceremony expiry.
+- Typed passkey start/challenge responses so passkey routers export manifest
+  v2–v6 contracts and participate in the combined contract sweep and
+  TypeScript snapshots, including WebAuthn extension inputs and credential
+  client-extension results.
+- `TraceContext::headers()` returns only non-empty trace headers; the legacy
+  `header_pairs()` helper remains for 1.x compatibility and is deprecated.
+
+### Fixed
+
+- CLI identifier validation for `new` and generated routes/resources/jobs/
+  mailers/tests now rejects Rust keywords, empty/digit-leading derived names,
+  and generated type-name collisions; generated migration prefixes are
+  strictly monotonic; `generate migration --down` works with SQLx 0.9 mixed
+  migration directories; doctor treats absent optional config as skipped; CRUD
+  scaffolding returns 404 for absent rows, 201 for creates, sets admin
+  security headers, and surfaces fetch/HTTP failures in the admin UI; mailer
+  subjects are humanized; release builds no longer warn about the debug-only
+  panel dependency.
+- Auth UI logout/passkey/form errors reuse visible on-page status elements
+  instead of detached or nested nodes.
+
 ## 1.3.0 — 2026-12-31
 
 ### Added

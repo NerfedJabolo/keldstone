@@ -68,10 +68,6 @@ test("generated TypeScript accepts every checked-in contract-safety manifest", (
     ),
     "missing combined-app manifest v6",
   );
-  assert.ok(
-    bundle.entries.some((entry) => entry.manifestJson === null),
-    "manifest-export gaps must be recorded explicitly",
-  );
 });
 
 test("the combined contract-safety TypeScript client typechecks", () => {

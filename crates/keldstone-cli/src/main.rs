@@ -545,6 +545,12 @@ fn validate_package_name(name: &str) -> Result<(), String> {
     {
         return Err("project name may contain only ASCII letters, digits, `-`, and `_`".to_owned());
     }
+    let crate_name = name.replace('-', "_");
+    if generate::is_rust_keyword(&crate_name) {
+        return Err(format!(
+            "project name `{name}` is a Rust keyword (crate name `{crate_name}`) and cannot be used as a crate identifier; choose a different name"
+        ));
+    }
     Ok(())
 }
 
@@ -626,16 +632,16 @@ fn render_template_file(
                 }
                 _ => format!("{crate_name}::app()"),
             };
-            let app_setup = if with_panel || with_auth_ui {
-                let mut setup = format!("    let mut app = {app_call};\n");
-                if with_panel {
-                    setup.push_str(
-                        "    #[cfg(debug_assertions)]\n    keldstone_panel::Panel::new()\n        .with_request_log(256)\n        .mount(&mut app, \"/_keldstone\")\n        .expect(\"register developer panel\");\n",
-                    );
-                }
-                setup
-            } else {
-                format!("    let app = {app_call};\n")
+            const PANEL_RELEASE_REFERENCE: &str = "    // Keep the debug-only panel dependency referenced in release builds so Cargo\n    // does not report it as an unused dependency. The panel is never mounted there.\n    #[cfg(not(debug_assertions))]\n    use keldstone_panel as _;\n";
+            let app_setup = match (with_panel, with_auth_ui) {
+                (false, false) => format!("    let app = {app_call};\n"),
+                (true, false) => format!(
+                    "{PANEL_RELEASE_REFERENCE}    let app = {app_call};\n    #[cfg(debug_assertions)]\n    let app = {{\n        let mut app = app;\n        keldstone_panel::Panel::new()\n            .with_request_log(256)\n            .mount(&mut app, \"/_keldstone\")\n            .expect(\"register developer panel\");\n        app\n    }};\n"
+                ),
+                (false, true) => format!("    let mut app = {app_call};\n"),
+                (true, true) => format!(
+                    "{PANEL_RELEASE_REFERENCE}    let mut app = {app_call};\n    #[cfg(debug_assertions)]\n    keldstone_panel::Panel::new()\n        .with_request_log(256)\n        .mount(&mut app, \"/_keldstone\")\n        .expect(\"register developer panel\");\n"
+                ),
             };
             rendered = rendered.replace("    __APP_SETUP__\n", &app_setup);
             rendered = rendered.replace(
@@ -824,6 +830,57 @@ fn cmd_jobs(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DoctorStatus {
+    Ok,
+    Failed,
+    Skipped,
+}
+
+struct DoctorCheck {
+    name: &'static str,
+    status: DoctorStatus,
+    message: &'static str,
+}
+
+impl DoctorCheck {
+    fn ok(name: &'static str) -> Self {
+        Self {
+            name,
+            status: DoctorStatus::Ok,
+            message: "",
+        }
+    }
+
+    fn fail(name: &'static str, message: &'static str) -> Self {
+        Self {
+            name,
+            status: DoctorStatus::Failed,
+            message,
+        }
+    }
+
+    fn skipped(name: &'static str, message: &'static str) -> Self {
+        Self {
+            name,
+            status: DoctorStatus::Skipped,
+            message,
+        }
+    }
+
+    fn is_ok(&self) -> bool {
+        self.status != DoctorStatus::Failed
+    }
+
+    fn status_name(&self) -> &'static str {
+        match self.status {
+            DoctorStatus::Ok => "ok",
+            DoctorStatus::Failed => "fail",
+            DoctorStatus::Skipped => "skipped",
+        }
+    }
+}
+
 fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let json = args.iter().any(|argument| argument == "--json");
     let production = args.iter().any(|argument| argument == "--production");
@@ -877,64 +934,86 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
         eprintln!("keldstone doctor: created config/default.toml");
     }
 
-    let mut checks = Vec::new();
+    let mut checks: Vec<DoctorCheck> = Vec::new();
     let mut failed = false;
     let cargo_manifest = Path::new("Cargo.toml").exists();
-    checks.push(("project Cargo.toml", cargo_manifest, "Cargo.toml not found"));
+    checks.push(if cargo_manifest {
+        DoctorCheck::ok("project Cargo.toml")
+    } else {
+        DoctorCheck::fail("project Cargo.toml", "Cargo.toml not found")
+    });
     failed |= !cargo_manifest;
     let addr = env::var("KELDSTONE_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".to_owned());
     let addr_ok = addr.parse::<std::net::SocketAddr>().is_ok();
-    checks.push((
-        "KELDSTONE_ADDR",
-        addr_ok,
-        "KELDSTONE_ADDR is not a socket address",
-    ));
+    checks.push(if addr_ok {
+        DoctorCheck::ok("KELDSTONE_ADDR")
+    } else {
+        DoctorCheck::fail("KELDSTONE_ADDR", "KELDSTONE_ADDR is not a socket address")
+    });
     failed |= !addr_ok;
     let config = Path::new("config/default.toml").exists();
-    checks.push((
-        "config/default.toml",
-        config,
-        "optional config file is absent",
-    ));
+    checks.push(if config {
+        DoctorCheck::ok("config/default.toml")
+    } else {
+        DoctorCheck::skipped(
+            "config/default.toml",
+            "optional config file is absent; using environment/CLI defaults",
+        )
+    });
     let cargo_ok = Command::new("cargo")
         .arg("--version")
         .output()
         .is_ok_and(|output| output.status.success());
-    checks.push(("cargo toolchain", cargo_ok, "cargo is not available"));
+    checks.push(if cargo_ok {
+        DoctorCheck::ok("cargo toolchain")
+    } else {
+        DoctorCheck::fail("cargo toolchain", "cargo is not available")
+    });
     failed |= !cargo_ok;
     if production {
         let lock = Path::new("Cargo.lock").exists();
-        checks.push((
-            "Cargo.lock",
-            lock,
-            "production builds should commit a lockfile",
-        ));
+        checks.push(if lock {
+            DoctorCheck::ok("Cargo.lock")
+        } else {
+            DoctorCheck::fail("Cargo.lock", "production builds should commit a lockfile")
+        });
         failed |= !lock;
         let gitignore = fs::read_to_string(".gitignore").unwrap_or_default();
         let env_ignored = gitignore
             .lines()
             .any(|line| line.trim() == ".env" || line.trim() == ".env*");
-        checks.push((".env ignored", env_ignored, "add .env/.env* to .gitignore"));
+        checks.push(if env_ignored {
+            DoctorCheck::ok(".env ignored")
+        } else {
+            DoctorCheck::fail(".env ignored", "add .env/.env* to .gitignore")
+        });
         failed |= !env_ignored;
         let main = fs::read_to_string("src/main.rs").unwrap_or_default();
         let panel_guard = !main.contains("Panel::new(")
             || main.contains("#[cfg(debug_assertions)]")
             || !main.contains("keldstone_panel");
-        checks.push((
-            "panel debug guard",
-            panel_guard,
-            "mount the developer panel only behind cfg(debug_assertions)",
-        ));
+        checks.push(if panel_guard {
+            DoctorCheck::ok("panel debug guard")
+        } else {
+            DoctorCheck::fail(
+                "panel debug guard",
+                "mount the developer panel only behind cfg(debug_assertions)",
+            )
+        });
         failed |= !panel_guard;
     }
     if json {
         let results = checks
             .iter()
-            .map(|(name, ok, message)| {
+            .map(|check| {
                 serde_json::json!({
-                    "name": name,
-                    "ok": ok,
-                    "message": if *ok { "" } else { *message }
+                    "name": check.name,
+                    "ok": check.is_ok(),
+                    "status": check.status_name(),
+                    "message": match check.status {
+                        DoctorStatus::Ok => "",
+                        DoctorStatus::Failed | DoctorStatus::Skipped => check.message,
+                    }
                 })
             })
             .collect::<Vec<_>>();
@@ -947,11 +1026,11 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
             .map_err(|error| format!("cannot format doctor output: {error}"))?
         );
     } else {
-        for (name, ok, message) in checks {
-            if ok {
-                println!("ok   {name}");
-            } else {
-                println!("fail {name}: {message}");
+        for check in checks {
+            match check.status {
+                DoctorStatus::Ok => println!("ok   {}", check.name),
+                DoctorStatus::Failed => println!("fail {}: {}", check.name, check.message),
+                DoctorStatus::Skipped => println!("skip {}: {}", check.name, check.message),
             }
         }
     }
@@ -1774,11 +1853,19 @@ mod tests {
             assert!(main.contains("#[cfg(debug_assertions)]"), "{name}");
             let crate_name = name.replace('-', "_");
             let app_call = if template == Template::Full {
-                format!("let mut app = {crate_name}::app(db);")
+                format!("let app = {crate_name}::app(db);")
             } else {
-                format!("let mut app = {crate_name}::app();")
+                format!("let app = {crate_name}::app();")
             };
             assert!(main.contains(&app_call), "{name}");
+            assert!(
+                main.contains("#[cfg(not(debug_assertions))]\n    use keldstone_panel as _;"),
+                "{name}"
+            );
+            assert!(
+                !main.contains(&format!("let mut app = {crate_name}::app")),
+                "{name} should not leave an unused mut binding in release builds"
+            );
             assert!(
                 main.contains("developer panel: http://{}/_keldstone/"),
                 "{name}"
@@ -1831,6 +1918,51 @@ mod tests {
     }
 
     #[test]
+    fn panel_and_auth_ui_generate_valid_app_setup() {
+        let target = temp_target("full-panel-auth-ui");
+        create_project(
+            &target,
+            "demo-panel-auth",
+            Template::Full,
+            &[Battery::Panel, Battery::AuthUi, Battery::AuthSession],
+        )
+        .unwrap();
+        let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
+        assert!(
+            main.contains("let mut app = demo_panel_auth::app(db);"),
+            "{main}"
+        );
+        assert!(
+            main.contains("#[cfg(not(debug_assertions))]\n    use keldstone_panel as _;"),
+            "{main}"
+        );
+        assert!(main.contains("keldstone_panel::Panel::new()"), "{main}");
+        assert!(main.contains("keldstone_auth_ui::AuthUi::new()"), "{main}");
+        fs::remove_dir_all(target).unwrap();
+
+        let target = temp_target("full-auth-ui");
+        create_project(
+            &target,
+            "demo-auth-ui",
+            Template::Full,
+            &[Battery::AuthUi, Battery::AuthSession],
+        )
+        .unwrap();
+        let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
+        assert!(
+            main.contains("let mut app = demo_auth_ui::app(db);"),
+            "{main}"
+        );
+        assert!(
+            !main.contains("keldstone_panel as _"),
+            "auth-ui-only starters should not reference the panel crate:\n{main}"
+        );
+        assert!(!main.contains("keldstone_panel::"), "{main}");
+        assert!(main.contains("keldstone_auth_ui::AuthUi::new()"), "{main}");
+        fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
     fn new_web_project_includes_static_assets() {
         let target = temp_target("web");
         create_project(&target, "demo-web", Template::Web, &[]).unwrap();
@@ -1863,7 +1995,18 @@ mod tests {
     fn invalid_package_names_are_rejected() {
         assert!(validate_package_name("1bad").is_err());
         assert!(validate_package_name("bad name").is_err());
+        for keyword in [
+            "match", "type", "self", "Self", "async", "gen", "try", "crate",
+        ] {
+            let error = validate_package_name(keyword).unwrap_err();
+            assert!(
+                error.contains("Rust keyword"),
+                "`{keyword}` should be rejected as a keyword: {error}"
+            );
+        }
         assert!(validate_package_name("good-name").is_ok());
+        assert!(validate_package_name("matchbox").is_ok());
+        assert!(validate_package_name("typewriter").is_ok());
     }
 
     #[test]
@@ -2043,6 +2186,29 @@ mod tests {
         assert!(main.contains("Lifecycle::new"));
         fs::remove_dir_all(stack).unwrap();
         fs::remove_dir_all(fullstack).unwrap();
+    }
+
+    #[test]
+    fn stack_panel_uses_stack_feature_without_direct_dependency() {
+        let target = temp_target("stack-panel");
+        create_project(
+            &target,
+            "demo-stack-panel",
+            Template::Stack,
+            &[Battery::Panel],
+        )
+        .unwrap();
+        let cargo = fs::read_to_string(target.join("Cargo.toml")).unwrap();
+        assert!(
+            !cargo.contains("keldstone-panel ="),
+            "stack panel should use keldstone-stack's panel feature:\n{cargo}"
+        );
+        assert!(cargo.contains("keldstone-stack"));
+        let main = fs::read_to_string(target.join("src/main.rs")).unwrap();
+        assert!(main.contains("mount_panel"), "{main}");
+        assert!(main.contains("#[cfg(debug_assertions)]"), "{main}");
+        assert!(!main.contains("keldstone_panel::"), "{main}");
+        fs::remove_dir_all(target).unwrap();
     }
 
     #[test]

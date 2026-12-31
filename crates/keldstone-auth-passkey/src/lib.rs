@@ -5,6 +5,9 @@
 //! service never serializes ceremony state into a client cookie; applications
 //! that run multiple replicas must route a ceremony to the replica that holds
 //! its pending state or provide a shared pending-state store.
+//! Ceremony expiry reads an injected [`keldstone_clock::Clock`]; the default is
+//! [`keldstone_clock::SystemClock`] (`with_clock` replaces it for deterministic
+//! tests).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -12,6 +15,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use keldstone_clock::{Clock, SystemClock};
 use serde::Serialize;
 use webauthn_rs::prelude::{
     CreationChallengeResponse, Passkey, PasskeyAuthentication, PasskeyRegistration,
@@ -142,6 +146,7 @@ pub struct PasskeyService {
     store: Arc<dyn PasskeyStore>,
     pending: Arc<Mutex<HashMap<String, PendingEntry>>>,
     ttl: Duration,
+    clock: Arc<dyn Clock>,
 }
 
 impl PasskeyService {
@@ -163,12 +168,19 @@ impl PasskeyService {
             store: Arc::new(store),
             pending: Arc::new(Mutex::new(HashMap::new())),
             ttl: Duration::from_secs(600),
+            clock: Arc::new(SystemClock::new()),
         })
     }
 
     /// Bound ceremony-state lifetime.
     pub fn with_ttl(mut self, ttl: Duration) -> Self {
         self.ttl = ttl;
+        self
+    }
+
+    /// Replace the clock used for ceremony expiry and cleanup.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -345,7 +357,7 @@ impl PasskeyService {
             ceremony_id,
             PendingEntry {
                 pending,
-                expires_at: SystemTime::now() + self.ttl,
+                expires_at: self.clock.now() + self.ttl,
             },
         );
         Ok(())
@@ -364,7 +376,7 @@ impl PasskeyService {
 
     fn cleanup(&self) {
         if let Ok(mut guard) = self.pending.lock() {
-            let now = SystemTime::now();
+            let now = self.clock.now();
             guard.retain(|_, entry| entry.expires_at > now);
         }
     }
@@ -373,6 +385,7 @@ impl PasskeyService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keldstone_clock::ManualClock;
     use webauthn_authenticator_rs::prelude::{Url, WebauthnAuthenticator};
     use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 
@@ -431,6 +444,51 @@ mod tests {
                 .await
                 .expect("authentication finish");
             assert_eq!(success.user_id, "user-1");
+        });
+    }
+
+    #[test]
+    fn ceremony_expiry_uses_the_injected_clock() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let clock = Arc::new(ManualClock::unix_epoch());
+            let service =
+                PasskeyService::new("localhost", "https://localhost", MemoryPasskeyStore::new())
+                    .expect("service")
+                    .with_ttl(Duration::from_secs(60))
+                    .with_clock(clock.clone());
+            let mut authenticator = SoftPasskey::new(true);
+            let origin = Url::parse("https://localhost").expect("origin");
+
+            // A system-clock cleanup would treat epoch+60s as long expired and
+            // reject this ceremony; the injected clock keeps it live.
+            let registration = service
+                .start_registration("user-1", "alice@example.com", "Alice")
+                .await
+                .expect("registration start");
+            let credential = authenticator
+                .do_registration(origin.clone(), registration.challenge)
+                .expect("authenticator registration");
+            service
+                .finish_registration("user-1", &registration.ceremony_id, credential)
+                .await
+                .expect("registration finish at the injected epoch");
+
+            let authentication = service
+                .start_authentication("user-1")
+                .await
+                .expect("authentication start");
+            let assertion = authenticator
+                .do_authentication(origin, authentication.challenge)
+                .expect("authenticator authentication");
+            clock.advance(Duration::from_secs(60));
+            let error = service
+                .finish_authentication_ceremony(&authentication.ceremony_id, assertion)
+                .await
+                .expect_err("ceremony must expire at the injected TTL");
+            assert!(error.to_string().contains("expired"));
         });
     }
 }

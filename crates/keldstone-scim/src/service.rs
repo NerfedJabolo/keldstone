@@ -1568,9 +1568,9 @@ fn parse_user_filter(filter: &str) -> ScimResult<UserFilter> {
 
 fn parse_group_filter(filter: &str) -> ScimResult<GroupFilter> {
     let trimmed = filter.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix("members[")
-        .and_then(|inner| inner.strip_suffix(']'))
+    if let Some((path, inner)) = trimmed.split_once('[')
+        && path.eq_ignore_ascii_case("members")
+        && let Some(inner) = inner.strip_suffix(']')
     {
         let (attribute, value) = parse_equality_filter(inner.trim())?;
         if !attribute.eq_ignore_ascii_case("value") {

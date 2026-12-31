@@ -36,6 +36,9 @@ No SQL driver, audit sink, or SMTP/SAML dependency is enabled by default.
 - **Content types**: SCIM success and error responses use
   `application/scim+json`. Request bodies are parsed as JSON regardless of the
   declared JSON media type.
+- **Attribute names**: SCIM resource attribute names, nested attributes, and
+  PATCH paths are matched case-insensitively (RFC 7643 section 2.1), so
+  unsupported `password` provisioning is rejected in any letter case.
 - **Identity model**: SCIM users map to passwordless accounts in the
   application's `keldstone-auth-session` store. SCIM groups map to stored groups
   and, optionally, to organization roles through an explicit role mapping.
@@ -274,7 +277,8 @@ The email address of the auth account is immutable through SCIM. A `PUT` or
 
 SCIM cannot set, change, or clear a password:
 
-- `password` on user create/replace and `PATCH` is explicitly rejected.
+- `password` (in any letter case) on user create/replace and `PATCH` is
+  explicitly rejected.
 - New SCIM users are created with no password hash, so password login fails.
 
 The application still owns the auth-session configuration. If the application

@@ -17,10 +17,10 @@ typed GET /auth/oauth/{provider}/callback op=getAuthOauthByProviderCallback resp
 typed GET /auth/oauth/{provider}/start op=getAuthOauthByProviderStart response=- streaming=false contract=missing
 
 fixture=auth-passkey crate=keldstone-auth-passkey router=PasskeyRouter
-typed POST /auth/passkeys/login/finish op=postAuthPasskeysLoginFinish response=- streaming=false contract=error: POST /auth/passkeys/login/finish: body field `body`: schemas of any value (boolean schemas) are not supported
-typed POST /auth/passkeys/login/start op=postAuthPasskeysLoginStart response=- streaming=false contract=error: POST /auth/passkeys/login/start: response: schema has no supported `type`
-typed POST /auth/passkeys/register/finish op=postAuthPasskeysRegisterFinish response=- streaming=false contract=error: POST /auth/passkeys/register/finish: body field `body`: schemas of any value (boolean schemas) are not supported
-typed POST /auth/passkeys/register/start op=postAuthPasskeysRegisterStart response=- streaming=false contract=error: POST /auth/passkeys/register/start: response: schema has no supported `type`
+typed POST /auth/passkeys/login/finish op=postAuthPasskeysLoginFinish response=json streaming=false contract=ok
+typed POST /auth/passkeys/login/start op=postAuthPasskeysLoginStart response=json streaming=false contract=ok
+typed POST /auth/passkeys/register/finish op=postAuthPasskeysRegisterFinish response=json streaming=false contract=ok
+typed POST /auth/passkeys/register/start op=postAuthPasskeysRegisterStart response=json streaming=false contract=ok
 
 fixture=auth-saml crate=keldstone-auth-saml router=SamlRouter
 typed POST /auth/saml/{connection_id}/acs op=postAuthSamlByConnectionIdAcs response=- streaming=false contract=missing

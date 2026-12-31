@@ -29,6 +29,10 @@
     el("input", { id: name, name, type }),
   ];
   const show = (message, ok = false) => el("p", { class: ok ? "ok" : "error", text: message });
+  const setStatus = (node, message, ok = false) => {
+    node.className = ok ? "ok" : "error";
+    node.textContent = message;
+  };
   const requestAt = async (url, body, method) => {
     const response = await fetch(url, {
       method: method || (body === undefined ? "GET" : "POST"),
@@ -49,12 +53,13 @@
     return text ? JSON.parse(text) : null;
   };
   const request = (url, body) => requestAt(`${base}${url}`, body);
-  const submit = async (button, form, action) => {
+  const submit = async (button, status, action) => {
     button.disabled = true;
+    setStatus(status, "");
     try {
-      await action(form);
+      await action();
     } catch (failure) {
-      form.replaceChildren(...form.children, show(failure.message || String(failure)));
+      setStatus(status, failure.message || String(failure));
     } finally {
       button.disabled = false;
     }
@@ -173,8 +178,7 @@
       button, errorNode);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      errorNode.textContent = "";
-      submit(button, form, async () => {
+      submit(button, errorNode, async () => {
         await request("/login", { email: form.email.value, password: form.password.value, remember: form.remember.checked });
         navigate("/account");
       });
@@ -182,8 +186,7 @@
     if (passkeys) {
       const passkeyButton = el("button", { class: "secondary", type: "button", text: "Sign in with passkey" });
       passkeyButton.addEventListener("click", () => {
-        errorNode.textContent = "";
-        submit(passkeyButton, form, async () => {
+        submit(passkeyButton, errorNode, async () => {
           if (!form.email.value.trim()) throw new Error("Enter your email address first.");
           await passkeyLogin(form.email.value.trim());
         });
@@ -206,8 +209,7 @@
     form.append(...field("Email", "email", "email"), ...field("Password", "password", "password"), button, errorNode);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      errorNode.textContent = "";
-      submit(button, form, async () => {
+      submit(button, errorNode, async () => {
         await request("/register", { email: form.email.value, password: form.password.value });
         form.replaceChildren(show("Check your email for a verification link, then sign in.", true), el("a", { class: "button", href: `${base}/login`, text: "Sign in" }));
       });
@@ -225,7 +227,13 @@
     page(el("h1", { text: "Account" }), el("p", { class: "muted", text: "Checking session…" }));
     request("/me").then((user) => {
       const logout = el("button", { class: "secondary", text: "Sign out" });
-      logout.addEventListener("click", () => submit(logout, el("div"), async () => { await request("/logout", {}); navigate("/login"); }));
+      const logoutStatus = show("");
+      logout.addEventListener("click", () =>
+        submit(logout, logoutStatus, async () => {
+          await request("/logout", {});
+          navigate("/login");
+        }),
+      );
       page(
         el("h1", { text: "Account" }),
         el("p", { text: user.email }),
@@ -237,11 +245,9 @@
                 const button = el("button", { class: "secondary", type: "button", text: "Register a passkey" });
                 const status = show("");
                 button.addEventListener("click", () => {
-                  status.textContent = "";
                   submit(button, status, async () => {
                     await passkeyRegister();
-                    status.textContent = "Passkey registered.";
-                    status.className = "ok";
+                    setStatus(status, "Passkey registered.", true);
                   });
                 });
                 return el("div", {}, button, status);
@@ -249,6 +255,7 @@
             ]
           : []),
         logout,
+        logoutStatus,
       );
     }).catch(() => page(el("h1", { text: "Account" }), el("p", { class: "muted", text: "You are not signed in." }), el("a", { class: "button", href: `${base}/login`, text: "Sign in" })));
     return;
@@ -273,8 +280,7 @@
     form.append(...field("Email", "email", "email"), button, errorNode);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      errorNode.textContent = "";
-      submit(button, form, async () => {
+      submit(button, errorNode, async () => {
         await request("/password/forgot", { email: form.email.value });
         form.replaceChildren(show("If that account exists, a reset link has been sent.", true), el("a", { class: "button", href: `${base}/login`, text: "Sign in" }));
       });
@@ -291,8 +297,7 @@
     form.append(...field("New password", "password", "new_password"), button, errorNode);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      errorNode.textContent = "";
-      submit(button, form, async () => {
+      submit(button, errorNode, async () => {
         if (!token) throw new Error("Missing reset token.");
         await request("/password/reset", { token, new_password: form.new_password.value });
         form.replaceChildren(show("Password updated. You can sign in now.", true), el("a", { class: "button", href: `${base}/login`, text: "Sign in" }));
@@ -314,8 +319,7 @@
     form.append(...field("Email", "email", "email"), button, errorNode);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      errorNode.textContent = "";
-      submit(button, form, async () => {
+      submit(button, errorNode, async () => {
         await request("/magic-link", { email: form.email.value });
         form.replaceChildren(show("If that account exists, a magic link has been sent.", true), el("a", { class: "button", href: `${base}/login`, text: "Sign in" }));
       });

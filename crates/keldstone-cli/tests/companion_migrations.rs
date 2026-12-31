@@ -468,6 +468,45 @@ fn unsupported_dialects_and_missing_explicit_options_fail_without_writing() {
 }
 
 #[test]
+fn explicit_file_output_ignores_unrelated_sql_in_the_parent_directory() {
+    let dir = temp_dir("file-output-parent");
+    let database_dir = dir.join("db");
+    fs::create_dir_all(&database_dir).unwrap();
+    fs::write(database_dir.join("existing.up.sql"), "-- existing up\n").unwrap();
+    fs::write(database_dir.join("existing.down.sql"), "-- existing down\n").unwrap();
+
+    let output = generate(
+        &dir,
+        &[
+            "migration",
+            "--companions",
+            "auth",
+            "--dialect",
+            "sqlite",
+            "--name",
+            "schema",
+            "--out",
+            "db/schema.sql",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(database_dir.join("schema.sql").is_file());
+    assert_eq!(
+        fs::read_to_string(database_dir.join("existing.up.sql")).unwrap(),
+        "-- existing up\n"
+    );
+    assert_eq!(
+        fs::read_to_string(database_dir.join("existing.down.sql")).unwrap(),
+        "-- existing down\n"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn migration_numbers_continue_and_output_paths_never_overwrite() {
     let dir = temp_dir("numbering");
     let migrations = dir.join("migrations");

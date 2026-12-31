@@ -75,6 +75,9 @@ and state, and `OAuthClient::complete(provider, code, state)` returns an
   with a 10-minute default TTL (`.with_state_ttl(...)`). Multi-node
   deployments must route each start/callback pair to the same replica or
   supply their own shared pending-state store; this crate does not include one.
+  State expiry and cleanup use the client clock: `.with_clock(clock)` accepts
+  an `Arc<dyn keldstone_clock::Clock>` (the default is `SystemClock`), so tests
+  can drive state expiry with `ManualClock`.
 - The client returns an `OAuthIdentity` only. Access and refresh tokens are not
   retained or exposed. Linking and session policy live in `AuthService`.
   `AuthConfig::allow_external_registration` controls new-account creation and

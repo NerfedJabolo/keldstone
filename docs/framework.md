@@ -1041,7 +1041,9 @@ Builders can replace or disable policies and add custom headers.
 
 `TrustedProxies` trusts only the configured peer IPs (or loopback), parses
 `X-Forwarded-For`/`X-Forwarded-Proto`, and inserts `ClientIp` and
-`ForwardedScheme` extensions. Invalid forwarded values are ignored.
+`ForwardedScheme` extensions. The scheme follows the same right-to-left trust
+selection as the client address, with the rightmost protocol used when the
+forwarded chains differ in length. Invalid forwarded values are ignored.
 
 ### Rate limiting
 

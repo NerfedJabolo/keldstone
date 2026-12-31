@@ -3,12 +3,15 @@
 //! The crate returns provider identities; account linking and session issuance
 //! remain in `keldstone-auth-session`. Pending state is held server-side in this
 //! process with a short TTL; multi-node deployments should put the pending
-//! state in a shared store.
+//! state in a shared store. Pending-state expiry reads an injected
+//! [`keldstone_clock::Clock`]; the default is [`keldstone_clock::SystemClock`]
+//! (`with_clock` replaces it for deterministic tests).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use keldstone_clock::{Clock, SystemClock};
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
 use openidconnect::reqwest::Client;
 use openidconnect::url::Url;
@@ -127,6 +130,7 @@ pub struct OAuthClient {
     providers: Arc<HashMap<String, ProviderConfig>>,
     pending: Arc<Mutex<HashMap<String, (Pending, SystemTime)>>>,
     state_ttl: Duration,
+    clock: Arc<dyn Clock>,
 }
 
 impl OAuthClient {
@@ -136,6 +140,7 @@ impl OAuthClient {
             providers: Arc::new(HashMap::new()),
             pending: Arc::new(Mutex::new(HashMap::new())),
             state_ttl: Duration::from_secs(600),
+            clock: Arc::new(SystemClock::new()),
         }
     }
 
@@ -150,6 +155,12 @@ impl OAuthClient {
     /// Bound pending login state lifetime.
     pub fn with_state_ttl(mut self, ttl: Duration) -> Self {
         self.state_ttl = ttl;
+        self
+    }
+
+    /// Replace the clock used for pending-state expiry and cleanup.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -412,13 +423,13 @@ impl OAuthClient {
         if guard.len() >= 10_000 {
             return Err(OAuthError::new("too many pending OAuth logins"));
         }
-        guard.insert(state, (pending, SystemTime::now() + self.state_ttl));
+        guard.insert(state, (pending, self.clock.now() + self.state_ttl));
         Ok(())
     }
 
     fn cleanup(&self) {
         if let Ok(mut guard) = self.pending.lock() {
-            let now = SystemTime::now();
+            let now = self.clock.now();
             guard.retain(|_, (_, expires)| *expires > now);
         }
     }
@@ -486,6 +497,7 @@ fn json_scalar_string(value: &serde_json::Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use keldstone_clock::ManualClock;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -591,6 +603,50 @@ mod tests {
             .expect("complete");
         assert_eq!(identity.subject, "42");
         assert_eq!(identity.email.as_deref(), Some("bob@example.com"));
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn pending_state_expiry_uses_the_injected_clock() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(serve_oauth_mock(listener));
+        let clock = Arc::new(ManualClock::unix_epoch());
+        let client = OAuthClient::new()
+            .with_clock(clock.clone())
+            .with_state_ttl(Duration::from_secs(60))
+            .with_provider(
+                "mock",
+                ProviderConfig::OAuth2 {
+                    authorization_endpoint: "http://127.0.0.1/authorize".to_owned(),
+                    token_endpoint: format!("http://127.0.0.1:{port}/token"),
+                    userinfo_endpoint: format!("http://127.0.0.1:{port}/userinfo"),
+                    client_id: "client".to_owned(),
+                    client_secret: Some("secret".to_owned()),
+                    redirect_uri: "http://127.0.0.1/callback".to_owned(),
+                    scopes: Vec::new(),
+                    subject_field: "id".to_owned(),
+                    email_field: Some("email".to_owned()),
+                    email_verified_field: None,
+                },
+            );
+
+        // A system-clock cleanup would treat epoch+60s as long expired and
+        // reject this state; the injected clock keeps it live.
+        let start = client.begin("mock").await.expect("begin");
+        let identity = client
+            .complete("mock", "code-1", &start.state)
+            .await
+            .expect("complete at the injected epoch");
+        assert_eq!(identity.subject, "42");
+
+        let expired = client.begin("mock").await.expect("second begin");
+        clock.advance(Duration::from_secs(60));
+        let error = client
+            .complete("mock", "code-2", &expired.state)
+            .await
+            .expect_err("state must expire at the injected TTL");
+        assert!(error.to_string().contains("expired"));
         server.await.expect("server task");
     }
 }

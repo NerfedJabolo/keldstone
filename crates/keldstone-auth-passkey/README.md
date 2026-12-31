@@ -62,9 +62,11 @@ For browser UI, `keldstone-auth-ui` can enable passkey ceremonies when its
 
 - Ceremony state is server-side, not serialized into cookies. It is held in
   process memory with a 600-second default TTL (`.with_ttl(...)`) and a
-  10,000-pending-ceremony cap. Multi-replica deployments must pin a ceremony
-  to the replica holding its state or add a shared pending-state store; none
-  is included here.
+  10,000-pending-ceremony cap. Expiry and cleanup use the service clock:
+  `.with_clock(clock)` accepts an `Arc<dyn keldstone_clock::Clock>` (the default
+  is `SystemClock`), so tests can drive ceremony expiry with `ManualClock`.
+  Multi-replica deployments must pin a ceremony to the replica holding its
+  state or add a shared pending-state store; none is included here.
 - The relying-party id and origin must match what the browser presents.
   Configuration is validated when the service is built. Registration requires
   an already-authenticated account; login resolves a known account by email.
@@ -75,7 +77,17 @@ For browser UI, `keldstone-auth-ui` can enable passkey ceremonies when its
   service's `PasskeyError` carries bounded operation messages. Do not log
   credential payloads. Login resolves an account by submitted email but does
   not prove control of that email; account linkage remains an explicit
-  application decision.
+  application decision. `POST .../login/start` returns the same generic 401 for
+  an unknown email and for an existing account without a registered passkey;
+  only accounts that can complete a passkey login receive a challenge.
+  Status and body parity do not remove the timing difference between the
+  not-found lookup and loading an account's passkey set; rate-limit this
+  endpoint like other credential flows if timing is in your threat model.
+- Contract schemas enumerate the `webauthn-rs` extension inputs and credential
+  client-extension results (`extensions` and the `clientExtensionResults`
+  alias) that the crate currently accepts. Unknown future extension keys remain
+  accepted by the JSON payloads, but generated clients do not type them until
+  the schemas are extended.
 - Browser WebAuthn ceremonies are operator-verified rather than
   CI-browser-tested.
 

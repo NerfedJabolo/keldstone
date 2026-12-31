@@ -312,6 +312,36 @@ fn add_then_cargo_check_on_generated_starter() {
 }
 
 #[test]
+fn generated_stack_crud_compiles() {
+    let root = temp_dir("stack-crud-compile");
+    run_ok(
+        cli()
+            .args(["new", "demo", "--template", "stack"])
+            .current_dir(&root),
+    );
+    let project = root.join("demo");
+    run_ok(
+        cli()
+            .args(["generate", "resource", "items", "--crud", "--admin"])
+            .current_dir(&project),
+    );
+    patch_keldstone_dependencies(&project.join("Cargo.toml"));
+    let output = Command::new("cargo")
+        .args(["check", "--quiet"])
+        .current_dir(&project)
+        .env("CARGO_TARGET_DIR", workspace_root().join("target"))
+        .output()
+        .expect("run cargo check");
+    assert!(
+        output.status.success(),
+        "generated CRUD project failed to compile:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn wizard_requires_an_interactive_terminal() {
     let root = temp_dir("wizard");
     let output = cli()

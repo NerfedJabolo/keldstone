@@ -264,8 +264,9 @@ async fn combined_chat(
 /// Mount every representative public router that can coexist in one app.
 ///
 /// This is the combined baseline for route catalogs, manifest v2-v6, OpenAPI,
-/// AsyncAPI, and client generation. `PasskeyRouter` is deliberately excluded;
-/// see `COMBINED_APP_EXCLUDED` in the audit registry for the exact reason.
+/// AsyncAPI, and client generation. `PasskeyRouter` is mounted together with
+/// the other companion routers; see `COMBINED_APP_INCLUDED` in the audit
+/// registry for the participating fixtures.
 pub fn combined_app() -> BuildResult {
     let auth = auth_service();
     let mut app = auth_layer_app(&auth);
@@ -321,6 +322,13 @@ pub fn combined_app() -> BuildResult {
         ProviderConfig::github("client", "secret", "https://app.example.test/callback"),
     );
     OAuthRouter::new(Arc::new(oauth_client), Arc::clone(&auth))
+        .mount(&mut app)
+        .map_err(|error| error.to_string())?;
+    let passkey = Arc::new(
+        PasskeyService::new("localhost", "https://localhost", MemoryPasskeyStore::new())
+            .map_err(|error| error.to_string())?,
+    );
+    PasskeyRouter::new(passkey, Arc::clone(&auth))
         .mount(&mut app)
         .map_err(|error| error.to_string())?;
 

@@ -17,7 +17,7 @@ async fn effective(ctx: Ctx<(), ()>) -> Text<String> {
         .get::<ForwardedScheme>()
         .map(|forwarded| match forwarded.scheme() {
             Scheme::Https => "https",
-            _ => "other",
+            Scheme::Http => "http",
         })
         .unwrap_or("none");
     Text(format!("{client}|{scheme}"))
@@ -92,5 +92,191 @@ async fn malformed_forwarded_fails_closed_and_x_forwarded_remains_a_fallback() {
     )
     .await;
     assert_eq!(response.body, b"198.51.100.9|https");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn forwarded_proto_uses_the_selected_rightmost_hop() {
+    let server = TestServer::start(app(TrustedProxies::loopback())).await;
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[(
+            "Forwarded",
+            "for=198.51.100.1;proto=https, for=203.0.113.9;proto=http",
+        )],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"203.0.113.9|http");
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[
+            ("Forwarded", "for=198.51.100.1;proto=https"),
+            ("Forwarded", "for=203.0.113.9;proto=http"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"203.0.113.9|http");
+
+    // The selected hop's proto is used, not an arbitrary last proto.
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[(
+            "Forwarded",
+            "for=198.51.100.1;proto=https, for=127.0.0.1;proto=http",
+        )],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"198.51.100.1|https");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn x_forwarded_proto_uses_the_selected_rightmost_hop() {
+    let server = TestServer::start(app(TrustedProxies::loopback())).await;
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[
+            ("X-Forwarded-For", "198.51.100.1, 203.0.113.9"),
+            ("X-Forwarded-Proto", "https, http"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"203.0.113.9|http");
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[
+            ("X-Forwarded-For", "198.51.100.1"),
+            ("X-Forwarded-For", "203.0.113.9"),
+            ("X-Forwarded-Proto", "https"),
+            ("X-Forwarded-Proto", "http"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"203.0.113.9|http");
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[
+            ("X-Forwarded-For", "198.51.100.1, 127.0.0.1"),
+            ("X-Forwarded-Proto", "https, http"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"198.51.100.1|https");
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[
+            ("X-Forwarded-Proto", "https"),
+            ("X-Forwarded-Proto", "http"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"none|http");
+
+    // When XFF and XFP lengths differ, use the closest hop's final protocol.
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[
+            ("X-Forwarded-For", "198.51.100.1, 203.0.113.9"),
+            ("X-Forwarded-Proto", "https"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"203.0.113.9|https");
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[
+            ("X-Forwarded-For", "198.51.100.1"),
+            ("X-Forwarded-Proto", "https, http"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"198.51.100.1|http");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn spoofed_leftmost_forwarded_proto_does_not_emit_hsts() {
+    let mut app = App::new(())
+        .layer(TrustedProxies::loopback())
+        .layer(keldstone::SecurityHeaders::new());
+    app.get("/").input::<()>().handle(effective).unwrap();
+    let server = TestServer::start(app).await;
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[(
+            "Forwarded",
+            "for=198.51.100.1;proto=https, for=203.0.113.9;proto=http",
+        )],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"203.0.113.9|http");
+    assert_eq!(response.header("strict-transport-security"), None);
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[
+            ("X-Forwarded-For", "198.51.100.1, 203.0.113.9"),
+            ("X-Forwarded-Proto", "https"),
+            ("X-Forwarded-Proto", "http"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"203.0.113.9|http");
+    assert_eq!(response.header("strict-transport-security"), None);
+
+    let response = send(
+        server.addr,
+        "GET",
+        "/",
+        &[("X-Forwarded-Proto", "https")],
+        b"",
+    )
+    .await;
+    assert_eq!(response.body, b"none|https");
+    assert!(response.header("strict-transport-security").is_some());
+
     server.stop().await;
 }

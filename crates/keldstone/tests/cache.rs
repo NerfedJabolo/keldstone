@@ -37,6 +37,22 @@ async fn cookie_item(ctx: Ctx<(), Counter>) -> Response {
     )
 }
 
+async fn directive_item(ctx: Ctx<(), &'static str>) -> Response {
+    Response::full(StatusCode::OK, "value")
+        .with_header(header::CACHE_CONTROL, HeaderValue::from_static(ctx.state()))
+}
+
+fn directive_app(directive: &'static str) -> App<&'static str> {
+    let mut app = App::new(directive).layer(ResponseCache::new(ResponseCacheConfig::new(
+        Duration::from_secs(60),
+    )));
+    app.get("/item")
+        .input::<()>()
+        .handle(directive_item)
+        .unwrap();
+    app
+}
+
 #[tokio::test]
 async fn caches_get_replays_etag_and_respects_if_none_match() {
     let mut app = App::new(Arc::new(AtomicUsize::new(0))).layer(ResponseCache::new(
@@ -159,6 +175,99 @@ async fn set_cookie_and_expired_entries_are_not_replayed() {
     let second = send(server.addr, "GET", "/item", &[], b"").await;
     assert_eq!(first.body, b"value-2");
     assert_eq!(second.body, b"value-3");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn forbidden_response_cache_control_directives_are_not_cached() {
+    for directive in [
+        "private=\"Set-Cookie\", max-age=60",
+        "private=\"Set-Cookie, Authorization\", max-age=60",
+        "PRIVATE=\"Set-Cookie\", MAX-AGE=60",
+        "private, max-age=60",
+        "no-cache=\"Set-Cookie\"",
+        "NO-CACHE",
+        "no-store",
+        "No-Store",
+        "max-age=0",
+        "Max-Age=0",
+        "max-age=\"0\"",
+        "max-age=000",
+        "s-maxage=0",
+        "s-maxage=\"0\", max-age=60",
+    ] {
+        let server = TestServer::start(directive_app(directive)).await;
+        let first = send(server.addr, "GET", "/item", &[], b"").await;
+        let second = send(server.addr, "GET", "/item", &[], b"").await;
+        assert_eq!(first.body, b"value");
+        assert_eq!(
+            second.header("age"),
+            None,
+            "Cache-Control: {directive} must not be shared-cached"
+        );
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn ordinary_response_cache_control_directives_remain_cacheable() {
+    for directive in [
+        "public, max-age=60",
+        "max-age=60, s-maxage=3600",
+        "public, max-age=\"60\"",
+        "immutable, max-age=31536000",
+        "must-revalidate, max-age=60",
+        "no-transform, max-age=60",
+        "stale-while-revalidate=30, max-age=60",
+        "public",
+    ] {
+        let server = TestServer::start(directive_app(directive)).await;
+        let first = send(server.addr, "GET", "/item", &[], b"").await;
+        let second = send(server.addr, "GET", "/item", &[], b"").await;
+        assert_eq!(first.body, b"value");
+        assert!(
+            second.header("age").is_some(),
+            "Cache-Control: {directive} should remain cacheable"
+        );
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn request_cache_control_directives_bypass_the_cache() {
+    let mut app = App::new(Arc::new(AtomicUsize::new(0))).layer(ResponseCache::new(
+        ResponseCacheConfig::new(Duration::from_secs(60)),
+    ));
+    app.get("/item").input::<()>().handle(item).unwrap();
+    let server = TestServer::start(app).await;
+
+    let first = send(server.addr, "GET", "/item", &[], b"").await;
+    assert_eq!(first.body, b"value-0");
+
+    for directive in ["no-cache=\"Set-Cookie\"", "MAX-AGE=0", "no-store"] {
+        let bypass = send(
+            server.addr,
+            "GET",
+            "/item",
+            &[("Cache-Control", directive)],
+            b"",
+        )
+        .await;
+        assert_ne!(
+            bypass.body, b"value-0",
+            "Cache-Control: {directive} must bypass the cache"
+        );
+    }
+
+    let ordinary = send(
+        server.addr,
+        "GET",
+        "/item",
+        &[("Cache-Control", "public, max-age=60")],
+        b"",
+    )
+    .await;
+    assert_eq!(ordinary.body, b"value-0");
     server.stop().await;
 }
 

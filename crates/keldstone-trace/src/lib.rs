@@ -50,12 +50,32 @@ impl TraceContext {
         self.tracestate.as_deref()
     }
 
-    /// Return the headers that carry this context.
+    /// Return the fixed two-header pair for this context.
+    ///
+    /// This method is retained for 1.x source compatibility and always returns
+    /// a `tracestate` pair, even when its value is empty. Prefer
+    /// [`Self::headers`], which omits the `tracestate` header when the context
+    /// has no tracestate.
+    #[deprecated(note = "use TraceContext::headers() to omit an empty tracestate header")]
     pub fn header_pairs(&self) -> [(&'static str, &str); 2] {
         [
             (TRACEPARENT_HEADER, self.traceparent()),
             (TRACESTATE_HEADER, self.tracestate().unwrap_or_default()),
         ]
+    }
+
+    /// Return the headers that carry this context.
+    ///
+    /// This is the recommended sender helper. The `tracestate` pair is omitted
+    /// when the context has no tracestate, so callers never emit an empty
+    /// `tracestate` header.
+    pub fn headers(&self) -> Vec<(&'static str, &str)> {
+        let mut pairs = Vec::with_capacity(2);
+        pairs.push((TRACEPARENT_HEADER, self.traceparent()));
+        if let Some(tracestate) = self.tracestate() {
+            pairs.push((TRACESTATE_HEADER, tracestate));
+        }
+        pairs
     }
 }
 
@@ -190,7 +210,79 @@ mod tests {
         .expect("valid trace context");
         assert_eq!(context.traceparent(), traceparent);
         assert_eq!(context.tracestate(), Some("rojo=00f067aa0ba902b7"));
-        assert_eq!(context.header_pairs()[0].1, traceparent);
+        assert_eq!(
+            context.headers(),
+            vec![
+                (TRACEPARENT_HEADER, traceparent.as_str()),
+                (TRACESTATE_HEADER, "rojo=00f067aa0ba902b7"),
+            ]
+        );
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn legacy_header_pairs_remains_source_compatible() {
+        let traceparent = format!("00-{TRACE_ID}-{PARENT_ID}-01");
+        let context = TraceContext::from_header_values(Some(&traceparent), None).expect("traced");
+        assert_eq!(
+            context.header_pairs(),
+            [
+                (TRACEPARENT_HEADER, traceparent.as_str()),
+                (TRACESTATE_HEADER, ""),
+            ]
+        );
+        let context = TraceContext::from_header_values(Some(&traceparent), Some("vendor=value"))
+            .expect("traced");
+        assert_eq!(
+            context.header_pairs(),
+            [
+                (TRACEPARENT_HEADER, traceparent.as_str()),
+                (TRACESTATE_HEADER, "vendor=value"),
+            ]
+        );
+    }
+
+    #[test]
+    fn headers_omits_missing_or_empty_tracestate() {
+        let traceparent = format!("00-{TRACE_ID}-{PARENT_ID}-01");
+        for tracestate in [None, Some(""), Some("   ")] {
+            let context =
+                TraceContext::from_header_values(Some(&traceparent), tracestate).expect("traced");
+            assert_eq!(context.tracestate(), None);
+            let pairs = context.headers();
+            assert_eq!(pairs, vec![(TRACEPARENT_HEADER, traceparent.as_str())]);
+            assert_eq!(
+                TraceContext::from_header_values(Some(pairs[0].1), None),
+                Some(context)
+            );
+        }
+    }
+
+    #[test]
+    fn headers_includes_nonempty_tracestate_and_round_trips() {
+        let traceparent = format!("00-{TRACE_ID}-{PARENT_ID}-01");
+        let context = TraceContext::from_header_values(Some(&traceparent), Some("vendor=value"))
+            .expect("traced");
+        let pairs = context.headers();
+        assert_eq!(
+            pairs,
+            vec![
+                (TRACEPARENT_HEADER, traceparent.as_str()),
+                (TRACESTATE_HEADER, "vendor=value"),
+            ]
+        );
+        let traceparent = pairs
+            .iter()
+            .find(|(name, _)| *name == TRACEPARENT_HEADER)
+            .map(|(_, value)| *value);
+        let tracestate = pairs
+            .iter()
+            .find(|(name, _)| *name == TRACESTATE_HEADER)
+            .map(|(_, value)| *value);
+        assert_eq!(
+            TraceContext::from_header_values(traceparent, tracestate),
+            Some(context)
+        );
     }
 
     #[test]
