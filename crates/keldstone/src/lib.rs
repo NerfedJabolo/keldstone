@@ -273,7 +273,7 @@ pub use rate_limit::{
     RateLimit, RateLimitAlgorithm, RateLimitDecision, RateLimitStore, RateLimitStoreError,
     RateLimitStoreErrorKind, RateLimitStoreFuture,
 };
-pub use raw::{RawCtx, RawHandler, RawRequest};
+pub use raw::{RawCtx, RawHandler, RawRequest, RequestAuthority};
 #[cfg(feature = "messagepack")]
 pub use response::MessagePack;
 #[cfg(feature = "xml")]

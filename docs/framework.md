@@ -243,7 +243,7 @@ pointers below `#/body`.
 Three independent opt-in features extend typed bodies beyond JSON and forms:
 
 ```toml
-keldstone = { version = "1.5.1", features = ["xml", "yaml", "messagepack"] }
+keldstone = { version = "1.5.2", features = ["xml", "yaml", "messagepack"] }
 ```
 
 ```rust
@@ -393,8 +393,9 @@ a safe detail string. `CtxParts` is exported as `keldstone::CtxParts` and from
 the prelude alongside `Ctx`.
 
 Raw route contexts expose `RawCtx::extensions()` and
-`RawCtx::extensions_mut()` as well, so built-in request ids and application
-extension values are available to raw handlers.
+`RawCtx::extensions_mut()` as well, so built-in request ids, the effective
+`RequestAuthority`, and application extension values are available to raw
+handlers.
 
 Success responses can return:
 
@@ -1916,7 +1917,7 @@ web surface:
 
 ```toml
 [dependencies]
-keldstone = { version = "1.5.1", features = ["batteries"] }
+keldstone = { version = "1.5.2", features = ["batteries"] }
 ```
 
 It enables the Wave 2–4 web features plus TLS, HTTP/2, HTTP/3, validation, and

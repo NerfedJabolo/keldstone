@@ -3,7 +3,7 @@
 This is the consolidated compatibility reference for the Keldstone 1.5 Rust
 crates. It records what each Cargo feature enables, how the official companion
 crates compose, and which contract-manifest versions are supported. See the
-[1.5.1 roadmap](roadmap-1.5.md). The core `keldstone` default feature set is
+[1.5.2 roadmap](roadmap-1.5.md). The core `keldstone` default feature set is
 empty.
 
 The [stability policy](stability.md) defines the compatibility contract behind
@@ -32,12 +32,12 @@ Values come from the workspace and crate manifests in this repository.
 
 | Item | Value |
 | --- | --- |
-| Workspace and crate version | `1.5.1` |
+| Workspace and crate version | `1.5.2` |
 | Rust edition | 2024 |
 | MSRV (`rust-version`) | Rust 1.95 (required by OpenDAL 0.60 / current storage stack; SQLx 0.9 and SeaORM 2.0 require 1.94) |
 | Toolchain file | `stable` with `rustfmt` and `clippy` |
 | License | MIT OR Apache-2.0 |
-| Internal path dependencies | Version `1.5.1` |
+| Internal path dependencies | Version `1.5.2` |
 | Core default features | none |
 | Publication order | [release checklist](release.md) |
 
@@ -260,7 +260,7 @@ below are the actual Cargo features. "Default" means the crate's
 | `keldstone-telemetry` | `fmt` | `fmt`; `otel` (implies `fmt`); `otlp` (implies `otel`); `otlp-metrics` and `otlp-logs` (each imply `otlp`) | OTLP/HTTP traces, metrics, and logs. Without `fmt`, initialization returns an error. No OTLP/gRPC or separate SDK setup. |
 | `keldstone-trace` | none | `otel` | W3C Trace Context helpers, plus an OpenTelemetry bridge when requested. |
 | `keldstone-templates` | none | `askama`; `minijinja`; `assets` (Vite manifest/dev-tag assets); `i18n` (`TemplateMessages`) | Thin response helpers; template loading/reloading and asset pipelines remain application or reverse-proxy concerns. |
-| `keldstone-panel` | `openapi` | `openapi`; `jobs` (read-only job view); `mail` (read-only mail activity view); `metrics` (read-only Prometheus-text endpoint/view from an attached `keldstone::Metrics`); `webhooks` (delivery/endpoint view); `audit` (bounded audit query view); `flags` (flag/rule inspection); `migrations` (async migration-status provider view) | Loopback-only by default with loopback Host enforcement (DNS-rebinding mitigation); optional authorizer/allowed-host policy for remote access. Mount after application routes. Request timeline is metadata-only and not a trace store. Mutations are off by default and require explicit opt-in plus same-origin/CSRF controls. |
+| `keldstone-panel` | `openapi` | `openapi`; `jobs` (read-only job view); `mail` (read-only mail activity view); `metrics` (read-only Prometheus-text endpoint/view from an attached `keldstone::Metrics`); `webhooks` (delivery/endpoint view); `audit` (bounded audit query view); `flags` (flag/rule inspection); `migrations` (async migration-status provider view) | Loopback-only by default with loopback effective-authority enforcement (DNS-rebinding mitigation); optional authorizer/allowed-host policy for remote access. Mount after application routes. Request timeline is metadata-only and not a trace store. Mutations are off by default and require explicit opt-in plus same-origin/CSRF controls. |
 | `keldstone-acme` | none | No Cargo features | Pulls core `tls`. Experimental HTTP-01 provisioning and certificate reload integration. |
 | `keldstone-webhooks` | none | See the messaging table above | Requires jobs and the SSRF-capable HTTP client. |
 | `keldstone-cli` | none | No Cargo features | The `keldstone` binary depends on `serde_json`, `toml_edit` for marker-preserving project edits, and the standard library. |
@@ -341,7 +341,7 @@ A lean, direct-TLS API dependency could look like this:
 
 ```toml
 [dependencies]
-keldstone = { version = "1.5.1", default-features = false, features = [
+keldstone = { version = "1.5.2", default-features = false, features = [
   "tls", "http2", "security", "health", "metrics",
   "request-limits", "validation",
 ] }

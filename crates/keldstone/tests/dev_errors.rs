@@ -228,3 +228,52 @@ async fn dev_error_page_preserves_allow_remote_and_pins_allowed_hosts() {
     );
     server.stop().await;
 }
+
+#[tokio::test]
+async fn dev_error_page_uses_absolute_form_authority_over_host() {
+    let server = TestServer::start(App::new(()).with_dev_error_page(DevErrorPage::new())).await;
+
+    let response = send(
+        server.addr,
+        "GET",
+        "http://evil.test/missing",
+        &[("Host", "localhost"), ("Accept", "text/html")],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 404);
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("application/problem+json"))
+    );
+    assert!(
+        !response
+            .text()
+            .unwrap()
+            .contains("Keldstone development diagnostic")
+    );
+
+    let response = send(
+        server.addr,
+        "GET",
+        "http://localhost/missing",
+        &[("Host", "evil.test"), ("Accept", "text/html")],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 404);
+    assert!(
+        response
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("text/html"))
+    );
+    assert!(
+        response
+            .text()
+            .unwrap()
+            .contains("Keldstone development diagnostic")
+    );
+
+    server.stop().await;
+}

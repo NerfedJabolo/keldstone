@@ -620,14 +620,22 @@ where
     }
 }
 
+fn insert_request_authority(request: &Request<'_>, extensions: &mut crate::Extensions) {
+    if let Some(authority) = request
+        .authority()
+        .and_then(|authority| std::str::from_utf8(authority).ok())
+    {
+        extensions.insert(crate::raw::RequestAuthority(authority.to_owned()));
+    }
+}
+
 impl<S, H> RawEndpoint<S, H>
 where
     S: Send + Sync + 'static,
     H: RawHandler<S>,
 {
-    async fn call_inner<'a>(&'a self, call: EndpointCall<'a>) -> Response {
-        #[cfg(feature = "negotiation")]
-        let mut call = call;
+    async fn call_inner<'a>(&'a self, mut call: EndpointCall<'a>) -> Response {
+        insert_request_authority(&call.request, &mut call.extensions);
         #[cfg(feature = "negotiation")]
         if let Err(response) = crate::negotiation::apply_route_constraints(
             &call.request,
@@ -1760,6 +1768,7 @@ impl<S> App<S> {
                 if let Some(handler) = &self.method_not_allowed {
                     let mut extensions = extensions;
                     extensions.insert(AllowedMethods::new(allowed));
+                    insert_request_authority(&request, &mut extensions);
                     let raw = RawRequest::snapshot(request, path, raw_query, &PathParams::new());
                     let ctx = RawCtx::new(raw, Arc::clone(&self.state), extensions);
                     let mut response = handler.call(ctx).await;
@@ -1776,6 +1785,8 @@ impl<S> App<S> {
             }
             RouteMatch::NotFound => {
                 if let Some(handler) = &self.fallback {
+                    let mut extensions = extensions;
+                    insert_request_authority(&request, &mut extensions);
                     let raw = RawRequest::snapshot(request, path, raw_query, &PathParams::new());
                     let ctx = RawCtx::new(raw, Arc::clone(&self.state), extensions);
                     handler.call(ctx).await

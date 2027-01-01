@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use keldstone::http::StatusCode;
-use keldstone::{RawRequest, Response};
+use keldstone::{Extensions, RawRequest, Response};
 use keldstone_flags::{FlagError, FlagRule, FlagRules};
 
 use crate::{MAX_MUTATION_BODY_BYTES, PanelState, error_response, json_response};
@@ -81,8 +81,12 @@ impl PanelState {
         )
     }
 
-    pub(crate) fn flag_override_response(&self, request: &RawRequest) -> Response {
-        if let Err(response) = self.mutation_gate(request) {
+    pub(crate) fn flag_override_response(
+        &self,
+        request: &RawRequest,
+        extensions: &Extensions,
+    ) -> Response {
+        if let Err(response) = self.mutation_gate(request, extensions) {
             return response;
         }
         let Some(store) = &self.flag_store else {

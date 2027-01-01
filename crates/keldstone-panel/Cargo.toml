@@ -23,19 +23,20 @@ flags = ["dep:keldstone-flags"]
 migrations = ["dep:keldstone-sqlx", "keldstone-sqlx/migrate"]
 
 [dependencies]
-keldstone = { version = "1.5.1", path = "../keldstone", default-features = false }
-keldstone-jobs = { version = "1.5.1", path = "../keldstone-jobs", optional = true }
-keldstone-mail = { version = "1.5.1", path = "../keldstone-mail", optional = true }
-keldstone-webhooks = { version = "1.5.1", path = "../keldstone-webhooks", optional = true }
-keldstone-audit = { version = "1.5.1", path = "../keldstone-audit", optional = true }
-keldstone-flags = { version = "1.5.1", path = "../keldstone-flags", optional = true }
-keldstone-sqlx = { version = "1.5.1", path = "../keldstone-sqlx", optional = true }
+keldstone = { version = "1.5.2", path = "../keldstone", default-features = false }
+keldstone-jobs = { version = "1.5.2", path = "../keldstone-jobs", optional = true }
+keldstone-mail = { version = "1.5.2", path = "../keldstone-mail", optional = true }
+keldstone-webhooks = { version = "1.5.2", path = "../keldstone-webhooks", optional = true }
+keldstone-audit = { version = "1.5.2", path = "../keldstone-audit", optional = true }
+keldstone-flags = { version = "1.5.2", path = "../keldstone-flags", optional = true }
+keldstone-sqlx = { version = "1.5.2", path = "../keldstone-sqlx", optional = true }
 serde_json.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-keldstone = { version = "1.5.1", path = "../keldstone", features = ["testing", "websocket", "streaming-input", "sse", "form"] }
+keldstone = { version = "1.5.2", path = "../keldstone", features = ["testing", "websocket", "streaming-input", "sse", "form", "http2"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+h2.workspace = true
 schemars.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }

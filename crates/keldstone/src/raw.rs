@@ -10,6 +10,17 @@ use keldstone_http::{Request, RequestBody, Scheme, Version};
 
 use crate::{Extensions, IntoResponse};
 
+/// The effective request authority selected by the HTTP parser.
+///
+/// For HTTP/1 origin-form and HTTP/2/HTTP/3 requests this is the validated
+/// `Host` or `:authority` value. For HTTP/1 absolute-form requests this is the
+/// target authority; the HTTP/1 `Host` header is not authoritative in that
+/// form. The value is inserted into raw-route request extensions as a
+/// convenience for raw handlers and middleware that need the same host
+/// decision as the router.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestAuthority(pub String);
+
 /// A fully owned snapshot of one request.
 ///
 /// Typed handlers receive this only when the route opts in with

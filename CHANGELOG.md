@@ -1,3 +1,19 @@
+## 1.5.2 — 2027-01-01
+
+### Added
+
+- `RequestAuthority` is inserted into request extensions with the effective
+  authority selected by the HTTP parser (HTTP/2/3 `:authority`, HTTP/1
+  absolute-form target authority, or the validated `Host` header).
+
+### Fixed
+
+- The developer panel and `DevErrorPage` now use the effective request
+  authority for host gating instead of preferring a conflicting `Host` header.
+  HTTP/2 and HTTP/3 panel clients no longer need a redundant `Host` header when
+  `:authority` is present, and HTTP/1.1 absolute-form requests cannot bypass
+  loopback host checks with a conflicting `Host` value.
+
 ## 1.5.1 — 2026-12-31
 
 ### Added

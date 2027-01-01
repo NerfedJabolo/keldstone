@@ -114,10 +114,10 @@ move to that deploy step in production.
 ```toml
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate"] }
-keldstone-sqlx = { version = "1.5.1", features = ["sqlite", "migrate", "sessions"] }
-keldstone-jobs = { version = "1.5.1", features = ["sqlite"] }
-keldstone-auth-sqlx = { version = "1.5.1", features = ["sqlite", "lockout", "api-keys"] }
-keldstone-auth-session = "1.5.1"
+keldstone-sqlx = { version = "1.5.2", features = ["sqlite", "migrate", "sessions"] }
+keldstone-jobs = { version = "1.5.2", features = ["sqlite"] }
+keldstone-auth-sqlx = { version = "1.5.2", features = ["sqlite", "lockout", "api-keys"] }
+keldstone-auth-session = "1.5.2"
 ```
 
 ```rust
@@ -166,10 +166,10 @@ let sessions = Sessions::new(SqlxSessionStore::new(db), Key::from(&session_key))
 ```toml
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "tls-rustls"] }
-keldstone-sqlx = { version = "1.5.1", features = ["postgres", "migrate", "sessions", "tenancy"] }
-keldstone-jobs = { version = "1.5.1", features = ["postgres"] }
-keldstone-auth-sqlx = { version = "1.5.1", features = ["postgres", "lockout", "api-keys"] }
-keldstone-auth-session = "1.5.1"
+keldstone-sqlx = { version = "1.5.2", features = ["postgres", "migrate", "sessions", "tenancy"] }
+keldstone-jobs = { version = "1.5.2", features = ["postgres"] }
+keldstone-auth-sqlx = { version = "1.5.2", features = ["postgres", "lockout", "api-keys"] }
+keldstone-auth-session = "1.5.2"
 ```
 
 ```rust
@@ -221,10 +221,10 @@ let sessions = Sessions::new(SqlxSessionStore::new(db), Key::from(&session_key))
 ```toml
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "migrate", "tls-rustls"] }
-keldstone-sqlx = { version = "1.5.1", features = ["mysql", "migrate", "sessions"] }
-keldstone-jobs = { version = "1.5.1", features = ["mysql"] }
-keldstone-auth-sqlx = { version = "1.5.1", features = ["mysql", "lockout", "api-keys"] }
-keldstone-auth-session = "1.5.1"
+keldstone-sqlx = { version = "1.5.2", features = ["mysql", "migrate", "sessions"] }
+keldstone-jobs = { version = "1.5.2", features = ["mysql"] }
+keldstone-auth-sqlx = { version = "1.5.2", features = ["mysql", "lockout", "api-keys"] }
+keldstone-auth-session = "1.5.2"
 ```
 
 ```rust
@@ -264,10 +264,10 @@ let sessions = Sessions::new(SqlxSessionStore::new(db), Key::from(&session_key))
 
 ```toml
 [dependencies]
-keldstone-redis = { version = "1.5.1", features = ["sessions", "rate-limit", "idempotency", "response-cache", "auth-lockout"] }
-keldstone-jobs = { version = "1.5.1", default-features = false, features = ["redis"] }
-keldstone-cache = { version = "1.5.1", features = ["redis"] }
-keldstone-lease = { version = "1.5.1", default-features = false, features = ["redis"] }
+keldstone-redis = { version = "1.5.2", features = ["sessions", "rate-limit", "idempotency", "response-cache", "auth-lockout"] }
+keldstone-jobs = { version = "1.5.2", default-features = false, features = ["redis"] }
+keldstone-cache = { version = "1.5.2", features = ["redis"] }
+keldstone-lease = { version = "1.5.2", default-features = false, features = ["redis"] }
 ```
 
 ```rust
@@ -425,9 +425,9 @@ do not follow redirects.
 
 ```toml
 [dependencies]
-keldstone-mail = { version = "1.5.1", features = ["smtp", "jobs", "activity", "tracing"] }
+keldstone-mail = { version = "1.5.2", features = ["smtp", "jobs", "activity", "tracing"] }
 # Or replace smtp with http for a generic JSON mail gateway.
-keldstone-jobs = { version = "1.5.1", features = ["sqlite"] } # or postgres/mysql/redis/memory
+keldstone-jobs = { version = "1.5.2", features = ["sqlite"] } # or postgres/mysql/redis/memory
 ```
 
 ```rust
@@ -489,8 +489,8 @@ mailer.send_later(&jobs, &message).await?;
 
 ```toml
 [dependencies]
-keldstone = { version = "1.5.1", features = ["otel"] } # `otel` implies metrics
-keldstone-telemetry = { version = "1.5.1", features = ["otlp", "otlp-metrics", "otlp-logs"] }
+keldstone = { version = "1.5.2", features = ["otel"] } # `otel` implies metrics
+keldstone-telemetry = { version = "1.5.2", features = ["otlp", "otlp-metrics", "otlp-logs"] }
 ```
 
 ```rust
@@ -550,9 +550,9 @@ with `Telemetry::metrics_interval(...)` when `otlp-metrics` is enabled.
 
 ```toml
 [dependencies]
-keldstone = { version = "1.5.1", features = ["uds"] }
+keldstone = { version = "1.5.2", features = ["uds"] }
 # For inherited systemd listeners, replace with:
-# keldstone = { version = "1.5.1", features = ["systemd"] } # implies uds
+# keldstone = { version = "1.5.2", features = ["systemd"] } # implies uds
 ```
 
 Direct Unix-domain socket:
@@ -651,7 +651,7 @@ REST proxy v1 events and is not a Lambda runtime.
 
 ```toml
 [dependencies]
-keldstone-lambda = "1.5.1"
+keldstone-lambda = "1.5.2"
 # Your Lambda runtime crate supplies the event loop and JSON event value.
 ```
 
@@ -684,9 +684,9 @@ let response = adapter
 
 ```toml
 [dependencies]
-keldstone-tower = { version = "1.5.1" }
+keldstone-tower = { version = "1.5.2" }
 # Optional version pass-throughs:
-# keldstone-tower = { version = "1.5.1", features = ["http2", "http3"] }
+# keldstone-tower = { version = "1.5.2", features = ["http2", "http3"] }
 ```
 
 ```rust

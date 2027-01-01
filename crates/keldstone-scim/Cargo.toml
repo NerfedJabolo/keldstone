@@ -21,11 +21,11 @@ mysql = ["sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
 
 [dependencies]
 form_urlencoded.workspace = true
-keldstone = { version = "1.5.1", path = "../keldstone", default-features = false }
-keldstone-audit = { version = "1.5.1", path = "../keldstone-audit", optional = true }
-keldstone-auth-session = { version = "1.5.1", path = "../keldstone-auth-session" }
-keldstone-clock = { version = "1.5.1", path = "../keldstone-clock" }
-keldstone-orgs = { version = "1.5.1", path = "../keldstone-orgs" }
+keldstone = { version = "1.5.2", path = "../keldstone", default-features = false }
+keldstone-audit = { version = "1.5.2", path = "../keldstone-audit", optional = true }
+keldstone-auth-session = { version = "1.5.2", path = "../keldstone-auth-session" }
+keldstone-clock = { version = "1.5.2", path = "../keldstone-clock" }
+keldstone-orgs = { version = "1.5.2", path = "../keldstone-orgs" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -34,7 +34,7 @@ subtle.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-keldstone = { version = "1.5.1", path = "../keldstone", features = ["authorization", "cookies", "sessions", "testing"] }
+keldstone = { version = "1.5.2", path = "../keldstone", features = ["authorization", "cookies", "sessions", "testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

@@ -110,10 +110,10 @@ mounted.
   untrusted proxy; use `allow_remote` only with an explicit authorizer or
   application middleware. Loopback mode also requires a loopback host name to
   resist DNS rebinding; same-origin checks alone are not sufficient when the
-  panel is reachable on loopback. The panel's raw request snapshot only carries
-  header fields, not the HTTP/2/3 `:authority` pseudo-header, so HTTP/2 and
-  HTTP/3 panel clients must send a matching `Host` header or panel access is
-  denied. See
+  panel is reachable on loopback. The panel host gate uses the effective
+  request authority (HTTP/2 or HTTP/3 `:authority`, HTTP/1 absolute-form target
+  authority, or the validated `Host` header), so it follows the same host
+  decision as the router. See
   [panel access control](panel.md#access-control).
 - The `dev-errors` page applies the same loopback peer and host gate and has
   the same reverse-proxy caveat. Its host gate reads the `Host` header and

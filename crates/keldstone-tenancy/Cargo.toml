@@ -12,7 +12,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-keldstone = { version = "1.5.1", path = "../keldstone", default-features = false, features = ["authorization"] }
+keldstone = { version = "1.5.2", path = "../keldstone", default-features = false, features = ["authorization"] }
 
 [lints]
 workspace = true

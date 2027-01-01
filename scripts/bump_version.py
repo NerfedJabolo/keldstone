@@ -78,7 +78,7 @@ def main() -> int:
             "assets, fixtures, scripts, and current documentation snippets."
         )
     )
-    parser.add_argument("version", help="new shared version (for example 1.5.1)")
+    parser.add_argument("version", help="new shared version (for example 1.5.2)")
     parser.add_argument(
         "--no-lock",
         action="store_true",
@@ -94,7 +94,7 @@ def main() -> int:
     new_version = args.version.strip()
     if not VERSION_PATTERN.fullmatch(new_version):
         print(
-            "bump-version: expected a Cargo-compatible SemVer version such as 1.5.1",
+            "bump-version: expected a Cargo-compatible SemVer version such as 1.5.2",
             file=sys.stderr,
         )
         return 2

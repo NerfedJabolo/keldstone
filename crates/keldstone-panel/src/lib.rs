@@ -59,7 +59,7 @@ use std::sync::Arc;
 use keldstone::http::{HeaderName, HeaderValue, StatusCode, header};
 use keldstone::{
     App, Extensions, IntoResponse, ProblemDetails, RawCtx, RawHandler, RawRequest, Redirect,
-    Response, RouteError,
+    RequestAuthority, Response, RouteError,
 };
 
 mod assets;
@@ -169,7 +169,7 @@ impl Panel {
         self
     }
 
-    /// Restrict the Host header accepted by the panel.
+    /// Restrict the effective request authority accepted by the panel.
     ///
     /// Loopback panels accept only loopback host names (`localhost` or a
     /// loopback IP literal) and reject other Host headers to mitigate DNS
@@ -178,11 +178,9 @@ impl Panel {
     /// with explicitly remote deployments, which should still provide an
     /// authorizer.
     ///
-    /// The gate reads only the literal `Host` header. The panel's
-    /// [`RawRequest`] does not carry the HTTP/2 or HTTP/3 `:authority`
-    /// pseudo-header, so HTTP/2 and HTTP/3 clients must send a `Host` header
-    /// that matches `:authority` (the HTTP layer rejects mismatches) or the
-    /// panel denies access. The `DevErrorPage` does not have this limitation.
+    /// The gate uses the effective request authority: the HTTP/2 or HTTP/3
+    /// `:authority` value, an HTTP/1 absolute-form target authority, or the
+    /// validated `Host` header for origin-form requests.
     pub fn allowed_hosts<I, S>(mut self, hosts: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -644,14 +642,14 @@ impl PanelState {
             return false;
         }
         if !self.allow_remote {
-            let Some(host) = request_host(request) else {
+            let Some(host) = request_host(request, extensions) else {
                 return false;
             };
             if !is_loopback_host(&host) {
                 return false;
             }
         } else if !self.allowed_hosts.is_empty() {
-            let Some(host) = request_host(request) else {
+            let Some(host) = request_host(request, extensions) else {
                 return false;
             };
             if !self
@@ -674,7 +672,7 @@ impl PanelState {
     /// and the per-mount CSRF token.
     #[cfg(any(feature = "webhooks", feature = "flags"))]
     #[allow(clippy::result_large_err)]
-    fn mutation_gate(&self, request: &RawRequest) -> Result<(), Response> {
+    fn mutation_gate(&self, request: &RawRequest, extensions: &Extensions) -> Result<(), Response> {
         if !self.allow_mutations {
             return Err(error_response(
                 StatusCode::FORBIDDEN,
@@ -682,7 +680,7 @@ impl PanelState {
                 "panel mutations are disabled",
             ));
         }
-        if !same_origin(request) {
+        if !same_origin(request, extensions) {
             return Err(error_response(
                 StatusCode::FORBIDDEN,
                 "origin_rejected",
@@ -717,7 +715,7 @@ impl PanelState {
         extensions: &Extensions,
     ) -> Response {
         let mut response = if self.allows(request, extensions) {
-            self.dispatch(endpoint, request).await
+            self.dispatch(endpoint, request, extensions).await
         } else {
             problem_response(StatusCode::FORBIDDEN, "panel access denied")
         };
@@ -725,7 +723,13 @@ impl PanelState {
         response
     }
 
-    async fn dispatch(&self, endpoint: Endpoint, request: &RawRequest) -> Response {
+    async fn dispatch(
+        &self,
+        endpoint: Endpoint,
+        request: &RawRequest,
+        extensions: &Extensions,
+    ) -> Response {
+        let _ = extensions;
         match endpoint {
             Endpoint::Redirect => {
                 Redirect::permanent(format!("{}/", self.base_path)).into_response()
@@ -769,13 +773,15 @@ impl PanelState {
             #[cfg(feature = "webhooks")]
             Endpoint::WebhookDeliveries => self.webhooks_deliveries_response(request).await,
             #[cfg(feature = "webhooks")]
-            Endpoint::WebhookRedeliver => self.webhooks_redeliver_response(request).await,
+            Endpoint::WebhookRedeliver => {
+                self.webhooks_redeliver_response(request, extensions).await
+            }
             #[cfg(feature = "audit")]
             Endpoint::Audit => self.audit_response(request).await,
             #[cfg(feature = "flags")]
             Endpoint::Flags => self.flags_response(),
             #[cfg(feature = "flags")]
-            Endpoint::FlagOverride => self.flag_override_response(request),
+            Endpoint::FlagOverride => self.flag_override_response(request, extensions),
             #[cfg(feature = "migrations")]
             Endpoint::Migrations => self.migrations_response(request).await,
         }
@@ -1015,8 +1021,11 @@ fn feature_status(supported: bool, configured: bool) -> serde_json::Value {
     })
 }
 
-fn request_host(request: &RawRequest) -> Option<String> {
-    let raw = request.headers.get("host")?.to_str().ok()?.trim();
+fn request_host(request: &RawRequest, extensions: &Extensions) -> Option<String> {
+    let raw = match extensions.get::<RequestAuthority>() {
+        Some(authority) => authority.0.trim(),
+        None => request.headers.get("host")?.to_str().ok()?.trim(),
+    };
     if raw.is_empty() || raw.contains(['/', '?', '#', '@']) {
         return None;
     }
@@ -1049,7 +1058,7 @@ fn header_str<'a>(request: &'a RawRequest, name: &'static str) -> Option<&'a str
 }
 
 #[cfg(any(feature = "webhooks", feature = "flags"))]
-fn same_origin(request: &RawRequest) -> bool {
+fn same_origin(request: &RawRequest, extensions: &Extensions) -> bool {
     if let Some(site) = header_str(request, "sec-fetch-site")
         && !site.eq_ignore_ascii_case("same-origin")
     {
@@ -1058,7 +1067,11 @@ fn same_origin(request: &RawRequest) -> bool {
     let Some(origin) = header_str(request, "origin") else {
         return false;
     };
-    let Some(host) = header_str(request, "host") else {
+    let Some(host) = extensions
+        .get::<RequestAuthority>()
+        .map(|authority| authority.0.trim())
+        .or_else(|| header_str(request, "host"))
+    else {
         return false;
     };
     let Some((scheme, authority)) = origin.split_once("://") else {
@@ -1351,6 +1364,21 @@ mod tests {
         assert!(!state.allows(
             &request(Some("127.0.0.1:1234".parse().unwrap()), "evil.test:1234"),
             &extensions
+        ));
+
+        // The effective request authority takes precedence over Host. This is
+        // the HTTP/1 absolute-form case and the H2/H3 authority fallback.
+        let mut authority_extensions = Extensions::new();
+        authority_extensions.insert(RequestAuthority("localhost:1234".to_owned()));
+        assert!(state.allows(
+            &request(Some("127.0.0.1:1234".parse().unwrap()), "evil.test:1234"),
+            &authority_extensions
+        ));
+        let mut remote_authority = Extensions::new();
+        remote_authority.insert(RequestAuthority("evil.test".to_owned()));
+        assert!(!state.allows(
+            &request(Some("127.0.0.1:1234".parse().unwrap()), "localhost:1234"),
+            &remote_authority
         ));
     }
 

@@ -48,32 +48,32 @@ housekeeping-audit = ["housekeeping-core", "dep:keldstone-audit"]
 housekeeping-webhooks = ["housekeeping-core", "dep:keldstone-webhooks"]
 
 [dependencies]
-keldstone = { version = "1.5.1", path = "../keldstone", default-features = false, optional = true }
-keldstone-audit = { version = "1.5.1", path = "../keldstone-audit", optional = true }
-keldstone-auth-saml = { version = "1.5.1", path = "../keldstone-auth-saml", optional = true }
-keldstone-auth-session = { version = "1.5.1", path = "../keldstone-auth-session", optional = true }
-keldstone-clock = { version = "1.5.1", path = "../keldstone-clock", optional = true }
-keldstone-config = { version = "1.5.1", path = "../keldstone-config", optional = true }
-keldstone-jobs = { version = "1.5.1", path = "../keldstone-jobs", optional = true }
-keldstone-orgs = { version = "1.5.1", path = "../keldstone-orgs", optional = true }
-keldstone-webhooks = { version = "1.5.1", path = "../keldstone-webhooks", optional = true }
-keldstone-mail = { version = "1.5.1", path = "../keldstone-mail", optional = true }
-keldstone-panel = { version = "1.5.1", path = "../keldstone-panel", optional = true }
-keldstone-storage = { version = "1.5.1", path = "../keldstone-storage", optional = true }
-keldstone-http-client = { version = "1.5.1", path = "../keldstone-http-client", optional = true }
-keldstone-sqlx = { version = "1.5.1", path = "../keldstone-sqlx", optional = true }
-keldstone-seaorm = { version = "1.5.1", path = "../keldstone-seaorm", optional = true }
-keldstone-telemetry = { version = "1.5.1", path = "../keldstone-telemetry", optional = true, default-features = false }
+keldstone = { version = "1.5.2", path = "../keldstone", default-features = false, optional = true }
+keldstone-audit = { version = "1.5.2", path = "../keldstone-audit", optional = true }
+keldstone-auth-saml = { version = "1.5.2", path = "../keldstone-auth-saml", optional = true }
+keldstone-auth-session = { version = "1.5.2", path = "../keldstone-auth-session", optional = true }
+keldstone-clock = { version = "1.5.2", path = "../keldstone-clock", optional = true }
+keldstone-config = { version = "1.5.2", path = "../keldstone-config", optional = true }
+keldstone-jobs = { version = "1.5.2", path = "../keldstone-jobs", optional = true }
+keldstone-orgs = { version = "1.5.2", path = "../keldstone-orgs", optional = true }
+keldstone-webhooks = { version = "1.5.2", path = "../keldstone-webhooks", optional = true }
+keldstone-mail = { version = "1.5.2", path = "../keldstone-mail", optional = true }
+keldstone-panel = { version = "1.5.2", path = "../keldstone-panel", optional = true }
+keldstone-storage = { version = "1.5.2", path = "../keldstone-storage", optional = true }
+keldstone-http-client = { version = "1.5.2", path = "../keldstone-http-client", optional = true }
+keldstone-sqlx = { version = "1.5.2", path = "../keldstone-sqlx", optional = true }
+keldstone-seaorm = { version = "1.5.2", path = "../keldstone-seaorm", optional = true }
+keldstone-telemetry = { version = "1.5.2", path = "../keldstone-telemetry", optional = true, default-features = false }
 sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio"] }
 tokio = { workspace = true, optional = true, features = ["sync"] }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
-keldstone = { version = "1.5.1", path = "../keldstone", features = ["testing"] }
-keldstone-audit = { version = "1.5.1", path = "../keldstone-audit", features = ["sqlx", "sqlite"] }
-keldstone-jobs = { version = "1.5.1", path = "../keldstone-jobs", features = ["sqlite"] }
-keldstone-sqlx = { version = "1.5.1", path = "../keldstone-sqlx", features = ["sqlite", "sessions", "idempotency"] }
-keldstone-webhooks = { version = "1.5.1", path = "../keldstone-webhooks", features = ["sqlx", "sqlite"] }
+keldstone = { version = "1.5.2", path = "../keldstone", features = ["testing"] }
+keldstone-audit = { version = "1.5.2", path = "../keldstone-audit", features = ["sqlx", "sqlite"] }
+keldstone-jobs = { version = "1.5.2", path = "../keldstone-jobs", features = ["sqlite"] }
+keldstone-sqlx = { version = "1.5.2", path = "../keldstone-sqlx", features = ["sqlite", "sessions", "idempotency"] }
+keldstone-webhooks = { version = "1.5.2", path = "../keldstone-webhooks", features = ["sqlx", "sqlite"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

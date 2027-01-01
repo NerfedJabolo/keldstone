@@ -412,10 +412,10 @@ version = "0.1.0"
 [package.metadata.keldstone]
 template = "full"
 batteries = []
-version = "1.5.1"
+version = "1.5.2"
 
 [dependencies]
-keldstone = { version = "1.5.1", features = ["batteries"] }
+keldstone = { version = "1.5.2", features = ["batteries"] }
 # keldstone:battery-dependencies:start
 # keldstone:battery-dependencies:end
 keldstone-auth-session = { path = "../keldstone-auth-session" }
@@ -522,7 +522,7 @@ keldstone-auth-session = { path = "../keldstone-auth-session" }
                 .as_inline_table()
                 .and_then(|table| table.get("version"))
                 .and_then(Value::as_str),
-            Some("1.5.1")
+            Some("1.5.2")
         );
         assert_eq!(features(audit), vec!["sqlite"]);
         assert_eq!(
@@ -587,10 +587,10 @@ version = "0.1.0"
 [package.metadata.keldstone]
 template = "api"
 batteries = []
-version = "1.5.1"
+version = "1.5.2"
 
 [dependencies]
-keldstone = { version = "1.5.1", features = ["batteries"] }
+keldstone = { version = "1.5.2", features = ["batteries"] }
 # keldstone:battery-dependencies:start
 # keldstone:battery-dependencies:end
 
@@ -647,10 +647,10 @@ version = "0.1.0"
 [package.metadata.keldstone]
 template = "api"
 batteries = []
-version = "1.5.1"
+version = "1.5.2"
 
 [dependencies]
-keldstone = { version = "1.5.1", features = ["batteries"] }
+keldstone = { version = "1.5.2", features = ["batteries"] }
 # keldstone:battery-dependencies:start
 # keldstone:battery-dependencies:end
 schemars = "1"
@@ -692,10 +692,10 @@ version = "0.1.0"
 [package.metadata.keldstone]
 template = "api"
 batteries = []
-version = "1.5.1"
+version = "1.5.2"
 
 [dependencies]
-keldstone = { version = "1.5.1", features = ["batteries"] }
+keldstone = { version = "1.5.2", features = ["batteries"] }
 
 [dev-dependencies]
 # keldstone:battery-dependencies:start

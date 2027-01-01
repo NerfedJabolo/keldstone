@@ -10,7 +10,7 @@ guaranteed here, treat it as best-effort.
 ## Semantic Versioning
 
 Keldstone follows [Semantic Versioning](https://semver.org/) for its published
-Rust crates from `1.0.0` onward. The workspace is currently at `1.5.1`, a
+Rust crates from `1.0.0` onward. The workspace is currently at `1.5.2`, a
 backward-compatible patch on the `1.5.x` line. The published crates share the
 workspace version, and internal path dependencies carry that same version so
 the workspace can be published in dependency order.
@@ -28,8 +28,8 @@ supported combination. The dependency and feature combinations that are
 officially composed are listed in the [compatibility matrix](compatibility.md).
 
 The SemVer gate compares each publishable crate with its latest stable crates.io
-baseline using `cargo-semver-checks`. For the `1.5.1` patch the current
-published baseline is `1.5.0`; the gate activates automatically for a crate
+baseline using `cargo-semver-checks`. For the `1.5.2` patch the current
+published baseline is `1.5.1`; the gate activates automatically for a crate
 once it has a stable published baseline. The [release checklist](release.md)
 describes the local checks and the CI workflow.
 

@@ -283,9 +283,9 @@ fn parse_problem(response: &Response) -> Option<ProblemDetails> {
 }
 
 fn request_host(headers: &HeaderMap, authority: Option<&str>) -> Option<String> {
-    let raw = match headers.get(header::HOST) {
-        Some(value) => value.to_str().ok()?.trim(),
-        None => authority?.trim(),
+    let raw = match authority {
+        Some(value) => value.trim(),
+        None => headers.get(header::HOST)?.to_str().ok()?.trim(),
     };
     if raw.is_empty() || raw.contains(['/', '?', '#', '@']) {
         return None;
@@ -377,14 +377,18 @@ mod tests {
         assert_eq!(request_host(&empty, Some("evil.test@localhost")), None);
         assert_eq!(request_host(&empty, None), None);
 
-        // A present Host header wins and is not replaced by the authority.
+        // The effective authority wins over a conflicting Host header.
         assert_eq!(
             request_host(&headers("evil.test"), Some("localhost")).as_deref(),
-            Some("evil.test")
+            Some("localhost")
         );
         assert_eq!(
-            request_host(&headers("localhost/path"), Some("localhost")),
+            request_host(&headers("evil.test"), Some("localhost/path")),
             None
+        );
+        assert_eq!(
+            request_host(&headers("localhost"), Some("evil.test")).as_deref(),
+            Some("evil.test")
         );
     }
 

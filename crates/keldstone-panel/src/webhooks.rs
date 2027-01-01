@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use keldstone::http::StatusCode;
-use keldstone::{RawRequest, Response};
+use keldstone::{Extensions, RawRequest, Response};
 use keldstone_webhooks::{
     DeliveryFilter, DeliveryId, DeliveryStatus, EndpointFilter, EndpointId, WebhookDelivery,
     WebhookEndpoint, WebhookError,
@@ -151,8 +151,12 @@ impl PanelState {
         )
     }
 
-    pub(crate) async fn webhooks_redeliver_response(&self, request: &RawRequest) -> Response {
-        if let Err(response) = self.mutation_gate(request) {
+    pub(crate) async fn webhooks_redeliver_response(
+        &self,
+        request: &RawRequest,
+        extensions: &Extensions,
+    ) -> Response {
+        if let Err(response) = self.mutation_gate(request, extensions) {
             return response;
         }
         let Some(dispatcher) = &self.webhooks else {

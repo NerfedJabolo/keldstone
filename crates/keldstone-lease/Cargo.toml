@@ -18,7 +18,7 @@ postgres = ["dep:sqlx", "sqlx/postgres"]
 redis = ["dep:redis"]
 
 [dependencies]
-keldstone-clock = { version = "1.5.1", path = "../keldstone-clock", optional = true }
+keldstone-clock = { version = "1.5.2", path = "../keldstone-clock", optional = true }
 sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio"] }
 redis = { version = "0.32", optional = true, default-features = false, features = ["connection-manager", "tokio-comp"] }
 uuid = { workspace = true }

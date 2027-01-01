@@ -19,7 +19,8 @@ Panel::new().mount(&mut app, "/_keldstone").unwrap();
 Open `/_keldstone/` in a browser while developing. The panel:
 
 - defaults to loopback-only access;
-- rejects non-loopback Host headers in loopback mode to mitigate DNS rebinding
+- rejects non-loopback effective request authorities in loopback mode to
+  mitigate DNS rebinding
   (and offers an explicit host allowlist for remote use);
 - rejects in-process `TestClient` requests because they have no peer address;
   use a loopback `TestServer` for panel tests;
@@ -134,8 +135,8 @@ state-changing endpoints, and only when their provider is also configured:
 Mutation requests still pass the loopback and `Panel::authorize` checks. They
 also require:
 
-- a same-origin `Origin` header matching the request's `Host` and scheme; a
-  present `Sec-Fetch-Site` header must be `same-origin`;
+- a same-origin `Origin` header matching the request's effective authority and
+  scheme; a present `Sec-Fetch-Site` header must be `same-origin`;
 - the per-mount CSRF token from `GET {base}/api/meta.json` in the header named
   by `features.mutations.csrfHeader` (default `x-keldstone-panel-csrf`);
 - for the flag override only, an `application/json` body of at most 8 KiB.
@@ -176,7 +177,7 @@ Enable the optional panel feature:
 
 ```toml
 [dependencies]
-keldstone-panel = { version = "1.5.1", features = ["metrics"] }
+keldstone-panel = { version = "1.5.2", features = ["metrics"] }
 ```
 
 The `metrics` feature enables `keldstone/metrics`. Create a core registry, install

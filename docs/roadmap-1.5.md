@@ -1,13 +1,22 @@
 # Keldstone 1.5.0 release roadmap
 
-- Status: 1.5.1 released 2026-12-31 (48 Rust crates at 1.5.1;
+- Status: 1.5.2 release candidate (final verification and publication pending)
+  following the 1.5.1 release; the 1.5.2 patch updates all 48 Rust crates.
   `keldstone-client` remains 1.1.0 and `keldstone-node` remains
-  0.3.0-experimental.0)
+  0.3.0-experimental.0.
 - Scope: the 1.4.0 audit fixes and broad safety/reliability sweep; no new
   publishable crate names
 - MSRV: Rust 1.95
 - Positioning: harden existing functionality and close correctness/security
   gaps without expanding the product surface
+
+## 1.5.2 patch
+
+- Added the effective `RequestAuthority` request extension.
+- The developer panel and `DevErrorPage` now gate on the effective request
+  authority, supporting loopback HTTP/2/HTTP/3 clients without a redundant
+  `Host` header and preventing HTTP/1 absolute-form `Host` conflicts from
+  bypassing host checks.
 
 ## 1.5.1 patch
 
@@ -49,9 +58,9 @@
 
 ## Compatibility
 
-- 48 Rust crates at 1.5.1; no new crate names. `keldstone-client` remains
+- 48 Rust crates at 1.5.2; no new crate names. `keldstone-client` remains
   1.1.0; `keldstone-node` remains `0.3.0-experimental.0` and is published to
   the experimental npm channel after the Rust release.
-- The SemVer baseline for the 1.5.1 patch is 1.5.0. Full
+- The SemVer baseline for the 1.5.2 patch is 1.5.1. Full
   `cargo-semver-checks` verification passed for all baseline-available crates;
   public additions from 1.5.0 are backward-compatible.

@@ -438,7 +438,7 @@ fn generated_job_registration_keeps_the_registered_worker() {
 fn stack_fixture(root: &Path) {
     fs::write(
         root.join("Cargo.toml"),
-        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nkeldstone-stack = \"1.5.1\"\nkeldstone-sqlx = \"1.5.1\"\n",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nkeldstone-stack = \"1.5.2\"\nkeldstone-sqlx = \"1.5.2\"\n",
     )
     .unwrap();
     fs::create_dir_all(root.join("src/routes")).unwrap();

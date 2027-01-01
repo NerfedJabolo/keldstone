@@ -14,7 +14,7 @@ KELDSTONE_ADDR=0.0.0.0:3000 ./target/release/my-api
 Use individual features when the full `batteries` surface is not needed:
 
 ```toml
-keldstone = { version = "1.5.1", features = ["tls", "http2", "security", "health", "metrics"] }
+keldstone = { version = "1.5.2", features = ["tls", "http2", "security", "health", "metrics"] }
 ```
 
 ## Container image
@@ -153,10 +153,9 @@ built-in OpenAPI docs page is exposed, adjust the CSP for its inline
 script/fetch or serve it separately.
 Do not expose the developer panel or dev error page through an untrusted local
 reverse proxy: both see the immediate loopback peer and rely on a loopback
-host check to resist DNS rebinding. The dev error page uses the request
-authority when HTTP/2 or HTTP/3 omits `Host`; the panel's raw request snapshot
-does not carry `:authority`, so HTTP/2 and HTTP/3 panel clients must send a
-matching `Host` header or access is denied.
+host check to resist DNS rebinding. Both use the effective request authority
+(HTTP/2 or HTTP/3 `:authority`, HTTP/1 absolute-form target authority, or the
+validated `Host` header), matching the router's host decision.
 
 For direct TLS, use `TlsConfig` and `TransportConfig`; for HTTP/2 use the
 `http2` feature and ALPN. Review `docs/limitations.md` for supported TLS

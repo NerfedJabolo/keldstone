@@ -301,6 +301,61 @@ async fn panel_mount_serves_assets_catalog_meta_and_exports() {
 }
 
 #[tokio::test]
+async fn panel_uses_absolute_form_authority_over_host() {
+    let mut app = App::new(());
+    Panel::new().mount(&mut app, "/_keldstone").expect("mount");
+    let server = TestServer::start(app).await.expect("start server");
+
+    let response = send(
+        server.addr(),
+        "GET",
+        "http://evil.test/_keldstone/api/meta.json",
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 403);
+
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn panel_accepts_loopback_http2_authority_without_host() {
+    let mut app = App::new(());
+    Panel::new().mount(&mut app, "/_keldstone").expect("mount");
+    let (server, handle) = app
+        .bind_transport(
+            "127.0.0.1:0",
+            keldstone::ServerConfig::default(),
+            keldstone::TransportConfig::new().http2(keldstone::Http2Config::new()),
+        )
+        .await
+        .expect("bind h2c");
+    let addr = handle.local_addr();
+    let server_task = tokio::spawn(server.serve());
+    let tcp = TcpStream::connect(addr).await.expect("connect");
+    let (mut client, connection) = h2::client::handshake(tcp).await.expect("h2 handshake");
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let request = keldstone::http::Request::builder()
+        .method("GET")
+        .uri(format!(
+            "http://localhost:{}/_keldstone/api/meta.json",
+            addr.port()
+        ))
+        .body(())
+        .expect("h2 request");
+    let (response, _) = client.send_request(request, true).expect("send request");
+    let response = response.await.expect("h2 response");
+    assert_eq!(response.status(), 200);
+
+    handle.shutdown();
+    let result = server_task.await.expect("server task panicked");
+    result.expect("server returned an io error");
+}
+
+#[tokio::test]
 async fn request_log_is_metadata_only_and_excludes_panel_and_secrets() {
     let mut app = app();
     Panel::new()
