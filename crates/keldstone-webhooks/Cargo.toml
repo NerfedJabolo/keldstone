@@ -20,7 +20,7 @@ mysql = ["sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
 audit = ["dep:keldstone-audit"]
 
 [dependencies]
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 base64.workspace = true
 keldstone-clock = { version = "1.5.2", path = "../keldstone-clock" }
 keldstone-core = { version = "1.5.2", path = "../keldstone-core" }
