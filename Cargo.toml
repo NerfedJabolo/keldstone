@@ -70,7 +70,7 @@ categories = ["web-programming::http-server"]
 unsafe_code = "deny"
 
 [workspace.dependencies]
-base64 = "0.22"
+base64 = "0.23"
 async-compression = { version = "0.4", default-features = false }
 bytes = "1"
 cookie = { version = "0.18", default-features = false }
