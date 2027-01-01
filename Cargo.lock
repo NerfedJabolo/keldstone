@@ -1398,7 +1398,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2489,7 +2489,7 @@ dependencies = [
  "serde",
  "serde_html_form",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "socket2",
  "soketto",
  "subtle",
@@ -2537,7 +2537,7 @@ dependencies = [
  "keldstone-clock",
  "schemars 1.2.3",
  "serde",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "subtle",
  "tokio",
  "uuid",
@@ -2609,7 +2609,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sqlx",
  "tokio",
  "uuid",
@@ -2630,7 +2630,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tokio",
  "tracing",
  "uuid",
@@ -2662,7 +2662,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sqlx",
  "tokio",
  "uuid",
@@ -2677,7 +2677,7 @@ dependencies = [
  "hmac 0.12.1",
  "keldstone-clock",
  "sha1 0.10.7",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sqlx",
  "subtle",
  "tokio",
@@ -2979,7 +2979,7 @@ dependencies = [
  "keldstone-webhook",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "subtle",
  "tokio",
 ]
@@ -2996,7 +2996,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sqlx",
  "tokio",
  "uuid",
@@ -3064,7 +3064,7 @@ dependencies = [
  "keldstone-orgs",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sqlx",
  "subtle",
  "tokio",
@@ -3095,7 +3095,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sqlx",
  "tokio",
  "tracing",
@@ -3140,7 +3140,7 @@ dependencies = [
  "keldstone",
  "keldstone-clock",
  "opendal",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "subtle",
  "tokio",
 ]
@@ -3222,7 +3222,7 @@ dependencies = [
  "hmac 0.12.1",
  "keldstone",
  "keldstone-clock",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "subtle",
 ]
 
@@ -4490,7 +4490,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5141,7 +5141,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7119,7 +7119,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
