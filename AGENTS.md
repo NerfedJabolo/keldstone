@@ -30,3 +30,7 @@
 - Documentation lives in `docs/`; update the roadmap, relevant ADR,
   integrations guide, cookbook/deployment notes, CI matrix, and release/package
   lists whenever a capability or feature changes.
+- Developer learning material lives in `docs/tutorials/`; the runnable
+  reference project is `tutorials/bookmarks`. Keep it a workspace member and
+  run `cargo test -p bookmarks` and `cargo clippy -p bookmarks --all-targets --
+  -D warnings` when its API changes.

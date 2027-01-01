@@ -1,0 +1,29 @@
+[package]
+name = "bookmarks"
+version = "0.1.0"
+edition = "2024"
+default-run = "bookmarks"
+publish = false
+
+[dependencies]
+askama = "0.15"
+keldstone = { path = "../../crates/keldstone", features = ["batteries"] }
+# keldstone:battery-dependencies:start
+keldstone-panel = { path = "../../crates/keldstone-panel" }
+# keldstone:battery-dependencies:end
+keldstone-jobs = { path = "../../crates/keldstone-jobs", features = ["sqlite"] }
+keldstone-mail = { path = "../../crates/keldstone-mail", features = ["jobs"] }
+keldstone-auth-session = { path = "../../crates/keldstone-auth-session" }
+keldstone-auth-sqlx = { path = "../../crates/keldstone-auth-sqlx", features = ["sqlite"] }
+keldstone-config = { path = "../../crates/keldstone-config" }
+keldstone-sqlx = { path = "../../crates/keldstone-sqlx", features = ["sqlite", "migrate"] }
+keldstone-templates = { path = "../../crates/keldstone-templates", features = ["askama"] }
+schemars = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+url = "2"
+
+[lints]
+workspace = true

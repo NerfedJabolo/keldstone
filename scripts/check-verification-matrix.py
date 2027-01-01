@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX = ROOT / "docs" / "verification-matrix.md"
 CODE_SUFFIXES = {".rs", ".mjs", ".js", ".ts", ".py", ".sh"}
-TEST_DIRS = [ROOT / "crates", ROOT / "packages", ROOT / "scripts"]
+TEST_DIRS = [ROOT / "crates", ROOT / "packages", ROOT / "scripts", ROOT / "tutorials"]
 CODE_SPAN = re.compile(r"`([^`]+)`")
 
 

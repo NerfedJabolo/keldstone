@@ -9,6 +9,10 @@ For crate selection see [which crate do I use?](which-crate.md); for
 global-vs-group-vs-route placement of auth, API-key, and organization context
 see [middleware ordering and placement](middleware-ordering.md).
 
+If you prefer to learn by building, the [learning path](tutorials/README.md)
+walks through an authenticated bookmarks API with SQLite, jobs, mail, tests, and
+a checked-in reference project.
+
 ## Start a project
 
 ```sh

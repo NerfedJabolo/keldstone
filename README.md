@@ -25,6 +25,12 @@ New to the crate set? Start with [Which crate do I use?](docs/which-crate.md)
 to choose between core features and companion crates, and check
 [Middleware ordering and placement](docs/middleware-ordering.md) before mounting
 auth, API-key, or organization-context layers.
+
+New to Keldstone entirely? Start with the [learning path](docs/tutorials/README.md)
+and build the [Bookmarks write-along](docs/tutorials/README.md#bookmarks-write-along).
+The checked-in [reference implementation](tutorials/bookmarks/README.md) is a
+small authenticated API with SQLite persistence, a background digest job, and
+tests.
 The in-house engine was retained after the bounded optimization pass: pinned
 CPU-cost probes did not establish a reliable performance miss, but the
 dedicated-host throughput/p99 parity gate could not be certified on this shared
@@ -323,6 +329,8 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 - [ADR 0062: Housekeeping and maintenance tasks](docs/adr/0062-housekeeping-and-maintenance-tasks.md)
 - [Which crate do I use?](docs/which-crate.md)
 - [Middleware ordering and placement](docs/middleware-ordering.md)
+- [Learning path and tutorials](docs/tutorials/README.md)
+- [Bookmarks write-along reference](tutorials/bookmarks/README.md)
 - [CLI guide](docs/cli.md)
 - [Official integrations](docs/integrations.md)
 - [Cookbook](docs/cookbook.md)
@@ -408,6 +416,7 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 | `crates/keldstone-orgs` | Organizations, memberships, invitations, role guards, lifecycle operations, and SQLx/memory stores |
 | `crates/keldstone-client-gen` | Rust and Python generated clients from manifest v6/OpenAPI 3.1 |
 | `crates/keldstone-docs-examples` | Compile-tested/runnable examples backing the documentation |
+| `tutorials/bookmarks` | Guided write-along reference app and tests (workspace member, unpublished) |
 | `crates/keldstone-templates` | Askama/MiniJinja response helpers and Vite asset integration |
 | `crates/keldstone-panel` | Optional embedded developer panel for route exploration and request testing |
 | `crates/keldstone-acme` | Optional experimental HTTP-01 ACME provisioning for the native TLS reloader |

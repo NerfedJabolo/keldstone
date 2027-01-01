@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bookmarks tutorial reference</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 42rem; margin: 4rem auto; padding: 0 1rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Bookmarks</h1>
+    <p>
+      The bookmark API lives at
+      <a href="/api/bookmarks">/api/bookmarks</a>.
+      Sign in first with <code>POST /auth/login</code>.
+    </p>
+    <h2>Starter demo users</h2>
+    <ul>
+      {% for user in users %}
+      <li>{{ user.id }} — {{ user.name }}</li>
+      {% endfor %}
+    </ul>
+    <p><a href="/api/users">/api/users</a></p>
+  </body>
+</html>

@@ -1,0 +1,6 @@
+target
+.git
+data
+openapi.json
+contract-manifest.json
+client.ts

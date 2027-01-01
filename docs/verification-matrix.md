@@ -30,5 +30,6 @@ a guarantee is added or tightened.
 | Generated Rust and Python clients compile and run from hostile fixtures | `generated_clients_compile_in_a_temporary_cargo_project`, `generated_client_runtime_tests_pass_against_a_local_server`, `python_generated_modules_compile_and_run_when_python_is_available` | `cargo test -p keldstone-client-gen` |
 | Generated starters and CLI scaffolds compile through the CLI scaffolding paths | `add_then_cargo_check_on_generated_starter`, `generated_stack_crud_compiles`, `generated_job_mailer_and_test_scaffolds_compile` | `cargo test -p keldstone-cli` |
 | Release-mode starter binaries boot and answer their smoke routes | `check_release_server` | `bash scripts/test-starters.sh --release` |
+| The Bookmarks tutorial reference remains runnable and tests its authenticated API and worker mail flow | `signed_in_users_manage_only_their_own_bookmarks`, `digest_job_sends_a_captured_email` | `cargo test -p bookmarks` |
 | Public routers export contract manifests, AsyncAPI, and generated clients | `route_sweep_exports_contracts_asyncapi_and_clients` | `cargo test -p keldstone-docs-examples` |
 | HTTP-exposed integer contracts fail on unsafe ranges | `unsafe_integer_formats_fail_with_a_clear_contract_error` | `cargo test -p keldstone-docs-examples` |

@@ -53,6 +53,7 @@ members = [
     "crates/keldstone-redis",
     "crates/keldstone-sqlx",
     "crates/keldstone-templates",
+    "tutorials/bookmarks",
 ]
 exclude = ["fuzz", "fixtures/consumers"]
 
