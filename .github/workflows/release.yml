@@ -163,7 +163,7 @@ jobs:
           version: 11.28.5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -296,7 +296,7 @@ jobs:
           sha256sum -c SHA256SUMS
 
       - name: Setup Node.js for npm publication
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
