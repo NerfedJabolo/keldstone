@@ -20,7 +20,7 @@ i18n = ["dep:keldstone-i18n"]
 
 [dependencies]
 http.workspace = true
-minijinja = { version = "2", optional = true }
+minijinja = { version = "3", optional = true }
 keldstone = { version = "1.5.2", path = "../keldstone", default-features = false }
 keldstone-i18n = { version = "1.5.2", path = "../keldstone-i18n", default-features = false, optional = true }
 serde = { workspace = true, optional = true }
