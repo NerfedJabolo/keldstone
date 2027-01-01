@@ -246,7 +246,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-artifacts
           path: target/release-artifacts
@@ -284,7 +284,7 @@ jobs:
       name: release
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-artifacts
           path: target/release-artifacts
