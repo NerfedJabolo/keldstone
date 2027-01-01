@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::cookies::{clear_remember_cookie, read_remember, remember_cookie};
 use crate::error::{AuthError, AuthResult};
-use crate::headers::apply_sensitive_headers;
 use crate::layer::AuthLayer;
 use crate::service::AuthService;
 use crate::store::AuthStore;
@@ -104,7 +103,7 @@ struct Sensitive<T>(T);
 impl<T: IntoResponse> IntoResponse for Sensitive<T> {
     fn into_response(self) -> Response {
         let mut response = self.0.into_response();
-        apply_sensitive_headers(&mut response);
+        response.apply_sensitive_headers();
         response
     }
 

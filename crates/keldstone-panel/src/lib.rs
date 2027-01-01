@@ -56,6 +56,7 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use keldstone::host;
 use keldstone::http::{HeaderName, HeaderValue, StatusCode, header};
 use keldstone::{
     App, Extensions, IntoResponse, ProblemDetails, RawCtx, RawHandler, RawRequest, Redirect,
@@ -88,7 +89,6 @@ frame-ancestors 'none'; form-action 'none'";
 
 const PANEL_API_VERSION: u32 = 1;
 const CONTENT_SECURITY_POLICY: &str = "content-security-policy";
-const X_CONTENT_TYPE_OPTIONS: &str = "x-content-type-options";
 
 /// Request header carrying the per-mount panel CSRF token for mutations.
 pub const PANEL_CSRF_HEADER: &str = "x-keldstone-panel-csrf";
@@ -645,7 +645,7 @@ impl PanelState {
             let Some(host) = request_host(request, extensions) else {
                 return false;
             };
-            if !is_loopback_host(&host) {
+            if !host::is_loopback_host(&host) {
                 return false;
             }
         } else if !self.allowed_hosts.is_empty() {
@@ -655,7 +655,7 @@ impl PanelState {
             if !self
                 .allowed_hosts
                 .iter()
-                .any(|allowed| normalized_host(allowed) == host)
+                .any(|allowed| host::normalize_host(allowed) == host)
             {
                 return false;
             }
@@ -1022,30 +1022,10 @@ fn feature_status(supported: bool, configured: bool) -> serde_json::Value {
 }
 
 fn request_host(request: &RawRequest, extensions: &Extensions) -> Option<String> {
-    let raw = match extensions.get::<RequestAuthority>() {
-        Some(authority) => authority.0.trim(),
-        None => request.headers.get("host")?.to_str().ok()?.trim(),
-    };
-    if raw.is_empty() || raw.contains(['/', '?', '#', '@']) {
-        return None;
-    }
-    let authority = raw.parse::<keldstone::http::uri::Authority>().ok()?;
-    Some(normalized_host(authority.host()))
-}
-
-fn normalized_host(host: &str) -> String {
-    host.trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.to_canonical().is_loopback())
+    let authority = extensions
+        .get::<RequestAuthority>()
+        .map(|authority| authority.0.as_str());
+    host::request_host(authority, &request.headers)
 }
 
 #[cfg(any(feature = "webhooks", feature = "flags"))]
@@ -1067,42 +1047,13 @@ fn same_origin(request: &RawRequest, extensions: &Extensions) -> bool {
     let Some(origin) = header_str(request, "origin") else {
         return false;
     };
-    let Some(host) = extensions
+    let authority = extensions
         .get::<RequestAuthority>()
-        .map(|authority| authority.0.trim())
-        .or_else(|| header_str(request, "host"))
-    else {
+        .map(|authority| authority.0.as_str());
+    let Some(host) = host::effective_authority(authority, &request.headers) else {
         return false;
     };
-    let Some((scheme, authority)) = origin.split_once("://") else {
-        return false;
-    };
-    let request_scheme = request.scheme.as_str();
-    if !scheme.eq_ignore_ascii_case(request_scheme) {
-        return false;
-    }
-    if authority.is_empty()
-        || host.is_empty()
-        || authority.contains(['/', '?', '#', '@'])
-        || host.contains(['/', '?', '#', '@'])
-    {
-        return false;
-    }
-    strip_default_port(authority, request_scheme) == strip_default_port(host, request_scheme)
-}
-
-#[cfg(any(feature = "webhooks", feature = "flags"))]
-fn strip_default_port(authority: &str, scheme: &str) -> String {
-    let authority = authority.to_ascii_lowercase();
-    let default_port = if scheme.eq_ignore_ascii_case("https") {
-        ":443"
-    } else {
-        ":80"
-    };
-    authority
-        .strip_suffix(default_port)
-        .unwrap_or(&authority)
-        .to_owned()
+    host::origin_matches_authority(origin, request.scheme.as_str(), host)
 }
 
 #[cfg(any(feature = "webhooks", feature = "flags"))]
@@ -1198,15 +1149,11 @@ pub(crate) fn error_response(
 }
 
 fn apply_common_headers(response: &mut Response) {
+    response.apply_no_store_nosniff();
     let headers = response.headers_mut();
     headers.insert(
         HeaderName::from_static(CONTENT_SECURITY_POLICY),
         HeaderValue::from_static(RECOMMENDED_CSP),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(
-        HeaderName::from_static(X_CONTENT_TYPE_OPTIONS),
-        HeaderValue::from_static("nosniff"),
     );
     headers.insert(
         header::REFERRER_POLICY,

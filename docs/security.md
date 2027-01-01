@@ -505,6 +505,12 @@ Use the shared Redis store when replicas
   custom credential headers (for example `x-api-key`) remain your
   responsibility across origins. Clients without a policy keep reqwest's normal
   redirect, DNS, and proxy behavior.
+- Identity-provider fetches use the stricter
+  `keldstone_http_client::egress::NetworkPolicy`: HTTPS by default, public
+  address pinning, no redirects or proxies, no embedded credentials/fragments,
+  and an explicit host allowlist for local development. JWT/JWKS, OAuth, and
+  SSO share this module and its address-classification table with `UrlPolicy`,
+  so the special-purpose range policy has one implementation.
 - Retries are off by default; when enabled they apply only to idempotent
   methods or explicitly marked requests, with bounded attempts/backoff and
   `Retry-After` handling. Response body reads count toward retry and breaker

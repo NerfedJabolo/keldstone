@@ -183,8 +183,7 @@ impl AcceptLanguage {
                 combined.push(',');
             }
             let remaining = MAX_ACCEPT_LANGUAGE_BYTES.saturating_sub(combined.len());
-            let end = floor_char_boundary(value, remaining);
-            combined.push_str(&value[..end]);
+            combined.push_str(keldstone::truncate_utf8_str(value, remaining));
         }
         Self::parse(&combined)
     }
@@ -399,19 +398,8 @@ fn match_rank(range: &Locale, candidate: &Locale) -> Option<(u8, usize)> {
     None
 }
 
-fn floor_char_boundary(value: &str, max_bytes: usize) -> usize {
-    if max_bytes >= value.len() {
-        return value.len();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    end
-}
-
 fn truncate_bounded(value: &str, max_bytes: usize) -> &str {
-    &value[..floor_char_boundary(value, max_bytes)]
+    keldstone::truncate_utf8_str(value, max_bytes)
 }
 
 #[cfg(test)]

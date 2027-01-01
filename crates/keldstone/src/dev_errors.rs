@@ -1,6 +1,6 @@
 //! Loopback-first HTML error pages for local development.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 use http::header::{self, HeaderValue};
 use http::{HeaderMap, Method, StatusCode};
@@ -10,6 +10,7 @@ use crate::ProblemDetails;
 use crate::accept::accepted_quality;
 use crate::catalog::RouteCatalog;
 use crate::fallback::StatusContext;
+use crate::host;
 
 /// Configuration for the development HTML error page.
 #[derive(Debug, Clone)]
@@ -127,29 +128,24 @@ impl DevErrorPage {
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        response.headers_mut().insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
+        response.apply_no_store_nosniff();
         response
     }
 
     fn host_allowed(&self, headers: &HeaderMap, authority: Option<&str>) -> bool {
         if !self.allow_remote {
-            return request_host(headers, authority).is_some_and(|host| is_loopback_host(&host));
+            return host::request_host(authority, headers)
+                .is_some_and(|host| host::is_loopback_host(&host));
         }
         if self.allowed_hosts.is_empty() {
             return true;
         }
-        let Some(host) = request_host(headers, authority) else {
+        let Some(host) = host::request_host(authority, headers) else {
             return false;
         };
         self.allowed_hosts
             .iter()
-            .any(|allowed| normalized_host(allowed) == host)
+            .any(|allowed| host::normalize_host(allowed) == host)
     }
 
     fn html(
@@ -282,31 +278,9 @@ fn parse_problem(response: &Response) -> Option<ProblemDetails> {
     serde_json::from_slice(bytes).ok()
 }
 
+#[cfg(test)]
 fn request_host(headers: &HeaderMap, authority: Option<&str>) -> Option<String> {
-    let raw = match authority {
-        Some(value) => value.trim(),
-        None => headers.get(header::HOST)?.to_str().ok()?.trim(),
-    };
-    if raw.is_empty() || raw.contains(['/', '?', '#', '@']) {
-        return None;
-    }
-    let authority = raw.parse::<http::uri::Authority>().ok()?;
-    Some(normalized_host(authority.host()))
-}
-
-fn normalized_host(host: &str) -> String {
-    host.trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    host == "localhost"
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.to_canonical().is_loopback())
+    host::request_host(authority, headers)
 }
 
 fn escape(value: &str) -> String {
@@ -327,6 +301,7 @@ fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::is_loopback_host;
 
     fn headers(host: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();

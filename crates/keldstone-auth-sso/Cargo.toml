@@ -23,6 +23,7 @@ mysql = ["sqlx", "sqlx/mysql", "sqlx/mysql-rsa"]
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 base64.workspace = true
 openidconnect = { version = "4.1", features = ["reqwest", "rustls-tls"] }
+keldstone-http-client = { version = "1.5.2", path = "../keldstone-http-client", features = ["ssrf"] }
 keldstone = { version = "1.5.2", path = "../keldstone", default-features = false, features = ["sessions"] }
 keldstone-audit = { version = "1.5.2", path = "../keldstone-audit", optional = true }
 keldstone-auth-session = { version = "1.5.2", path = "../keldstone-auth-session" }

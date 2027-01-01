@@ -16,13 +16,16 @@
 //! Without a policy, the client keeps reqwest's default redirect, DNS, and
 //! proxy behavior. See the crate README for the complete guarantees and limits.
 
+#[cfg(feature = "ssrf")]
+pub mod egress;
+
 #[cfg(feature = "resilience")]
 use std::collections::HashMap;
 use std::fmt;
 #[cfg(feature = "ssrf")]
 use std::future::Future;
 #[cfg(feature = "ssrf")]
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 #[cfg(feature = "ssrf")]
 use std::pin::Pin;
 #[cfg(any(feature = "ssrf", feature = "resilience"))]
@@ -343,87 +346,7 @@ impl reqwest::dns::Resolve for PolicyDnsResolver {
 
 #[cfg(feature = "ssrf")]
 fn is_blocked_ip(ip: &std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(ip) => is_blocked_ipv4(*ip),
-        std::net::IpAddr::V6(ip) => is_blocked_ipv6(*ip),
-    }
-}
-
-/// IPv4 special-purpose ranges that must never be reachable through the
-/// outbound client. This deliberately covers more than the unstable standard
-/// library `is_global` predicate, including every IANA special-purpose block
-/// and the deprecated 6to4 relay anycast prefix.
-#[cfg(feature = "ssrf")]
-fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    a == 0 // 0.0.0.0/8: "this network"; 0.0.0.1 can route to loopback
-        || ip.is_loopback() // 127.0.0.0/8
-        || ip.is_private() // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
-        || ip.is_link_local() // 169.254.0.0/16
-        || (a == 100 && (b & 0xc0) == 64) // 100.64.0.0/10: CGNAT
-        || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24: IETF protocol assignments
-        || ip.is_documentation() // 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24
-        || (a == 192 && b == 31 && c == 196) // 192.31.196.0/24: AS112-v4
-        || (a == 192 && b == 52 && c == 193) // 192.52.193.0/24: AMT
-        || (a == 192 && b == 88 && c == 99) // 192.88.99.0/24: deprecated 6to4 relay anycast
-        || (a == 192 && b == 175 && c == 48) // 192.175.48.0/24: AS112 direct delegation
-        || (a == 198 && (b & 0xfe) == 18) // 198.18.0.0/15: benchmarking
-        || ip.is_multicast() // 224.0.0.0/4
-        || a >= 240 // 240.0.0.0/4 reserved, including 255.255.255.255 broadcast
-}
-
-/// IPv6 special-purpose ranges and embedding forms. The only globally
-/// routable IPv6 space is `2000::/3`; within it, IETF protocol assignments,
-/// documentation, and 6to4 are removed. Embedded IPv4 forms with a legitimate
-/// public meaning (IPv4-mapped and well-known NAT64) are inspected instead of
-/// being rejected wholesale.
-#[cfg(feature = "ssrf")]
-fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
-    let segments = ip.segments();
-    // ::ffff:0:0/96: preserve the mapped form for public IPv4 destinations
-    // (existing clients use it), but judge the embedded address.
-    if let Some(embedded) = ip.to_ipv4_mapped() {
-        return is_blocked_ipv4(embedded);
-    }
-    // ::ffff:0:0:0/96: IPv4-translated (deprecated).
-    if matches!(segments, [0, 0, 0, 0, 0xffff, 0, _, _]) {
-        return true;
-    }
-    // ::/96: IPv4-compatible (deprecated), including :: and ::1.
-    if matches!(segments, [0, 0, 0, 0, 0, 0, _, _]) {
-        return true;
-    }
-    // 64:ff9b::/96: well-known NAT64, judge the embedded IPv4 address.
-    if matches!(segments, [0x64, 0xff9b, 0, 0, 0, 0, _, _]) {
-        return is_blocked_ipv4(Ipv4Addr::from(ip.to_bits() as u32));
-    }
-    // 64:ff9b:1::/48: local-use NAT64; never globally routable.
-    if matches!(segments, [0x64, 0xff9b, 1, _, _, _, _, _]) {
-        return true;
-    }
-    // 2001::/23: IETF protocol assignments, including Teredo (2001::/32) and
-    // benchmarking (2001:2::/48), plus ORCHID and other special-use blocks.
-    if segments[0] == 0x2001 && segments[1] < 0x0200 {
-        return true;
-    }
-    // 2001:db8::/32 and 3fff::/20: documentation.
-    if matches!(segments, [0x2001, 0x0db8, _, _, _, _, _, _])
-        || (segments[0] == 0x3fff && segments[1] <= 0x0fff)
-    {
-        return true;
-    }
-    // 2002::/16: 6to4, deprecated and not globally reachable.
-    if segments[0] == 0x2002 {
-        return true;
-    }
-    // 2620:4f:8000::/48: Direct Delegation AS112 Service.
-    if matches!(segments, [0x2620, 0x004f, 0x8000, _, _, _, _, _]) {
-        return true;
-    }
-    // 100::/64 discard-only, 5f00::/16 SRv6, fc00::/7 unique-local,
-    // fe80::/10 link-local, fec0::/10 site-local, ff00::/8 multicast, and all
-    // other unallocated/reserved space are outside global unicast.
-    segments[0] & 0xe000 != 0x2000
+    !crate::egress::is_public_ip(ip)
 }
 
 /// Per-origin circuit-breaker settings.
@@ -669,6 +592,7 @@ impl HttpClientBuilder {
     }
 
     /// Build the client.
+    #[allow(clippy::disallowed_methods)]
     pub fn build(self) -> Result<HttpClient, HttpClientError> {
         let mut builder = reqwest::Client::builder();
         if let Some(timeout) = self.connect_timeout {

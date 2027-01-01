@@ -1,0 +1,10 @@
+# Mechanical guardrails for correctness and security invariants.
+#
+# The canonical implementations live in keldstone-core::text and the
+# keldstone-http-client / auth egress modules. Targeted allows exist only at
+# those low-level construction or audit points.
+disallowed-methods = [
+    { path = "std::string::String::truncate", reason = "truncate strings through keldstone_core::truncate_utf8 so UTF-8 boundaries are preserved" },
+    { path = "reqwest::Client::new", reason = "build outbound clients through the shared egress/client policy, or add an audited allow" },
+    { path = "reqwest::Client::builder", reason = "build outbound clients through the shared egress/client policy, or add an audited allow" },
+]

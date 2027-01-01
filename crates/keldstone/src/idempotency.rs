@@ -27,6 +27,7 @@ use keldstone_http::{Bytes, Request, Response, ResponseBody};
 use sha2::{Digest, Sha256};
 
 use crate::layer::{Middleware, NextHttp, RequestContext, ResponseFuture};
+use crate::{KeyBuilder, hex_lower};
 
 const DEFAULT_IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 const IDEMPOTENT_REPLAYED: HeaderName = HeaderName::from_static("idempotent-replayed");
@@ -639,12 +640,13 @@ where
 }
 
 fn store_key_for(namespace: &str, scope: &str, key: &str) -> String {
-    let mut hasher = Sha256::new();
-    update_part(&mut hasher, b"keldstone:idempotency:store-key:v2");
-    update_part(&mut hasher, namespace.as_bytes());
-    update_part(&mut hasher, scope.as_bytes());
-    update_part(&mut hasher, key.as_bytes());
-    format!("v2:{}", hex(&hasher.finalize()))
+    let preimage = KeyBuilder::new()
+        .part("keldstone:idempotency:store-key:v2")
+        .part(namespace)
+        .part(scope)
+        .part(key)
+        .finish();
+    format!("v2:{}", hex_lower(&Sha256::digest(preimage)))
 }
 
 struct PendingClaimGuard {
@@ -738,17 +740,18 @@ fn request_fingerprint(request: &Request<'_>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(request.method().as_str().as_bytes());
     hasher.update([0]);
-    update_part(&mut hasher, request.authority().unwrap_or_default());
-    update_part(&mut hasher, request.raw_target());
+    let mut preimage = KeyBuilder::new()
+        .part(request.authority().unwrap_or_default())
+        .part(request.raw_target());
     for header in request
         .headers()
         .iter()
         .filter(|header| header.name_eq_ignore_ascii_case("content-type"))
     {
-        update_part(&mut hasher, header.value);
+        preimage = preimage.part(header.value);
     }
-    update_part(&mut hasher, request.body());
-    hex(&hasher.finalize())
+    hasher.update(preimage.part(request.body()).finish());
+    hex_lower(&hasher.finalize())
 }
 
 fn stored_headers(response: &Response) -> HeaderMap {
@@ -782,21 +785,6 @@ fn replay(stored: IdempotencyResponse) -> Response {
         response.headers_mut().append(name.clone(), value.clone());
     }
     response
-}
-
-fn update_part(hasher: &mut Sha256, part: &[u8]) {
-    hasher.update((part.len() as u64).to_be_bytes());
-    hasher.update(part);
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(DIGITS[(byte >> 4) as usize] as char);
-        output.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    output
 }
 
 fn store_unavailable() -> Response {
@@ -833,6 +821,12 @@ mod tests {
 
     #[test]
     fn versioned_store_key_cannot_collide_with_legacy_colon_format() {
+        // Pinned against the Node adapter's identical vector in
+        // packages/node/tests/adapter.test.mjs.
+        assert_eq!(
+            store_key_for("api", "user:1", "abc"),
+            "v2:1aafcb7dc33470a2c779821899087e1e45af9edde6d66067a8d7452e9896b9f7"
+        );
         for (namespace, scope, key) in [
             ("api", "user:1", "abc"),
             ("api:user", "1", "abc"),

@@ -19,6 +19,7 @@ http.workspace = true
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 openidconnect = { version = "4.1", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+keldstone-http-client = { version = "1.5.2", path = "../keldstone-http-client", features = ["ssrf"] }
 keldstone = { version = "1.5.2", path = "../keldstone", default-features = false, features = ["authorization"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

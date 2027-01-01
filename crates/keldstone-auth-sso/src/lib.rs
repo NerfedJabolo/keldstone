@@ -133,7 +133,7 @@ mod routes;
 mod service;
 #[cfg(feature = "sqlx")]
 mod sqlx_store;
-mod ssrf;
+use keldstone_http_client::egress as ssrf;
 mod store;
 mod util;
 

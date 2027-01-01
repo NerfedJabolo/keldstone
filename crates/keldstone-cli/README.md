@@ -4,9 +4,10 @@ The `keldstone` developer CLI: project scaffolding, the dev rebuild/restart loop
 route and contract inspection, API artifact export, TypeScript client
 generation, code generators, and CI check composition.
 
-This is a binary-only crate (`keldstone`) that depends only on `serde_json`,
-`toml_edit`, and the standard library. It wraps the separate Node.js client
-generator; it is not the Node adapter and does not implement a runtime. The
+This is a binary-only crate (`keldstone`) that depends on `serde_json`,
+`toml_edit`, `keldstone-core` for the shared route-pattern parser, and the
+standard library. It wraps the separate Node.js client generator; it is not
+the Node adapter and does not implement a runtime. The
 `.env` parser used by `dev` is internal to the CLI and is not part of
 `keldstone-config` or production startup.
 

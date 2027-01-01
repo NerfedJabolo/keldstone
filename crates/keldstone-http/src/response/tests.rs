@@ -446,3 +446,36 @@ fn h1_err_002_response_fields_reject_crlf_injection() {
         );
     }
 }
+
+#[test]
+fn sensitive_header_helpers_apply_the_shared_policy() {
+    let mut response = Response::empty(StatusCode::OK);
+    response.apply_sensitive_headers();
+    assert_eq!(
+        response.headers().get(&header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    assert_eq!(response.headers().get(&header::PRAGMA).unwrap(), "no-cache");
+    assert_eq!(
+        response
+            .headers()
+            .get(&header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap(),
+        "nosniff"
+    );
+
+    let mut response = Response::empty(StatusCode::OK);
+    response.apply_no_store_nosniff();
+    assert_eq!(
+        response.headers().get(&header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    assert!(response.headers().get(&header::PRAGMA).is_none());
+    assert_eq!(
+        response
+            .headers()
+            .get(&header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap(),
+        "nosniff"
+    );
+}

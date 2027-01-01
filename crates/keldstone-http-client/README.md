@@ -31,6 +31,17 @@ requests, and avoids putting credentials or bodies in error messages.
 The SSRF work adds no new dependencies: it uses reqwest's built-in
 `ClientBuilder::dns_resolver` hook.
 
+### Provider egress policy
+
+The `ssrf` feature also exposes `egress::NetworkPolicy`, `egress::EgressError`,
+`egress::build_client`, and `egress::is_public_ip`. Provider flows in
+`keldstone-auth-jwt`, `keldstone-auth-oauth`, and `keldstone-auth-sso` use this
+stricter policy: HTTPS by default, public-address pinning, no redirects, no
+proxies, no embedded credentials or fragments, and an explicit allowlist for
+local development. The address-classification table is shared with
+`UrlPolicy`, so auth provider fetches and ordinary outbound HTTP cannot drift
+on special-purpose ranges.
+
 ## Headers, retries, and resilience
 
 Client defaults are applied before per-request headers. A per-request header

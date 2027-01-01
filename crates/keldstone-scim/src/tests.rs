@@ -18,6 +18,30 @@ use crate::{
     ScimTokenRecord, ScimUser, ScimUserInput,
 };
 
+#[test]
+fn equality_filter_parser_rejects_malformed_inputs_and_allows_escaped_quotes() {
+    use crate::service::parse_equality_filter;
+
+    for filter in [
+        "",
+        "userName",
+        r#"userName eq "unclosed"#,
+        r#"userName eq "x" extra"#,
+        r#"userName ne "x""#,
+        r#"(userName eq "x")"#,
+        r#"userName eq x"#,
+    ] {
+        assert!(
+            parse_equality_filter(filter).is_err(),
+            "filter should be rejected: {filter:?}"
+        );
+    }
+    assert_eq!(
+        parse_equality_filter(r#"userName eq "a\"b""#).unwrap(),
+        ("userName".to_owned(), r#"a"b"#.to_owned())
+    );
+}
+
 struct Fixture {
     clock: Arc<ManualClock>,
     auth: Arc<AuthService<MemoryAuthStore>>,

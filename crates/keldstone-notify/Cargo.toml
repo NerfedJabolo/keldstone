@@ -22,6 +22,7 @@ otel = ["dep:keldstone-trace"]
 [dependencies]
 hmac = { version = "0.12", optional = true }
 http = { workspace = true, optional = true }
+keldstone-core = { version = "1.5.2", path = "../keldstone-core" }
 keldstone-http-client = { version = "1.5.2", path = "../keldstone-http-client", optional = true, features = ["ssrf", "resilience"] }
 keldstone-webhook = { version = "1.5.2", path = "../keldstone-webhook", optional = true }
 keldstone-jobs = { version = "1.5.2", path = "../keldstone-jobs", optional = true, default-features = false }

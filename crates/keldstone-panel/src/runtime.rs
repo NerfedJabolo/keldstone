@@ -46,12 +46,10 @@ impl RequestLog {
             return;
         };
         let mut path = path.to_owned();
-        if path.len() > MAX_PATH_BYTES {
-            // Paths arrive as arbitrary request targets, so the byte limit can
-            // fall inside a multi-byte character. Truncate at the nearest
-            // boundary instead of panicking on a non-boundary index.
-            path.truncate(path.floor_char_boundary(MAX_PATH_BYTES));
-        }
+        // Paths arrive as arbitrary request targets, so the byte limit can
+        // fall inside a multi-byte character. Truncate at the nearest
+        // boundary instead of panicking on a non-boundary index.
+        keldstone::truncate_utf8(&mut path, MAX_PATH_BYTES);
         entries.push_back(RequestEntry {
             method: method.to_ascii_uppercase(),
             path,

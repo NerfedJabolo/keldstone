@@ -26,9 +26,9 @@ pub use jsonwebtoken;
 
 #[cfg(feature = "oidc")]
 mod oidc;
+use keldstone_http_client::egress as ssrf;
 #[cfg(feature = "oidc")]
 pub use oidc::{OidcConfig, OidcVerifier};
-mod ssrf;
 
 const DEFAULT_MAX_TOKEN_BYTES: usize = 16 * 1024;
 const DEFAULT_MAX_JWKS_BYTES: usize = 512 * 1024;

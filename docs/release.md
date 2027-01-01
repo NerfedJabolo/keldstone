@@ -101,13 +101,13 @@ The current generated order is:
 ```text
 keldstone-audit
 keldstone-auth-password
-keldstone-cli
 keldstone-client-gen
 keldstone-clock
 keldstone-auth-totp
-keldstone-cache
 keldstone-config
 keldstone-core
+keldstone-cache
+keldstone-cli
 keldstone-derive
 keldstone-flags
 keldstone-http
@@ -116,10 +116,10 @@ keldstone-telemetry
 keldstone-trace
 keldstone
 keldstone-acme
-keldstone-auth-jwt
 keldstone-auth-ui
 keldstone-authz-casbin
 keldstone-http-client
+keldstone-auth-jwt
 keldstone-i18n
 keldstone-jobs
 keldstone-lambda
@@ -164,7 +164,8 @@ bash scripts/release-check.sh
 
 The script runs these gates in order and stops at the first failure:
 
-1. `cargo fmt --all --check`
+1. `cargo fmt --all --check`, `scripts/check-controls.py`, and
+   `scripts/check-verification-matrix.py`
 2. `cargo test --workspace --all-features --locked`
 3. `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 4. `cargo +1.95.0 check --workspace --all-features --locked`
@@ -397,7 +398,11 @@ publish.
 
 ### Release procedure for 1.5.2
 
-1. Ensure `Cargo.lock` is refreshed for the release and committed.
+1. Confirm the sibling sweep is complete: every fixed bug class was searched
+   across all crates, every affected sibling is fixed, and any new or changed
+   guarantee has a named test in
+   [verification-matrix.md](verification-matrix.md). Ensure `Cargo.lock` is
+   refreshed for the release and committed.
 2. Set the shared workspace and publishable crate versions to the release
    version with `python3 scripts/bump_version.py <version>`, which updates
    manifests, internal dependency versions, CLI/template/fixture assets,
@@ -407,7 +412,9 @@ publish.
 3. Run `bash scripts/release-check.sh`, `bash scripts/test-starters.sh
    --release`, and `bash scripts/test-consumers.sh` on the final tree (the
    consumer suite uses PostgreSQL/Redis service URLs when provided). The release
-   workflow also runs these gates before publication.
+   workflow also runs these gates before publication. The release-mode starter
+   matrix builds every template and boots each generated server against its
+   documented smoke route.
 4. Tag the release (for this cycle, `v1.5.2`) and push the tag. Approve the
    `release` environment when the Rust publish batches request it. Normal
    releases update existing crate names; initial releases with many new crate
@@ -430,6 +437,18 @@ publish.
 7. Verify `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features
    --no-deps` and the published API reference, then create/update the GitHub
    release notes from the tag and artifact evidence as needed.
+
+### Release batching and candidates
+
+Unless a bug is an active security vulnerability or blocks compilation or
+boot, batch non-urgent patch fixes and publish one assessed patch rather than
+cutting 48-crate releases for one or two nits. Before promoting a minor
+release or any release with a security, parser, protocol, or public-API change,
+run the full offline adversarial rehearsal: `scripts/release-check.sh`,
+`scripts/test-starters.sh --release`, and `scripts/test-consumers.sh` against
+the final commit, and exercise the documented egress, authority, header, and
+resource-limit claims. A release candidate tag or a local-registry rehearsal
+is preferred when those gates cannot be completed before publication.
 
 Dedicated-host performance certification is not available for this release.
 The benchmark harness and release-report procedure are included, but no

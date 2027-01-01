@@ -111,6 +111,29 @@ If you could not run a check, say which one and why. Do not claim verification t
 - Do not add `unsafe` code. The workspace denies it; test-only allocator harnesses are the narrow documented exception.
 - Do not log secrets, tokens, message bodies, provider credentials, or personal data. Use `keldstone-config::SecretString` or an equivalent redacted type for sensitive values, and use synthetic data in tests and reports.
 
+## Sibling sweep and regression guards
+
+Before closing a bug fix, answer one question in the pull request: **where
+else in the workspace does this exact pattern exist?** Search beyond the crate
+that reported the bug, fix every affected sibling in the same pull request,
+and add the guard that prevents another copy.
+
+- Use the shared building blocks instead of local variants:
+  `keldstone_core::truncate_utf8` for bounded diagnostics,
+  `keldstone::host` for Host/authority/origin decisions,
+  `keldstone_core::KeyBuilder` for multi-part keys, `Response`'s shared
+  sensitive-header helpers, and the shared outbound HTTP policy.
+- Mechanically enforced ratchets live in `clippy.toml` and
+  `scripts/check-controls.py`. Do not add a crate-level allow to bypass a ban;
+  use a targeted allow with a comment at a reviewed low-level construction
+  point, or migrate the call to the shared helper.
+- Add or update focused regression tests, and add the relevant claim/test row
+  to [docs/verification-matrix.md](docs/verification-matrix.md). CI checks that
+  every named test in the matrix still exists.
+- For parser, protocol, backend, generator, and security-gate fixes, include
+  the cross-protocol or cross-backend case that would have caught the sibling
+  divergence, not only the originally reported path.
+
 ## Commit and pull-request style
 
 - Branch from the default branch and keep one logical change per commit or pull request.

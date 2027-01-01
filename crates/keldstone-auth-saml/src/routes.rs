@@ -14,7 +14,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::{SamlError, SamlResult};
-use crate::headers::apply_sensitive_headers;
 use crate::model::{NewSamlConnection, SamlConnection, SamlLoginResponse, UpdateSamlConnection};
 use crate::service::SamlService;
 use crate::store::SamlStore;
@@ -30,7 +29,7 @@ struct Sensitive<T>(T);
 impl<T: IntoResponse> IntoResponse for Sensitive<T> {
     fn into_response(self) -> Response {
         let mut response = self.0.into_response();
-        apply_sensitive_headers(&mut response);
+        response.apply_sensitive_headers();
         response
     }
 
@@ -319,7 +318,7 @@ where
 {
     let start = service.start(&ctx.input.connection_id).await?;
     let mut response = Redirect::found(start.authorization_url).into_response();
-    apply_sensitive_headers(&mut response);
+    response.apply_sensitive_headers();
     Ok(response)
 }
 
@@ -362,7 +361,7 @@ where
     } else {
         Json(SamlLoginResponse::from(&login)).into_response()
     };
-    apply_sensitive_headers(&mut response);
+    response.apply_sensitive_headers();
     Ok(response)
 }
 

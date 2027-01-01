@@ -49,6 +49,15 @@ async fn version(ctx: RawCtx<()>) -> Response {
     )
 }
 
+async fn authority(ctx: RawCtx<()>) -> Response {
+    let authority = ctx
+        .extensions()
+        .get::<keldstone::RequestAuthority>()
+        .map(|authority| authority.0.as_str())
+        .unwrap_or("missing");
+    Response::new(StatusCode::OK, authority.as_bytes().to_vec())
+}
+
 async fn echo(ctx: RawCtx<()>) -> Response {
     Response::new(StatusCode::OK, ctx.request.body.clone())
 }
@@ -174,6 +183,7 @@ fn app() -> App<()> {
         .unwrap();
     app.get("/scheme").handle_raw(scheme).unwrap();
     app.get("/version").handle_raw(version).unwrap();
+    app.get("/authority").handle_raw(authority).unwrap();
     app.post("/echo").handle_raw(echo).unwrap();
     app.post("/stream-echo")
         .stream_request_body()
@@ -736,6 +746,18 @@ async fn h3_enforces_the_configured_body_limit() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 
     drop(client);
+    stop(handle, server).await;
+}
+
+#[tokio::test]
+async fn h3_uses_the_request_authority_extension() {
+    let pki = test_pki();
+    let (addr, handle, server) = start_server(server_config(false), transport(&pki)).await;
+    let mut client = Client::connect(addr, &pki).await;
+    let expected = client.authority.clone();
+    let (status, _, body) = client.request(Method::GET, "/authority", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(String::from_utf8(body).unwrap(), expected);
     stop(handle, server).await;
 }
 

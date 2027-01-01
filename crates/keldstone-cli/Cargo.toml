@@ -23,10 +23,12 @@ name = "keldstone"
 path = "src/main.rs"
 
 [dependencies]
+keldstone-core = { version = "1.5.2", path = "../keldstone-core" }
 serde_json.workspace = true
 toml_edit = "0.22"
 
 [dev-dependencies]
+proptest.workspace = true
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

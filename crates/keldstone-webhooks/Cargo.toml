@@ -23,6 +23,7 @@ audit = ["dep:keldstone-audit"]
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 base64.workspace = true
 keldstone-clock = { version = "1.5.2", path = "../keldstone-clock" }
+keldstone-core = { version = "1.5.2", path = "../keldstone-core" }
 keldstone-audit = { version = "1.5.2", path = "../keldstone-audit", optional = true }
 # `resilience` keeps the shared http-client build warning-free; this crate
 # always configures the client without a circuit breaker.

@@ -9,6 +9,12 @@
   `cargo test -p <crate> --features <needed>` and
   `cargo clippy -p <crate> --all-targets --features <needed> -- -D warnings`.
   CI runs the workspace matrices and starter smoke tests.
+- Use the shared invariants rather than local reimplementations:
+  `keldstone_core::truncate_utf8`, `keldstone::host`, `keldstone_core::KeyBuilder`,
+  shared `Response` header helpers, and the `keldstone-http-client` egress/URL
+  policy. Root `clippy.toml` bans direct string truncation and reqwest client
+  construction; `scripts/check-controls.py` ratchets Host reads and raw time.
+  Add any new documented guarantee to `docs/verification-matrix.md`.
 - Keep Node adapter parity work separate from these Rust-first capabilities.
   MCP/agent gateway work is intentionally not part of this roadmap.
 - The developer panel (`keldstone-panel`) is an embedded, loopback-only dev tool:

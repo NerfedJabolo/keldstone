@@ -61,6 +61,10 @@ dependency and the type source for `Method`, `StatusCode`, and headers.
   `bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`,
   `unprocessable_entity`, `too_many_requests`, `internal`, and
   `service_unavailable` for safe client-facing detail text.
+- **Shared invariants:** `truncate_utf8` / `truncate_utf8_str` for UTF-8-safe
+  bounded diagnostics, and `KeyBuilder` / `hex_lower` for length-framed
+  composite store keys. Use these rather than local delimiter joining or byte
+  truncation.
 
 ## Semantics and limits
 

@@ -3,7 +3,7 @@
 //! Issuer URLs, discovery metadata, token endpoints, user-info endpoints, and
 //! remote JWKS URLs can be influenced by tenant administrators or by the
 //! provider itself. Every server-side URL is checked for HTTPS and a public
-//! destination, and reqwest resolves hostnames through [`PolicyResolver`] so
+//! destination, and reqwest resolves hostnames through `PolicyResolver` so
 //! the address that passes the policy is the address that is connected to.
 //! Redirects and environment/system proxies are disabled by [`build_client`].
 
@@ -17,7 +17,7 @@ use reqwest::{Client, Url};
 
 /// A provider URL or address rejected by the outbound policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EgressError {
+pub enum EgressError {
     /// The URL could not be parsed or did not use HTTP(S).
     InvalidUrl,
     /// Plaintext HTTP was not explicitly allowed.
@@ -60,7 +60,7 @@ impl std::error::Error for EgressError {}
 /// local development or isolated tests and should not be enabled for
 /// tenant-controlled provider configuration.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct NetworkPolicy {
+pub struct NetworkPolicy {
     allow_insecure_http: bool,
     allow_private_addresses: bool,
     allow_hosts: Vec<String>,
@@ -68,7 +68,7 @@ pub(crate) struct NetworkPolicy {
 
 impl NetworkPolicy {
     /// Permit only HTTPS URLs whose host is a public address.
-    pub(crate) const fn public_only() -> Self {
+    pub const fn public_only() -> Self {
         Self {
             allow_insecure_http: false,
             allow_private_addresses: false,
@@ -77,13 +77,13 @@ impl NetworkPolicy {
     }
 
     /// Allow plaintext HTTP for every endpoint.
-    pub(crate) fn allow_insecure_http(mut self, allow: bool) -> Self {
+    pub fn allow_insecure_http(mut self, allow: bool) -> Self {
         self.allow_insecure_http = allow;
         self
     }
 
     /// Allow hosts to resolve to private, loopback, or link-local addresses.
-    pub(crate) fn allow_private_addresses(mut self, allow: bool) -> Self {
+    pub fn allow_private_addresses(mut self, allow: bool) -> Self {
         self.allow_private_addresses = allow;
         self
     }
@@ -92,7 +92,7 @@ impl NetworkPolicy {
     ///
     /// Matching is ASCII case-insensitive, ignores IPv6 brackets and a trailing
     /// dot, and also exempts the host from connection-time address checks.
-    pub(crate) fn allow_host(mut self, host: impl Into<String>) -> Self {
+    pub fn allow_host(mut self, host: impl Into<String>) -> Self {
         let host = normalize_host(&host.into());
         if !host.is_empty() && !self.allow_hosts.contains(&host) {
             self.allow_hosts.push(host);
@@ -103,9 +103,9 @@ impl NetworkPolicy {
     /// Validate a server-side endpoint URL without resolving hostnames.
     ///
     /// Hostnames are validated when reqwest resolves them through
-    /// [`PolicyResolver`], so the same answer is used for the policy check and
+    /// `PolicyResolver`, so the same answer is used for the policy check and
     /// the socket connection. IP literals are checked here.
-    pub(crate) fn validate_url(&self, raw: &str) -> Result<Url, EgressError> {
+    pub fn validate_url(&self, raw: &str) -> Result<Url, EgressError> {
         let url = Url::parse(raw.trim()).map_err(|_| EgressError::InvalidUrl)?;
         match url.scheme() {
             "https" => {}
@@ -147,10 +147,8 @@ impl NetworkPolicy {
 
 /// Build a provider HTTP client with timeouts, no redirects, no proxies, and
 /// connection-time DNS filtering.
-pub(crate) fn build_client(
-    policy: NetworkPolicy,
-    timeout: Duration,
-) -> Result<Client, EgressError> {
+#[allow(clippy::disallowed_methods)]
+pub fn build_client(policy: NetworkPolicy, timeout: Duration) -> Result<Client, EgressError> {
     Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
@@ -214,7 +212,7 @@ fn unbracket_host(host: &str) -> &str {
         .unwrap_or(host)
 }
 
-pub(crate) fn is_public_ip(ip: &IpAddr) -> bool {
+pub fn is_public_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => !is_blocked_ipv4(*ip),
         IpAddr::V6(ip) => !is_blocked_ipv6(*ip),

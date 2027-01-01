@@ -106,6 +106,7 @@ pub mod guard;
 pub mod handler;
 #[cfg(feature = "health")]
 pub mod health;
+pub mod host;
 #[cfg(feature = "idempotency")]
 pub mod idempotency;
 #[cfg(feature = "in-process")]
@@ -221,9 +222,10 @@ pub use in_process::{
 pub use keldstone_core::{
     BodyFormat, FromInput, Input, InputBody, InputBound, InputConstraint, InputContract,
     InputError, InputField, InputFieldConstraints, InputFile, InputPart, InputSecurity,
-    InputSecurityScheme, JsonSchemaDocument, LengthConstraint, NumericConstraint, PathParams,
-    PatternError, ProblemDetails, QueryParams, RawInput, RequestFields, ResponseContract,
-    RouteConflict, Scalar, ValidationErrors, ValidationIssue, ValueInConstraint,
+    InputSecurityScheme, JsonSchemaDocument, KeyBuilder, LengthConstraint, NumericConstraint,
+    PathParams, PatternError, ProblemDetails, QueryParams, RawInput, RequestFields,
+    ResponseContract, RouteConflict, Scalar, ValidationErrors, ValidationIssue, ValueInConstraint,
+    hex_lower, truncate_utf8, truncate_utf8_str,
 };
 pub use keldstone_derive::{ApiError, Input};
 #[cfg(feature = "http2")]

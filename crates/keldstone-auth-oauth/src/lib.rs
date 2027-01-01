@@ -27,8 +27,8 @@ use openidconnect::{
 };
 
 mod routes;
+use keldstone_http_client::egress as ssrf;
 pub use routes::OAuthRouter;
-mod ssrf;
 
 const MAX_DISCOVERY_BYTES: usize = 1024 * 1024;
 

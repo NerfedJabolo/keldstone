@@ -31,8 +31,9 @@ to enable individual features.
 
 ### CLI crate
 
-`crates/keldstone-cli` builds a `keldstone` binary and depends only on
-`serde_json` plus the standard library. Commands:
+`crates/keldstone-cli` builds a `keldstone` binary and depends on
+`serde_json`, `keldstone-core` for shared route-pattern validation, plus the
+standard library. Commands:
 
 - `keldstone new <name> [--template api|web]` writes a starter project with a
   `src/lib.rs`, `src/main.rs`, `src/bin/export.rs`, README, `.gitignore`, and

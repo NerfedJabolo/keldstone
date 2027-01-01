@@ -720,6 +720,37 @@ mod security_rate_limit_tests {
     }
 
     #[tokio::test]
+    async fn untrusted_forwarded_for_cannot_bypass_the_rate_limit() {
+        let mut app = App::new(())
+            .layer(TrustedProxies::new([std::net::IpAddr::from([10, 0, 0, 1])]))
+            .layer(RateLimit::new(1, Duration::from_secs(60)));
+        app.get("/").input::<()>().handle(ok).unwrap();
+        let server = TestServer::start(app).await;
+
+        let response = send(
+            server.addr,
+            "GET",
+            "/",
+            &[("X-Forwarded-For", "203.0.113.1")],
+            b"",
+        )
+        .await;
+        assert_eq!(response.status, 204);
+
+        let response = send(
+            server.addr,
+            "GET",
+            "/",
+            &[("X-Forwarded-For", "203.0.113.2")],
+            b"",
+        )
+        .await;
+        assert_eq!(response.status, 429);
+
+        server.stop().await;
+    }
+
+    #[tokio::test]
     async fn rate_limit_accepts_a_pluggable_store() {
         let mut app = App::new(())
             .layer(RateLimit::new(2, Duration::from_secs(60)).with_store(RejectingStore));

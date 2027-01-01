@@ -127,6 +127,37 @@ async fn rejects_wrong_claims_algorithms_keys_and_oversized_tokens() {
     );
 }
 
+#[test]
+fn rejects_hmac_algorithms_for_the_jwks_verifier() {
+    for algorithm in [Algorithm::HS256, Algorithm::HS384, Algorithm::HS512] {
+        let error = JwtVerifier::new(
+            JwtConfig::new(JwksSource::Static(key_set())).allowed_algorithms([algorithm]),
+        )
+        .err()
+        .expect("HMAC must be rejected");
+        assert!(matches!(error, JwtError::InvalidConfiguration(_)));
+    }
+}
+
+#[tokio::test]
+async fn rejects_unsigned_and_public_key_hmac_confusion_tokens() {
+    let verifier = verifier();
+    let mut header = Header::new(Algorithm::HS256);
+    header.kid = Some("test-key".to_owned());
+    let forged_key =
+        EncodingKey::from_secret(include_bytes!("keys/public_ed25519_key.pem")).unwrap();
+    let forged = encode(&header, &claims(), &forged_key).unwrap();
+    assert!(verifier.verify(&forged).await.is_err());
+
+    for token in [
+        "eyJhbGciOiJub25lIn0.eyJzdWIiOiJhbGljZSJ9.",
+        "not.a.jwt",
+        "abc",
+    ] {
+        assert!(verifier.verify(token).await.is_err(), "token: {token}");
+    }
+}
+
 async fn me(ctx: Ctx<(), ()>) -> Text<String> {
     let principal = ctx.extensions().get::<Principal>().unwrap();
     Text(format!(

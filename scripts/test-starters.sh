@@ -267,6 +267,18 @@ if [[ "$mode" == "release" ]]; then
         CARGO_TARGET_DIR="$root/target" cargo build --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin starter-panel
     )
     (
+        cd "$tmp/starter-api"
+        CARGO_TARGET_DIR="$root/target" cargo build --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin starter-api
+    )
+    (
+        cd "$tmp/starter-web"
+        CARGO_TARGET_DIR="$root/target" cargo build --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin starter-web
+    )
+    (
+        cd "$tmp/starter-fullstack"
+        CARGO_TARGET_DIR="$root/target" cargo build --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin starter-fullstack
+    )
+    (
         cd "$tmp/starter-full"
         CARGO_TARGET_DIR="$root/target" cargo build --quiet ${cargo_flags[@]+"${cargo_flags[@]}"} --bin starter-full
     )
@@ -312,11 +324,14 @@ def request_status(url):
 
 def check_release_server(binary, route, label):
     log = tmp / f"{label}.log"
+    cwd = tmp / label
+    if not cwd.is_dir():
+        cwd = tmp
     with log.open("w") as output:
         environment = dict(os.environ, KELDSTONE_ADDR="127.0.0.1:0")
         process = subprocess.Popen(
             [str(binary)],
-            cwd=tmp,
+            cwd=cwd,
             stdout=output,
             stderr=subprocess.STDOUT,
             env=environment,
@@ -346,6 +361,10 @@ def check_release_server(binary, route, label):
 
 check_release_server(target / "starter-stack", "/", "starter-stack")
 check_release_server(target / "starter-panel", "/hello/world", "starter-panel")
+check_release_server(target / "starter-api", "/hello/world", "starter-api")
+check_release_server(target / "starter-web", "/api/status", "starter-web")
+check_release_server(target / "starter-fullstack", "/api/status", "starter-fullstack")
+check_release_server(target / "starter-full", "/", "starter-full")
 
 # The full starter has a development session key only in debug builds.
 full = target / "starter-full"

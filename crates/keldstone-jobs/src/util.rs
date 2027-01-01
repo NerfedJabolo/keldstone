@@ -47,16 +47,9 @@ pub(crate) fn retry_delay_millis(base_ms: i64, attempt: u32) -> i64 {
 }
 
 /// Bound an error message without splitting a UTF-8 character.
-pub(crate) fn truncate_error(error: String) -> String {
-    truncate_string(error, MAX_ERROR_BYTES)
-}
-
-fn truncate_string(mut value: String, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value;
-    }
-    value.truncate(value.floor_char_boundary(max_bytes));
-    value
+pub(crate) fn truncate_error(mut error: String) -> String {
+    keldstone_core::truncate_utf8(&mut error, MAX_ERROR_BYTES);
+    error
 }
 
 #[cfg(test)]
@@ -68,7 +61,8 @@ mod tests {
         for limit in [1024, MAX_ERROR_BYTES] {
             let value = format!("a{}", "é".repeat(limit / 2));
             assert_eq!(value.len(), limit + 1);
-            let truncated = truncate_string(value, limit);
+            let mut truncated = value;
+            keldstone_core::truncate_utf8(&mut truncated, limit);
             assert_eq!(truncated.len(), limit - 1);
             assert!(truncated.is_char_boundary(truncated.len()));
             assert!(truncated.starts_with('a'));
@@ -78,7 +72,9 @@ mod tests {
     #[test]
     fn truncation_keeps_messages_within_the_limit() {
         let short = "é".repeat(4);
-        assert_eq!(truncate_string(short.clone(), 8), short);
+        let mut untouched = short.clone();
+        keldstone_core::truncate_utf8(&mut untouched, 8);
+        assert_eq!(untouched, short);
         assert_eq!(truncate_error(short), "é".repeat(4));
     }
 }

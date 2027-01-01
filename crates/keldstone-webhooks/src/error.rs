@@ -87,13 +87,7 @@ pub(crate) fn safe_message(mut message: String) -> String {
             })
             .collect();
     }
-    if message.len() > MAX_MESSAGE_BYTES {
-        let mut end = MAX_MESSAGE_BYTES;
-        while !message.is_char_boundary(end) {
-            end -= 1;
-        }
-        message.truncate(end);
-    }
+    keldstone_core::truncate_utf8(&mut message, MAX_MESSAGE_BYTES);
     message
 }
 

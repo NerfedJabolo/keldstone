@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use keldstone::http::{HeaderValue, StatusCode, header};
-use keldstone::{IntoResponse, Response};
+use keldstone::http::{StatusCode, header};
+use keldstone::{IntoResponse, Response, truncate_utf8};
 
 use crate::model::SCIM_ERROR_SCHEMA;
 
@@ -120,13 +120,7 @@ impl ScimError {
 
     fn new(status: StatusCode, scim_type: Option<&'static str>, detail: impl Into<String>) -> Self {
         let mut detail = detail.into();
-        if detail.len() > 1024 {
-            let mut boundary = 1024;
-            while !detail.is_char_boundary(boundary) {
-                boundary -= 1;
-            }
-            detail.truncate(boundary);
-        }
+        truncate_utf8(&mut detail, 1024);
         Self {
             status,
             scim_type,
@@ -157,7 +151,7 @@ impl IntoResponse for ScimError {
             header::CONTENT_TYPE,
             header::HeaderValue::from_static(SCIM_CONTENT_TYPE),
         );
-        apply_sensitive_headers(&mut response);
+        response.apply_sensitive_headers();
         if self.status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
@@ -180,23 +174,11 @@ pub(crate) fn scim_json_response(status: StatusCode, body: &serde_json::Value) -
                 header::CONTENT_TYPE,
                 header::HeaderValue::from_static(SCIM_CONTENT_TYPE),
             );
-            apply_sensitive_headers(&mut response);
+            response.apply_sensitive_headers();
             response
         }
         Err(_) => ScimError::internal().into_response(),
     }
-}
-
-/// SCIM resources and tokens contain provisioning data and must not be cached
-/// or MIME-sniffed.
-fn apply_sensitive_headers(response: &mut Response) {
-    let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
 }
 
 #[cfg(test)]

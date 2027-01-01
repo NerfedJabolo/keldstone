@@ -13,6 +13,7 @@ use keldstone_http::{Bytes, Request, Response, ResponseBody};
 use sha2::{Digest, Sha256};
 
 use crate::layer::{Middleware, NextHttp, RequestContext, ResponseFuture};
+use crate::{KeyBuilder, hex_lower};
 
 const CACHE_KEY_PREFIX: &str = "keldstone-response-cache-v2:";
 
@@ -336,27 +337,27 @@ impl ResponseCache {
             return None;
         }
 
-        let mut hasher = Sha256::new();
-        update_part(&mut hasher, b"GET");
-        update_part(&mut hasher, request.authority().unwrap_or_default());
+        let mut preimage = KeyBuilder::new()
+            .part("GET")
+            .part(request.authority().unwrap_or_default());
         if request.authority().is_none() {
             for header in request
                 .headers()
                 .iter()
                 .filter(|header| header.name_eq_ignore_ascii_case("host"))
             {
-                update_part(&mut hasher, header.value);
+                preimage = preimage.part(header.value);
             }
         }
-        update_part(&mut hasher, request.raw_target());
+        preimage = preimage.part(request.raw_target());
         for vary in &self.config.vary_headers {
-            update_part(&mut hasher, vary.as_str().as_bytes());
+            preimage = preimage.part(vary.as_str());
             for header in request
                 .headers()
                 .iter()
                 .filter(|header| header.name_eq_ignore_ascii_case(vary.as_str()))
             {
-                update_part(&mut hasher, header.value);
+                preimage = preimage.part(header.value);
             }
         }
         if self.config.cache_authenticated {
@@ -366,7 +367,7 @@ impl ResponseCache {
                     .iter()
                     .map(HeaderName::as_str),
             ) {
-                update_part(&mut hasher, name.as_bytes());
+                preimage = preimage.part(name);
                 let mut present = false;
                 for header in request
                     .headers()
@@ -374,20 +375,22 @@ impl ResponseCache {
                     .filter(|header| header.name_eq_ignore_ascii_case(name))
                 {
                     present = true;
-                    update_part(&mut hasher, header.value);
+                    preimage = preimage.part(header.value);
                 }
-                update_part(&mut hasher, if present { b"1" } else { b"0" });
+                preimage = preimage.part(if present { b"1" } else { b"0" });
             }
             #[cfg(feature = "authorization")]
             if let Some(principal) = principal {
                 let Ok(serialized) = serde_json::to_vec(principal) else {
                     return None;
                 };
-                update_part(&mut hasher, b"principal");
-                update_part(&mut hasher, &serialized);
+                preimage = preimage.part("principal").part(serialized);
             }
         }
-        Some(format!("{CACHE_KEY_PREFIX}{}", hex(&hasher.finalize())))
+        Some(format!(
+            "{CACHE_KEY_PREFIX}{}",
+            hex_lower(&Sha256::digest(preimage.finish()))
+        ))
     }
 
     async fn finish_response(
@@ -402,9 +405,7 @@ impl ResponseCache {
             && response.headers().get(&header::ETAG).is_none()
             && let ResponseBody::Full(body) = response.body()
         {
-            let mut hasher = Sha256::new();
-            hasher.update(body);
-            let etag = format!("W/\"{}\"", hex(&hasher.finalize()));
+            let etag = format!("W/\"{}\"", hex_lower(&Sha256::digest(body)));
             if let Ok(value) = HeaderValue::from_str(&etag) {
                 response.headers_mut().insert(header::ETAG, value);
             }
@@ -563,21 +564,6 @@ fn trim_ascii(mut value: &[u8]) -> &[u8] {
         }
     }
     value
-}
-
-fn update_part(hasher: &mut Sha256, part: &[u8]) {
-    hasher.update((part.len() as u64).to_be_bytes());
-    hasher.update(part);
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(DIGITS[(byte >> 4) as usize] as char);
-        output.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    output
 }
 
 fn request_cache_control_bypasses(request: &Request<'_>) -> bool {

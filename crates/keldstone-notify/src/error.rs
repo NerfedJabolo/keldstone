@@ -12,9 +12,7 @@ impl NotifyError {
     /// Create a bounded notification error.
     pub fn new(message: impl Into<String>) -> Self {
         let mut message = message.into();
-        if message.len() > 2048 {
-            message.truncate(message.floor_char_boundary(2048));
-        }
+        keldstone_core::truncate_utf8(&mut message, 2048);
         Self { message }
     }
 }

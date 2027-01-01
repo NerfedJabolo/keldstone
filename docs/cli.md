@@ -1,7 +1,8 @@
 # Keldstone CLI
 
 The `keldstone` binary lives in the `keldstone-cli` crate and depends only on
-`serde_json`, `toml_edit`, and the standard library.
+`serde_json`, `toml_edit`, `keldstone-core` (for the shared route-pattern
+parser), and the standard library.
 
 ```sh
 cargo install keldstone-cli

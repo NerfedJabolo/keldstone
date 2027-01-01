@@ -28,6 +28,8 @@ List the commands you ran and their results. If a check was not run, say why.
 
 ## Security and compatibility notes
 
+- [ ] **Sibling sweep:** I searched all crates for the same pattern, fixed every affected sibling in this PR, and added the guard that prevents a new copy.
+- [ ] New or changed guarantees have a named test row in `docs/verification-matrix.md`.
 - [ ] I did not include secrets, tokens, private keys, real credentials, production logs, message bodies, or personal data.
 - [ ] I considered the security impact and documented any new trust boundary, default, or opt-in requirement.
 - [ ] This pull request does not disclose a vulnerability; I used private reporting per `SECURITY.md` if needed.

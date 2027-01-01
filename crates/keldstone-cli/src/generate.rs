@@ -232,64 +232,45 @@ fn validate_name(name: &str) -> Result<(), String> {
 /// alter the literal, and a line break or other control character would end the
 /// comment and let the rest of the path become generated code.
 fn validate_route_path(path: &str) -> Result<(), String> {
-    if !path.starts_with('/') {
-        return Err("route `--path` must begin with `/`".to_owned());
-    }
-    if let Some(character) = path.chars().find(|character| {
-        character.is_control()
-            || character.is_whitespace()
-            || matches!(character, '"' | '\\' | '?' | '#')
-    }) {
-        return Err(format!(
-            "route `--path` must be a plain route pattern without quotes, backslashes, whitespace, control characters, `?`, or `#`; found `{}`",
-            character.escape_default()
-        ));
-    }
-    if !path.is_ascii() {
-        return Err("route `--path` must be ASCII; percent-encode non-ASCII path bytes".to_owned());
-    }
-    if path == "/" {
-        return Ok(());
-    }
-    let raw_segments: Vec<&str> = path[1..].split('/').collect();
-    let mut params: Vec<&str> = Vec::new();
-    for (index, segment) in raw_segments.iter().enumerate() {
-        if segment.starts_with('{') && segment.ends_with('}') {
-            let inner = &segment[1..segment.len() - 1];
-            let (name, catch_all) = match inner.strip_prefix('*') {
-                Some(name) => (name, true),
-                None => (inner, false),
-            };
-            let mut chars = name.chars();
-            let Some(first) = chars.next() else {
-                return Err("route `--path` has an empty path parameter name".to_owned());
-            };
-            if !(first.is_ascii_alphabetic() || first == '_')
-                || !chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
+    match keldstone_core::RoutePattern::parse(path) {
+        Ok(_) => {
+            if let Some(character) = path
+                .chars()
+                .find(|character| matches!(character, '"' | '\\'))
             {
                 return Err(format!(
-                    "route `--path` has invalid path parameter name `{name}`"
+                    "route `--path` must be a plain route pattern without quotes, backslashes, whitespace, control characters, `?`, or `#`; found `{}`",
+                    character.escape_default()
                 ));
             }
-            if catch_all && index + 1 != raw_segments.len() {
-                return Err(
-                    "route `--path` has a catch-all parameter that is not the last segment"
-                        .to_owned(),
-                );
-            }
-            if params.contains(&name) {
-                return Err(format!(
-                    "route `--path` repeats path parameter name `{name}`"
-                ));
-            }
-            params.push(name);
-        } else if segment.contains('{') || segment.contains('}') {
-            return Err(format!(
-                "route `--path` has invalid segment `{segment}`: braces must wrap a whole parameter segment"
-            ));
+            Ok(())
+        }
+        Err(keldstone_core::PatternError::MustStartWithSlash) => {
+            Err("route `--path` must begin with `/`".to_owned())
+        }
+        Err(keldstone_core::PatternError::NonAscii) => {
+            Err("route `--path` must be ASCII; percent-encode non-ASCII path bytes".to_owned())
+        }
+        Err(keldstone_core::PatternError::InvalidCharacter(character)) => Err(format!(
+            "route `--path` must be a plain route pattern without quotes, backslashes, whitespace, control characters, `?`, or `#`; found `{}`",
+            character.escape_default()
+        )),
+        Err(keldstone_core::PatternError::InvalidSegment(segment)) => Err(format!(
+            "route `--path` has invalid segment `{segment}`: braces must wrap a whole parameter segment"
+        )),
+        Err(keldstone_core::PatternError::InvalidParamName(name)) if name.is_empty() => {
+            Err("route `--path` has an empty path parameter name".to_owned())
+        }
+        Err(keldstone_core::PatternError::InvalidParamName(name)) => Err(format!(
+            "route `--path` has invalid path parameter name `{name}`"
+        )),
+        Err(keldstone_core::PatternError::DuplicateParam(name)) => Err(format!(
+            "route `--path` repeats path parameter name `{name}`"
+        )),
+        Err(keldstone_core::PatternError::CatchAllNotLast) => {
+            Err("route `--path` has a catch-all parameter that is not the last segment".to_owned())
         }
     }
-    Ok(())
 }
 
 /// Rust strict, reserved, and edition-gated keywords that cannot be used as
@@ -1227,6 +1208,7 @@ fn to_sentence(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -1381,6 +1363,37 @@ mod tests {
             );
         }
         assert!(validate_route_path("widgets").is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn route_path_validation_matches_the_router_parser(path in path_strategy()) {
+            let expected = keldstone_core::RoutePattern::parse(&path).is_ok()
+                && !path.contains(['"', '\\']);
+            prop_assert_eq!(validate_route_path(&path).is_ok(), expected);
+        }
+    }
+
+    fn path_strategy() -> impl Strategy<Value = String> {
+        proptest::collection::vec(
+            prop_oneof![
+                Just('/'),
+                Just('{'),
+                Just('}'),
+                Just('*'),
+                Just('?'),
+                Just('#'),
+                Just('"'),
+                Just('\\'),
+                Just('a'),
+                Just(' '),
+                Just('\n'),
+                Just('é'),
+                any::<char>(),
+            ],
+            0..40,
+        )
+        .prop_map(|characters| characters.into_iter().collect())
     }
 
     #[test]

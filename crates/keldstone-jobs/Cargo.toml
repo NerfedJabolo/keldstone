@@ -34,6 +34,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 keldstone-trace = { version = "1.5.2", path = "../keldstone-trace", optional = true }
+keldstone-core = { version = "1.5.2", path = "../keldstone-core" }
 keldstone-clock = { version = "1.5.2", path = "../keldstone-clock" }
 
 [dev-dependencies]

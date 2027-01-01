@@ -173,6 +173,7 @@ impl MailTransport for HttpTransport {
 }
 
 /// Build the default client: no redirects and bounded request/connect time.
+#[allow(clippy::disallowed_methods)]
 fn default_client() -> MailResult<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(HttpTransport::DEFAULT_TIMEOUT)
@@ -315,6 +316,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn timeout_and_client_configuration() {
         assert_eq!(HttpTransport::DEFAULT_TIMEOUT, Duration::from_secs(30));
         assert_eq!(
@@ -375,6 +377,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn injected_client_is_used() {
         let (url, _) = serve_once(respond_ok);
         let client = reqwest::Client::builder().build().expect("custom client");

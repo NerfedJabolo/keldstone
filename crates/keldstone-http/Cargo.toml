@@ -46,6 +46,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"
 tokio-rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
+proptest.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread"] }
 

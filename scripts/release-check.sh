@@ -2,7 +2,7 @@
 # Pre-release verification for Keldstone. This script never publishes anything.
 #
 # Checks run in this order:
-#   1. rustfmt
+#   1. rustfmt, structural-control ratchets, and the verification matrix
 #   2. workspace tests (all features)
 #   3. clippy (all targets, all features, warnings denied)
 #   4. MSRV check with Rust 1.95.0
@@ -101,6 +101,10 @@ trap cleanup EXIT
 
 step "Format"
 cargo fmt --all --check
+
+step "Structural controls"
+python3 scripts/check-controls.py
+python3 scripts/check-verification-matrix.py
 
 step "Workspace tests (all features)"
 cargo test --workspace --all-features --locked

@@ -61,14 +61,7 @@ impl std::error::Error for CacheError {}
 pub type CacheResult<T> = Result<T, CacheError>;
 
 fn bound_message(mut message: String) -> String {
-    if message.len() <= MAX_MESSAGE_BYTES {
-        return message;
-    }
-    let mut end = MAX_MESSAGE_BYTES;
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    message.truncate(end);
+    keldstone_core::truncate_utf8(&mut message, MAX_MESSAGE_BYTES);
     message
 }
 

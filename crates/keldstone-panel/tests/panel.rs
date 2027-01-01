@@ -350,6 +350,18 @@ async fn panel_accepts_loopback_http2_authority_without_host() {
     let response = response.await.expect("h2 response");
     assert_eq!(response.status(), 200);
 
+    let request = keldstone::http::Request::builder()
+        .method("GET")
+        .uri(format!(
+            "http://evil.test:{}/_keldstone/api/meta.json",
+            addr.port()
+        ))
+        .body(())
+        .expect("h2 request");
+    let (response, _) = client.send_request(request, true).expect("send request");
+    let response = response.await.expect("h2 response");
+    assert_eq!(response.status(), 403);
+
     handle.shutdown();
     let result = server_task.await.expect("server task panicked");
     result.expect("server returned an io error");

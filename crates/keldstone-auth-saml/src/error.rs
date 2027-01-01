@@ -3,9 +3,7 @@
 use std::fmt;
 
 use keldstone::http::StatusCode;
-use keldstone::{IntoResponse, ProblemDetails, Response};
-
-use crate::headers::apply_sensitive_headers;
+use keldstone::{IntoResponse, ProblemDetails, Response, truncate_utf8};
 
 /// A SAML operation failure with a safe, bounded detail message.
 ///
@@ -86,13 +84,7 @@ impl SamlError {
 
     fn new(status: StatusCode, title: &'static str, detail: impl Into<String>) -> Self {
         let mut detail = detail.into();
-        if detail.len() > 1024 {
-            let mut boundary = 1024;
-            while !detail.is_char_boundary(boundary) {
-                boundary -= 1;
-            }
-            detail.truncate(boundary);
-        }
+        truncate_utf8(&mut detail, 1024);
         Self {
             status,
             title,
@@ -112,7 +104,7 @@ impl std::error::Error for SamlError {}
 impl IntoResponse for SamlError {
     fn into_response(self) -> Response {
         let mut response = self.problem_details().into_response();
-        apply_sensitive_headers(&mut response);
+        response.apply_sensitive_headers();
         response
     }
 }

@@ -28,7 +28,6 @@
 
 mod cookies;
 mod error;
-mod headers;
 #[cfg(feature = "i18n")]
 mod i18n;
 mod layer;

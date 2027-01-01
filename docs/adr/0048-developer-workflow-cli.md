@@ -26,7 +26,8 @@
 5. Manifest version defaults remain unchanged (v2 for the CLI/default starter
    exporter); v5 remains explicit through `--manifest-v5` and is the format
    shown by the panel.
-6. The CLI still depends only on `serde_json` plus the standard library.
+6. The CLI depends on `serde_json`, `keldstone-core` for the shared
+   route-pattern parser, plus the standard library.
    Generated starter projects opt into `keldstone-panel` only when requested.
 
 ## Consequences

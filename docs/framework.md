@@ -397,6 +397,12 @@ Raw route contexts expose `RawCtx::extensions()` and
 `RequestAuthority`, and application extension values are available to raw
 handlers.
 
+Use `keldstone::host` for host decisions instead of re-reading `Host` in a
+handler: `effective_authority`, `request_host`, `is_loopback_host`, and
+`origin_matches_authority` prefer the parser-selected `RequestAuthority` and
+only fall back to `Host` when no authority was supplied. Same-origin checks use
+raw authorities so `localhost` and `localhost.` remain distinct.
+
 Success responses can return:
 
 - `Json<T>` — 200 JSON; `T` must also implement `JsonSchema`;
@@ -475,9 +481,9 @@ The optional `dev-errors` feature installs loopback-first HTML diagnostics for
 common 4xx/5xx responses via `App::with_dev_error_page(DevErrorPage::new())`
 (call after routes). JSON requests, non-loopback peers, and production responses
 keep the normal Problem Details body. Loopback mode also requires a loopback
-`Host` header (`localhost` or a loopback IP literal) to resist DNS rebinding.
-When `Host` is absent, the request authority is used instead, so HTTP/2 and
-HTTP/3 `:authority` requests get the same gate.
+effective authority (`localhost` or a loopback IP literal) to resist DNS
+rebinding; the parser-selected authority is used for HTTP/2, HTTP/3, and
+HTTP/1 absolute-form requests.
 `DevErrorPage::allow_remote()` is an explicit opt-in; pair it with
 `DevErrorPage::allowed_hosts(...)` when remote access is intentional. A local
 reverse proxy can make remote traffic appear to come from a loopback peer, so do
@@ -1076,6 +1082,11 @@ let app = App::new(())
 `X-Forwarded-Proto: https`), `nosniff`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer`, Permissions-Policy, and COOP by default.
 Builders can replace or disable policies and add custom headers.
+
+For per-response sensitive data, `Response::apply_sensitive_headers()` sets
+`Cache-Control: no-store`, `Pragma: no-cache`, and
+`X-Content-Type-Options: nosniff`; `apply_no_store_nosniff()` is available for
+responses that need the same cache and sniffing policy without `Pragma`.
 
 `TrustedProxies` trusts only the configured peer IPs (or loopback), parses
 `X-Forwarded-For`/`X-Forwarded-Proto`, and inserts `ClientIp` and

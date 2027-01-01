@@ -136,8 +136,8 @@ impl SubdomainTenant {
 impl<S: Send + Sync + 'static> TenantResolver<S> for SubdomainTenant {
     fn resolve(&self, ctx: &RequestContext<'_, S>) -> Result<TenantId, ProblemDetails> {
         let host = ctx
-            .headers()
-            .get("host")
+            .request()
+            .authority()
             .and_then(|value| std::str::from_utf8(value).ok())
             .ok_or_else(missing_tenant)?;
         let host = host.split(':').next().unwrap_or(host).trim_end_matches('.');

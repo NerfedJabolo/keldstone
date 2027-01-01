@@ -331,6 +331,7 @@ are in the [Node adapter parity roadmap](docs/node-parity-roadmap.md).
 - [Billing and subscription entitlements](docs/billing.md)
 - [Compile-tested examples](crates/keldstone-docs-examples/README.md)
 - [Compatibility and feature matrix](docs/compatibility.md)
+- [Verification matrix](docs/verification-matrix.md)
 - [Stability and compatibility policy](docs/stability.md)
 - [Security and operations checklist](docs/security.md)
 - [Security policy](SECURITY.md)

@@ -205,6 +205,24 @@ impl Response {
         self
     }
 
+    /// Apply the standard no-store, no-cache, no-sniff policy for sensitive
+    /// responses such as authentication, session, SCIM, and developer UI data.
+    pub fn apply_sensitive_headers(&mut self) {
+        self.apply_no_store_nosniff();
+        self.headers
+            .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    }
+
+    /// Apply `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+    pub fn apply_no_store_nosniff(&mut self) {
+        self.headers
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        self.headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+    }
+
     /// Response status.
     pub fn status(&self) -> StatusCode {
         self.status
